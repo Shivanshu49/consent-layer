@@ -14,7 +14,18 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@consent-layer/core": "workspace:^",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "ulid": "^3",
+    "zod": "^4"
+  },
+  "bin": {
+    "consent-gateway": "./dist/main.js"
   }
 }

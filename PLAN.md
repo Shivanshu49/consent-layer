@@ -110,7 +110,7 @@ consent-layer/
 - **Done when:** spec published, repo builds green
 
 ### Phase 1: MVP gateway (Weeks 2–4)
-- [ ] MCP proxy intercepting every `tools/call`
+- [x] MCP proxy intercepting every `tools/call`
 - [ ] Risk tiers + default manifests (Gmail, Slack, GitHub, filesystem)
 - [ ] Provenance tagging (tool-result content = untrusted)
 - [ ] Policy engine + blast-radius limits
@@ -157,6 +157,13 @@ consent-layer/
 - [ ] SSO + admin dashboard
 - [ ] Pricing: Free · Pro ~$8/mo · Teams ~$15/user/mo
 - **Done when:** first 10 paying teams
+
+### Backlog (unscheduled; do not build yet)
+- [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
+- [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
+- [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
+- [ ] Remote (`url`) server authentication
+- [ ] Progress notification forwarding
 
 > Targets and prices are working estimates; revise after launch data.
 

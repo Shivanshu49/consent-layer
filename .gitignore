@@ -11,3 +11,5 @@ next-env.d.ts
 .venv/
 __pycache__/
 target/
+# May hold upstream tokens (see docs/claude-desktop.md)
+consent.config.json

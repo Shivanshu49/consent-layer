@@ -36,5 +36,5 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 - **Timings:** ASK expires after 1h (configurable). DELAY uses `undo_window_sec`, default 120s.
 - **Storage:** Drizzle ORM. Audit log is one global chain under a Postgres advisory lock; a trigger blocks UPDATE/DELETE. Payloads are redacted.
 - **Auth:** gateway -> API uses a short-lived HMAC-signed token; secret from env.
-- **Toolchain:** Node 24, pnpm 9 (`packageManager`), TypeScript 6.0 (typescript-eslint does not support 7 yet), Python 3.12 via uv. Package scope `@consent-layer/*`. Telemetry off when running tools locally (`DO_NOT_TRACK=1`, `NEXT_TELEMETRY_DISABLED=1`).
+- **Toolchain:** Node 24, pnpm 9 (`packageManager`), TypeScript 6.0 (typescript-eslint does not support 7 yet), Python 3.12 via uv. Package scope `@consent-layer/*`. MCP: the v2 TypeScript SDK (`@modelcontextprotocol/server` + `@modelcontextprotocol/client`), the stable successor to the `@modelcontextprotocol/sdk` package PLAN.md names; it serves both the 2025 and 2026-07-28 protocol eras. Telemetry off when running tools locally (`DO_NOT_TRACK=1`, `NEXT_TELEMETRY_DISABLED=1`).
 - **Licensing:** MIT for `spec/` and `packages/sdk-*`, AGPL-3.0 elsewhere. `sdk-ts` must never import `core` or `gateway`.
