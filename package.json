@@ -11,7 +11,7 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
-    "lint": "eslint . && prettier --check .",
+    "lint": "turbo run build --filter=@consent-layer/core && eslint . && prettier --check .",
     "format": "prettier --write .",
     "infra:up": "docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down"
