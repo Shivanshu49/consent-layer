@@ -1,0 +1,153 @@
+[
+  {
+    "action": "github.merge_pull_request",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["owner", "repo", "pullNumber", "merge_method"],
+    "description": "Merge a pull request. Merging can trigger deploys; a revert is a new commit, not an undo."
+  },
+  {
+    "action": "github.delete_file",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "branch", "path"],
+    "description": "Delete a file from a branch."
+  },
+  {
+    "action": "github.delete_repository",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["owner", "repo"],
+    "description": "Delete a repository."
+  },
+  {
+    "action": "github.create_repository",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["name", "organization", "private"],
+    "description": "Create a repository, which may be public."
+  },
+  {
+    "action": "github.create_repository_ruleset",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["access"],
+    "params_preview": ["level", "owner", "repo", "org", "name", "enforcement"],
+    "description": "Create a ruleset that changes who can push or merge."
+  },
+  {
+    "action": "github.pull_request_review_write",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["method", "owner", "repo", "pullNumber"],
+    "description": "Create, submit or delete a pull request review. An approval can unlock a merge."
+  },
+  {
+    "action": "github.create_or_update_file",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "branch", "path", "message"],
+    "description": "Create or update a file on a branch."
+  },
+  {
+    "action": "github.push_files",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "branch", "message"],
+    "description": "Push several files in one commit."
+  },
+  {
+    "action": "github.create_branch",
+    "risk": 2,
+    "reversible": true,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "branch", "from_branch"],
+    "description": "Create a branch."
+  },
+  {
+    "action": "github.fork_repository",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "organization"],
+    "description": "Fork a repository."
+  },
+  {
+    "action": "github.issue_write",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": [
+      "method",
+      "owner",
+      "repo",
+      "issue_number",
+      "title",
+      "state"
+    ],
+    "description": "Create or update an issue."
+  },
+  {
+    "action": "github.add_issue_comment",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "issue_number"],
+    "description": "Comment on an issue."
+  },
+  {
+    "action": "github.update_issue_comment",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "comment_id"],
+    "description": "Edit an issue comment."
+  },
+  {
+    "action": "github.create_pull_request",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "title", "head", "base", "draft"],
+    "description": "Open a pull request."
+  },
+  {
+    "action": "github.update_pull_request",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "pullNumber", "title", "state", "base"],
+    "description": "Update a pull request."
+  },
+  {
+    "action": "github.update_pull_request_branch",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "pullNumber"],
+    "description": "Update a pull request branch from its base."
+  }
+]

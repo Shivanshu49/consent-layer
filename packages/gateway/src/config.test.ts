@@ -1,8 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { loadConfig } from "./config.js";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { loadAllManifests, loadConfig, watchKillSwitch } from "./config.js";
 
 const dirs: string[] = [];
 async function configFile(content: unknown): Promise<string> {
@@ -53,6 +53,65 @@ describe("loadConfig", () => {
     });
     expect(config.aliases).toEqual({});
     expect(config.manifests_dir).toBeUndefined();
+    expect(config.kill_switch).toBe(false);
+    expect(config.policies).toEqual([]);
+    expect(config.limits).toEqual([]);
+  });
+
+  it("loads the kill switch, policies and limits", async () => {
+    const config = await loadConfig(
+      await configFile({
+        servers: [{ name: "gmail", command: "gmail-server" }],
+        kill_switch: true,
+        policies: [
+          {
+            id: "no-external-email",
+            effect: "deny",
+            action: "gmail.send",
+            when: [{ param: "to", op: "not_ends_with", value: "@company.com" }],
+          },
+        ],
+        limits: [
+          { id: "emails-per-hour", action: "gmail.send", max: 20, per: "hour" },
+        ],
+      }),
+    );
+    expect(config.kill_switch).toBe(true);
+    expect(config.policies[0]?.id).toBe("no-external-email");
+    expect(config.limits[0]?.id).toBe("emails-per-hour");
+  });
+
+  it.each([
+    [
+      "duplicate policy ids",
+      {
+        policies: [
+          { id: "p", effect: "deny", action: "*" },
+          { id: "p", effect: "delay", action: "*" },
+        ],
+      },
+    ],
+    [
+      "duplicate limit ids",
+      {
+        limits: [
+          { id: "l", action: "*", max: 1, per: "hour" },
+          { id: "l", action: "*", max: 2, per: "day" },
+        ],
+      },
+    ],
+    [
+      "an invalid policy",
+      { policies: [{ id: "p", effect: "allow", action: "*" }] },
+    ],
+    ["an invalid limit", { limits: [{ id: "l", action: "*", max: 1 }] }],
+    ["a non-boolean kill switch", { kill_switch: "yes" }],
+  ])("rejects %s", async (_name, extra) => {
+    const file = await configFile({
+      servers: [{ name: "a", command: "x" }],
+      ...extra,
+    });
+    await expect(loadConfig(file)).rejects.toThrow(/^Invalid /);
   });
 
   it.each([
@@ -108,5 +167,140 @@ describe("loadConfig", () => {
     await expect(loadConfig(await configFile("{ nope"))).rejects.toThrow(
       /^Cannot read /,
     );
+  });
+});
+
+describe("loadAllManifests", () => {
+  it("loads the bundled filesystem and GitHub manifests", async () => {
+    const manifests = await loadAllManifests();
+    expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
+    expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
+    expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
+    expect(manifests.get("github.merge_pull_request")).toMatchObject({
+      risk: 3,
+      affects: ["data", "access"],
+    });
+    for (const [action, manifest] of manifests) {
+      expect(manifest.external).toBe(action.startsWith("github."));
+      expect(manifest.action).toBe(action);
+    }
+  });
+
+  it("lets the user's manifests override a bundled one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "consent-user-manifests-"));
+    dirs.push(dir);
+    const defaults = await loadAllManifests();
+    const merge = defaults.get("github.merge_pull_request");
+    await writeFile(
+      join(dir, "github.json"),
+      JSON.stringify([{ ...merge, risk: 2 }]),
+    );
+    const manifests = await loadAllManifests(dir);
+    expect(manifests.get("github.merge_pull_request")?.risk).toBe(2);
+    expect(manifests.size).toBe(defaults.size);
+  });
+});
+
+describe("watchKillSwitch", () => {
+  const POLL_MS = 20;
+
+  async function watched(initial: Record<string, unknown>) {
+    const file = await configFile(initial);
+    const config = await loadConfig(file);
+    const states: boolean[] = [];
+    const events: { event: string; [key: string]: unknown }[] = [];
+    const stop = watchKillSwitch(
+      file,
+      config,
+      (on) => states.push(on),
+      (e) => events.push(e),
+      POLL_MS,
+    );
+    // Let the poller take its first stat before the file changes.
+    await new Promise((r) => setTimeout(r, POLL_MS * 3));
+    const write = (content: unknown) =>
+      writeFile(
+        file,
+        typeof content === "string" ? content : JSON.stringify(content),
+      );
+    return { file, states, events, stop, write };
+  }
+  const base = { servers: [{ name: "a", command: "x" }] };
+
+  it("turns the kill switch on and off live and logs each change", async () => {
+    const w = await watched(base);
+    try {
+      await w.write({ ...base, kill_switch: true });
+      await vi.waitFor(() => expect(w.states).toEqual([true]));
+      await w.write({ ...base, kill_switch: false, policies: [] });
+      await vi.waitFor(() => expect(w.states).toEqual([true, false]));
+      expect(w.events.filter((e) => e.event === "kill_switch_changed")).toEqual(
+        [
+          { event: "kill_switch_changed", kill_switch: true, source: "config" },
+          {
+            event: "kill_switch_changed",
+            kill_switch: false,
+            source: "config",
+          },
+        ],
+      );
+    } finally {
+      w.stop();
+    }
+  });
+
+  it("forces the kill switch on while the file is invalid, then follows it again", async () => {
+    const w = await watched(base);
+    try {
+      await w.write('{ "servers": [ broken json with TOKEN sk-do-not-print');
+      await vi.waitFor(() => expect(w.states).toEqual([true]));
+      const invalid = w.events.find((e) => e.event === "config_invalid");
+      expect(invalid).toMatchObject({ level: "error" });
+      expect(JSON.stringify(w.events)).not.toContain("sk-do-not-print");
+
+      await w.write({
+        ...base,
+        servers: [{ name: "a", command: "x", oops: 1 }],
+      });
+      await new Promise((r) => setTimeout(r, POLL_MS * 5));
+      expect(w.events.filter((e) => e.event === "config_invalid")).toHaveLength(
+        1,
+      );
+
+      await w.write({ ...base, kill_switch: false });
+      await vi.waitFor(() => expect(w.states).toEqual([true, false]));
+      expect(w.events.some((e) => e.event === "config_valid_again")).toBe(true);
+    } finally {
+      w.stop();
+    }
+  });
+
+  it("forces the kill switch on when the file is deleted", async () => {
+    const w = await watched(base);
+    try {
+      await rm(w.file);
+      await vi.waitFor(() => expect(w.states).toEqual([true]));
+      expect(w.events.find((e) => e.event === "config_invalid")).toBeDefined();
+    } finally {
+      w.stop();
+    }
+  });
+
+  it("logs other changes as needing a restart and leaves the kill switch alone", async () => {
+    const w = await watched(base);
+    try {
+      await w.write({
+        ...base,
+        limits: [{ id: "l", action: "*", max: 1, per: "hour" }],
+      });
+      await vi.waitFor(() =>
+        expect(w.events.some((e) => e.event === "config_change_ignored")).toBe(
+          true,
+        ),
+      );
+      expect(w.states).toEqual([]);
+    } finally {
+      w.stop();
+    }
   });
 });

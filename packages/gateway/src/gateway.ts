@@ -1,10 +1,21 @@
 import {
+  type Decision,
+  type DecisionKind,
+  type CountedAction,
+  type Limit,
   type Manifest,
+  type Policy,
+  type Provenance,
+  type ResolvedManifest,
+  WINDOW_MS,
+  canonicalJson,
+  decide,
   redactParams,
   resolveManifest,
 } from "@consent-layer/core";
 import { Client, type Transport } from "@modelcontextprotocol/client";
 import {
+  type CallToolResult,
   CLIENT_INFO_META_KEY,
   ProtocolError,
   ProtocolErrorCode,
@@ -16,8 +27,12 @@ import { z } from "zod";
 
 const VERSION = "0.0.0";
 export const TOOL_SEPARATOR = "__";
+/** Agreed default: an unanswered ASK expires after an hour. */
+export const ASK_EXPIRY_MS = 60 * 60_000;
 
-export type ActionStatus = "proposed" | "done" | "failed";
+/** PLAN.md section 4 lifecycle, as far as P1.2 goes (approval and the delay queue arrive in P1.4). */
+export type ActionStatus =
+  "proposed" | "denied" | "pending_approval" | "staged" | "done" | "failed";
 
 /** Syscall-style record of one tools/call. `params` are raw; only redacted copies are logged. */
 export interface ActionRecord {
@@ -27,7 +42,7 @@ export interface ActionRecord {
   tool: string;
   action: string;
   params: Record<string, unknown>;
-  provenance: "unknown";
+  provenance: Provenance;
   status: ActionStatus;
   created_at: string;
 }
@@ -52,7 +67,17 @@ export interface GatewayOptions {
   upstreams: Upstream[];
   manifests?: ReadonlyMap<string, Manifest>;
   aliases?: Readonly<Record<string, string>>;
+  kill_switch?: boolean;
+  policies?: readonly Policy[];
+  limits?: readonly Limit[];
   log?: Log;
+}
+
+export interface Gateway {
+  server: Server;
+  /** Applies a kill switch change live (config hot reload). */
+  setKillSwitch: (on: boolean) => void;
+  close: () => Promise<void>;
 }
 
 interface ProxiedTool {
@@ -60,6 +85,7 @@ interface ProxiedTool {
   client: Client;
   tool: Tool;
   manifest: Manifest;
+  source: ResolvedManifest["source"];
 }
 
 // Some MCP clients and model APIs reject other tool names.
@@ -90,17 +116,47 @@ async function listAllTools(client: Client): Promise<Tool[]> {
   return tools;
 }
 
+const HELD: Record<
+  Extract<DecisionKind, "ASK" | "DELAY">,
+  [ActionStatus, string]
+> = {
+  ASK: [
+    "pending_approval",
+    "Consent Layer is holding this action for the user's approval",
+  ],
+  DELAY: ["staged", "Consent Layer staged this action behind an undo window"],
+};
+
+/** What the agent sees for a held action: not an error, but plainly not run. */
+const heldResult = (
+  kind: "ASK" | "DELAY",
+  id: string,
+  reason: string,
+): CallToolResult => ({
+  content: [
+    {
+      type: "text",
+      text: `Not run yet. ${HELD[kind][1]} (action ${id}). Reason: ${reason}`,
+    },
+  ],
+});
+
 /**
  * Connects to every upstream MCP server and returns an MCP server that exposes all their tools as
- * `<server>__<tool>`. Every tools/call is recorded and logged (params redacted), then forwarded.
- * P1.1: no decision logic yet, everything passes through.
+ * `<server>__<tool>`. Every tools/call is recorded, decided by core's decide() and logged (params
+ * redacted). ALLOW is forwarded; DENY returns an error result; ASK and DELAY are held (P1.4 adds
+ * approval and the delay queue).
  */
 export async function startGateway({
   upstreams,
   manifests = new Map(),
   aliases = {},
+  kill_switch = false,
+  policies = [],
+  limits = [],
   log = stderrLog,
-}: GatewayOptions): Promise<{ server: Server; close: () => Promise<void> }> {
+}: GatewayOptions): Promise<Gateway> {
+  let killSwitch = kill_switch;
   // A typo here would silently drop a local manifest, which may have declared a higher risk.
   for (const [from, to] of Object.entries(aliases)) {
     if (!manifests.has(to))
@@ -120,7 +176,7 @@ export async function startGateway({
         for (const tool of await listAllTools(client)) {
           const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
           const key = `${name}.${tool.name}`;
-          const { manifest } = resolveManifest(
+          const { manifest, source } = resolveManifest(
             {
               server: name,
               name: tool.name,
@@ -129,7 +185,7 @@ export async function startGateway({
             },
             manifests.get(aliases[key] ?? key),
           );
-          tools.set(exposed, { server: name, client, tool, manifest });
+          tools.set(exposed, { server: name, client, tool, manifest, source });
           if (!PORTABLE_TOOL_NAME.test(exposed)) {
             log({
               event: "tool_name_warning",
@@ -151,13 +207,30 @@ export async function startGateway({
     }),
   );
 
+  // ponytail: in-memory history and pending calls, lost on restart; Postgres takes over in P1.4.
+  const history: CountedAction[] = [];
+  const pending = new Map<
+    string,
+    { id: string; kind: "ASK" | "DELAY"; reason: string; at: number }
+  >();
+  // Keep only the params spend limits need, not whole email bodies, for up to a day.
+  const sumParams = limits.flatMap((limit) =>
+    "sum" in limit ? [limit.sum] : [],
+  );
+
   const server = new Server(
     { name: "consent-layer", version: VERSION },
     { capabilities: { tools: {} } },
   );
 
+  // outputSchema is dropped: a held or denied result carries no structuredContent, which clients
+  // would reject for a tool that declares one. Upstream structuredContent still passes through.
   server.setRequestHandler("tools/list", () => ({
-    tools: [...tools].map(([name, { tool }]) => ({ ...tool, name })),
+    tools: [...tools].map(([name, { tool }]) => {
+      const exposed: Tool = { ...tool, name };
+      delete exposed.outputSchema;
+      return exposed;
+    }),
   }));
 
   server.setRequestHandler("tools/call", async (request, ctx) => {
@@ -179,6 +252,22 @@ export async function startGateway({
       );
     }
 
+    const now = Date.now();
+    const pendingKey = `${name}\n${canonicalJson(args ?? {})}`;
+    const held = pending.get(pendingKey);
+    // With the kill switch on, a retry gets a fresh decision (DENY), not the held result.
+    if (held && !killSwitch && now - held.at < ASK_EXPIRY_MS) {
+      // Agreed default: a retried identical call gets the same action, not a second one.
+      log({
+        event: "duplicate_pending",
+        id: held.id,
+        agent,
+        tool: proxied.tool.name,
+      });
+      return heldResult(held.kind, held.id, held.reason);
+    }
+    pending.delete(pendingKey);
+
     const record: ActionRecord = {
       id: ulid(),
       agent,
@@ -188,40 +277,99 @@ export async function startGateway({
       params: args ?? {},
       provenance: "unknown",
       status: "proposed",
-      created_at: new Date().toISOString(),
+      created_at: new Date(now).toISOString(),
     };
+    const decision: Decision = decide(
+      {
+        manifest: proxied.manifest,
+        manifest_source: proxied.source,
+        params: record.params,
+        provenance: record.provenance,
+      },
+      { kill_switch: killSwitch, policies, limits, history, now },
+    );
     const { params, ...summary } = record;
     log({
       event: "action",
       ...summary,
+      ...decision,
       params: redactParams(params, proxied.manifest),
     });
-
-    const started = performance.now();
-    const finish = (status: ActionStatus, error?: string) =>
+    const outcome = (
+      status: ActionStatus,
+      extra: Record<string, unknown> = {},
+    ) =>
       log({
         event: "action",
         ...summary,
         status,
-        duration_ms: Math.round(performance.now() - started),
-        ...(error === undefined ? {} : { error }),
+        decision: decision.decision,
+        ...extra,
       });
 
+    if (decision.decision !== "DENY") {
+      // Held actions count too, so an agent cannot stage or queue past a limit. Allowed ones are
+      // counted before they run (a failed call may still have had an effect).
+      // TODO(P1.4): remove the entry when a held action is cancelled, denied or expires.
+      history.push({
+        id: record.id,
+        action: record.action,
+        at: now,
+        params: Object.fromEntries(
+          sumParams
+            .filter((p) => Object.hasOwn(params, p))
+            .map((p) => [p, params[p]]),
+        ),
+      });
+      while (history[0] && history[0].at <= now - WINDOW_MS.day)
+        history.shift();
+    }
+
+    if (decision.decision === "DENY") {
+      outcome("denied");
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Blocked by Consent Layer: ${decision.reason}`,
+          },
+        ],
+      };
+    }
+    if (decision.decision === "ASK" || decision.decision === "DELAY") {
+      pending.set(pendingKey, {
+        id: record.id,
+        kind: decision.decision,
+        reason: decision.reason,
+        at: now,
+      });
+      outcome(HELD[decision.decision][0]);
+      return heldResult(decision.decision, record.id, decision.reason);
+    }
+
+    const started = performance.now();
+    const duration = () => ({
+      duration_ms: Math.round(performance.now() - started),
+    });
     try {
       const result = await proxied.client.callTool(
         { name: proxied.tool.name, arguments: args },
         { signal: ctx.mcpReq.signal },
       );
-      finish(result.isError ? "failed" : "done");
+      outcome(result.isError ? "failed" : "done", duration());
       return result;
     } catch (err) {
-      finish("failed", errorMessage(err));
+      outcome("failed", { ...duration(), error: errorMessage(err) });
       throw err;
     }
   });
 
   return {
     server,
+    setKillSwitch: (on) => {
+      killSwitch = on;
+    },
     close: async () => {
       await Promise.allSettled([
         server.close(),

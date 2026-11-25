@@ -113,7 +113,7 @@ consent-layer/
 - [x] MCP proxy intercepting every `tools/call`
 - [ ] Risk tiers + default manifests (Gmail, Slack, GitHub, filesystem)
 - [ ] Provenance tagging (tool-result content = untrusted)
-- [ ] Policy engine + blast-radius limits
+- [x] Policy engine + blast-radius limits
 - [ ] Delay queue with 2-min undo window
 - [ ] Kill switch
 - [ ] Syscall-style action records + hash-chained audit log

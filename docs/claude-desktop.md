@@ -2,7 +2,7 @@
 
 Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
 
-> **Status (P1.1):** the gateway only records and forwards calls. It does not block or ask yet; that arrives with the policy engine (P1.2).
+> **Status (P1.2):** the gateway decides every call ([how](./policies.md)). Allowed calls run; denied calls return the reason; calls that need approval or an undo window are held and do not run yet, because approving and the delay queue arrive with the API (P1.4).
 
 ## 1. Build the gateway
 
@@ -47,6 +47,9 @@ Take the servers from Claude Desktop's `mcpServers` and list them in a `consent.
 - `url`: a Streamable HTTP server. Servers that need authentication are not supported yet.
 - `manifests_dir` (optional): your own [Action Manifests](../spec/action-manifest-v0.1.md). They decide which parameters may appear in logs; without one, every parameter is logged as `[redacted]`.
 - `aliases` (optional): apply a local manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.
+- `kill_switch`, `policies`, `limits` (optional): see [Policies, limits and the kill switch](./policies.md).
+
+Name the official filesystem and GitHub servers `filesystem` and `github` to use the manifests bundled with the gateway.
 
 Relative paths, and the working directory of every local server, resolve against the folder that holds `consent.config.json`.
 
@@ -87,20 +90,21 @@ The gateway writes one JSON line per event to stderr; Claude Desktop saves it to
 - macOS: `~/Library/Logs/Claude/mcp-server-consent-layer.log`
 - Windows: `%APPDATA%\Claude\logs\mcp-server-consent-layer.log`
 
-Every tool call produces two lines with the same `id`: `"status": "proposed"` (with redacted `params`) and then `"done"` or `"failed"` (with `duration_ms`):
+Every tool call produces two lines with the same `id`. The first has `"status": "proposed"`, the `decision`, its `reason` and `rule_id`, and the redacted `params`. The second is the outcome: `done` or `failed` (it ran; with `duration_ms`), `denied`, `pending_approval` (ASK) or `staged` (DELAY):
 
 ```json
-{"ts":"2026-11-25T17:54:47.438Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"create_issue","action":"github.create_issue","provenance":"unknown","status":"proposed","created_at":"2026-11-25T17:54:47.438Z","params":{"owner":"[redacted]","repo":"[redacted]","title":"[redacted]"}}
-{"ts":"2026-11-25T17:54:47.451Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"create_issue","action":"github.create_issue","provenance":"unknown","status":"done","created_at":"2026-11-25T17:54:47.438Z","duration_ms":13}
+{"ts":"2026-11-25T17:54:47.438Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"unknown","status":"proposed","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","rule_id":"risk_tier","reason":"Read-only action (risk 0). This tool has no manifest, so its risk was inferred from its name.","params":{"owner":"[redacted]","repo":"[redacted]"}}
+{"ts":"2026-11-25T17:54:47.451Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"unknown","status":"done","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","duration_ms":13}
 ```
 
-Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working) and `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject).
+Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working), `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject), `rejected_unknown_tool` (a call to a tool that does not exist; no action is recorded), `duplicate_pending` (a retry of a call that is already held), `kill_switch_changed`, `config_change_ignored` (an edit other than `kill_switch`; restart to apply it), `config_invalid` (the file is broken or missing; the kill switch is forced on) and `config_valid_again`.
 
 `agent` is the name the client reports about itself. It is useful for attribution, but any client can claim any name.
 
 ## Limits right now
 
-- No decisions yet: every call is forwarded.
+- Held calls (ASK, DELAY) cannot be approved yet and never run (P1.4).
+- Tool output schemas are not passed on to Claude Desktop: a held or denied result has no structured content, which clients reject for a tool that declares an output schema. Structured results from tools that ran still pass through.
 - The tool list is read once at startup. Restart Claude Desktop after adding tools to an upstream server.
 - Remote (`url`) servers that need authentication are not supported.
 - Logs from the upstream servers themselves (their own stderr) pass through unchanged; Consent Layer cannot redact them.

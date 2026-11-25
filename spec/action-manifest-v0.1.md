@@ -119,7 +119,7 @@ The gateway infers a manifest from the tool name, erring towards asking.
 **Match whole tokens, never raw substrings.** A list entry ending in `*` matches any token that starts with it (`payment*` matches `payment` and `payments`). Every other entry must equal the token (`pay` matches `pay`, not `payload`).
 
 1. If any token matches `delete* remove* destroy* drop purge* wipe* erase* truncate* pay payment* payout* charge* refund* transfer* share* invite* grant* revoke* permission* merge*` → **risk 3**.
-2. Otherwise, if the **first** token is one of `get list read search find query describe view lookup count` → **risk 0**.
+2. Otherwise, if the **first** token is one of `get list read search find query describe view lookup count` **and no other token is a write verb** → **risk 0**. Write verbs (whole tokens): `send post reply forward publish submit upload push commit deploy create add insert append write save set put patch update upsert edit modify change replace rename move copy fork archive restore import sync apply run rerun execute exec trigger dispatch install start stop restart cancel reset enable disable approve reject accept decline assign close lock unlock mark schedule book order buy sign follow subscribe unsubscribe star unstar mute block ban`. Some are also nouns (`get_commit`); that costs a prompt, never a missed one.
 3. Otherwise → **risk 2**.
 
 | Tool name            | Tokens               | Risk                                        |
@@ -131,6 +131,10 @@ The gateway infers a manifest from the tool name, erring towards asking.
 | `undeleteFile`       | undelete, file       | 2 (`undelete` does not start with `delete`) |
 | `listMessages`       | list, messages       | 0                                           |
 | `send_email`         | send, email          | 2                                           |
+| `search_and_replace` | search, and, replace | 2 (`replace` is a write verb)               |
+| `list_then_send`     | list, then, send     | 2                                           |
+| `get_and_delete`     | get, and, delete     | 3                                           |
+| `list_posts`         | list, posts          | 0 (`posts` is not `post`)                   |
 
 Inferred manifests use `action: "<server>.<tool>"`, `reversible: false`, `external: true`, `affects: ["data"]`, no `params_preview` (all parameters redacted), and a description saying the risk was inferred. Decision reasons SHOULD say when a manifest was inferred.
 

@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { loadManifests } from "@consent-layer/core";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { type ServerConfig, loadConfig } from "./config.js";
+import {
+  type ServerConfig,
+  loadAllManifests,
+  loadConfig,
+  watchKillSwitch,
+} from "./config.js";
 import { type Upstream, startGateway, stderrLog } from "./gateway.js";
 
 function upstream(server: ServerConfig, cwd: string): Upstream {
@@ -30,19 +34,28 @@ async function main() {
     },
   });
   const config = await loadConfig(values.config);
-  const manifests = config.manifests_dir
-    ? await loadManifests(config.manifests_dir)
-    : new Map();
+  const manifests = await loadAllManifests(config.manifests_dir);
   const gateway = await startGateway({
     upstreams: config.servers.map((server) => upstream(server, config.dir)),
     manifests,
     aliases: config.aliases,
+    kill_switch: config.kill_switch,
+    policies: config.policies,
+    limits: config.limits,
   });
+
+  const stopWatching = watchKillSwitch(
+    values.config,
+    config,
+    gateway.setKillSwitch,
+    stderrLog,
+  );
 
   let closing = false;
   const shutdown = () => {
     if (closing) return;
     closing = true;
+    stopWatching();
     void gateway.close().finally(() => process.exit(0));
   };
   gateway.server.onclose = shutdown;
@@ -53,6 +66,7 @@ async function main() {
   stderrLog({
     event: "gateway_ready",
     servers: config.servers.map((s) => s.name),
+    kill_switch: config.kill_switch,
   });
 }
 

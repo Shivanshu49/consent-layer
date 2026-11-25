@@ -1,0 +1,146 @@
+[
+  {
+    "action": "filesystem.read_text_file",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "head", "tail"],
+    "description": "Read a file as text."
+  },
+  {
+    "action": "filesystem.read_file",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Read a file as text (deprecated alias of read_text_file)."
+  },
+  {
+    "action": "filesystem.read_media_file",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Read an image or audio file."
+  },
+  {
+    "action": "filesystem.read_multiple_files",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["paths"],
+    "description": "Read several files."
+  },
+  {
+    "action": "filesystem.list_directory",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "List a directory."
+  },
+  {
+    "action": "filesystem.list_directory_with_sizes",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "sortBy"],
+    "description": "List a directory with file sizes."
+  },
+  {
+    "action": "filesystem.directory_tree",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "depth"],
+    "description": "Show a directory tree."
+  },
+  {
+    "action": "filesystem.search_files",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "pattern"],
+    "description": "Find files by name."
+  },
+  {
+    "action": "filesystem.get_file_info",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Read file metadata."
+  },
+  {
+    "action": "filesystem.list_allowed_directories",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List the directories the server may access."
+  },
+  {
+    "action": "filesystem.create_directory",
+    "risk": 1,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Create a directory."
+  },
+  {
+    "action": "filesystem.write_file",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Create or overwrite a file. Overwriting loses the old content."
+  },
+  {
+    "action": "filesystem.edit_file",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "dryRun"],
+    "description": "Edit parts of a file."
+  },
+  {
+    "action": "filesystem.append_file",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Append text to a file."
+  },
+  {
+    "action": "filesystem.copy_file",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["source", "destination"],
+    "description": "Copy a file to a new path."
+  },
+  {
+    "action": "filesystem.move_file",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["source", "destination"],
+    "description": "Move or rename a file."
+  }
+]

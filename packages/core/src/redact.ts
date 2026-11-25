@@ -1,4 +1,4 @@
-import type { Manifest } from "./manifest.js";
+import { type Manifest, tokenize } from "./manifest.js";
 
 export const REDACTED = "[redacted]";
 const MAX_STRING = 200;
@@ -11,11 +11,7 @@ const SECRET_PARTS =
 
 /** True for parameter names that look like credentials (spec section 8). Over-matching is fine. */
 export function looksSecret(name: string): boolean {
-  const tokens = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
+  const tokens = tokenize(name);
   return (
     tokens.some((token) => SECRET_TOKENS.test(token)) ||
     SECRET_PARTS.test(tokens.join(""))

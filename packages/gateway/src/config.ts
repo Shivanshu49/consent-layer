@@ -1,6 +1,33 @@
+import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  LimitSchema,
+  type Manifest,
+  PolicySchema,
+  canonicalJson,
+  loadManifests,
+} from "@consent-layer/core";
 import { z } from "zod";
+
+/** Manifests shipped with the gateway for servers named `filesystem` and `github`. */
+export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
+  new URL("../manifests/", import.meta.url),
+);
+
+/** The bundled defaults, overridden action by action by the user's own manifests. */
+export async function loadAllManifests(
+  userDir?: string,
+): Promise<Map<string, Manifest>> {
+  const defaults = await loadManifests(DEFAULT_MANIFESTS_DIR);
+  return userDir
+    ? new Map([...defaults, ...(await loadManifests(userDir))])
+    : defaults;
+}
+
+const uniqueIds = <T extends { id: string }>(items: T[]) =>
+  new Set(items.map((item) => item.id)).size === items.length;
 
 // Lowercase, no underscores: exposed tool names are `<server>__<tool>`, split on the first "__".
 const ServerName = z
@@ -35,6 +62,18 @@ export const ConfigSchema = z.strictObject({
   manifests_dir: z.string().min(1).optional(),
   /** `"<server>.<tool>": "<manifest action>"`, to apply a local manifest to an upstream tool. */
   aliases: z.record(z.string(), z.string()).default({}),
+  /** true: every action is denied (rule 1). Applied live when the file changes. */
+  kill_switch: z.boolean().default(false),
+  /** Deny and delay rules (docs/policies.md). */
+  policies: z
+    .array(PolicySchema)
+    .default([])
+    .refine(uniqueIds, "policy ids must be unique"),
+  /** Blast-radius limits (docs/policies.md). */
+  limits: z
+    .array(LimitSchema)
+    .default([])
+    .refine(uniqueIds, "limit ids must be unique"),
 });
 
 export type ServerConfig =
@@ -50,10 +89,14 @@ export async function loadConfig(path: string): Promise<Config> {
   try {
     raw = JSON.parse(await readFile(file, "utf8"));
   } catch (err) {
-    throw new Error(
-      `Cannot read ${file}: ${err instanceof Error ? err.message : String(err)}`,
-      { cause: err },
-    );
+    // JSON.parse messages quote the file's text, which may hold tokens: never pass them on.
+    const detail =
+      err instanceof SyntaxError
+        ? "not valid JSON"
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    throw new Error(`Cannot read ${file}: ${detail}`, { cause: err });
   }
   const result = ConfigSchema.safeParse(raw);
   if (!result.success)
@@ -66,4 +109,75 @@ export async function loadConfig(path: string): Promise<Config> {
     dir,
     ...(manifests_dir ? { manifests_dir: resolve(dir, manifests_dir) } : {}),
   };
+}
+
+type ConfigLog = (event: { event: string } & Record<string, unknown>) => void;
+
+/**
+ * Watches the config file and applies `kill_switch` changes live. Other changes need a restart
+ * and are logged as ignored. If the file becomes unreadable or invalid, the last valid config is
+ * kept but the kill switch is forced on (fail closed) until the file is valid again.
+ * ponytail: stat polling (~1 s latency) instead of fs.watch, which misses editors' atomic renames.
+ */
+export function watchKillSwitch(
+  path: string,
+  initial: Config,
+  setKillSwitch: (on: boolean) => void,
+  log: ConfigLog,
+  intervalMs = 1000,
+): () => void {
+  const file = resolve(path);
+  const withoutKillSwitch = (config: Config) =>
+    canonicalJson({ ...config, kill_switch: null });
+  let applied = initial.kill_switch;
+  let rest = withoutKillSwitch(initial);
+  let invalid = false;
+  let queue = Promise.resolve();
+
+  const apply = (on: boolean, extra: Record<string, unknown>) => {
+    if (on === applied) return;
+    applied = on;
+    setKillSwitch(on);
+    log({ event: "kill_switch_changed", kill_switch: on, ...extra });
+  };
+
+  const check = () => {
+    queue = queue.then(async () => {
+      try {
+        const config = await loadConfig(file);
+        if (invalid) {
+          invalid = false;
+          log({ event: "config_valid_again", file });
+        }
+        apply(config.kill_switch, { source: "config" });
+        const next = withoutKillSwitch(config);
+        if (next !== rest) {
+          rest = next;
+          log({
+            event: "config_change_ignored",
+            file,
+            message:
+              "Only kill_switch applies live; restart the gateway for other changes.",
+          });
+        }
+      } catch (err) {
+        if (!invalid) {
+          invalid = true;
+          log({
+            event: "config_invalid",
+            level: "error",
+            file,
+            error:
+              err instanceof Error ? err.message.slice(0, 500) : String(err),
+            message:
+              "Kill switch forced ON until the config file is valid again.",
+          });
+        }
+        apply(true, { source: "invalid_config" });
+      }
+    });
+  };
+
+  watchFile(file, { interval: intervalMs, persistent: false }, check);
+  return () => unwatchFile(file, check);
 }

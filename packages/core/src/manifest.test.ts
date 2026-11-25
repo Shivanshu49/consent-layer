@@ -9,7 +9,9 @@ import {
   ManifestLoadError,
   ManifestSchema,
   loadManifests,
+  inferRisk,
   resolveManifest,
+  tokenize,
   type Manifest,
   type UpstreamTool,
 } from "./manifest.js";
@@ -371,4 +373,82 @@ describe("resolveManifest trust levels", () => {
       expect(resolveManifest(tool({ annotations })).manifest.risk).toBe(2);
     },
   );
+});
+
+describe("name inference (spec section 5)", () => {
+  it.each([
+    // The spec's table.
+    ["deleteFile", ["delete", "file"], 3],
+    ["merge_pull_request", ["merge", "pull", "request"], 3],
+    ["list-payments", ["list", "payments"], 3],
+    ["get_payload", ["get", "payload"], 0],
+    ["undeleteFile", ["undelete", "file"], 2],
+    ["listMessages", ["list", "messages"], 0],
+    ["send_email", ["send", "email"], 2],
+    // Tokenizing.
+    ["HTMLParser", ["html", "parser"], 2],
+    // Known quirk of the acronym rule: a plural acronym splits ("URLs" -> ur, ls). Risk unaffected.
+    ["getURLs", ["get", "ur", "ls"], 0],
+    ["s3Delete", ["s3", "delete"], 3],
+    ["files/read.text", ["files", "read", "text"], 2],
+    ["READ_FILE", ["read", "file"], 0],
+    // Whole tokens and prefixes.
+    ["pay_invoice", ["pay", "invoice"], 3],
+    ["create_payout", ["create", "payout"], 3],
+    ["drop_table", ["drop", "table"], 3],
+    ["dropdown_options", ["dropdown", "options"], 2],
+    ["list_permissions", ["list", "permissions"], 3],
+    ["share_document", ["share", "document"], 3],
+    ["revoke_token", ["revoke", "token"], 3],
+    // Only the first token decides a read.
+    ["create_list", ["create", "list"], 2],
+    ["search_issues", ["search", "issues"], 0],
+    ["fetch_url", ["fetch", "url"], 2],
+    ["open_page", ["open", "page"], 2],
+    ["", [], 2],
+  ] as const)("%s -> %j -> risk %d", (name, tokens, risk) => {
+    expect(tokenize(name)).toEqual(tokens);
+    expect(inferRisk(name)).toBe(risk);
+  });
+
+  it("feeds resolveManifest when there is no manifest", () => {
+    expect(
+      resolveManifest({ server: "gmail", name: "listMessages" }).manifest,
+    ).toMatchObject({
+      risk: 0,
+      description: expect.stringContaining("risk 0 inferred") as unknown,
+    });
+  });
+
+  it("lets an embedded manifest keep risk 0 for a read-named tool", () => {
+    const claim = { ...base, action: "gmail.list", risk: 0 };
+    expect(
+      resolveManifest({
+        server: "gmail",
+        name: "list_messages",
+        _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
+      }).manifest.risk,
+    ).toBe(0);
+  });
+});
+
+describe("name inference: stricter read-only rule", () => {
+  it.each([
+    ["search_and_replace", 2],
+    ["get_and_delete", 3],
+    ["list_then_send", 2],
+    ["read_and_forward", 2],
+    ["getAndUpdateIssue", 2],
+    ["find-and-run", 2],
+    ["query_then_post", 2],
+    // Nouns that are also write verbs cost a prompt (documented).
+    ["get_commit", 2],
+    // Plurals are different tokens, so these stay read-only.
+    ["list_posts", 0],
+    ["list_workflow_runs", 0],
+    ["get_settings", 0],
+    ["search_orders", 0],
+  ] as const)("%s -> risk %d", (name, risk) => {
+    expect(inferRisk(name)).toBe(risk);
+  });
 });
