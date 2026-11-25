@@ -9,6 +9,7 @@ import {
   WINDOW_MS,
   evaluatePolicy,
   matchesAction,
+  needsReview,
   parseAmount,
   valuesOf,
 } from "./policy.js";
@@ -78,7 +79,9 @@ const withNotes = (reason: string, notes: readonly string[]) =>
 /**
  * Decides ALLOW / DELAY / ASK / DENY for one proposed action. Rules, first match wins:
  * 1. kill switch -> DENY. 2. deny policy -> DENY. 3. blast-radius limit -> DENY.
- * 4. untrusted provenance and risk >= 2 -> ASK (risk 3 -> DENY). 4b. delay policy (risk <= 2) -> DELAY.
+ * 4. untrusted provenance and risk >= 2 -> ASK (risk 3, or any unreadable value -> DENY).
+ * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
+ * 4c. a value a rule could not read -> ASK (needs_review): never ALLOW, never a silent DENY.
  * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never throws.
  */
 export function decide(
@@ -117,34 +120,48 @@ function evaluate(
   }: DecisionContext,
 ): Decision {
   const { action, risk } = manifest;
+  // Values a rule could not read ("1.5k", an object without an address). They never decide on
+  // their own: the call is asked about (never allowed, never silently denied), unless a later rule
+  // denies it for its own reason.
+  const review: string[] = [];
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;
-    const { matches, notes } = evaluatePolicy(policy, action, params);
-    if (matches) {
+    const { result, notes } = evaluatePolicy(policy, action, params);
+    if (result === "yes") {
       return {
         decision: "DENY",
         rule_id: `policy:${policy.id}`,
-        reason: withNotes(
-          policy.reason ?? `Blocked by your policy "${policy.id}".`,
-          notes,
-        ),
+        reason: policy.reason ?? `Blocked by your policy "${policy.id}".`,
       };
     }
+    review.push(...notes);
   }
 
   for (const limit of limits) {
     if (!matchesAction(limit.action, action)) continue;
-    const exceeded = limitExceeded(limit, params, history, now);
-    if (exceeded)
+    const check = checkLimit(limit, params, history, now);
+    if (check.exceeded) {
       return {
         decision: "DENY",
         rule_id: `limit:${limit.id}`,
-        reason: exceeded,
+        reason: check.exceeded,
       };
+    }
+    if (check.review) review.push(check.review);
   }
 
   if (provenance === "untrusted_content" && risk >= 2) {
+    if (review.length > 0) {
+      return {
+        decision: "DENY",
+        rule_id: "provenance",
+        reason: withNotes(
+          `Blocked: this action ${READ_FROM}, and part of it could not be checked.`,
+          review,
+        ),
+      };
+    }
     return risk === 3
       ? {
           decision: "DENY",
@@ -158,13 +175,13 @@ function evaluate(
         };
   }
 
-  // Agreed rule: a delay policy may replace a prompt for risk <= 2, never for risk 3.
-  const skipped: string[] = [];
+  // Agreed rule: a delay policy may replace a prompt for risk <= 2, never for risk 3, and never
+  // for a call with values that need review.
   if (risk <= 2) {
     for (const policy of policies) {
       if (policy.effect !== "delay") continue;
-      const { matches, notes } = evaluatePolicy(policy, action, params);
-      if (matches) {
+      const { result, notes } = evaluatePolicy(policy, action, params);
+      if (result === "yes" && review.length === 0) {
         const seconds = manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC;
         return {
           decision: "DELAY",
@@ -174,34 +191,44 @@ function evaluate(
             `Your policy "${policy.id}" lets this run after a ${seconds}-second undo window.`,
         };
       }
-      skipped.push(...notes);
+      review.push(...notes);
     }
+  }
+
+  if (review.length > 0) {
+    const text = [...new Set(review)].join("; ");
+    return {
+      decision: "ASK",
+      rule_id: "needs_review",
+      reason: `${text.charAt(0).toUpperCase()}${text.slice(1)}.`,
+    };
   }
 
   const [decision, reason] = TIERS[risk];
   return {
     decision,
     rule_id: "risk_tier",
-    reason: withNotes(reason + SOURCE_NOTE[manifest_source], skipped),
+    reason: reason + SOURCE_NOTE[manifest_source],
   };
 }
 
-/** A non-negative amount, or throw: an unreadable amount must never pass a spend limit. */
-function amountOf(params: Record<string, unknown>, name: string): number {
-  const value = Object.hasOwn(params, name) ? params[name] : undefined;
-  const amount = parseAmount(value);
-  if (Number.isNaN(amount) || amount < 0) {
-    throw new Error(`couldn't read ${name} '${String(value).slice(0, 40)}'`);
-  }
-  return amount;
+/** A non-negative amount, or undefined if it is missing or cannot be read. */
+function readAmount(
+  params: Record<string, unknown>,
+  name: string,
+): number | undefined {
+  const amount = parseAmount(
+    Object.hasOwn(params, name) ? params[name] : undefined,
+  );
+  return Number.isNaN(amount) || amount < 0 ? undefined : amount;
 }
 
-function limitExceeded(
+function checkLimit(
   limit: Limit,
   params: Record<string, unknown>,
   history: readonly CountedAction[],
   now: number,
-): string | undefined {
+): { exceeded?: string; review?: string } {
   if ("items" in limit) {
     const count = limit.items.reduce(
       (total, name) =>
@@ -210,8 +237,10 @@ function limitExceeded(
       0,
     );
     return count > limit.max
-      ? `This has ${count} values in ${limit.items.join(", ")}; your limit "${limit.id}" allows ${limit.max} per action.`
-      : undefined;
+      ? {
+          exceeded: `This has ${count} values in ${limit.items.join(", ")}; your limit "${limit.id}" allows ${limit.max} per action.`,
+        }
+      : {};
   }
 
   // ponytail: linear scan of in-memory history; fine for one user, Postgres takes over in P1.4.
@@ -221,15 +250,29 @@ function limitExceeded(
   );
 
   if ("sum" in limit) {
-    const total =
-      recent.reduce((sum, h) => sum + amountOf(h.params, limit.sum), 0) +
-      amountOf(params, limit.sum);
+    // An amount that cannot be read must never pass a spend limit: it needs review instead.
+    const current = readAmount(params, limit.sum);
+    if (current === undefined) return { review: needsReview(limit.sum) };
+    let total = current;
+    for (const earlier of recent) {
+      const amount = readAmount(earlier.params, limit.sum);
+      if (amount === undefined) {
+        return {
+          review: `couldn't total ${limit.sum} for limit "${limit.id}" (an earlier value is unreadable), needs your review`,
+        };
+      }
+      total += amount;
+    }
     return total > limit.max
-      ? `This would bring "${limit.sum}" to ${total} in the last ${limit.per}; your limit "${limit.id}" is ${limit.max}.`
-      : undefined;
+      ? {
+          exceeded: `This would bring "${limit.sum}" to ${total} in the last ${limit.per}; your limit "${limit.id}" is ${limit.max}.`,
+        }
+      : {};
   }
 
   return recent.length >= limit.max
-    ? `${recent.length} matching actions in the last ${limit.per} already ran or are waiting; your limit "${limit.id}" is ${limit.max}.`
-    : undefined;
+    ? {
+        exceeded: `${recent.length} matching actions in the last ${limit.per} already ran or are waiting; your limit "${limit.id}" is ${limit.max}.`,
+      }
+    : {};
 }

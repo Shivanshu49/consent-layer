@@ -160,20 +160,38 @@ export function normalizeText(text: string): string {
     .toLowerCase();
 }
 
-/** The values of a param for text matching and item counts: array items and list strings, normalised. */
+/**
+ * String leaves containing "@" in a recipient object or nested array, whatever the key:
+ * `{ email }`, `{ address }`, `{ emailAddress }`, `{ value }`, Microsoft Graph's
+ * `{ emailAddress: { name, address } }` and `{ value: [ ... ] }` lists all give their addresses.
+ */
+function addressLeaves(value: unknown, depth = 0): string[] {
+  if (typeof value === "string") return value.includes("@") ? [value] : [];
+  if (depth >= 5 || value === null || typeof value !== "object") return [];
+  return Object.values(value).flatMap((item) => addressLeaves(item, depth + 1));
+}
+
+const textValues = (text: string) =>
+  splitList(text).map(normalizeText).filter(Boolean);
+
+/**
+ * The values of a param for text matching and item counts: array items and list strings,
+ * normalised. A recipient object (`{ email: "x@y.com", name: "X" }`) gives its addresses. Values
+ * that cannot be read as text (an object without an address, a boolean, null) are kept as they
+ * are, and conditions treat them as risky.
+ */
 export function valuesOf(value: unknown): unknown[] {
   const items: unknown[] = Array.isArray(value)
     ? (value as unknown[])
     : value === undefined || value === null
       ? []
       : [value];
-  return items.flatMap((item) =>
-    typeof item === "string"
-      ? splitList(item).map(normalizeText).filter(Boolean)
-      : typeof item === "number"
-        ? [String(item)]
-        : [item],
-  );
+  return items.flatMap((item): unknown[] => {
+    if (typeof item === "string") return textValues(item);
+    if (typeof item === "number") return [String(item)];
+    const leaves = addressLeaves(item);
+    return leaves.length > 0 ? leaves.flatMap(textValues) : [item];
+  });
 }
 
 function stringMatches(
@@ -227,16 +245,23 @@ const compare = (op: (typeof NUMBER_OPS)[number], n: number, bound: number) =>
         ? n < bound
         : n <= bound;
 
+/** "unknown": the answer depends on a value that could not be read. */
+export type Match = "yes" | "no" | "unknown";
+
 export interface ConditionResult {
-  holds: boolean;
-  /** Values that could not be read, e.g. "couldn't read amount '1.5k', treated as risky". */
+  result: Match;
+  /** For "unknown": e.g. "couldn't read amount, needs your review". */
   notes: string[];
 }
 
+export const needsReview = (param: string) =>
+  `couldn't read ${param}, needs your review`;
+
 /**
- * Whether a condition holds for a call's params. Deny rules use "any": one external recipient, or
- * one amount that cannot be read, is enough to block. Delay rules use "every": every value must
- * qualify, and an unreadable amount never does. A missing param never satisfies a condition.
+ * Whether a condition holds for a call's params. Deny rules use "any": one outside recipient is
+ * enough. Delay rules use "every": every value must qualify. A value that cannot be read (an
+ * amount like "1.5k", an object without an address) makes the answer "unknown" unless a readable
+ * value already decides it. A missing param never satisfies a condition.
  */
 export function checkCondition(
   condition: Condition,
@@ -244,6 +269,7 @@ export function checkCondition(
   mode: "any" | "every",
 ): ConditionResult {
   const raw = param(params, condition.param);
+  let tests: (boolean | undefined)[];
   if (typeof condition.value === "number") {
     const bound = condition.value;
     const op = condition.op as (typeof NUMBER_OPS)[number];
@@ -253,44 +279,39 @@ export function checkCondition(
       : raw === undefined || raw === null
         ? []
         : [raw];
-    const notes: string[] = [];
-    const results = values.map((item) => {
+    tests = values.map((item) => {
       const n = parseAmount(item);
-      if (!Number.isNaN(n)) return compare(op, n, bound);
-      notes.push(
-        `couldn't read ${condition.param} '${String(item).slice(0, 40)}', treated as risky`,
-      );
-      return mode === "any";
+      return Number.isNaN(n) ? undefined : compare(op, n, bound);
     });
-    const holds =
-      results.length > 0 &&
-      (mode === "any" ? results.some(Boolean) : results.every(Boolean));
-    return { holds, notes };
+  } else {
+    const op = condition.op as (typeof STRING_OPS)[number];
+    const needle = condition.value;
+    tests = valuesOf(raw).map((item) =>
+      typeof item === "string" ? stringMatches(op, item, needle) : undefined,
+    );
   }
-  const op = condition.op as (typeof STRING_OPS)[number];
-  const needle = condition.value;
-  const values = valuesOf(raw);
-  const test = (item: unknown) => stringMatches(op, item, needle);
-  const holds =
-    values.length > 0 &&
-    (mode === "any" ? values.some(test) : values.every(test));
-  return { holds, notes: [] };
+
+  if (tests.length === 0) return { result: "no", notes: [] };
+  const decided = mode === "any" ? tests.includes(true) : tests.includes(false);
+  if (decided) return { result: mode === "any" ? "yes" : "no", notes: [] };
+  return tests.includes(undefined)
+    ? { result: "unknown", notes: [needsReview(condition.param)] }
+    : { result: mode === "any" ? "no" : "yes", notes: [] };
 }
 
+/** All conditions must hold: any "no" -> no; all "yes" -> yes; otherwise unknown. */
 export function evaluatePolicy(
   policy: Policy,
   action: string,
   params: Record<string, unknown>,
-): { matches: boolean; notes: string[] } {
-  if (!matchesAction(policy.action, action))
-    return { matches: false, notes: [] };
+): ConditionResult {
+  if (!matchesAction(policy.action, action)) return { result: "no", notes: [] };
   const mode = policy.effect === "deny" ? "any" : "every";
-  const notes: string[] = [];
-  let matches = true;
-  for (const condition of policy.when) {
-    const result = checkCondition(condition, params, mode);
-    notes.push(...result.notes);
-    matches &&= result.holds;
-  }
-  return { matches, notes };
+  const results = policy.when.map((condition) =>
+    checkCondition(condition, params, mode),
+  );
+  if (results.some((r) => r.result === "no"))
+    return { result: "no", notes: [] };
+  const notes = results.flatMap((r) => r.notes);
+  return { result: notes.length > 0 ? "unknown" : "yes", notes };
 }
