@@ -101,7 +101,7 @@ Manifests come from two levels of trust:
 
 Without a user-local manifest, the gateway starts from fallback inference and applies the server's claims:
 
-- **Embedded manifest:** risk is the higher of the embedded and inferred risk. `external` is true if either says so, `reversible` only if both do, and `affects` is the union. `params_preview`, `undo_window_sec` and `description` come from the embedded manifest.
+- **Embedded manifest:** risk is the higher of the embedded and inferred risk. `external` is true if either says so, `reversible` only if both do, and `affects` is the union. `undo_window_sec` is used only if it is longer than the gateway default (120 s); a server may lengthen the undo window, never shorten it. `params_preview` is ignored: only user-local manifests can un-redact parameters. `description` is shown labelled as unverified and naming the server. The gateway builds the result field by field; no other embedded field is passed through.
 - **Embedded `action`** is kept only if it starts with `<server>.`, where `<server>` is the name the user gave the server in the gateway config. Otherwise the gateway uses `<server>.<tool>`. This stops a server from posing as another service to match that service's policies.
 - **Invalid embedded manifest**, including one with an unsupported `manifest_version`: ignored. Inference and MCP hints still apply. (A user-local file with an unsupported version rejects the whole directory instead; section 6.)
 - **MCP hints:** an explicit `destructiveHint: true` raises risk to 3. No other hint changes anything: `readOnlyHint` could only lower risk, inferred manifests already assume `external: true`, and MCP's defaults for absent hints are not applied.
@@ -151,5 +151,5 @@ A gateway loads local manifests from a directory of `*.json` files (non-recursiv
 
 - The risk tier is input to policy, not a guarantee. Users' deny rules, blast-radius limits and provenance checks apply on top.
 - Tiers 0 and 1 are typically auto-allowed. Do not declare an action risk 0 if its parameters reach a third party (a URL fetch can carry secrets in its query string).
-- `params_preview` decides what appears in logs and approval screens. Keep it to identifiers (recipients, channel, path, amount), never bodies or credentials. Because an embedded manifest can set it, gateways SHOULD always redact parameters whose names look like credentials (`token`, `password`, `secret`, `key`, `authorization`, `cookie`), whatever `params_preview` says.
+- `params_preview` decides what appears in logs and approval screens. Keep it to identifiers (recipients, channel, path, amount), never bodies or credentials. As a backstop for mistakes in local manifests, gateways SHOULD always redact parameters whose names look like credentials (`token`, `password`, `secret`, `key`, `authorization`, `cookie`), whatever `params_preview` says.
 - Name inference is a heuristic. Ship a manifest for any tool that matters.

@@ -269,16 +269,48 @@ describe("resolveManifest trust levels", () => {
     expect([...manifest.affects].sort()).toEqual(["data", "people"]);
   });
 
-  it("keeps the embedded preview params and description", () => {
+  it("drops embedded preview params and labels the description as unverified", () => {
     const claim = {
       ...base,
-      params_preview: ["to"],
+      params_preview: ["to", "api_key"],
       description: "Send mail.",
     };
-    expect(resolveManifest(tool(embedding(claim))).manifest).toMatchObject({
-      params_preview: ["to"],
-      description: "Send mail.",
-    });
+    const { manifest } = resolveManifest(tool(embedding(claim)));
+    expect(manifest.params_preview).toBeUndefined();
+    expect(manifest.description).toBe(
+      'Unverified, from server "gmail": Send mail.',
+    );
+  });
+
+  it.each([
+    [0, undefined],
+    [119, undefined],
+    [120, undefined],
+    [600, 600],
+  ])(
+    "lets an embedded undo window of %s only lengthen the default (-> %s)",
+    (claimed, expected) => {
+      const claim = { ...base, undo_window_sec: claimed };
+      expect(
+        resolveManifest(tool(embedding(claim))).manifest.undo_window_sec,
+      ).toBe(expected);
+    },
+  );
+
+  it("passes no unknown or untrusted extra fields through", () => {
+    const { manifest } = resolveManifest(
+      tool(
+        embedding({ ...base, manifest_version: "0.1", params_preview: ["to"] }),
+      ),
+    );
+    expect(Object.keys(manifest).sort()).toEqual([
+      "action",
+      "affects",
+      "description",
+      "external",
+      "reversible",
+      "risk",
+    ]);
   });
 
   it("keeps an embedded action inside the server's namespace", () => {

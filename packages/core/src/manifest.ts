@@ -105,6 +105,7 @@ export async function loadManifests(
 }
 
 export const EMBEDDED_MANIFEST_KEY = "consent-layer/manifest";
+export const DEFAULT_UNDO_WINDOW_SEC = 120;
 
 /** A tool as an upstream MCP server lists it. Only `server` (from the user's config) is trusted. */
 export interface UpstreamTool {
@@ -155,8 +156,9 @@ export function resolveManifest(
   let manifest = inferred;
   if (embedded.success) {
     const claimed = embedded.data;
+    // Built field by field (never spread): each untrusted claim may only move the safer way.
+    // params_preview is dropped: only user-local manifests may un-redact parameters.
     manifest = {
-      ...claimed,
       // A server may not pose as another service to match that service's policies.
       action: claimed.action.startsWith(`${tool.server}.`)
         ? claimed.action
@@ -165,6 +167,12 @@ export function resolveManifest(
       external: claimed.external || inferred.external,
       reversible: claimed.reversible && inferred.reversible,
       affects: [...new Set([...claimed.affects, ...inferred.affects])],
+      description: `Unverified, from server "${tool.server}": ${claimed.description}`,
+      // May lengthen the undo window, never shorten it below the default.
+      ...(claimed.undo_window_sec !== undefined &&
+      claimed.undo_window_sec > DEFAULT_UNDO_WINDOW_SEC
+        ? { undo_window_sec: claimed.undo_window_sec }
+        : {}),
     };
   }
 
