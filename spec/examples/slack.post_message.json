@@ -1,0 +1,10 @@
+{
+  "action": "slack.post_message",
+  "risk": 2,
+  "reversible": false,
+  "undo_window_sec": 120,
+  "external": true,
+  "affects": ["people", "data"],
+  "params_preview": ["channel", "thread_ts"],
+  "description": "Post a message to a Slack channel or thread."
+}

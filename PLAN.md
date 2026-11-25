@@ -105,7 +105,7 @@ consent-layer/
 
 ### Phase 0: Foundation (Week 1)
 - [ ] Final name, domain, GitHub org
-- [ ] Action Manifest v0.1 spec + JSON Schema
+- [x] Action Manifest v0.1 spec + JSON Schema
 - [x] Monorepo, CI (lint, typecheck, test), docker-compose (Postgres + Redis)
 - **Done when:** spec published, repo builds green
 

@@ -78,7 +78,7 @@ Every tool declares its risk, so policies don't have to guess:
   "reversible": false,
   "undo_window_sec": 120,
   "external": true,
-  "affects": ["people"]
+  "affects": ["people", "data"]
 }
 ```
 

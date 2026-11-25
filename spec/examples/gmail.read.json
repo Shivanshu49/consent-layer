@@ -1,0 +1,9 @@
+{
+  "action": "gmail.read",
+  "risk": 0,
+  "reversible": true,
+  "external": false,
+  "affects": ["data"],
+  "params_preview": ["query", "max_results"],
+  "description": "Read messages from your Gmail inbox."
+}

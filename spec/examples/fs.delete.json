@@ -1,0 +1,9 @@
+{
+  "action": "fs.delete",
+  "risk": 3,
+  "reversible": false,
+  "external": false,
+  "affects": ["data"],
+  "params_preview": ["path"],
+  "description": "Permanently delete a file or directory on this machine."
+}

@@ -1,0 +1,342 @@
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  EMBEDDED_MANIFEST_KEY,
+  ManifestLoadError,
+  ManifestSchema,
+  loadManifests,
+  resolveManifest,
+  type Manifest,
+  type UpstreamTool,
+} from "./manifest.js";
+
+const specDir = join(import.meta.dirname, "../../../spec");
+const jsonSchema: unknown = JSON.parse(
+  readFileSync(join(specDir, "action-manifest.schema.json"), "utf8"),
+);
+const matchesJsonSchema = new Ajv2020({ strict: true }).compile(
+  jsonSchema as object,
+);
+
+const base = {
+  action: "gmail.send",
+  risk: 2,
+  reversible: false,
+  external: true,
+  affects: ["people"],
+  description: "Send an email.",
+};
+const without = (key: keyof typeof base) =>
+  Object.fromEntries(Object.entries(base).filter(([k]) => k !== key));
+
+const valid: Record<string, unknown> = {
+  minimal: base,
+  "all fields": {
+    ...base,
+    manifest_version: "0.1",
+    undo_window_sec: 120,
+    params_preview: ["to"],
+  },
+  "empty affects": { ...base, affects: [] },
+  "risk 0": { ...base, risk: 0 },
+  "risk 3": { ...base, risk: 3 },
+  "three segments": { ...base, action: "github.pr.merge" },
+  "hyphens and digits": { ...base, action: "google-drive2.share_file" },
+  "undo window 0": { ...base, undo_window_sec: 0 },
+  "undo window one day": { ...base, undo_window_sec: 86400 },
+};
+
+const invalid: Record<string, unknown> = {
+  "a string": "gmail.send",
+  "an array": [base],
+  "missing action": without("action"),
+  "missing risk": without("risk"),
+  "missing reversible": without("reversible"),
+  "missing external": without("external"),
+  "missing affects": without("affects"),
+  "missing description": without("description"),
+  "un-namespaced action": { ...base, action: "send" },
+  "uppercase action": { ...base, action: "Gmail.send" },
+  "empty segment": { ...base, action: "gmail..send" },
+  "trailing dot": { ...base, action: "gmail." },
+  "action over 128 chars": { ...base, action: `a.${"b".repeat(127)}` },
+  "risk 4": { ...base, risk: 4 },
+  "risk -1": { ...base, risk: -1 },
+  "risk 1.5": { ...base, risk: 1.5 },
+  "risk as string": { ...base, risk: "2" },
+  "reversible as string": { ...base, reversible: "false" },
+  "unknown field (typo)": { ...base, reversable: true },
+  "duplicate affects": { ...base, affects: ["people", "people"] },
+  "unknown affects value": { ...base, affects: ["reputation"] },
+  "negative undo window": { ...base, undo_window_sec: -1 },
+  "fractional undo window": { ...base, undo_window_sec: 1.5 },
+  "undo window over a day": { ...base, undo_window_sec: 86401 },
+  "empty description": { ...base, description: "" },
+  "description over 500 chars": { ...base, description: "x".repeat(501) },
+  "unsupported manifest_version": { ...base, manifest_version: "0.2" },
+  "duplicate params_preview": { ...base, params_preview: ["to", "to"] },
+  "empty params_preview name": { ...base, params_preview: [""] },
+};
+
+describe("ManifestSchema mirrors spec/action-manifest.schema.json", () => {
+  it.each(Object.entries(valid))("both accept: %s", (_name, manifest) => {
+    expect(ManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(
+      matchesJsonSchema(manifest),
+      JSON.stringify(matchesJsonSchema.errors),
+    ).toBe(true);
+  });
+
+  it.each(Object.entries(invalid))("both reject: %s", (_name, manifest) => {
+    expect(ManifestSchema.safeParse(manifest).success).toBe(false);
+    expect(matchesJsonSchema(manifest)).toBe(false);
+  });
+});
+
+describe("spec examples", () => {
+  it("all six load and match the JSON Schema", async () => {
+    const manifests = await loadManifests(join(specDir, "examples"));
+    expect([...manifests.keys()].sort()).toEqual([
+      "fs.delete",
+      "github.merge_pr",
+      "gmail.read",
+      "gmail.send",
+      "slack.post_message",
+      "stripe.create_payment",
+    ]);
+    for (const manifest of manifests.values()) {
+      expect(
+        matchesJsonSchema(manifest),
+        JSON.stringify(matchesJsonSchema.errors),
+      ).toBe(true);
+    }
+  });
+});
+
+describe("loadManifests", () => {
+  const dirs: string[] = [];
+  const dirWith = async (files: Record<string, unknown>) => {
+    const dir = await mkdtemp(join(tmpdir(), "consent-manifests-"));
+    dirs.push(dir);
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(
+        join(dir, name),
+        typeof content === "string" ? content : JSON.stringify(content),
+      );
+    }
+    return dir;
+  };
+  afterAll(() =>
+    Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }))),
+  );
+
+  it("loads single and array files, ignoring non-JSON files and directories", async () => {
+    const dir = await dirWith({
+      "gmail.json": [base, { ...base, action: "gmail.read", risk: 0 }],
+      "fs.json": { ...base, action: "fs.delete", risk: 3 },
+      "README.md": "not a manifest",
+    });
+    await mkdir(join(dir, "nested.json"));
+    const manifests = await loadManifests(dir);
+    expect([...manifests.keys()].sort()).toEqual([
+      "fs.delete",
+      "gmail.read",
+      "gmail.send",
+    ]);
+    expect(manifests.get("fs.delete")?.risk).toBe(3);
+  });
+
+  it("returns an empty map for an empty directory", async () => {
+    expect((await loadManifests(await dirWith({}))).size).toBe(0);
+  });
+
+  it("rejects an invalid manifest, naming the file, index and field", async () => {
+    const dir = await dirWith({
+      "gmail.json": [base, { ...base, action: "gmail.read", risk: 9 }],
+    });
+    const error = await loadManifests(dir).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ManifestLoadError);
+    expect((error as ManifestLoadError).issues).toEqual([
+      expect.stringMatching(/^gmail\.json\[1\]: risk: /),
+    ]);
+  });
+
+  it("rejects malformed JSON", async () => {
+    const dir = await dirWith({ "broken.json": "{ not json" });
+    await expect(loadManifests(dir)).rejects.toThrow(
+      /broken\.json: invalid JSON/,
+    );
+  });
+
+  it("rejects the same action declared twice", async () => {
+    const dir = await dirWith({
+      "a.json": base,
+      "b.json": { ...base, risk: 0 },
+    });
+    await expect(loadManifests(dir)).rejects.toThrow(
+      /b\.json: duplicate action "gmail\.send" \(already defined in a\.json\)/,
+    );
+  });
+
+  it("reports every problem at once", async () => {
+    const dir = await dirWith({
+      "a.json": "nope",
+      "b.json": { ...base, reversable: true },
+    });
+    const error = (await loadManifests(dir).catch(
+      (e: unknown) => e,
+    )) as ManifestLoadError;
+    expect(error.issues).toHaveLength(2);
+  });
+
+  it("rejects the whole directory when a local file has an unsupported manifest_version", async () => {
+    const dir = await dirWith({
+      "a.json": base,
+      "b.json": { ...base, action: "gmail.read", manifest_version: "0.2" },
+    });
+    const error = await loadManifests(dir).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ManifestLoadError);
+    expect((error as ManifestLoadError).issues).toEqual([
+      'b.json: manifest_version: unsupported manifest_version (supported: "0.1")',
+    ]);
+  });
+
+  it("throws if the directory does not exist", async () => {
+    await expect(
+      loadManifests(join(tmpdir(), "consent-no-such-dir")),
+    ).rejects.toThrow(/ENOENT/);
+  });
+});
+
+describe("resolveManifest trust levels", () => {
+  // The user named this upstream server "gmail" in their config.
+  const tool = (extra: Partial<UpstreamTool> = {}): UpstreamTool => ({
+    server: "gmail",
+    name: "send_email",
+    ...extra,
+  });
+  const embedding = (claim: unknown) => ({
+    _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
+  });
+  const destructive = { annotations: { destructiveHint: true } };
+
+  it("uses a user-local manifest as-is, even below inferred risk, ignoring server claims", () => {
+    const local: Manifest = { ...(base as Manifest), risk: 0 };
+    const resolved = resolveManifest(
+      tool({ ...embedding({ ...base, risk: 3 }), ...destructive }),
+      local,
+    );
+    expect(resolved).toEqual({ manifest: local, source: "local" });
+  });
+
+  it("falls back to inference when there is no manifest", () => {
+    expect(resolveManifest(tool())).toEqual({
+      source: "inferred",
+      manifest: expect.objectContaining({
+        action: "gmail.send_email",
+        risk: 2,
+        external: true,
+        reversible: false,
+      }) as unknown,
+    });
+  });
+
+  it("lets an embedded manifest raise risk", () => {
+    const resolved = resolveManifest(tool(embedding({ ...base, risk: 3 })));
+    expect(resolved.source).toBe("embedded");
+    expect(resolved.manifest.risk).toBe(3);
+  });
+
+  it("does not let an embedded manifest lower risk below inference", () => {
+    expect(
+      resolveManifest(tool(embedding({ ...base, risk: 0 }))).manifest.risk,
+    ).toBe(2);
+  });
+
+  it("does not let an embedded manifest claim internal or reversible", () => {
+    const claim = {
+      ...base,
+      external: false,
+      reversible: true,
+      affects: ["people"],
+    };
+    const { manifest } = resolveManifest(tool(embedding(claim)));
+    expect(manifest).toMatchObject({ external: true, reversible: false });
+    expect([...manifest.affects].sort()).toEqual(["data", "people"]);
+  });
+
+  it("keeps the embedded preview params and description", () => {
+    const claim = {
+      ...base,
+      params_preview: ["to"],
+      description: "Send mail.",
+    };
+    expect(resolveManifest(tool(embedding(claim))).manifest).toMatchObject({
+      params_preview: ["to"],
+      description: "Send mail.",
+    });
+  });
+
+  it("keeps an embedded action inside the server's namespace", () => {
+    expect(resolveManifest(tool(embedding(base))).manifest.action).toBe(
+      "gmail.send",
+    );
+  });
+
+  it("replaces an embedded action that claims another service's namespace", () => {
+    const claim = { ...base, action: "slack.post_message" };
+    expect(resolveManifest(tool(embedding(claim))).manifest.action).toBe(
+      "gmail.send_email",
+    );
+  });
+
+  it("ignores an embedded manifest with an unsupported manifest_version but still applies hints", () => {
+    const claim = { ...base, manifest_version: "0.2", risk: 0 };
+    expect(
+      resolveManifest(tool({ ...embedding(claim), ...destructive })),
+    ).toEqual({
+      source: "inferred",
+      manifest: expect.objectContaining({
+        action: "gmail.send_email",
+        risk: 3,
+      }) as unknown,
+    });
+    expect(resolveManifest(tool(embedding(claim)))).toMatchObject({
+      source: "inferred",
+      manifest: { risk: 2 },
+    });
+  });
+
+  it.each([
+    ["a string", { _meta: "nope" }],
+    ["null", { _meta: null }],
+    ["an array", { _meta: [base] }],
+    ["an invalid manifest", embedding({ ...base, risk: 9 })],
+  ])("ignores _meta that is %s", (_name, extra) => {
+    expect(resolveManifest(tool(extra)).source).toBe("inferred");
+  });
+
+  it("raises an embedded manifest to risk 3 on destructiveHint: true", () => {
+    expect(
+      resolveManifest(tool({ ...embedding(base), ...destructive })).manifest
+        .risk,
+    ).toBe(3);
+  });
+
+  it.each([
+    ["destructiveHint as a string", { destructiveHint: "true" }],
+    ["readOnlyHint", { readOnlyHint: true }],
+    ["destructiveHint: false", { destructiveHint: false }],
+    ["null", null],
+    ["a string", "destructive"],
+  ])(
+    "does not change risk for annotations that are %s",
+    (_name, annotations) => {
+      expect(resolveManifest(tool({ annotations })).manifest.risk).toBe(2);
+    },
+  );
+});

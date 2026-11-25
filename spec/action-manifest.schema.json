@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Consent Layer Action Manifest v0.1",
+  "description": "Declares the risk of one agent-callable action so a gateway can decide ALLOW / DELAY / ASK / DENY without guessing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "action",
+    "risk",
+    "reversible",
+    "external",
+    "affects",
+    "description"
+  ],
+  "properties": {
+    "manifest_version": {
+      "description": "Spec version this manifest targets. Absent means \"0.1\".",
+      "const": "0.1"
+    },
+    "action": {
+      "description": "Namespaced action id: lowercase dot-separated segments, e.g. \"gmail.send\".",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+    },
+    "risk": {
+      "description": "0 read, 1 draft/local, 2 write/send/post, 3 delete/pay/share/permission change.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "reversible": {
+      "description": "True only if the effect can be fully undone after execution, including its effect on other people.",
+      "type": "boolean"
+    },
+    "undo_window_sec": {
+      "description": "Seconds to hold the action when the decision is DELAY. Gateway default: 120.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400
+    },
+    "external": {
+      "description": "True if the effect reaches or is visible to anyone other than the user.",
+      "type": "boolean"
+    },
+    "affects": {
+      "description": "What can be harmed if this action is wrong.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["money", "data", "people", "access"] }
+    },
+    "params_preview": {
+      "description": "Top-level parameter names safe to show in approval previews and logs. Everything else is redacted.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+    },
+    "description": {
+      "description": "One plain-English sentence shown to the user.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    }
+  }
+}

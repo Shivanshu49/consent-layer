@@ -1,0 +1,9 @@
+{
+  "action": "stripe.create_payment",
+  "risk": 3,
+  "reversible": false,
+  "external": true,
+  "affects": ["money"],
+  "params_preview": ["amount", "currency", "customer"],
+  "description": "Charge a customer through Stripe."
+}

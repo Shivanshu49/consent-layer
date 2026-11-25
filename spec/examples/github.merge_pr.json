@@ -1,0 +1,9 @@
+{
+  "action": "github.merge_pr",
+  "risk": 3,
+  "reversible": false,
+  "external": true,
+  "affects": ["data", "access"],
+  "params_preview": ["owner", "repo", "pull_number", "merge_method"],
+  "description": "Merge a pull request on GitHub. Merging can trigger deploys."
+}

@@ -1,0 +1,10 @@
+{
+  "action": "gmail.send",
+  "risk": 2,
+  "reversible": false,
+  "undo_window_sec": 120,
+  "external": true,
+  "affects": ["people", "data"],
+  "params_preview": ["to", "cc", "bcc", "subject"],
+  "description": "Send an email from your Gmail account."
+}
