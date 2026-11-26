@@ -1,0 +1,103 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { loadEnv } from "./env.js";
+
+const key = () => randomBytes(32).toString("base64");
+const dir = mkdtempSync(join(tmpdir(), "consent-env-"));
+function keyFile(value = key(), mode = 0o600) {
+  const file = join(dir, `${randomBytes(4).toString("hex")}.key`);
+  writeFileSync(file, `${value}\n`);
+  chmodSync(file, mode);
+  return file;
+}
+const base = (): NodeJS.ProcessEnv => ({
+  DATABASE_URL: "postgres://consent:pw@127.0.0.1:5432/consent",
+  REDIS_URL: "redis://127.0.0.1:6379",
+  CONSENT_DATA_KEY: key(),
+  CONSENT_SERVICE_SECRET: key(),
+  CONSENT_APPROVER_SECRET_FILE: keyFile(),
+});
+
+describe("loadEnv", () => {
+  it("parses a valid environment with defaults", () => {
+    const env = loadEnv(base());
+    expect(env.port).toBe(3001);
+    expect(env.host).toBe("127.0.0.1");
+    expect(env.askExpiryMs).toBe(3_600_000);
+    expect(env.leaseMs).toBe(600_000);
+    expect(env.dataKey).toHaveLength(32);
+    expect(env.approverSecret).toHaveLength(32);
+  });
+
+  it("refuses to start without a data key, or with a weak one", () => {
+    expect(() => loadEnv({ ...base(), CONSENT_DATA_KEY: undefined })).toThrow(
+      "CONSENT_DATA_KEY is not set",
+    );
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_DATA_KEY: Buffer.alloc(32).toString("base64"),
+      }),
+    ).toThrow("weak");
+    expect(() => loadEnv({ ...base(), CONSENT_DATA_KEY: "change-me" })).toThrow(
+      "32 bytes",
+    );
+  });
+
+  it("refuses a missing service secret", () => {
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_SERVICE_SECRET: undefined }),
+    ).toThrow("CONSENT_SERVICE_SECRET is not set");
+  });
+
+  it("reads the approver secret only from a 0600 file, never from the environment", () => {
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_APPROVER_SECRET: key() }),
+    ).toThrow("must not be set in the environment");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_APPROVER_SECRET_FILE: keyFile(key(), 0o644),
+      }),
+    ).toThrow("chmod 600");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_APPROVER_SECRET_FILE: join(dir, "missing"),
+      }),
+    ).toThrow("cannot read");
+  });
+
+  it("refuses any two of the three keys being the same", () => {
+    const same = key();
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_DATA_KEY: same,
+        CONSENT_SERVICE_SECRET: same,
+      }),
+    ).toThrow("three different keys");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_SERVICE_SECRET: same,
+        CONSENT_APPROVER_SECRET_FILE: keyFile(same),
+      }),
+    ).toThrow("three different keys");
+  });
+
+  it("refuses bad URLs without echoing them", () => {
+    const secret = "postgres-password-123";
+    let message = "";
+    try {
+      loadEnv({ ...base(), DATABASE_URL: `mysql://u:${secret}@h/db` });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("DATABASE_URL");
+    expect(message).not.toContain(secret);
+  });
+});

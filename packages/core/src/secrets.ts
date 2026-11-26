@@ -1,0 +1,132 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+
+const BASE64_32_BYTES = /^[A-Za-z0-9+/]{43}=$/;
+const GENERATE = "generate one with: openssl rand -base64 32";
+
+/**
+ * Reads a 32-byte key from an env value (base64). Refuses missing, malformed and weak keys, and
+ * never echoes the value. Random 32-byte keys have ~31 distinct bytes; fewer than 16 means a
+ * placeholder or a pattern.
+ */
+export function parseKey(name: string, value: string | undefined): Buffer {
+  if (!value?.trim()) throw new Error(`${name} is not set; ${GENERATE}`);
+  if (!BASE64_32_BYTES.test(value.trim()))
+    throw new Error(`${name} must be 32 bytes, base64-encoded; ${GENERATE}`);
+  const key = Buffer.from(value.trim(), "base64");
+  if (new Set(key).size < 16)
+    throw new Error(`${name} looks weak (repeated bytes); ${GENERATE}`);
+  return key;
+}
+
+/**
+ * Where the approver secret lives by default: outside any workspace an agent works in.
+ * `CONSENT_APPROVER_SECRET_FILE` overrides it.
+ */
+export function approverSecretFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return (
+    env.CONSENT_APPROVER_SECRET_FILE ??
+    join(
+      env.XDG_CONFIG_HOME ?? join(home, ".config"),
+      "consent-layer",
+      "approver.key",
+    )
+  );
+}
+
+/**
+ * Reads a key file (one base64 line, as `openssl rand -base64 32` writes it). Refuses a file that
+ * group or others can read or write: like an SSH key, it must be `chmod 600`.
+ */
+export function readKeyFile(name: string, path: string): Buffer {
+  let mode: number;
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile()) throw new Error("not a regular file");
+    mode = stat.mode;
+  } catch (err) {
+    throw new Error(
+      `${name}: cannot read ${path} (${err instanceof Error ? err.message : String(err)})`,
+      { cause: err },
+    );
+  }
+  if (process.platform !== "win32" && (mode & 0o077) !== 0)
+    throw new Error(
+      `${name}: ${path} is readable by other users; run chmod 600 ${path}`,
+    );
+  return parseKey(name, readFileSync(path, "utf8"));
+}
+
+/**
+ * Who a token speaks for. `gateway` proposes, claims and reports, and may only turn the kill
+ * switch on; `approver` (the user) approves, denies, cancels and may turn it off. Each has its own
+ * secret, and the gateway never holds the approver's.
+ */
+export type TokenScope = "gateway" | "approver";
+
+/** Tokens live one minute; the API tolerates 30 s of clock skew. */
+export const SERVICE_TOKEN_TTL_MS = 60_000;
+const MAX_SKEW_MS = 30_000;
+const Claims = z.strictObject({
+  sub: z.enum(["gateway", "approver"]),
+  iat: z.int(),
+  exp: z.int(),
+});
+
+// The scope is in the MAC input too: a token never verifies for the other scope, whatever the key.
+const mac = (secret: Buffer, scope: TokenScope, payload: string) =>
+  createHmac("sha256", secret)
+    .update(`consent-layer/token/v1/${scope}\n${payload}`)
+    .digest("base64url");
+
+/** Short-lived HMAC-SHA256 token, `<claims>.<mac>` in base64url, for `Authorization: Bearer`. */
+export function signServiceToken(
+  secret: Buffer,
+  scope: TokenScope,
+  now = Date.now(),
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({ sub: scope, iat: now, exp: now + SERVICE_TOKEN_TTL_MS }),
+  ).toString("base64url");
+  return `${payload}.${mac(secret, scope, payload)}`;
+}
+
+/**
+ * True only for an untampered, unexpired token of exactly `scope`, signed with `secret`, no
+ * longer-lived than SERVICE_TOKEN_TTL_MS.
+ */
+export function verifyServiceToken(
+  secret: Buffer,
+  token: unknown,
+  scope: TokenScope,
+  now = Date.now(),
+): boolean {
+  if (typeof token !== "string" || token.length > 512) return false;
+  const [payload, sig, ...rest] = token.split(".");
+  if (!payload || !sig || rest.length > 0) return false;
+  const expected = Buffer.from(mac(secret, scope, payload));
+  const given = Buffer.from(sig);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected))
+    return false;
+  let claims: unknown;
+  try {
+    claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return false;
+  }
+  const parsed = Claims.safeParse(claims);
+  if (!parsed.success) return false;
+  const { sub, iat, exp } = parsed.data;
+  return (
+    sub === scope &&
+    exp > now &&
+    iat <= now + MAX_SKEW_MS &&
+    exp - iat <= SERVICE_TOKEN_TTL_MS
+  );
+}

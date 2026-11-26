@@ -1,15 +1,21 @@
 #!/usr/bin/env node
+import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { parseKey } from "@consent-layer/core";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
   type ServerConfig,
+  assertNoApproverSecret,
   loadAllManifests,
   loadConfig,
+  protectedPathsFor,
   watchKillSwitch,
 } from "./config.js";
+import { httpConsentApi } from "./api-client.js";
 import { type Upstream, startGateway, stderrLog } from "./gateway.js";
+import { openOfflineBuffer } from "./offline-buffer.js";
 
 function upstream(server: ServerConfig, cwd: string): Upstream {
   const transport =
@@ -33,9 +39,22 @@ async function main() {
       },
     },
   });
+  assertNoApproverSecret(process.env);
+  // Refuse to start without the secret: without the API nothing but reads could ever run.
+  const secret = parseKey(
+    "CONSENT_SERVICE_SECRET",
+    process.env.CONSENT_SERVICE_SECRET,
+  );
   const config = await loadConfig(values.config);
   const manifests = await loadAllManifests(config.manifests_dir);
+  const buffer = await openOfflineBuffer(
+    join(config.state_dir, "offline-events.jsonl"),
+    stderrLog,
+  );
   const gateway = await startGateway({
+    api: httpConsentApi({ url: config.api_url, secret }),
+    buffer,
+    protectedPaths: protectedPathsFor(config, values.config),
     upstreams: config.servers.map((server) => upstream(server, config.dir)),
     manifests,
     aliases: config.aliases,
@@ -67,6 +86,7 @@ async function main() {
   stderrLog({
     event: "gateway_ready",
     servers: config.servers.map((s) => s.name),
+    api_url: config.api_url,
     kill_switch: config.kill_switch,
   });
 }

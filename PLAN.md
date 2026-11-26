@@ -114,8 +114,8 @@ consent-layer/
 - [ ] Risk tiers + default manifests (Gmail, Slack, GitHub, filesystem)
 - [x] Provenance tagging (tool-result content = untrusted)
 - [x] Policy engine + blast-radius limits
-- [ ] Delay queue with 2-min undo window
-- [ ] Kill switch
+- [x] Delay queue with 2-min undo window
+- [x] Kill switch
 - [ ] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
 
@@ -181,8 +181,8 @@ consent-layer/
 - [ ] Red-team the prompt-injection defence before launch
 
 **Correctness**
-- [ ] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races)
-- [ ] Idempotency keys on every executed action
+- [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races)
+- [x] Idempotency keys on every executed action
 - [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW
 - [ ] Hash-chained, append-only audit log
 

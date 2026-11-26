@@ -1,0 +1,816 @@
+import { EventEmitter, once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  ACTION_STATUSES,
+  type ActionStatus,
+  type ClaimRequest,
+  type ClaimResponse,
+  type ClaimedAction,
+  type CountedAction,
+  DEFAULT_UNDO_WINDOW_SEC,
+  type DecisionKind,
+  type KillSwitchResponse,
+  type Limit,
+  type OfflineAction,
+  type ProposeRequest,
+  type ProposeResponse,
+  type ReportRequest,
+  WINDOW_MS,
+  assertTransition,
+  canTransition,
+  decide,
+  isTerminal,
+  redactParams,
+  statusesThatCanBecome,
+} from "@consent-layer/core";
+import { Logger } from "@nestjs/common";
+import {
+  type SQL,
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
+import { dedupeKey, openParams, sealParams } from "./crypto.js";
+import { type ActionRow, type Db, actions, settings } from "./db.js";
+import type { ApiEnv } from "./env.js";
+
+export class NotFoundError extends Error {}
+export class ConflictError extends Error {
+  constructor(
+    message: string,
+    readonly status?: ActionStatus,
+  ) {
+    super(message);
+  }
+}
+
+/** BullMQ timers. Never awaited on the request path: the sweep catches anything they miss. */
+export interface Timers {
+  fire(id: string, at: Date): Promise<unknown>;
+  expire(id: string, at: Date): Promise<unknown>;
+}
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type ActionUpdate = Partial<typeof actions.$inferInsert>;
+
+const STATUS_FOR: Record<DecisionKind, ActionStatus> = {
+  ALLOW: "executing",
+  DELAY: "staged",
+  ASK: "pending_approval",
+  DENY: "denied",
+};
+const HELD: ActionStatus[] = ["staged", "pending_approval"];
+/** Actions in these states no longer count towards limits. */
+const RELEASED: ActionStatus[] = ["denied", "cancelled", "expired"];
+const TERMINAL = ACTION_STATUSES.filter(isTerminal);
+const LONGEST_WINDOW_MS = Math.max(...Object.values(WINDOW_MS));
+// ponytail: one global lock makes "count, decide, insert" atomic for limits; per-user when multi-user.
+const PROPOSE_LOCK = 0x434c0001;
+const CLAIM_BATCH = 10;
+const SWEEP_BATCH = 100;
+
+const iso = (date: Date | null) => date?.toISOString() ?? null;
+const errorText = (err: unknown) =>
+  (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+/** Sum limits need earlier amounts; nothing else of the params is kept in clear. */
+function limitParams(
+  limits: readonly Limit[],
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const names = new Set(limits.flatMap((l) => ("sum" in l ? [l.sum] : [])));
+  return Object.fromEntries(
+    [...names]
+      .filter((name) => Object.hasOwn(params, name))
+      .map((name) => {
+        const value = params[name];
+        const keep =
+          typeof value === "number" ||
+          (typeof value === "string" && value.length <= 100);
+        // An unreadable amount stays unreadable (null), so later totals ask for review.
+        return [name, keep ? value : null];
+      }),
+  );
+}
+
+/** What callers may see of an action: never params or ciphertext. */
+export function view(row: ActionRow) {
+  return {
+    id: row.id,
+    agent: row.agent,
+    server: row.server,
+    tool: row.tool,
+    action: row.action,
+    risk: row.risk,
+    provenance: row.provenance,
+    provenance_detail: row.provenanceDetail,
+    decision: row.decision,
+    rule_id: row.ruleId,
+    reason: row.reason,
+    status: row.status,
+    status_reason: row.statusReason,
+    params_preview: row.paramsPreview,
+    error: row.error,
+    created_at: iso(row.createdAt),
+    execute_at: iso(row.executeAt),
+    expires_at: iso(row.expiresAt),
+    approved_at: iso(row.approvedAt),
+    finished_at: iso(row.finishedAt),
+  };
+}
+export type ActionView = ReturnType<typeof view>;
+
+/**
+ * The action lifecycle (PLAN.md section 4). Every status change goes through `move`, inside a
+ * transaction holding the action's row lock; kill switch, approve, fire, claim and propose also
+ * take the settings row (shared; the kill switch takes it exclusively), so none of them can race.
+ */
+export class ActionsService {
+  private readonly ready = new EventEmitter().setMaxListeners(0);
+  private readonly closing = new AbortController();
+  private readonly logger = new Logger("Actions");
+
+  constructor(
+    private readonly db: Db,
+    private readonly env: ApiEnv,
+    private readonly timers: Timers,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  close(): void {
+    this.closing.abort();
+  }
+
+  // --- the one place statuses change ---------------------------------------------------------
+
+  private terminalFields(to: ActionStatus, at: Date): ActionUpdate {
+    // Encrypted params are deleted the moment an action can no longer run.
+    return isTerminal(to)
+      ? {
+          paramsCiphertext: null,
+          paramsNonce: null,
+          keyVersion: null,
+          dedupeKey: null,
+          leaseExpiresAt: null,
+          finishedAt: at,
+        }
+      : {};
+  }
+
+  private async move(
+    tx: Tx,
+    row: Pick<ActionRow, "id" | "status">,
+    to: ActionStatus,
+    set: ActionUpdate = {},
+  ): Promise<ActionRow> {
+    assertTransition(row.status, to);
+    const at = new Date(this.now());
+    const [updated] = await tx
+      .update(actions)
+      .set({
+        ...set,
+        status: to,
+        updatedAt: at,
+        ...this.terminalFields(to, at),
+      })
+      .where(and(eq(actions.id, row.id), eq(actions.status, row.status)))
+      .returning();
+    if (!updated) throw new ConflictError(`Action ${row.id} changed meanwhile`);
+    return updated;
+  }
+
+  /** Bulk form of `move` for the kill switch, checked against the same transition table. */
+  private async moveAll(
+    tx: Tx,
+    from: ActionStatus[],
+    to: ActionStatus,
+    where: SQL | undefined,
+    set: ActionUpdate,
+  ): Promise<number> {
+    for (const status of from) assertTransition(status, to);
+    const at = new Date(this.now());
+    const moved = await tx
+      .update(actions)
+      .set({
+        ...set,
+        status: to,
+        updatedAt: at,
+        ...this.terminalFields(to, at),
+      })
+      .where(and(inArray(actions.status, from), where))
+      .returning({ id: actions.id });
+    return moved.length;
+  }
+
+  private async killSwitch(tx: Tx, lock: "share" | "update"): Promise<boolean> {
+    const [row] = await tx
+      .select({ on: settings.killSwitch })
+      .from(settings)
+      .where(eq(settings.id, 1))
+      .for(lock);
+    return row?.on ?? true; // no settings row: a broken install, fail closed
+  }
+
+  private async lock(tx: Tx, id: string): Promise<ActionRow> {
+    const [row] = await tx
+      .select()
+      .from(actions)
+      .where(eq(actions.id, id))
+      .for("update");
+    if (!row) throw new NotFoundError(`No action ${id}`);
+    return row;
+  }
+
+  // --- proposals --------------------------------------------------------------------------------
+
+  private async history(tx: Tx, now: number): Promise<CountedAction[]> {
+    const rows = await tx
+      .select({
+        id: actions.id,
+        action: actions.action,
+        createdAt: actions.createdAt,
+        limitParams: actions.limitParams,
+      })
+      .from(actions)
+      .where(
+        and(
+          gt(actions.createdAt, new Date(now - LONGEST_WINDOW_MS)),
+          notInArray(actions.status, RELEASED),
+        ),
+      );
+    return rows.map((r) => ({
+      id: r.id,
+      action: r.action,
+      at: r.createdAt.getTime(),
+      params: r.limitParams,
+    }));
+  }
+
+  /** Decides one tools/call (core decide, limits counted from Postgres) and records it. */
+  async propose(req: ProposeRequest): Promise<ProposeResponse> {
+    const now = this.now();
+    const dedupe = dedupeKey(
+      this.env.dataKey,
+      req.server,
+      req.tool,
+      req.params,
+    );
+    const { row, duplicate, apiKill, created } = await this.db.transaction(
+      async (tx) => {
+        const apiKill = await this.killSwitch(tx, "share");
+        await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
+        // The gateway retrying the same proposal gets the same answer.
+        const [same] = await tx
+          .select()
+          .from(actions)
+          .where(eq(actions.id, req.id));
+        if (same)
+          return { row: same, duplicate: false, apiKill, created: false };
+
+        const killSwitch = apiKill || req.kill_switch;
+        if (!killSwitch) {
+          const [held] = await tx
+            .select()
+            .from(actions)
+            .where(
+              and(
+                eq(actions.dedupeKey, dedupe),
+                inArray(actions.status, HELD),
+                or(
+                  isNull(actions.expiresAt),
+                  gt(actions.expiresAt, new Date(now)),
+                ),
+              ),
+            )
+            .orderBy(asc(actions.createdAt))
+            .limit(1);
+          if (held)
+            return { row: held, duplicate: true, apiKill, created: false };
+        }
+
+        const decision = decide(
+          {
+            manifest: req.manifest,
+            manifest_source: req.manifest_source,
+            params: req.params,
+            provenance: req.provenance,
+            ...(req.provenance_detail
+              ? { provenance_detail: req.provenance_detail }
+              : {}),
+          },
+          {
+            kill_switch: killSwitch,
+            policies: req.policies,
+            limits: req.limits,
+            protected_paths: req.protected_paths,
+            history: req.limits.length > 0 ? await this.history(tx, now) : [],
+            now,
+          },
+        );
+        const status = STATUS_FOR[decision.decision];
+        assertTransition("proposed", status);
+        const held = HELD.includes(status);
+        const at = new Date(now);
+        const undoMs =
+          (req.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+        const [row] = await tx
+          .insert(actions)
+          .values({
+            id: req.id,
+            agent: req.agent,
+            server: req.server,
+            tool: req.tool,
+            action: req.manifest.action,
+            risk: req.manifest.risk,
+            provenance: req.provenance,
+            provenanceDetail: req.provenance_detail ?? null,
+            decision: decision.decision,
+            ruleId: decision.rule_id,
+            reason: decision.reason,
+            status,
+            paramsPreview: redactParams(req.params, req.manifest),
+            limitParams: limitParams(req.limits, req.params),
+            ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
+            dedupeKey: held ? dedupe : null,
+            // ALLOW: the proposing gateway runs it right away.
+            gatewayId: status === "executing" ? req.gateway_id : null,
+            createdAt: at,
+            updatedAt: at,
+            executeAt: status === "staged" ? new Date(now + undoMs) : null,
+            expiresAt:
+              status === "pending_approval"
+                ? new Date(now + this.env.askExpiryMs)
+                : null,
+            leaseExpiresAt:
+              status === "executing" ? new Date(now + this.env.leaseMs) : null,
+            finishedAt: status === "denied" ? at : null,
+          })
+          .returning();
+        if (!row) throw new Error("insert returned no row");
+        return { row, duplicate: false, apiKill, created: true };
+      },
+    );
+
+    if (created) this.schedule(row);
+    return {
+      id: row.id,
+      decision: row.decision,
+      rule_id: row.ruleId,
+      reason: row.reason,
+      status: row.status,
+      duplicate,
+      kill_switch: apiKill,
+      execute_at: iso(row.executeAt),
+      expires_at: iso(row.expiresAt),
+      idempotency_key: row.id,
+    };
+  }
+
+  private schedule(row: ActionRow): void {
+    const timer =
+      row.status === "staged" && row.executeAt
+        ? this.timers.fire(row.id, row.executeAt)
+        : row.status === "pending_approval" && row.expiresAt
+          ? this.timers.expire(row.id, row.expiresAt)
+          : undefined;
+    timer?.catch((err: unknown) =>
+      this.logger.warn(
+        `Timer for action ${row.id} not scheduled (${errorText(err)}); the sweep will handle it`,
+      ),
+    );
+  }
+
+  // --- user decisions -----------------------------------------------------------------------
+
+  private expireRow(tx: Tx, row: ActionRow): Promise<ActionRow> {
+    return this.move(tx, row, "expired", {
+      statusReason: "no answer before the approval window closed",
+    });
+  }
+
+  private isPast(date: Date | null): boolean {
+    return date !== null && date.getTime() <= this.now();
+  }
+
+  /** Undo a staged action (or withdraw a pending one) before it runs. */
+  async cancel(id: string): Promise<ActionView> {
+    const row = await this.db.transaction(async (tx) => {
+      const row = await this.lock(tx, id);
+      if (!canTransition(row.status, "cancelled"))
+        throw new ConflictError(
+          `Cannot cancel: the action is ${row.status}`,
+          row.status,
+        );
+      return this.move(tx, row, "cancelled", {
+        statusReason: "cancelled by the user",
+      });
+    });
+    return view(row);
+  }
+
+  /**
+   * Gateway scope: the gateway lost the reply to this proposal and told the agent it did not
+   * run, so it must not run later. Only a held action moves; the gateway can already cancel every
+   * held action (kill switch on), so this grants it nothing new.
+   */
+  async withdraw(id: string): Promise<ActionView> {
+    const row = await this.db.transaction(async (tx) => {
+      const row = await this.lock(tx, id);
+      if (!HELD.includes(row.status))
+        throw new ConflictError(
+          `Cannot withdraw: the action is ${row.status}`,
+          row.status,
+        );
+      return this.move(tx, row, "cancelled", {
+        statusReason:
+          "withdrawn by the gateway: its reply was lost and the agent was told it did not run",
+      });
+    });
+    return view(row);
+  }
+
+  async approve(id: string): Promise<ActionView> {
+    const { row, conflict } = await this.db.transaction(async (tx) => {
+      const killSwitch = await this.killSwitch(tx, "share");
+      const row = await this.lock(tx, id);
+      if (row.status !== "pending_approval")
+        return { row, conflict: `Cannot approve: the action is ${row.status}` };
+      if (killSwitch)
+        return { row, conflict: "Cannot approve while the kill switch is on" };
+      if (this.isPast(row.expiresAt)) {
+        // Too late: record the expiry (committed), then refuse.
+        return {
+          row: await this.expireRow(tx, row),
+          conflict: "Cannot approve: the approval window has closed",
+        };
+      }
+      const approved = await this.move(tx, row, "approved", {
+        approvedAt: new Date(this.now()),
+      });
+      return {
+        row: await this.move(tx, approved, "executing", {
+          leaseExpiresAt: new Date(this.now() + this.env.leaseMs),
+        }),
+        conflict: undefined,
+      };
+    });
+    if (conflict) throw new ConflictError(conflict, row.status);
+    this.ready.emit("ready");
+    return view(row);
+  }
+
+  async deny(id: string): Promise<ActionView> {
+    const { row, conflict } = await this.db.transaction(async (tx) => {
+      const row = await this.lock(tx, id);
+      if (row.status !== "pending_approval")
+        return { row, conflict: `Cannot deny: the action is ${row.status}` };
+      if (this.isPast(row.expiresAt))
+        return {
+          row: await this.expireRow(tx, row),
+          conflict: "Cannot deny: the approval window has closed",
+        };
+      return {
+        row: await this.move(tx, row, "denied", {
+          statusReason: "denied by the user",
+        }),
+        conflict: undefined,
+      };
+    });
+    if (conflict) throw new ConflictError(conflict, row.status);
+    return view(row);
+  }
+
+  // --- timers ---------------------------------------------------------------------------------
+
+  /** The undo window ended: staged -> executing, unless it was cancelled meanwhile. */
+  async fire(id: string): Promise<"fired" | "skipped" | "early"> {
+    const result = await this.db.transaction(async (tx) => {
+      const killSwitch = await this.killSwitch(tx, "share");
+      const [row] = await tx
+        .select()
+        .from(actions)
+        .where(eq(actions.id, id))
+        .for("update");
+      if (row?.status !== "staged") return "skipped";
+      if (killSwitch) {
+        await this.move(tx, row, "cancelled", { statusReason: "kill switch" });
+        return "skipped";
+      }
+      if (row.executeAt && !this.isPast(row.executeAt)) return "early";
+      await this.move(tx, row, "executing", {
+        leaseExpiresAt: new Date(this.now() + this.env.leaseMs),
+      });
+      return "fired";
+    });
+    if (result === "fired") this.ready.emit("ready");
+    return result;
+  }
+
+  /** An ASK nobody answered in time: pending_approval -> expired. */
+  async expire(id: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(actions)
+        .where(eq(actions.id, id))
+        .for("update");
+      if (row?.status !== "pending_approval" || !this.isPast(row.expiresAt))
+        return false;
+      await this.expireRow(tx, row);
+      return true;
+    });
+  }
+
+  private async failLapsed(id: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const row = await this.lock(tx, id);
+      if (row.status !== "executing" || !this.isPast(row.leaseExpiresAt))
+        return;
+      await this.move(tx, row, "failed", {
+        statusReason: row.gatewayId
+          ? "the gateway did not report a result in time"
+          : "no gateway picked the action up in time",
+      });
+    });
+  }
+
+  /** Backstop for lost timers and crashed gateways; runs every minute without Redis. */
+  async sweep(): Promise<void> {
+    const now = new Date(this.now());
+    const due = (status: ActionStatus, column: PgColumn) =>
+      this.db
+        .select({ id: actions.id })
+        .from(actions)
+        .where(and(eq(actions.status, status), lte(column, now)))
+        .limit(SWEEP_BATCH);
+    for (const { id } of await due("staged", actions.executeAt))
+      await this.fire(id);
+    for (const { id } of await due("pending_approval", actions.expiresAt))
+      await this.expire(id);
+    for (const { id } of await due("executing", actions.leaseExpiresAt))
+      await this.failLapsed(id);
+    await this.db
+      .update(actions)
+      .set({ paramsCiphertext: null, paramsNonce: null, keyVersion: null })
+      .where(
+        and(
+          inArray(actions.status, TERMINAL),
+          isNotNull(actions.paramsCiphertext),
+        ),
+      );
+  }
+
+  // --- the gateway executor -----------------------------------------------------------------
+
+  /**
+   * Hands actions whose time has come (undo window over, or approved) to a gateway, each exactly
+   * once: the row is locked and stamped with the gateway's id. Long-polls up to `wait_ms`.
+   */
+  async claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse> {
+    const deadline = performance.now() + req.wait_ms;
+    for (;;) {
+      const result = await this.tryClaim(req);
+      const left = deadline - performance.now();
+      if (
+        result.actions.length > 0 ||
+        result.kill_switch ||
+        left <= 0 ||
+        signal?.aborted ||
+        this.closing.signal.aborted
+      )
+        return result;
+      await this.waitForReady(Math.min(left, 1000), signal);
+    }
+  }
+
+  private async waitForReady(ms: number, signal?: AbortSignal): Promise<void> {
+    const done = new AbortController();
+    const stop = AbortSignal.any([
+      done.signal,
+      this.closing.signal,
+      ...(signal ? [signal] : []),
+    ]);
+    try {
+      await Promise.race([
+        once(this.ready, "ready", { signal: stop }),
+        sleep(ms, undefined, { signal: stop }),
+      ]);
+    } catch {
+      // aborted: the caller re-checks why
+    } finally {
+      done.abort();
+    }
+  }
+
+  private async tryClaim({
+    gateway_id,
+    servers,
+  }: ClaimRequest): Promise<ClaimResponse> {
+    return this.db.transaction(async (tx) => {
+      const killSwitch = await this.killSwitch(tx, "share");
+      if (killSwitch || servers.length === 0)
+        return { kill_switch: killSwitch, actions: [] };
+      const now = this.now();
+      const rows = await tx
+        .select()
+        .from(actions)
+        .where(
+          and(
+            eq(actions.status, "executing"),
+            isNull(actions.gatewayId),
+            inArray(actions.server, servers),
+            gt(actions.leaseExpiresAt, new Date(now)),
+          ),
+        )
+        .orderBy(asc(actions.id))
+        .limit(CLAIM_BATCH)
+        .for("update", { skipLocked: true });
+      const claimed: ClaimedAction[] = [];
+      for (const row of rows) {
+        let params: Record<string, unknown>;
+        try {
+          params = openParams(this.env.dataKey, row.id, row);
+        } catch (err) {
+          await this.move(tx, row, "failed", {
+            statusReason: `could not read the stored params (${errorText(err)})`,
+          });
+          continue;
+        }
+        await tx
+          .update(actions)
+          .set({
+            gatewayId: gateway_id,
+            leaseExpiresAt: new Date(now + this.env.leaseMs),
+            updatedAt: new Date(now),
+          })
+          .where(eq(actions.id, row.id));
+        claimed.push({
+          id: row.id,
+          server: row.server,
+          tool: row.tool,
+          params,
+          idempotency_key: row.id,
+        });
+      }
+      return { kill_switch: false, actions: claimed };
+    });
+  }
+
+  /** executing -> done | failed, only from the gateway that holds the action. */
+  async report(id: string, req: ReportRequest): Promise<ActionView> {
+    const row = await this.db.transaction(async (tx) => {
+      const row = await this.lock(tx, id);
+      if (row.status !== "executing")
+        throw new ConflictError(
+          `Cannot report: the action is ${row.status}`,
+          row.status,
+        );
+      if (row.gatewayId !== req.gateway_id)
+        throw new ConflictError(
+          "Cannot report: another gateway holds this action",
+          row.status,
+        );
+      return this.move(tx, row, req.status, {
+        error: req.error ?? null,
+        ...(req.status === "failed"
+          ? { statusReason: "the tool call failed" }
+          : {}),
+      });
+    });
+    return view(row);
+  }
+
+  /** Actions a gateway ran (risk 0) or refused on its own while the API was unreachable. */
+  async replay(
+    gatewayId: string,
+    events: readonly OfflineAction[],
+  ): Promise<{ inserted: number }> {
+    let inserted = 0;
+    for (const e of events) {
+      if (e.status === "denied") assertTransition("proposed", "denied");
+      else {
+        assertTransition("proposed", "executing");
+        assertTransition("executing", e.status);
+      }
+      const rows = await this.db
+        .insert(actions)
+        .values({
+          id: e.id,
+          agent: e.agent,
+          server: e.server,
+          tool: e.tool,
+          action: e.action,
+          risk: e.risk,
+          provenance: e.provenance,
+          provenanceDetail: e.provenance_detail ?? null,
+          decision: e.decision,
+          ruleId: e.rule_id,
+          reason: e.reason,
+          status: e.status,
+          statusReason: "decided by the gateway while the API was unreachable",
+          paramsPreview: e.params_preview,
+          limitParams: {},
+          gatewayId,
+          error: e.error ?? null,
+          createdAt: new Date(e.created_at),
+          updatedAt: new Date(this.now()),
+          finishedAt: new Date(e.finished_at),
+        })
+        .onConflictDoNothing()
+        .returning({ id: actions.id });
+      inserted += rows.length;
+    }
+    return { inserted };
+  }
+
+  // --- kill switch ----------------------------------------------------------------------------
+
+  private async cancelHeldIn(
+    tx: Tx,
+  ): Promise<Omit<KillSwitchResponse, "kill_switch">> {
+    const cancelled = await this.moveAll(
+      tx,
+      statusesThatCanBecome("cancelled"),
+      "cancelled",
+      undefined,
+      { statusReason: "kill switch" },
+    );
+    // Undo window over or approved, but no gateway has started it: it must not start now.
+    const failed = await this.moveAll(
+      tx,
+      ["executing"],
+      "failed",
+      isNull(actions.gatewayId),
+      { statusReason: "kill switch: stopped before it started" },
+    );
+    return { cancelled, failed };
+  }
+
+  /** ON cancels every held action; OFF never revives them. */
+  async setKillSwitch(on: boolean): Promise<KillSwitchResponse> {
+    return this.db.transaction(async (tx) => {
+      await tx
+        .update(settings)
+        .set({ killSwitch: on, updatedAt: new Date(this.now()) })
+        .where(eq(settings.id, 1));
+      const counts = on
+        ? await this.cancelHeldIn(tx)
+        : { cancelled: 0, failed: 0 };
+      return { kill_switch: on, ...counts };
+    });
+  }
+
+  /** A gateway's config-file kill switch turned on: same effect, without the API's own flag. */
+  async cancelHeld(): Promise<KillSwitchResponse> {
+    return this.db.transaction(async (tx) => {
+      const killSwitch = await this.killSwitch(tx, "update");
+      return { kill_switch: killSwitch, ...(await this.cancelHeldIn(tx)) };
+    });
+  }
+
+  async getKillSwitch(): Promise<boolean> {
+    const [row] = await this.db
+      .select({ on: settings.killSwitch })
+      .from(settings)
+      .where(eq(settings.id, 1));
+    return row?.on ?? true;
+  }
+
+  // --- reads ----------------------------------------------------------------------------------
+
+  async get(id: string): Promise<ActionView> {
+    const [row] = await this.db
+      .select()
+      .from(actions)
+      .where(eq(actions.id, id));
+    if (!row) throw new NotFoundError(`No action ${id}`);
+    return view(row);
+  }
+
+  async list(
+    status: ActionStatus | undefined,
+    limit: number,
+  ): Promise<ActionView[]> {
+    const rows = await this.db
+      .select()
+      .from(actions)
+      .where(status ? eq(actions.status, status) : undefined)
+      .orderBy(desc(actions.createdAt))
+      .limit(limit);
+    return rows.map(view);
+  }
+
+  async ping(): Promise<void> {
+    await this.db.execute(sql`select 1`);
+  }
+}

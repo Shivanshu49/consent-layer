@@ -1,4 +1,15 @@
 import {
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  IDEMPOTENCY_META_KEY,
   type Limit,
   LimitSchema,
   type Manifest,
@@ -10,7 +21,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { memoryBuffer } from "./offline-buffer.js";
 import {
+  API_UNREACHABLE,
+  OFFLINE_LOG_FULL,
   type GatewayOptions,
   type LogEvent,
   type Upstream,
@@ -22,7 +37,7 @@ const API_KEY = "sk-live-do-not-log";
 
 /** In-memory upstream MCP server standing in for a real mail server. Counts what really ran. */
 async function fakeMail() {
-  const ran = { list: 0, send: 0 };
+  const ran = { list: 0, send: 0, keys: [] as unknown[] };
   const upstream = new McpServer({ name: "fake-mail", version: "1.0.0" });
   upstream.registerTool(
     "list_messages",
@@ -43,8 +58,9 @@ async function fakeMail() {
         api_key: z.string().optional(),
       }),
     },
-    ({ to }) => {
+    ({ to }, ctx) => {
       ran.send += 1;
+      ran.keys.push(ctx.mcpReq._meta?.[IDEMPOTENCY_META_KEY]);
       return { content: [{ type: "text", text: `sent to ${to}` }] };
     },
   );
@@ -93,13 +109,31 @@ afterEach(async () => {
   await Promise.allSettled(cleanups.splice(0).map((cleanup) => cleanup()));
 });
 
+/** Polls until `check` stops throwing (for what the gateway does in the background). */
+async function eventually(check: () => void, ms = 3000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      await sleep(10);
+    }
+  }
+}
+
 async function connect(
   upstreams: Upstream[],
   options: Partial<GatewayOptions> = {},
+  fake: FakeApi = fakeApi(),
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
     upstreams,
+    api: fake.api,
+    claimWaitMs: 50,
+    backoff: { initialMs: 10, maxMs: 50 },
     ...options,
     log: (e) => events.push(e),
   });
@@ -109,7 +143,7 @@ async function connect(
   await agent.connect(clientSide);
   cleanups.push(() => agent.close(), gateway.close);
   const actions = () => events.filter((e) => e.event === "action");
-  return { agent, events, actions };
+  return { agent, events, actions, fake, gateway };
 }
 
 const text = (result: { content?: unknown }) =>
@@ -165,7 +199,7 @@ describe("gateway: proxying and logging", () => {
 
   it("logs the ActionRecord with its decision when proposed, then the outcome", async () => {
     const { upstream } = await fakeMail();
-    const { agent, actions } = await connect([upstream]);
+    const { agent, actions, fake } = await connect([upstream]);
     await agent.callTool({ name: "mail__list_messages", arguments: {} });
     const [proposed, done] = actions();
     expect(proposed).toMatchObject({
@@ -188,6 +222,16 @@ describe("gateway: proxying and logging", () => {
     });
     expect(done?.duration_ms).toEqual(expect.any(Number));
     expect(done).not.toHaveProperty("params");
+    // The API decided it and hears how it ended.
+    expect(fake.calls.propose[0]).toMatchObject({ id: proposed?.id });
+    await eventually(() =>
+      expect(fake.calls.reports).toEqual([
+        {
+          id: proposed?.id,
+          req: { gateway_id: expect.any(String) as unknown, status: "done" },
+        },
+      ]),
+    );
   });
 
   it("redacts every param when the tool has no local manifest", async () => {
@@ -284,6 +328,7 @@ describe("gateway: proxying and logging", () => {
     await expect(
       startGateway({
         upstreams: [],
+        api: fakeApi().api,
         aliases: { "mail.send_email": "gmail.sned" },
         log: () => undefined,
       }),
@@ -440,7 +485,7 @@ describe("gateway: decisions", () => {
       arguments: { ...sendArgs, to: "me@company.com" },
     });
     expect(text(result)).toMatch(
-      /^Not run yet\. Consent Layer staged this action behind an undo window/,
+      /^Scheduled \(action [0-9A-Z]{26}\): Consent Layer runs this after an undo window, at \S+, unless the user cancels it\. Reason: /,
     );
     expect(text(result)).toContain("120-second undo window");
     expect(ran.send).toBe(0);
@@ -507,7 +552,7 @@ describe("gateway: limits count held actions, live kill switch", () => {
       name: "mail__send_email",
       arguments: sendArgs,
     });
-    expect(text(staged)).toMatch(/staged this action behind an undo window/);
+    expect(text(staged)).toMatch(/^Scheduled \(action/);
     const next = await agent.callTool({
       name: "mail__send_email",
       arguments: { ...sendArgs, subject: "again" },
@@ -544,16 +589,7 @@ describe("gateway: limits count held actions, live kill switch", () => {
 
   it("applies kill switch changes live, and a held call retried under it is denied", async () => {
     const { upstream, ran } = await fakeMail();
-    const events: LogEvent[] = [];
-    const gateway = await startGateway({
-      upstreams: [upstream],
-      log: (e) => events.push(e),
-    });
-    const agent = new Client({ name: "test-agent", version: "1.0.0" });
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await gateway.server.connect(serverSide);
-    await agent.connect(clientSide);
-    cleanups.push(() => agent.close(), gateway.close);
+    const { agent, gateway, fake } = await connect([upstream]);
 
     await agent.callTool({ name: "mail__list_messages", arguments: {} });
     expect(
@@ -563,6 +599,9 @@ describe("gateway: limits count held actions, live kill switch", () => {
     ).toMatch(/^Not run yet/);
 
     gateway.setKillSwitch(true);
+    // Turning it on cancels what is held.
+    await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
+    expect([...fake.rows.values()].map((r) => r.status)).toContain("cancelled");
     const read = await agent.callTool({
       name: "mail__list_messages",
       arguments: {},
@@ -763,5 +802,408 @@ describe("gateway: provenance, the injected-email case (P1.3)", () => {
         }
       }
     }
+  });
+});
+
+describe("gateway: running held actions when they come due (P1.4)", () => {
+  const idOf = (result: { content?: unknown }) =>
+    /action ([0-9A-Z]{26})/.exec(text(result))?.[1] ?? "";
+
+  it("runs an approved action once, with its idempotency key, and reports the result", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, actions } = await connect([upstream]);
+    const id = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    expect(ran.send).toBe(0);
+    fake.approve(id);
+    await eventually(() => expect(ran.send).toBe(1));
+    expect(ran.keys).toEqual([id]);
+    await eventually(() =>
+      expect(fake.calls.reports.map((r) => [r.id, r.req.status])).toEqual([
+        [id, "done"],
+      ]),
+    );
+    expect(actions().at(-1)).toMatchObject({ id, status: "done" });
+    expect(JSON.stringify(actions().at(-1))).not.toContain(BODY);
+  });
+
+  it("runs a staged action when its undo window ends", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      ...asGmail(),
+      policies: [
+        PolicySchema.parse({
+          id: "undo",
+          effect: "delay",
+          action: "gmail.send",
+        }),
+      ],
+    });
+    const id = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    fake.fire(id);
+    await eventually(() => expect(ran.send).toBe(1));
+  });
+
+  it("refuses to run the same idempotency key twice", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, events } = await connect([upstream]);
+    const id = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    fake.approve(id);
+    await eventually(() => expect(ran.send).toBe(1));
+    fake.handOut(id);
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          id,
+          reason: "already ran",
+        }),
+      ),
+    );
+    expect(ran.send).toBe(1);
+  });
+
+  it("never runs a due action while the file kill switch is on", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, gateway } = await connect([upstream]);
+    const id = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    gateway.setKillSwitch(true);
+    await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
+    // A claim answered just as the switch went on: the gateway refuses it.
+    fake.handOut(id);
+    await eventually(() =>
+      expect(fake.calls.reports).toContainEqual({
+        id,
+        req: {
+          gateway_id: expect.any(String) as unknown,
+          status: "failed",
+          error: "kill switch is on",
+        },
+      }),
+    );
+    gateway.setKillSwitch(false);
+    await sleep(150);
+    expect(ran.send).toBe(0);
+  });
+});
+
+describe("gateway: API unreachable (fail closed, replay later)", () => {
+  it("runs reads, refuses everything else with 'API unreachable', and replays both", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, events } = await connect([upstream]);
+    fake.state.down = true;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toBe("2 messages");
+    const send = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(send.isError).toBe(true);
+    expect(text(send)).toBe(API_UNREACHABLE);
+    expect(text(send)).toMatch(/^Not run: Consent Layer API unreachable/);
+    expect(ran).toMatchObject({ list: 1, send: 0 });
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: "api_unreachable", level: "error" }),
+    );
+
+    fake.state.down = false;
+    await eventually(() =>
+      expect(
+        fake.calls.replayed.map((a) => [a.tool, a.status, a.rule_id]),
+      ).toEqual([
+        ["list_messages", "done", "risk_tier"],
+        ["send_email", "denied", "api_unreachable"],
+      ]),
+    );
+    expect(JSON.stringify(fake.calls.replayed)).not.toContain(BODY);
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: "api_reachable" }),
+    );
+    // Back online: decided by the API again.
+    const again = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(text(again)).toMatch(/^Not run yet/);
+  });
+
+  it("still applies the file kill switch and deny policies offline", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, gateway } = await connect([upstream], {
+      ...asGmail(gmailSend({ risk: 0 })),
+      policies: [
+        PolicySchema.parse({
+          id: "no-aman",
+          effect: "deny",
+          action: "gmail.send",
+          when: [{ param: "to", op: "equals", value: "aman@x.com" }],
+          reason: "Not to Aman.",
+        }),
+      ],
+    });
+    fake.state.down = true;
+    const denied = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(text(denied)).toBe("Blocked by Consent Layer: Not to Aman.");
+    gateway.setKillSwitch(true);
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toContain("kill switch is on");
+    expect(ran).toMatchObject({ list: 0, send: 0 });
+    // The switch went on while offline: held actions are cancelled once the API is back.
+    fake.state.down = false;
+    await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
+  });
+
+  it("refuses an offline read that a limit applies to (the limit cannot be checked)", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      limits: [
+        LimitSchema.parse({
+          id: "reads",
+          action: "mail.*",
+          max: 100,
+          per: "day",
+        }),
+      ],
+    });
+    fake.state.down = true;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toBe(API_UNREACHABLE);
+    expect(ran.list).toBe(0);
+  });
+
+  it("honours the API's kill switch, as last seen, while offline", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    fake.state.killSwitch = true;
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    fake.state.down = true;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toContain("kill switch is on");
+    expect(ran.list).toBe(0);
+  });
+
+  it("never runs a proposal whose reply was lost, even if the API hands it out later", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    fake.state.loseNextReply = true;
+    const send = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(text(send)).toBe(API_UNREACHABLE);
+    const [lost] = fake.calls.propose;
+    // Back up: the gateway asks the API to cancel it (it was held, so it is).
+    await eventually(() => expect(fake.calls.withdrawals).toEqual([lost?.id]));
+    expect(fake.rows.get(lost?.id ?? "")?.status).toBe("cancelled");
+    // Even if it were handed out anyway, the gateway refuses it.
+    fake.handOut(lost?.id ?? "");
+    await eventually(() =>
+      expect(fake.calls.reports).toContainEqual({
+        id: lost?.id,
+        req: {
+          gateway_id: expect.any(String) as unknown,
+          status: "failed",
+          error: "the agent was told this action did not run",
+        },
+      }),
+    );
+    expect(ran.send).toBe(0);
+  });
+
+  it("buffers a result it could not report and reports it once the API is back", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    fake.state.failReports = true;
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    const [proposed] = fake.calls.propose;
+    await sleep(50);
+    expect(fake.calls.reports).toEqual([]);
+    fake.state.failReports = false;
+    await eventually(() =>
+      expect(fake.calls.reports.map((r) => [r.id, r.req.status])).toEqual([
+        [proposed?.id, "done"],
+      ]),
+    );
+  });
+
+  it("does not run a call the API refused (4xx), and stays online", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    fake.state.rejectNext = 401;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(read.isError).toBe(true);
+    expect(text(read)).toContain("refused this action (HTTP 401)");
+    expect(ran.list).toBe(0);
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    expect(ran.list).toBe(1);
+    expect(fake.calls.propose).toHaveLength(1);
+  });
+});
+
+describe("gateway: protected paths (built-in deny)", () => {
+  /** A filesystem-style upstream rooted in a temp workspace. */
+  async function fakeFiles() {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "consent-gw-paths-")));
+    writeFileSync(join(dir, ".env"), "SECRET=1");
+    writeFileSync(join(dir, "notes.txt"), "hello");
+    const ran: string[] = [];
+    const upstream = new McpServer({ name: "fake-fs", version: "1.0.0" });
+    upstream.registerTool(
+      "read_file",
+      {
+        description: "Read a file",
+        inputSchema: z.object({ path: z.string() }),
+      },
+      ({ path }) => {
+        ran.push(`read ${path}`);
+        return { content: [{ type: "text", text: "contents" }] };
+      },
+    );
+    upstream.registerTool(
+      "write_file",
+      {
+        description: "Write a file",
+        inputSchema: z.object({ path: z.string(), content: z.string() }),
+      },
+      ({ path }) => {
+        ran.push(`write ${path}`);
+        return { content: [{ type: "text", text: "written" }] };
+      },
+    );
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await upstream.connect(serverSide);
+    cleanups.push(() =>
+      Promise.resolve(rmSync(dir, { recursive: true, force: true })),
+    );
+    return {
+      dir,
+      ran,
+      upstream: { name: "files", transport: clientSide } as Upstream,
+      protectedPaths: {
+        base_dir: dir,
+        home_dir: dir,
+        paths: [
+          {
+            path: join(dir, ".consent-layer"),
+            label: "Consent Layer's state directory",
+          },
+        ],
+      },
+    };
+  }
+
+  it("denies reading .env through a path param, online and offline, before anything else", async () => {
+    const files = await fakeFiles();
+    const { agent, fake } = await connect([files.upstream], {
+      protectedPaths: files.protectedPaths,
+    });
+    const online = await agent.callTool({
+      name: "files__read_file",
+      arguments: { path: "sub/../.ENV" },
+    });
+    expect(online.isError).toBe(true);
+    expect(text(online)).toBe(
+      'Blocked by Consent Layer: Blocked: "path" points at a .env file, which agents may not read or change.',
+    );
+    expect(fake.calls.propose[0]?.protected_paths).toEqual(
+      files.protectedPaths,
+    );
+    fake.state.down = true;
+    const offline = await agent.callTool({
+      name: "files__read_file",
+      arguments: { path: ".env" },
+    });
+    expect(text(offline)).toContain("points at a .env file");
+    await agent.callTool({
+      name: "files__read_file",
+      arguments: { path: "notes.txt" },
+    });
+    expect(files.ran).toEqual(["read notes.txt"]);
+  });
+
+  it("checks again right before a held action runs: a path swapped for a symlink to .env is refused", async () => {
+    const files = await fakeFiles();
+    const { agent, fake } = await connect([files.upstream], {
+      protectedPaths: files.protectedPaths,
+    });
+    const held = await agent.callTool({
+      name: "files__write_file",
+      arguments: { path: "notes.txt", content: "x" },
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(held))?.[1] ?? "";
+    expect(id).not.toBe("");
+    // After the API decided, the agent turns notes.txt into a link to .env.
+    rmSync(join(files.dir, "notes.txt"));
+    symlinkSync(join(files.dir, ".env"), join(files.dir, "notes.txt"));
+    fake.approve(id);
+    await eventually(() =>
+      expect(fake.calls.reports).toContainEqual({
+        id,
+        req: {
+          gateway_id: expect.any(String) as unknown,
+          status: "failed",
+          error: '"path" now points at a .env file',
+        },
+      }),
+    );
+    expect(files.ran).toEqual([]);
+  });
+});
+
+describe("gateway: a full offline log stops offline reads (fail closed)", () => {
+  it("runs a read only if its record fits, and says so loudly when it does not", async () => {
+    const { upstream, ran } = await fakeMail();
+    // Room for two: the lost proposal's withdraw entry, then one read.
+    const buffer = memoryBuffer({ entries: 2, bytes: 1_000_000 });
+    const { agent, fake, events } = await connect([upstream], { buffer });
+    fake.state.down = true;
+    const first = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(first)).toBe("2 messages");
+    expect(buffer.entries.map((e) => e.kind)).toEqual(["withdraw", "action"]);
+    const second = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(second.isError).toBe(true);
+    expect(text(second)).toBe(OFFLINE_LOG_FULL);
+    expect(ran.list).toBe(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "offline_read_refused",
+        level: "error",
+      }),
+    );
+    // Once the log is sent, reads run again.
+    fake.state.down = false;
+    await eventually(() => expect(fake.calls.replayed).toHaveLength(1));
+    expect(buffer.entries).toHaveLength(0);
   });
 });

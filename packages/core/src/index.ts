@@ -2,4 +2,8 @@ export * from "./canonical-json.js";
 export * from "./decide.js";
 export * from "./manifest.js";
 export * from "./policy.js";
+export * from "./protected-paths.js";
 export * from "./redact.js";
+export * from "./api.js";
+export * from "./lifecycle.js";
+export * from "./secrets.js";

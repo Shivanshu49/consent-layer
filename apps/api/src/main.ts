@@ -1,6 +1,14 @@
-import { NestFactory } from "@nestjs/core";
-import { AppModule } from "./app.module.js";
+import { createApi } from "./app.module.js";
+import { loadEnv } from "./env.js";
 
-const app = await NestFactory.create(AppModule);
-app.enableShutdownHooks();
-await app.listen(Number(process.env.API_PORT ?? 3001));
+const env = loadEnv();
+const api = await createApi(env);
+let closing = false;
+const shutdown = () => {
+  if (closing) return;
+  closing = true;
+  void api.close().finally(() => process.exit(0));
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+await api.app.listen(env.port, env.host);

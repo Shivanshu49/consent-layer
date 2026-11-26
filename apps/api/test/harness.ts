@@ -1,0 +1,267 @@
+import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  type ClaimResponse,
+  ClaimResponseSchema,
+  type KillSwitchResponse,
+  KillSwitchResponseSchema,
+  type Manifest,
+  type Policy,
+  type ProposeRequest,
+  type ProposeResponse,
+  ProposeResponseSchema,
+  signServiceToken,
+} from "@consent-layer/core";
+import pg from "pg";
+import { ulid } from "ulid";
+import { inject } from "vitest";
+import type { ActionView, Timers } from "../src/actions.service.js";
+import { createApi } from "../src/app.module.js";
+import type { ApiEnv } from "../src/env.js";
+
+export const GATEWAY = ulid();
+export const OTHER_GATEWAY = ulid();
+export const BODY = "Quarterly numbers attached, do not forward";
+
+export const SEND: Manifest = {
+  action: "gmail.send",
+  risk: 2,
+  reversible: false,
+  external: true,
+  affects: ["people"],
+  params_preview: ["to", "subject"],
+  description: "Send an email.",
+};
+export const READ: Manifest = {
+  action: "gmail.read",
+  risk: 0,
+  reversible: true,
+  external: false,
+  affects: ["data"],
+  description: "Read mail.",
+};
+/** A read call: its own tool and params, so it never matches a held send. */
+export const READ_CALL = {
+  manifest: READ,
+  tool: "list_messages",
+  params: { folder: "inbox" },
+} satisfies Partial<ProposeRequest>;
+export const DELAY_SENDS: Policy = {
+  id: "undo-sends",
+  effect: "delay",
+  action: "gmail.send",
+  when: [],
+};
+
+export const proposal = (
+  over: Partial<ProposeRequest> = {},
+): ProposeRequest => ({
+  id: ulid(),
+  gateway_id: GATEWAY,
+  agent: "test-agent",
+  server: "mail",
+  tool: "send_email",
+  manifest: SEND,
+  manifest_source: "local",
+  params: { to: "bob@example.com", subject: "Hi", body: BODY },
+  provenance: "agent",
+  kill_switch: false,
+  policies: [],
+  limits: [],
+  protected_paths: { base_dir: "/work", home_dir: "/home/test", paths: [] },
+  ...over,
+});
+
+/** Records what would have been scheduled; tests call fire/expire themselves. */
+export class StubTimers implements Timers {
+  readonly calls: { name: "fire" | "expire"; id: string; at: Date }[] = [];
+  fire(id: string, at: Date) {
+    this.calls.push({ name: "fire", id, at });
+    return Promise.resolve();
+  }
+  expire(id: string, at: Date) {
+    this.calls.push({ name: "expire", id, at });
+    return Promise.resolve();
+  }
+}
+
+export interface Reply {
+  status: number;
+  body: unknown;
+}
+
+/** A real API on a random port, against the shared test containers, with a settable clock. */
+export async function startTestApi({
+  env: overrides = {},
+  realTimers = false,
+}: { env?: Partial<ApiEnv>; realTimers?: boolean } = {}) {
+  const env: ApiEnv = {
+    databaseUrl: inject("databaseUrl"),
+    redisUrl: inject("redisUrl"),
+    port: 0,
+    host: "127.0.0.1",
+    dataKey: randomBytes(32),
+    serviceSecret: randomBytes(32),
+    approverSecret: randomBytes(32),
+    askExpiryMs: 3_600_000,
+    leaseMs: 600_000,
+    ...overrides,
+  };
+  let now = Date.now();
+  const timers = new StubTimers();
+  const api = await createApi(env, {
+    logLevels: ["error", "warn"],
+    ...(realTimers ? {} : { timers, now: () => now }),
+  });
+  await api.app.listen(0, "127.0.0.1");
+  const base = await api.app.getUrl();
+  const sql = new pg.Pool({ connectionString: env.databaseUrl });
+
+  const tokens = {
+    gateway: () => signServiceToken(env.serviceSecret, "gateway"),
+    approver: () => signServiceToken(env.approverSecret, "approver"),
+  };
+  /** As the gateway by default; pass a token (or null for none) to test the guard. */
+  const call = async (
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    token: string | null = tokens.gateway(),
+  ): Promise<Reply> => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+      },
+      ...(body === undefined
+        ? {}
+        : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  /** As the user: approve, deny, cancel, read, kill switch. */
+  const user = (method: "GET" | "POST", path: string, body?: unknown) =>
+    call(method, path, body, tokens.approver());
+  const ok = async (
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    as: keyof typeof tokens = "gateway",
+  ) => {
+    const reply = await call(method, path, body, tokens[as]());
+    if (reply.status !== 200)
+      throw new Error(
+        `${method} ${path}: ${reply.status} ${JSON.stringify(reply.body)}`,
+      );
+    return reply.body;
+  };
+
+  return {
+    env,
+    service: api.service,
+    timers,
+    tokens,
+    call,
+    user,
+    clock: {
+      now: () => now,
+      advance: (ms: number) => {
+        now += ms;
+      },
+    },
+    propose: async (
+      over: Partial<ProposeRequest> = {},
+    ): Promise<ProposeResponse> =>
+      ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over))),
+    get: async (id: string) =>
+      (await ok("GET", `/actions/${id}`, undefined, "approver")) as ActionView,
+    claim: async (gateway_id = GATEWAY, wait_ms = 0): Promise<ClaimResponse> =>
+      ClaimResponseSchema.parse(
+        await ok("POST", "/executions/claim", {
+          gateway_id,
+          servers: ["mail"],
+          wait_ms,
+        }),
+      ),
+    /** Claims until nothing is left (one claim hands out at most 10). */
+    claimAll: async (gateway_id = GATEWAY): Promise<string[]> => {
+      const all: string[] = [];
+      for (;;) {
+        const { actions } = ClaimResponseSchema.parse(
+          await ok("POST", "/executions/claim", {
+            gateway_id,
+            servers: ["mail"],
+            wait_ms: 0,
+          }),
+        );
+        if (actions.length === 0) return all.sort();
+        all.push(...actions.map((a) => a.id));
+      }
+    },
+    killSwitch: async (on: boolean): Promise<KillSwitchResponse> =>
+      KillSwitchResponseSchema.parse(
+        await ok("POST", "/kill-switch", { on }, "approver"),
+      ),
+    /** Raw row, to check what is really stored. */
+    row: async (id: string) => {
+      const { rows } = await sql.query<{
+        status: string;
+        params_ciphertext: Buffer | null;
+        params_nonce: Buffer | null;
+        gateway_id: string | null;
+        status_reason: string | null;
+      }>("select * from actions where id = $1", [id]);
+      if (!rows[0]) throw new Error(`no row ${id}`);
+      return rows[0];
+    },
+    sql,
+    /**
+     * Race barrier: holds the row lock on `id`, queues the ops behind it one by one (each seen
+     * waiting in pg_stat_activity before the next starts), then releases them all at once. They
+     * genuinely compete for the lock, and Postgres' FIFO lock queue grants it in `ops` order.
+     */
+    contend: async <T>(id: string, ops: (() => Promise<T>)[]): Promise<T[]> => {
+      const client = await sql.connect();
+      const waiting = async (n: number) => {
+        for (let i = 0; i < 200; i += 1) {
+          const { rows } = await client.query<{ n: number }>(
+            "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+          );
+          if ((rows[0]?.n ?? 0) >= n) return;
+          await sleep(5);
+        }
+        throw new Error(`only some of ${n} ops queued on the lock`);
+      };
+      try {
+        await client.query("begin");
+        await client.query("select 1 from actions where id = $1 for update", [
+          id,
+        ]);
+        const running: Promise<T>[] = [];
+        for (const [i, op] of ops.entries()) {
+          const started = op();
+          // Attach a handler now; the result is awaited below.
+          started.catch(() => undefined);
+          running.push(started);
+          await waiting(i + 1);
+        }
+        await client.query("commit");
+        return await Promise.all(running);
+      } finally {
+        client.release();
+      }
+    },
+    reset: async () => {
+      await sql.query("truncate actions");
+      await sql.query("update settings set kill_switch = false");
+      timers.calls.length = 0;
+      now = Date.now();
+    },
+    close: async () => {
+      await api.close();
+      await sql.end();
+    },
+  };
+}
+export type TestApi = Awaited<ReturnType<typeof startTestApi>>;

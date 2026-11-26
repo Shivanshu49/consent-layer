@@ -2,7 +2,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { loadAllManifests, loadConfig, watchKillSwitch } from "./config.js";
+import {
+  assertNoApproverSecret,
+  loadAllManifests,
+  loadConfig,
+  protectedPathsFor,
+  watchKillSwitch,
+} from "./config.js";
 
 const dirs: string[] = [];
 async function configFile(content: unknown): Promise<string> {
@@ -325,5 +331,43 @@ describe("provenance config", () => {
       provenance,
     });
     await expect(loadConfig(file)).rejects.toThrow(/^Invalid /);
+  });
+});
+
+describe("approver secret and protected paths", () => {
+  it("refuses to start with the approver secret in the gateway's environment", () => {
+    expect(() =>
+      assertNoApproverSecret({ CONSENT_APPROVER_SECRET: "x" }),
+    ).toThrow("CONSENT_APPROVER_SECRET is set in the gateway's environment");
+    expect(() =>
+      assertNoApproverSecret({ CONSENT_APPROVER_SECRET: "" }),
+    ).toThrow();
+    expect(() => assertNoApproverSecret({})).not.toThrow();
+  });
+
+  it("protects the config file, state dir, manifests dir and the approver key path", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "consent-protect-"));
+    const file = join(dir, "consent.config.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        servers: [{ name: "fs", command: "node" }],
+        manifests_dir: "./manifests",
+      }),
+    );
+    const config = await loadConfig(file);
+    const spec = protectedPathsFor(config, file, {}, "/home/u");
+    expect(spec.base_dir).toBe(dir);
+    expect(spec.paths.map((p) => p.path)).toEqual([
+      file,
+      join(dir, ".consent-layer"),
+      "/home/u/.config/consent-layer/approver.key",
+      join(dir, "manifests"),
+    ]);
+    const custom = protectedPathsFor(config, file, {
+      CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
+    });
+    expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    await rm(dir, { recursive: true, force: true });
   });
 });

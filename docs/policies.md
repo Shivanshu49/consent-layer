@@ -6,26 +6,30 @@ The gateway decides every tool call before it runs: **ALLOW**, **DELAY**, **ASK*
 
 Rules run in this order; the first that applies wins.
 
-| #   | Rule                                                                                         | Result                                                | `rule_id`      |
-| --- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------- | -------------- |
-| 1   | `kill_switch` is on                                                                          | DENY                                                  | `kill_switch`  |
-| 2   | A `deny` policy matches                                                                      | DENY                                                  | `policy:<id>`  |
-| 3   | A limit would be exceeded                                                                    | DENY                                                  | `limit:<id>`   |
-| 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3 | ASK (DENY at risk 3, or if a value could not be read) | `provenance`   |
-| 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                     | DELAY                                                 | `policy:<id>`  |
-| 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address)             | ASK                                                   | `needs_review` |
-| 7   | Risk tier: 0 or 1                                                                            | ALLOW                                                 | `risk_tier`    |
-|     | Risk tier: 2 or 3                                                                            | ASK                                                   | `risk_tier`    |
-| –   | Anything goes wrong while deciding                                                           | ASK                                                   | `fail_closed`  |
+| #   | Rule                                                                                         | Result                                                | `rule_id`        |
+| --- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------- |
+| 1   | `kill_switch` is on                                                                          | DENY                                                  | `kill_switch`    |
+| 1b  | A path parameter points at a [protected path](#protected-paths)                              | DENY                                                  | `protected_path` |
+| 2   | A `deny` policy matches                                                                      | DENY                                                  | `policy:<id>`    |
+| 3   | A limit would be exceeded                                                                    | DENY                                                  | `limit:<id>`     |
+| 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3 | ASK (DENY at risk 3, or if a value could not be read) | `provenance`     |
+| 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                     | DELAY                                                 | `policy:<id>`    |
+| 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address)             | ASK                                                   | `needs_review`   |
+| 7   | Risk tier: 0 or 1                                                                            | ALLOW                                                 | `risk_tier`      |
+|     | Risk tier: 2 or 3                                                                            | ASK                                                   | `risk_tier`      |
+| –   | Anything goes wrong while deciding                                                           | ASK                                                   | `fail_closed`    |
 
 Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. Rule 4 relies on [provenance tracking](./provenance.md).
 
 **What the agent is told**
 
 - DENY: an error result, `Blocked by Consent Layer: <reason>`.
-- ASK / DELAY: a normal result starting `Not run yet.`, with the action id and the reason. Calling the same tool again with the same arguments returns the same action instead of a new one.
+- ASK: a normal result starting `Not run yet.`, with the action id and the reason. It runs once you approve it, and expires unanswered after an hour (`ASK_EXPIRY_SEC` on the API).
+- DELAY: a normal result starting `Scheduled (action <id>)`, with when it will run. It runs when its undo window ends (the manifest's `undo_window_sec`, default 120 s) unless you cancel it first.
+- Calling the same tool again with the same arguments while an action is held returns that action instead of a new one.
+- While the Consent Layer API is unreachable: `Not run: Consent Layer API unreachable.` for everything except reads (see [below](#when-the-api-is-unreachable)).
 
-> **Until P1.4**, ASK and DELAY actions are held and never run: approving and the undo-window queue arrive with the API.
+Decisions are made by the Consent Layer API (`apps/api`), which also holds and schedules actions; the gateway sends it each call with your policies and limits, and runs what comes due. See [the API](./api.md) for approving, denying and cancelling.
 
 ## Configuration
 
@@ -109,11 +113,13 @@ Conditions are `{ "param", "op", "value" }` on a top-level tool parameter:
 | Sum   | `max`, `per`, `sum` (a parameter name) | the parameter's total in the window, including this call, would exceed `max` |
 | Items | `max`, `items` (parameter names)       | this call has more than `max` values across those parameters                 |
 
-Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo window (DELAY) count as well as those that ran, so an agent cannot queue past a limit; a retried identical call is not counted twice. If a sum limit's parameter is missing, unreadable or negative, the call needs your review (ASK).
+Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo window (DELAY) count as well as those that ran, so an agent cannot queue past a limit; a retried identical call is not counted twice. A held action stops counting once it is cancelled, denied or expires. Counts live in Postgres, so they survive restarts and are shared by every gateway. If a sum limit's parameter is missing, unreadable or negative, the call needs your review (ASK).
 
 ### Kill switch
 
 `"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Other changes to the file need a restart (`config_change_ignored` is logged).
+
+The API has its own switch (`POST /kill-switch`). The kill switch is **on if either is on**. Turning either on cancels every held action (staged or waiting for approval) with the reason `kill switch`, and stops any action whose undo window had ended but that had not started. Turning it off never brings them back. Approval is refused while it is on.
 
 If the file becomes invalid or is deleted, the gateway keeps its last valid configuration but **forces the kill switch on** and logs `config_invalid` (level `error`). It follows the file's `kill_switch` again once the file is valid (`config_valid_again`).
 
@@ -126,7 +132,25 @@ The gateway ships manifests for two official servers, used when you give them th
 
 A manifest in your own `manifests_dir` with the same `action` replaces the bundled one.
 
+## Protected paths
+
+Built in, before every policy, and not configurable: a tool call is denied if any path-like parameter (`path`, `paths`, `file`, `filename`, `source`, `destination`, `target`, `dir`, …, also nested) points at:
+
+- a `.env*` file or directory, anywhere;
+- a `consent.config.json`, anywhere, and the gateway's own config file;
+- the gateway's `state_dir` and your `manifests_dir`;
+- the approver secret file (by default `~/.config/consent-layer/approver.key`).
+
+The path is resolved the way the OS would before comparing: relative to the folder that holds `consent.config.json`, `~` and `file://` expanded, `../` collapsed, symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded. Writes (risk 1 and up) are also refused on a directory that contains one of these paths, since moving or deleting it would reach them. A held action is checked again just before it runs, in case a path became a symlink meanwhile.
+
+This covers tools that take paths. It does not see inside shell commands: an agent with a terminal tool can still run `cat .env`. Give agents a terminal only through a server you trust, or not at all.
+
+## When the API is unreachable
+
+The gateway fails closed. Read-only actions (risk 0) still run; everything else returns `Not run: Consent Layer API unreachable.` as an error. Offline, the file kill switch, the API's kill switch as last seen, and deny policies still apply, and a read that a limit applies to is refused (the limit cannot be checked). What happened offline is kept in `state_dir` (bounded: 10,000 events or 5 MB, redacted) and sent to the API once it answers again; the gateway checks with growing gaps (1 s up to 30 s).
+
+A read runs offline only if its record fits. When the log is full, reads stop too (`Not run: Consent Layer API unreachable, and the offline log is full.`, and `offline_buffer_full` / `offline_read_refused` at level `error` on every refusal) until the API is back and the log has been sent.
+
 ## Limits right now
 
-- Limit counters and held actions live in memory and reset when the gateway restarts.
-- A held action keeps counting towards limits until P1.4 can cancel, deny or expire it.
+- An approval comes in through the API (`POST /actions/<id>/approve`, with a service token); the approvals app arrives in P2.1.

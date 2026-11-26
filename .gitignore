@@ -13,3 +13,6 @@ __pycache__/
 target/
 # May hold upstream tokens (see docs/claude-desktop.md)
 consent.config.json
+
+# Gateway state (offline event buffer)
+.consent-layer/

@@ -1,0 +1,224 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  type ActionStatus,
+  type ClaimedAction,
+  type OfflineAction,
+  type ProposeRequest,
+  type ProposeResponse,
+  type ReportRequest,
+  canonicalJson,
+  decide,
+} from "@consent-layer/core";
+import {
+  ApiRejectedError,
+  ApiUnreachableError,
+  type ConsentApi,
+} from "../src/api-client.js";
+
+const STATUS = {
+  ALLOW: "executing",
+  DELAY: "staged",
+  ASK: "pending_approval",
+  DENY: "denied",
+} as const satisfies Record<string, ActionStatus>;
+const HELD: ActionStatus[] = ["staged", "pending_approval"];
+const RELEASED: ActionStatus[] = ["denied", "cancelled", "expired"];
+
+interface Row {
+  req: ProposeRequest;
+  res: ProposeResponse;
+  status: ActionStatus;
+  key: string;
+  at: number;
+}
+
+/**
+ * In-memory stand-in for apps/api: core decide() with limit history and held-call dedupe, a claim
+ * queue, and switches to simulate an outage. The real API (Postgres, row locks) is tested in
+ * apps/api; this only lets gateway tests drive every answer the gateway can get.
+ */
+export function fakeApi() {
+  const rows = new Map<string, Row>();
+  const due: ClaimedAction[] = [];
+  const calls = {
+    propose: [] as ProposeRequest[],
+    reports: [] as { id: string; req: ReportRequest }[],
+    withdrawals: [] as string[],
+    cancelHeld: 0,
+    replayed: [] as OfflineAction[],
+  };
+  const state = {
+    down: false,
+    killSwitch: false,
+    /** Record the next proposal, then fail as if the reply was lost. */
+    loseNextReply: false,
+    /** Answer the next proposal with this HTTP status. */
+    rejectNext: 0,
+    failReports: false,
+  };
+  const check = () => {
+    if (state.down) throw new ApiUnreachableError("fake API is down");
+  };
+
+  const release = (id: string, as: ClaimedAction["id"] = id) => {
+    const row = rows.get(id);
+    if (!row) throw new Error(`no action ${id}`);
+    row.status = "executing";
+    due.push({
+      id: as,
+      server: row.req.server,
+      tool: row.req.tool,
+      params: row.req.params,
+      idempotency_key: as,
+    });
+  };
+
+  const api: ConsentApi = {
+    propose(req) {
+      check();
+      if (state.rejectNext) {
+        const status = state.rejectNext;
+        state.rejectNext = 0;
+        throw new ApiRejectedError(status, `HTTP ${status}`);
+      }
+      calls.propose.push(req);
+      const key = `${req.server}\n${req.tool}\n${canonicalJson(req.params)}`;
+      const kill = state.killSwitch || req.kill_switch;
+      if (!kill) {
+        for (const row of rows.values()) {
+          if (row.key === key && HELD.includes(row.status))
+            return Promise.resolve({
+              ...row.res,
+              status: row.status,
+              duplicate: true,
+            });
+        }
+      }
+      const history = [...rows.values()]
+        .filter((r) => !RELEASED.includes(r.status))
+        .map((r) => ({
+          id: r.req.id,
+          action: r.req.manifest.action,
+          at: r.at,
+          params: r.req.params,
+        }));
+      const decision = decide(
+        {
+          manifest: req.manifest,
+          manifest_source: req.manifest_source,
+          params: req.params,
+          provenance: req.provenance,
+          ...(req.provenance_detail
+            ? { provenance_detail: req.provenance_detail }
+            : {}),
+        },
+        {
+          kill_switch: kill,
+          protected_paths: req.protected_paths,
+          policies: req.policies,
+          limits: req.limits,
+          history,
+        },
+      );
+      const status = STATUS[decision.decision];
+      const res: ProposeResponse = {
+        id: req.id,
+        ...decision,
+        status,
+        duplicate: false,
+        kill_switch: state.killSwitch,
+        execute_at:
+          status === "staged"
+            ? new Date(Date.now() + 120_000).toISOString()
+            : null,
+        expires_at:
+          status === "pending_approval"
+            ? new Date(Date.now() + 3_600_000).toISOString()
+            : null,
+        idempotency_key: req.id,
+      };
+      rows.set(req.id, { req, res, status, key, at: Date.now() });
+      if (state.loseNextReply) {
+        state.loseNextReply = false;
+        throw new ApiUnreachableError("reply lost");
+      }
+      return Promise.resolve(res);
+    },
+    async claim(req, signal) {
+      const deadline = Date.now() + req.wait_ms;
+      for (;;) {
+        check();
+        if (state.killSwitch) return { kill_switch: true, actions: [] };
+        if (due.length > 0)
+          return { kill_switch: false, actions: due.splice(0) };
+        if (Date.now() >= deadline || signal?.aborted)
+          return { kill_switch: false, actions: [] };
+        await sleep(5);
+      }
+    },
+    report(id, req) {
+      check();
+      if (state.failReports) throw new ApiUnreachableError("report lost");
+      calls.reports.push({ id, req });
+      const row = rows.get(id);
+      if (row) row.status = req.status;
+      return Promise.resolve();
+    },
+    withdraw(id) {
+      check();
+      calls.withdrawals.push(id);
+      const row = rows.get(id);
+      if (!row) throw new ApiRejectedError(404, "not found");
+      if (!HELD.includes(row.status))
+        throw new ApiRejectedError(409, row.status);
+      row.status = "cancelled";
+      return Promise.resolve();
+    },
+    cancelHeld() {
+      check();
+      calls.cancelHeld += 1;
+      let cancelled = 0;
+      for (const row of rows.values()) {
+        if (HELD.includes(row.status)) {
+          row.status = "cancelled";
+          cancelled += 1;
+        }
+      }
+      return Promise.resolve({
+        kill_switch: state.killSwitch,
+        cancelled,
+        failed: 0,
+      });
+    },
+    replay(_gatewayId, actions) {
+      check();
+      calls.replayed.push(...actions);
+      return Promise.resolve();
+    },
+    health: () => Promise.resolve(!state.down),
+  };
+
+  return {
+    api,
+    calls,
+    state,
+    rows,
+    /** The user approves a pending action: it becomes due on the next claim. */
+    approve(id: string) {
+      if (rows.get(id)?.status !== "pending_approval")
+        throw new Error(`cannot approve ${id}`);
+      release(id);
+    },
+    /** The undo window of a staged action ends. */
+    fire(id: string) {
+      if (rows.get(id)?.status !== "staged")
+        throw new Error(`cannot fire ${id}`);
+      release(id);
+    },
+    /** Hands out an action no matter its state (to test the gateway's own guards). */
+    handOut(id: string) {
+      release(id);
+    },
+  };
+}
+export type FakeApi = ReturnType<typeof fakeApi>;

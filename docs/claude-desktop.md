@@ -2,7 +2,7 @@
 
 Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
 
-> **Status (P1.2):** the gateway decides every call ([how](./policies.md)). Allowed calls run; denied calls return the reason; calls that need approval or an undo window are held and do not run yet, because approving and the delay queue arrive with the API (P1.4).
+> **Status (P1.4):** every call is decided by the Consent Layer API ([how](./policies.md)). Allowed calls run; denied calls return the reason; calls that need approval wait until you approve them through the API, and calls behind an undo window run when it ends unless you cancel them. The gateway needs the API running ([the API](./api.md)); without it, only reads run.
 
 ## 1. Build the gateway
 
@@ -11,7 +11,7 @@ pnpm install
 pnpm build
 ```
 
-The entry point is `packages/gateway/dist/main.js`.
+The entry point is `packages/gateway/dist/main.js`. Start the API too: see [the API](./api.md).
 
 ## 2. Move your servers into `consent.config.json`
 
@@ -49,6 +49,8 @@ Take the servers from Claude Desktop's `mcpServers` and list them in a `consent.
 - `aliases` (optional): apply a local manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.
 - `kill_switch`, `policies`, `limits` (optional): see [Policies, limits and the kill switch](./policies.md).
 - `provenance` (optional): how long content the agent read keeps later actions untrusted; see [Provenance](./provenance.md). Claude Desktop does not signal new user turns, so by default this lasts until the gateway restarts.
+- `api_url` (optional, default `http://127.0.0.1:3001`): the Consent Layer API.
+- `state_dir` (optional, default `.consent-layer`): where the gateway keeps events from while the API was unreachable, until it can send them.
 
 Name the official filesystem and GitHub servers `filesystem` and `github` to use the manifests bundled with the gateway.
 
@@ -74,11 +76,14 @@ Replace the servers you moved with a single entry:
         "/absolute/path/to/consent-layer/packages/gateway/dist/main.js",
         "--config",
         "/absolute/path/to/consent.config.json"
-      ]
+      ],
+      "env": { "CONSENT_SERVICE_SECRET": "<same value as the API's>" }
     }
   }
 }
 ```
+
+The gateway refuses to start without `CONSENT_SERVICE_SECRET` (32 random bytes, base64: the API's value), and refuses to start if `CONSENT_APPROVER_SECRET` is set: the approver secret belongs only to you and the API (see [the API](./api.md#three-keys-kept-apart)), never to the gateway or anything an agent can read. Tools may not touch `.env*` files, `consent.config.json`, `state_dir` or the approver key file ([protected paths](./policies.md#protected-paths)).
 
 Use absolute paths. Claude Desktop does not start servers from your shell, so a `node` installed with nvm or similar may not be on its `PATH`: run `which node` and paste the result as `command`. The config path can also be set with the `CONSENT_CONFIG` environment variable.
 
@@ -98,13 +103,14 @@ Every tool call produces two lines with the same `id`. The first has `"status": 
 {"ts":"2026-11-25T17:54:47.451Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"unknown","status":"done","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","duration_ms":13}
 ```
 
-Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working), `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject), `rejected_unknown_tool` (a call to a tool that does not exist; no action is recorded), `duplicate_pending` (a retry of a call that is already held), `kill_switch_changed`, `config_change_ignored` (an edit other than `kill_switch`; restart to apply it), `config_invalid` (the file is broken or missing; the kill switch is forced on) and `config_valid_again`.
+Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working), `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject), `rejected_unknown_tool` (a call to a tool that does not exist; no action is recorded), `duplicate_pending` (a retry of a call that is already held), `api_unreachable` / `api_reachable` (the API went away or came back; while away only reads run), `held_actions_cancelled` (the file kill switch went on), `execution_refused` (a due action the gateway would not run, with the reason), `offline_buffer_full`, `kill_switch_changed`, `config_change_ignored` (an edit other than `kill_switch`; restart to apply it), `config_invalid` (the file is broken or missing; the kill switch is forced on) and `config_valid_again`.
 
 `agent` is the name the client reports about itself. It is useful for attribution, but any client can claim any name.
 
 ## Limits right now
 
-- Held calls (ASK, DELAY) cannot be approved yet and never run (P1.4).
+- Approving, denying and cancelling go through the API by hand (`curl`, see [the API](./api.md)) until the approvals app (P2.1).
+- A held action runs on a gateway that has its server. If Claude Desktop is closed when its time comes, nothing picks it up, and it is marked failed after 10 minutes rather than run later.
 - Tool output schemas are not passed on to Claude Desktop: a held or denied result has no structured content, which clients reject for a tool that declares an output schema. Structured results from tools that ran still pass through.
 - The tool list is read once at startup. Restart Claude Desktop after adding tools to an upstream server.
 - Remote (`url`) servers that need authentication are not supported.

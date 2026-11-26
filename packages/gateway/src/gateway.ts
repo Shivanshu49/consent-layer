@@ -1,15 +1,23 @@
+import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
+  type ActionStatus,
+  type ClaimedAction,
   type Decision,
-  type DecisionKind,
-  type CountedAction,
+  IDEMPOTENCY_META_KEY,
   type Limit,
   type Manifest,
+  type OfflineAction,
   type Policy,
+  type ProposeRequest,
+  type ProposeResponse,
+  type ProtectedPaths,
   type Provenance,
+  type ReportRequest,
   type ResolvedManifest,
-  WINDOW_MS,
-  canonicalJson,
   decide,
+  findProtectedPath,
+  matchesAction,
   redactParams,
   resolveManifest,
 } from "@consent-layer/core";
@@ -25,6 +33,12 @@ import {
 import { ulid } from "ulid";
 import { z } from "zod";
 import {
+  ApiRejectedError,
+  ApiUnreachableError,
+  type ConsentApi,
+} from "./api-client.js";
+import { type OfflineBuffer, memoryBuffer } from "./offline-buffer.js";
+import {
   type ProvenanceOptions,
   USER_TURN_META_KEY,
   createProvenanceTracker,
@@ -32,12 +46,12 @@ import {
 
 const VERSION = "0.0.0";
 export const TOOL_SEPARATOR = "__";
-/** Agreed default: an unanswered ASK expires after an hour. */
-export const ASK_EXPIRY_MS = 60 * 60_000;
-
-/** PLAN.md section 4 lifecycle, as far as P1.2 goes (approval and the delay queue arrive in P1.4). */
-export type ActionStatus =
-  "proposed" | "denied" | "pending_approval" | "staged" | "done" | "failed";
+/** Shown to the agent for anything but a read while the API is down. */
+export const API_UNREACHABLE =
+  "Not run: Consent Layer API unreachable. Only read-only actions run until it is back.";
+/** Offline reads stop rather than run unrecorded. */
+export const OFFLINE_LOG_FULL =
+  "Not run: Consent Layer API unreachable, and the offline log is full. Nothing runs until the API is back.";
 
 /** Syscall-style record of one tools/call. `params` are raw; only redacted copies are logged. */
 export interface ActionRecord {
@@ -70,6 +84,10 @@ export interface Upstream {
 
 export interface GatewayOptions {
   upstreams: Upstream[];
+  /** The Consent Layer API: decides, holds and schedules actions. */
+  api: ConsentApi;
+  /** Where offline events wait for the API. Default: in memory. */
+  buffer?: OfflineBuffer;
   manifests?: ReadonlyMap<string, Manifest>;
   aliases?: Readonly<Record<string, string>>;
   kill_switch?: boolean;
@@ -77,11 +95,22 @@ export interface GatewayOptions {
   limits?: readonly Limit[];
   provenance?: ProvenanceOptions;
   log?: Log;
+  /** Identifies this process to the API. Default: a fresh ULID. */
+  gatewayId?: string;
+  /** Long-poll length for due actions. */
+  claimWaitMs?: number;
+  /** Health check backoff while the API is unreachable. */
+  backoff?: { initialMs: number; maxMs: number };
+  /**
+   * Built-in deny for path params (`.env*`, `consent.config.json`, these paths). Default: the name
+   * rules only, relative to the current directory.
+   */
+  protectedPaths?: ProtectedPaths;
 }
 
 export interface Gateway {
   server: Server;
-  /** Applies a kill switch change live (config hot reload). */
+  /** Applies a config-file kill switch change live (config hot reload). */
   setKillSwitch: (on: boolean) => void;
   close: () => Promise<void>;
 }
@@ -97,6 +126,7 @@ interface ProxiedTool {
 // Some MCP clients and model APIs reject other tool names.
 const PORTABLE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const ClientInfo = z.object({ name: z.string().min(1).max(100) });
+const EXECUTED_MEMORY = 10_000;
 
 const errorMessage = (err: unknown) =>
   (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -122,39 +152,39 @@ async function listAllTools(client: Client): Promise<Tool[]> {
   return tools;
 }
 
-const HELD: Record<
-  Extract<DecisionKind, "ASK" | "DELAY">,
-  [ActionStatus, string]
-> = {
-  ASK: [
-    "pending_approval",
-    "Consent Layer is holding this action for the user's approval",
-  ],
-  DELAY: ["staged", "Consent Layer staged this action behind an undo window"],
-};
+const textResult = (text: string, isError = false): CallToolResult => ({
+  content: [{ type: "text", text }],
+  ...(isError ? { isError: true } : {}),
+});
 
-/** What the agent sees for a held action: not an error, but plainly not run. */
-const heldResult = (
-  kind: "ASK" | "DELAY",
+/** What the agent sees for a held action: not an error, but plainly not run (yet). */
+function heldResult(
+  status: ActionStatus,
   id: string,
   reason: string,
-): CallToolResult => ({
-  content: [
-    {
-      type: "text",
-      text: `Not run yet. ${HELD[kind][1]} (action ${id}). Reason: ${reason}`,
-    },
-  ],
-});
+  executeAt: string | null,
+): CallToolResult {
+  return textResult(
+    status === "staged"
+      ? `Scheduled (action ${id}): Consent Layer runs this after an undo window${executeAt ? `, at ${executeAt},` : ""} unless the user cancels it. Reason: ${reason}`
+      : `Not run yet. Consent Layer is holding this action for the user's approval (action ${id}). Reason: ${reason}`,
+  );
+}
+
+const blocked = (reason: string) =>
+  textResult(`Blocked by Consent Layer: ${reason}`, true);
 
 /**
  * Connects to every upstream MCP server and returns an MCP server that exposes all their tools as
- * `<server>__<tool>`. Every tools/call is recorded, decided by core's decide() and logged (params
- * redacted). ALLOW is forwarded; DENY returns an error result; ASK and DELAY are held (P1.4 adds
- * approval and the delay queue).
+ * `<server>__<tool>`. Every tools/call is proposed to the Consent Layer API, which decides it and
+ * records it (params redacted in every log). ALLOW runs now; DENY is an error result; ASK and
+ * DELAY are held by the API, and this gateway runs them when they come due (long-poll). While the
+ * API is unreachable only reads run, and what happened is replayed once it is back.
  */
 export async function startGateway({
   upstreams,
+  api,
+  buffer = memoryBuffer(),
   manifests = new Map(),
   aliases = {},
   kill_switch = false,
@@ -162,8 +192,11 @@ export async function startGateway({
   limits = [],
   provenance = {},
   log = stderrLog,
+  gatewayId = ulid(),
+  claimWaitMs = 25_000,
+  backoff = { initialMs: 1000, maxMs: 30_000 },
+  protectedPaths = { base_dir: process.cwd(), home_dir: homedir(), paths: [] },
 }: GatewayOptions): Promise<Gateway> {
-  let killSwitch = kill_switch;
   // A typo here would silently drop a local manifest, which may have declared a higher risk.
   for (const [from, to] of Object.entries(aliases)) {
     if (!manifests.has(to))
@@ -213,19 +246,249 @@ export async function startGateway({
       }
     }),
   );
-
+  const servers = [...new Set([...tools.values()].map((t) => t.server))];
   const tracker = createProvenanceTracker(provenance);
 
-  // ponytail: in-memory history and pending calls, lost on restart; Postgres takes over in P1.4.
-  const history: CountedAction[] = [];
-  const pending = new Map<
-    string,
-    { id: string; kind: "ASK" | "DELAY"; reason: string; at: number }
-  >();
-  // Keep only the params spend limits need, not whole email bodies, for up to a day.
-  const sumParams = limits.flatMap((limit) =>
-    "sum" in limit ? [limit.sum] : [],
+  // --- connection to the API --------------------------------------------------------------------
+
+  let killSwitch = kill_switch;
+  /** The API's own switch, as last reported: still honoured while the API is unreachable. */
+  let apiKillSwitch = false;
+  let online = true;
+  /** The file switch turned on; held actions must be cancelled as soon as the API answers. */
+  let cancelHeldPending = kill_switch;
+  /** Proposals whose reply was lost: the agent was told they did not run, so they never may. */
+  const orphans = new Set(
+    buffer.entries.flatMap((e) => (e.kind === "withdraw" ? [e.id] : [])),
   );
+  const executed = new Set<string>();
+  const closing = new AbortController();
+  /** Stops the running claim loop's long-poll (kill switch on). */
+  let stopClaiming: AbortController | undefined;
+  let claiming = false;
+  let recovering = false;
+
+  const markDown = (err: unknown) => {
+    if (online) {
+      online = false;
+      log({
+        event: "api_unreachable",
+        level: "error",
+        error: errorMessage(err),
+      });
+    }
+    if (!recovering) void recover();
+  };
+
+  /** Health check with exponential backoff; once the API answers, catch it up and resume. */
+  const recover = async () => {
+    recovering = true;
+    try {
+      let delay = backoff.initialMs;
+      while (!closing.signal.aborted) {
+        try {
+          await sleep(delay, undefined, { signal: closing.signal });
+        } catch {
+          return;
+        }
+        if (await api.health()) {
+          try {
+            await syncWithApi();
+            online = true;
+            log({ event: "api_reachable", buffered: buffer.entries.length });
+            startClaiming();
+            return;
+          } catch (err) {
+            log({ event: "api_sync_failed", error: errorMessage(err) });
+          }
+        }
+        delay = Math.min(delay * 2, backoff.maxMs);
+      }
+    } finally {
+      recovering = false;
+    }
+  };
+
+  /** Kill switch first, then the offline backlog, all before anything can be claimed. */
+  const syncWithApi = async () => {
+    if (cancelHeldPending) {
+      const res = await api.cancelHeld();
+      cancelHeldPending = false;
+      log({ event: "held_actions_cancelled", ...res });
+    }
+    await buffer.drain(async (pending) => {
+      const first = pending[0];
+      if (!first) return 0;
+      try {
+        if (first.kind === "action") {
+          const batch: OfflineAction[] = [];
+          for (const e of pending) {
+            if (e.kind !== "action" || batch.length === 100) break;
+            batch.push(e.action);
+          }
+          await api.replay(gatewayId, batch);
+          return batch.length;
+        }
+        if (first.kind === "result") await api.report(first.id, first.report);
+        else await api.withdraw(first.id);
+      } catch (err) {
+        // Refused (already finished, not found): nothing left to do for it.
+        if (!(err instanceof ApiRejectedError)) throw err;
+        log({
+          event: "replay_refused",
+          kind: first.kind,
+          error: errorMessage(err),
+        });
+      }
+      return 1;
+    });
+  };
+
+  const report = async (id: string, req: ReportRequest) => {
+    try {
+      await api.report(id, req);
+    } catch (err) {
+      if (err instanceof ApiRejectedError) {
+        log({ event: "report_refused", id, error: errorMessage(err) });
+        return;
+      }
+      if (!(await buffer.add({ kind: "result", id, report: req })))
+        log({
+          event: "offline_event_lost",
+          level: "error",
+          id,
+          kind: "result",
+        });
+      markDown(err);
+    }
+  };
+
+  // --- running actions ------------------------------------------------------------------------
+
+  /** Runs one call upstream with its idempotency key; returns the result and how it ended. */
+  const runUpstream = async (
+    proxied: ProxiedTool,
+    args: Record<string, unknown>,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ) => {
+    const started = performance.now();
+    const duration = () => Math.round(performance.now() - started);
+    try {
+      const result = await proxied.client.callTool(
+        {
+          name: proxied.tool.name,
+          arguments: args,
+          _meta: { [IDEMPOTENCY_META_KEY]: idempotencyKey },
+        },
+        signal ? { signal } : undefined,
+      );
+      return {
+        result,
+        status: result.isError ? ("failed" as const) : ("done" as const),
+        duration_ms: duration(),
+      };
+    } catch (err) {
+      return {
+        err,
+        status: "failed" as const,
+        error: errorMessage(err),
+        duration_ms: duration(),
+      };
+    }
+  };
+
+  /** An action that came due (undo window over, or approved): runs at most once, ever. */
+  const executeClaimed = async (claimed: ClaimedAction) => {
+    const key = claimed.idempotency_key;
+    const refuse = async (why: string) => {
+      log({ event: "execution_refused", id: claimed.id, reason: why });
+      await report(claimed.id, {
+        gateway_id: gatewayId,
+        status: "failed",
+        error: why,
+      });
+    };
+    if (executed.has(key)) {
+      log({
+        event: "execution_refused",
+        id: claimed.id,
+        reason: "already ran",
+      });
+      return;
+    }
+    if (killSwitch) return refuse("kill switch is on");
+    if (orphans.has(claimed.id))
+      return refuse("the agent was told this action did not run");
+    const proxied = tools.get(
+      `${claimed.server}${TOOL_SEPARATOR}${claimed.tool}`,
+    );
+    if (!proxied) return refuse("tool not available on this gateway");
+    // Checked again now: a path can have become a symlink to .env since the API decided.
+    const hit = findProtectedPath(
+      claimed.params,
+      protectedPaths,
+      proxied.manifest.risk,
+    );
+    if (hit)
+      return refuse(`"${hit.param.slice(0, 64)}" now points at ${hit.what}`);
+
+    executed.add(key);
+    if (executed.size > EXECUTED_MEMORY)
+      executed.delete(executed.values().next().value ?? "");
+    const run = await runUpstream(proxied, claimed.params, key);
+    log({
+      event: "action",
+      id: claimed.id,
+      server: claimed.server,
+      tool: claimed.tool,
+      action: proxied.manifest.action,
+      status: run.status,
+      ...(run.error ? { error: run.error } : {}),
+      duration_ms: run.duration_ms,
+    });
+    await report(claimed.id, {
+      gateway_id: gatewayId,
+      status: run.status,
+      ...(run.error ? { error: run.error } : {}),
+    });
+  };
+
+  const claimLoop = async () => {
+    const stop = new AbortController();
+    stopClaiming = stop;
+    while (online && !killSwitch && !closing.signal.aborted) {
+      let res;
+      try {
+        res = await api.claim(
+          { gateway_id: gatewayId, servers, wait_ms: claimWaitMs },
+          AbortSignal.any([closing.signal, stop.signal]),
+        );
+      } catch (err) {
+        if (closing.signal.aborted || stop.signal.aborted) return;
+        markDown(err);
+        return;
+      }
+      apiKillSwitch = res.kill_switch;
+      for (const action of res.actions) await executeClaimed(action);
+      // The API answers at once while its own kill switch is on: poll gently instead.
+      if (res.kill_switch)
+        await sleep(Math.min(claimWaitMs, 5000), undefined, {
+          signal: closing.signal,
+        }).catch(() => undefined);
+    }
+  };
+
+  const startClaiming = () => {
+    if (claiming || !online || killSwitch || closing.signal.aborted) return;
+    if (servers.length === 0) return;
+    claiming = true;
+    void claimLoop().finally(() => {
+      claiming = false;
+    });
+  };
+
+  // --- the MCP server -------------------------------------------------------------------------
 
   const server = new Server(
     { name: "consent-layer", version: VERSION },
@@ -261,22 +524,6 @@ export async function startGateway({
       );
     }
 
-    const now = Date.now();
-    const pendingKey = `${name}\n${canonicalJson(args ?? {})}`;
-    const held = pending.get(pendingKey);
-    // With the kill switch on, a retry gets a fresh decision (DENY), not the held result.
-    if (held && !killSwitch && now - held.at < ASK_EXPIRY_MS) {
-      // Agreed default: a retried identical call gets the same action, not a second one.
-      log({
-        event: "duplicate_pending",
-        id: held.id,
-        agent,
-        tool: proxied.tool.name,
-      });
-      return heldResult(held.kind, held.id, held.reason);
-    }
-    pending.delete(pendingKey);
-
     // Provenance: is this call influenced by content an earlier tool call returned?
     const session = ctx.sessionId ?? "default";
     const meta = ctx.mcpReq._meta;
@@ -284,114 +531,271 @@ export async function startGateway({
     const turn =
       typeof rawTurn === "string" ? rawTurn.slice(0, 200) : undefined;
     const origin = tracker.check(session, args ?? {}, turn);
+    const params = args ?? {};
+    const { manifest, source } = proxied;
 
-    const record: ActionRecord = {
-      id: ulid(),
+    const base = (id: string) => ({
+      id,
       agent,
       server: proxied.server,
       tool: proxied.tool.name,
-      action: proxied.manifest.action,
-      params: args ?? {},
+      action: manifest.action,
       provenance: origin.provenance,
-      status: "proposed",
-      created_at: new Date(now).toISOString(),
-    };
-    const decision: Decision = decide(
-      {
-        manifest: proxied.manifest,
-        manifest_source: proxied.source,
-        params: record.params,
-        provenance: record.provenance,
-        ...(origin.detail ? { provenance_detail: origin.detail } : {}),
-      },
-      { kill_switch: killSwitch, policies, limits, history, now },
-    );
-    const { params, ...summary } = record;
-    log({
-      event: "action",
-      ...summary,
-      ...(origin.detail ? { provenance_detail: origin.detail } : {}),
-      ...decision,
-      params: redactParams(params, proxied.manifest),
+      created_at: new Date().toISOString(),
     });
-    const outcome = (
-      status: ActionStatus,
+    const logDecision = (
+      id: string,
+      decision: Pick<Decision, "decision" | "rule_id" | "reason">,
       extra: Record<string, unknown> = {},
-    ) =>
+    ) => {
+      const summary = base(id);
       log({
         event: "action",
         ...summary,
-        status,
+        status: "proposed",
+        ...(origin.detail ? { provenance_detail: origin.detail } : {}),
         decision: decision.decision,
+        rule_id: decision.rule_id,
+        reason: decision.reason,
+        params: redactParams(params, manifest),
         ...extra,
       });
+      return (status: ActionStatus, more: Record<string, unknown> = {}) =>
+        log({
+          event: "action",
+          ...summary,
+          status,
+          decision: decision.decision,
+          ...extra,
+          ...more,
+        });
+    };
 
-    if (decision.decision !== "DENY") {
-      // Held actions count too, so an agent cannot stage or queue past a limit. Allowed ones are
-      // counted before they run (a failed call may still have had an effect).
-      // TODO(P1.4): remove the entry when a held action is cancelled, denied or expires.
-      history.push({
-        id: record.id,
-        action: record.action,
-        at: now,
-        params: Object.fromEntries(
-          sumParams
-            .filter((p) => Object.hasOwn(params, p))
-            .map((p) => [p, params[p]]),
-        ),
+    /** Runs an allowed call now and hands its result back to the agent. */
+    const runNow = async (
+      id: string,
+      outcome: ReturnType<typeof logDecision>,
+      after: (status: "done" | "failed", error?: string) => Promise<void>,
+    ) => {
+      const run = await runUpstream(proxied, params, id, ctx.mcpReq.signal);
+      if (run.result) {
+        // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
+        tracker.record(session, manifest.action, run.result, turn);
+      }
+      outcome(run.status, {
+        duration_ms: run.duration_ms,
+        ...(run.error ? { error: run.error } : {}),
       });
-      while (history[0] && history[0].at <= now - WINDOW_MS.day)
-        history.shift();
-    }
+      await after(run.status, run.error);
+      if (run.result) return run.result;
+      throw run.err;
+    };
 
-    if (decision.decision === "DENY") {
-      outcome("denied");
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: `Blocked by Consent Layer: ${decision.reason}`,
-          },
-        ],
-      };
-    }
-    if (decision.decision === "ASK" || decision.decision === "DELAY") {
-      pending.set(pendingKey, {
-        id: record.id,
-        kind: decision.decision,
-        reason: decision.reason,
-        at: now,
+    const onDecision = async (
+      res: ProposeResponse,
+    ): Promise<CallToolResult> => {
+      if (res.duplicate) {
+        // Agreed default: a retried identical call gets the held action, not a second one.
+        log({
+          event: "duplicate_pending",
+          id: res.id,
+          agent,
+          tool: proxied.tool.name,
+        });
+        return heldResult(res.status, res.id, res.reason, res.execute_at);
+      }
+      const outcome = logDecision(res.id, res);
+      if (res.decision === "DENY") {
+        outcome("denied");
+        return blocked(res.reason);
+      }
+      if (res.decision === "ASK" || res.decision === "DELAY") {
+        outcome(res.status);
+        return heldResult(res.status, res.id, res.reason, res.execute_at);
+      }
+      if (res.status !== "executing") {
+        // An ALLOW the API did not record as running: do not run it.
+        outcome("failed", { error: `unexpected status ${res.status}` });
+        return textResult(
+          "Not run: Consent Layer returned an inconsistent answer.",
+          true,
+        );
+      }
+      return runNow(res.id, outcome, (status, error) => {
+        void report(res.id, {
+          gateway_id: gatewayId,
+          status,
+          ...(error ? { error } : {}),
+        });
+        return Promise.resolve();
       });
-      outcome(HELD[decision.decision][0]);
-      return heldResult(decision.decision, record.id, decision.reason);
-    }
+    };
 
-    const started = performance.now();
-    const duration = () => ({
-      duration_ms: Math.round(performance.now() - started),
-    });
-    try {
-      const result = await proxied.client.callTool(
-        { name: proxied.tool.name, arguments: args },
-        { signal: ctx.mcpReq.signal },
+    /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
+    const decideOffline = async (): Promise<CallToolResult> => {
+      const id = ulid();
+      const local = decide(
+        {
+          manifest,
+          manifest_source: source,
+          params,
+          provenance: origin.provenance,
+          ...(origin.detail ? { provenance_detail: origin.detail } : {}),
+        },
+        {
+          kill_switch: killSwitch || apiKillSwitch,
+          protected_paths: protectedPaths,
+          policies,
+          limits: [],
+        },
       );
-      // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
-      tracker.record(session, record.action, result, turn);
-      outcome(result.isError ? "failed" : "done", duration());
-      return result;
+      // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
+      const limited = limits.some((l) =>
+        matchesAction(l.action, manifest.action),
+      );
+      const runs =
+        local.decision === "ALLOW" && manifest.risk === 0 && !limited;
+      const decision =
+        local.decision === "DENY" || runs
+          ? local
+          : {
+              decision: "DENY" as const,
+              rule_id: "api_unreachable",
+              reason: "Consent Layer API unreachable.",
+            };
+      const outcome = logDecision(id, decision, { offline: true });
+      const event = (
+        status: OfflineAction["status"],
+        error?: string,
+      ): OfflineAction => ({
+        ...base(id),
+        risk: manifest.risk,
+        ...(origin.detail
+          ? { provenance_detail: origin.detail.slice(0, 1000) }
+          : {}),
+        decision: decision.decision,
+        rule_id: decision.rule_id,
+        reason: decision.reason.slice(0, 2000),
+        status,
+        params_preview: redactParams(params, manifest),
+        finished_at: new Date().toISOString(),
+        ...(error ? { error } : {}),
+      });
+      if (!runs) {
+        outcome("denied");
+        if (!(await buffer.add({ kind: "action", action: event("denied") })))
+          log({
+            event: "offline_event_lost",
+            level: "error",
+            id,
+            kind: "action",
+          });
+        return decision.rule_id === "api_unreachable"
+          ? textResult(API_UNREACHABLE, true)
+          : blocked(decision.reason);
+      }
+      // Room for its record first (sized for the longest error): no record, no run.
+      const worst = {
+        kind: "action" as const,
+        action: event("failed", "x".repeat(300)),
+      };
+      const room = buffer.reserve(
+        Buffer.byteLength(`${JSON.stringify(worst)}\n`),
+      );
+      if (!room) {
+        log({
+          event: "offline_read_refused",
+          level: "error",
+          id,
+          tool: proxied.tool.name,
+          message:
+            "Offline log full: reads stop until the API is back and the log is sent.",
+        });
+        outcome("denied", { error: "offline log full" });
+        return textResult(OFFLINE_LOG_FULL, true);
+      }
+      try {
+        return await runNow(id, outcome, (status, error) =>
+          room.commit({ kind: "action", action: event(status, error) }),
+        );
+      } finally {
+        room.release();
+      }
+    };
+
+    if (!online) return decideOffline();
+    const proposal: ProposeRequest = {
+      id: ulid(),
+      gateway_id: gatewayId,
+      agent,
+      server: proxied.server,
+      tool: proxied.tool.name,
+      manifest,
+      manifest_source: source,
+      params,
+      provenance: origin.provenance,
+      ...(origin.detail
+        ? { provenance_detail: origin.detail.slice(0, 1000) }
+        : {}),
+      kill_switch: killSwitch,
+      policies: [...policies],
+      limits: [...limits],
+      protected_paths: protectedPaths,
+    };
+    let res: ProposeResponse;
+    try {
+      res = await api.propose(proposal);
     } catch (err) {
-      outcome("failed", { ...duration(), error: errorMessage(err) });
-      throw err;
+      if (err instanceof ApiRejectedError) {
+        log({
+          event: "proposal_refused",
+          level: "error",
+          id: proposal.id,
+          error: errorMessage(err),
+        });
+        return textResult(
+          `Not run: the Consent Layer API refused this action (HTTP ${err.status}).`,
+          true,
+        );
+      }
+      if (!(err instanceof ApiUnreachableError)) throw err;
+      // It may have been recorded before the reply was lost: make sure it never runs.
+      orphans.add(proposal.id);
+      if (!(await buffer.add({ kind: "withdraw", id: proposal.id })))
+        log({
+          event: "offline_event_lost",
+          level: "error",
+          id: proposal.id,
+          kind: "withdraw",
+        });
+      markDown(err);
+      return decideOffline();
     }
+    apiKillSwitch = res.kill_switch;
+    return onDecision(res);
   });
+
+  startClaiming();
 
   return {
     server,
     setKillSwitch: (on) => {
       killSwitch = on;
+      if (!on) return startClaiming();
+      cancelHeldPending = true;
+      // Stop waiting for due actions now, not when the long-poll returns.
+      stopClaiming?.abort();
+      if (!online) return;
+      api.cancelHeld().then(
+        (res) => {
+          cancelHeldPending = false;
+          log({ event: "held_actions_cancelled", ...res });
+        },
+        (err: unknown) => markDown(err),
+      );
     },
     close: async () => {
+      closing.abort();
       await Promise.allSettled([
         server.close(),
         ...clients.map((client) => client.close()),

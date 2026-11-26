@@ -3,6 +3,7 @@ import {
   type Manifest,
   type ResolvedManifest,
 } from "./manifest.js";
+import { type ProtectedPaths, findProtectedPath } from "./protected-paths.js";
 import {
   type Limit,
   type Policy,
@@ -49,6 +50,8 @@ export interface CountedAction {
 
 export interface DecisionContext {
   kill_switch?: boolean;
+  /** Built-in deny, right after the kill switch: `.env*`, config, state, the approver secret. */
+  protected_paths?: ProtectedPaths;
   policies?: readonly Policy[];
   limits?: readonly Limit[];
   history?: readonly CountedAction[];
@@ -80,7 +83,8 @@ const withNotes = (reason: string, notes: readonly string[]) =>
 
 /**
  * Decides ALLOW / DELAY / ASK / DENY for one proposed action. Rules, first match wins:
- * 1. kill switch -> DENY. 2. deny policy -> DENY. 3. blast-radius limit -> DENY.
+ * 1. kill switch -> DENY. 1b. a path param pointing at a protected path -> DENY.
+ * 2. deny policy -> DENY. 3. blast-radius limit -> DENY.
  * 4. untrusted provenance and risk >= 2 -> ASK (risk 3, or any unreadable value -> DENY).
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
  * 4c. a value a rule could not read -> ASK (needs_review): never ALLOW, never a silent DENY.
@@ -121,6 +125,7 @@ function evaluate(
     provenance_detail,
   }: ProposedAction,
   {
+    protected_paths,
     policies = [],
     limits = [],
     history = [],
@@ -128,6 +133,16 @@ function evaluate(
   }: DecisionContext,
 ): Decision {
   const { action, risk } = manifest;
+  if (protected_paths) {
+    const hit = findProtectedPath(params, protected_paths, risk);
+    if (hit) {
+      return {
+        decision: "DENY",
+        rule_id: "protected_path",
+        reason: `Blocked: "${hit.param.slice(0, 64)}" points at ${hit.what}, which agents may not read or change.`,
+      };
+    }
+  }
   const fromContent = provenance_detail
     ? `${READ_FROM}: ${provenance_detail}`
     : READ_FROM;

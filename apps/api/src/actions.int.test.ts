@@ -1,0 +1,475 @@
+import { signServiceToken } from "@consent-layer/core";
+import { ulid } from "ulid";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  BODY,
+  DELAY_SENDS,
+  GATEWAY,
+  OTHER_GATEWAY,
+  READ_CALL,
+  type TestApi,
+  startTestApi,
+} from "../test/harness.js";
+
+let t: TestApi;
+beforeAll(async () => {
+  t = await startTestApi();
+});
+afterAll(() => t.close());
+beforeEach(() => t.reset());
+
+describe("HTTP boundary", () => {
+  it("requires a valid service token everywhere except /health", async () => {
+    expect((await t.call("GET", "/health", undefined, null)).status).toBe(200);
+    expect((await t.call("GET", "/kill-switch", undefined, null)).status).toBe(
+      401,
+    );
+    expect(
+      (await t.call("GET", "/kill-switch", undefined, "junk")).status,
+    ).toBe(401);
+    const stale = signServiceToken(
+      t.env.serviceSecret,
+      "gateway",
+      Date.now() - 120_000,
+    );
+    expect((await t.call("GET", "/kill-switch", undefined, stale)).status).toBe(
+      401,
+    );
+    expect((await t.call("GET", "/kill-switch")).status).toBe(200);
+  });
+
+  it("rejects invalid input with 400, without echoing the body", async () => {
+    const bad = await t.call("POST", "/actions", {
+      id: "nope",
+      params: { body: BODY },
+    });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).not.toContain(BODY);
+    const malformed = await t.call("POST", "/actions", `{"body": "${BODY}"`);
+    expect(malformed.status).toBe(400);
+    expect(JSON.stringify(malformed.body)).not.toContain(BODY);
+    expect((await t.user("GET", "/actions/not-a-ulid")).status).toBe(400);
+    expect((await t.user("GET", `/actions/${ulid()}`)).status).toBe(404);
+  });
+});
+
+describe("token scopes: an agent holding the gateway's secret cannot approve", () => {
+  it("refuses approve, deny, cancel and reads with a gateway token (403), and nothing moves", async () => {
+    const { id } = await t.propose();
+    for (const path of [
+      `/actions/${id}/approve`,
+      `/actions/${id}/deny`,
+      `/actions/${id}/cancel`,
+    ]) {
+      const res = await t.call("POST", path);
+      expect(res).toMatchObject({
+        status: 403,
+        body: { message: "A gateway token is not allowed to do this" },
+      });
+    }
+    expect((await t.call("GET", `/actions/${id}`)).status).toBe(403);
+    expect((await t.call("GET", "/actions")).status).toBe(403);
+    expect((await t.get(id)).status).toBe("pending_approval");
+    expect((await t.claim()).actions).toEqual([]);
+  });
+
+  it("lets the gateway turn the kill switch on, but only the approver turn it off", async () => {
+    const on = await t.call("POST", "/kill-switch", { on: true });
+    expect(on.status).toBe(200);
+    const off = await t.call("POST", "/kill-switch", { on: false });
+    expect(off).toMatchObject({
+      status: 403,
+      body: { message: "Only the approver can turn the kill switch off" },
+    });
+    expect((await t.call("GET", "/kill-switch")).body).toEqual({
+      kill_switch: true,
+    });
+    expect((await t.user("POST", "/kill-switch", { on: false })).status).toBe(
+      200,
+    );
+  });
+
+  it("refuses gateway endpoints with an approver token, and forged or cross-signed tokens", async () => {
+    expect((await t.user("POST", "/actions", {})).status).toBe(403);
+    expect((await t.user("POST", "/executions/claim", {})).status).toBe(403);
+    // Signed with the gateway secret but claiming the approver scope: neither secret accepts it.
+    const forged = signServiceToken(t.env.serviceSecret, "approver");
+    const { id } = await t.propose();
+    expect(
+      (await t.call("POST", `/actions/${id}/approve`, undefined, forged))
+        .status,
+    ).toBe(401);
+    // The approver's secret signing a gateway token is no gateway token either.
+    const crossed = signServiceToken(t.env.approverSecret, "gateway");
+    expect((await t.call("POST", "/actions", {}, crossed)).status).toBe(401);
+    expect((await t.get(id)).status).toBe("pending_approval");
+  });
+
+  it("lets the gateway withdraw a held proposal (its reply was lost), nothing else", async () => {
+    const held = await t.propose();
+    const res = await t.call("POST", `/actions/${held.id}/withdraw`);
+    expect(res.status).toBe(200);
+    expect(await t.get(held.id)).toMatchObject({
+      status: "cancelled",
+      status_reason: expect.stringContaining(
+        "withdrawn by the gateway",
+      ) as unknown,
+    });
+    const ran = await t.propose(READ_CALL);
+    expect((await t.call("POST", `/actions/${ran.id}/withdraw`)).status).toBe(
+      409,
+    );
+    expect((await t.user("POST", `/actions/${held.id}/withdraw`)).status).toBe(
+      403,
+    );
+  });
+
+  it("applies the built-in protected-path deny sent by the gateway", async () => {
+    const res = await t.propose({
+      ...READ_CALL,
+      tool: "read_file",
+      params: { path: "../work/.env" },
+    });
+    expect(res).toMatchObject({ decision: "DENY", rule_id: "protected_path" });
+  });
+});
+
+describe("proposals", () => {
+  it("holds a risk-2 call for approval, storing params only encrypted", async () => {
+    const res = await t.propose();
+    expect(res).toMatchObject({
+      decision: "ASK",
+      status: "pending_approval",
+      duplicate: false,
+      kill_switch: false,
+    });
+    expect(res.expires_at).not.toBeNull();
+    const row = await t.row(res.id);
+    expect(row.params_ciphertext).toBeInstanceOf(Buffer);
+    expect(row.params_ciphertext?.toString("utf8")).not.toContain("Quarterly");
+    const view = await t.get(res.id);
+    expect(view.params_preview).toEqual({
+      to: "bob@example.com",
+      subject: "Hi",
+      body: "[redacted]",
+    });
+    expect(JSON.stringify(view)).not.toContain(BODY);
+    expect(t.timers.calls).toEqual([
+      { name: "expire", id: res.id, at: new Date(res.expires_at ?? "") },
+    ]);
+  });
+
+  it("stages a delay-policy call behind its undo window and schedules the timer", async () => {
+    const res = await t.propose({ policies: [DELAY_SENDS] });
+    expect(res).toMatchObject({ decision: "DELAY", status: "staged" });
+    expect(new Date(res.execute_at ?? "").getTime()).toBe(
+      t.clock.now() + 120_000,
+    );
+    expect(t.timers.calls.map((c) => c.name)).toEqual(["fire"]);
+  });
+
+  it("runs an allowed call on the proposing gateway, which reports the result", async () => {
+    const res = await t.propose(READ_CALL);
+    expect(res).toMatchObject({ decision: "ALLOW", status: "executing" });
+    expect((await t.row(res.id)).params_ciphertext).toBeNull();
+    const wrong = await t.call("POST", `/actions/${res.id}/result`, {
+      gateway_id: OTHER_GATEWAY,
+      status: "done",
+    });
+    expect(wrong.status).toBe(409);
+    const done = await t.call("POST", `/actions/${res.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    expect(done.status).toBe(200);
+    expect((await t.get(res.id)).status).toBe("done");
+  });
+
+  it("returns the held action for an identical retry, and a new one otherwise", async () => {
+    const first = await t.propose();
+    const again = await t.propose();
+    expect(again).toMatchObject({ id: first.id, duplicate: true });
+    const other = await t.propose({
+      params: { to: "carol@example.com", subject: "Hi", body: BODY },
+    });
+    expect(other.id).not.toBe(first.id);
+    // The same proposal (same id) twice is answered from the record, not decided again.
+    const id = ulid();
+    const once = await t.propose({ id, ...READ_CALL });
+    expect(await t.propose({ id, ...READ_CALL })).toMatchObject({
+      id,
+      status: once.status,
+    });
+  });
+
+  it("denies with the kill switch from the gateway's config file", async () => {
+    const res = await t.propose({ kill_switch: true, ...READ_CALL });
+    expect(res).toMatchObject({
+      decision: "DENY",
+      status: "denied",
+      rule_id: "kill_switch",
+    });
+  });
+});
+
+describe("limits count held actions and release them", () => {
+  // A day-long window outlives the one-hour approval window.
+  const limit = {
+    id: "two-sends",
+    action: "gmail.send",
+    max: 2,
+    per: "day",
+  } as const;
+  const send = (n: number) => ({
+    limits: [limit],
+    params: { to: `r${n}@example.com`, subject: "Hi", body: BODY },
+  });
+
+  it("counts pending actions; cancel, deny and expiry release them", async () => {
+    const a = await t.propose(send(1));
+    const b = await t.propose(send(2));
+    expect([a.status, b.status]).toEqual([
+      "pending_approval",
+      "pending_approval",
+    ]);
+    expect(await t.propose(send(3))).toMatchObject({
+      decision: "DENY",
+      rule_id: "limit:two-sends",
+    });
+    // Denied proposals do not count, and an identical retry counts once.
+    expect((await t.propose(send(1))).duplicate).toBe(true);
+
+    await t.user("POST", `/actions/${a.id}/cancel`);
+    const c = await t.propose(send(4));
+    expect(c.decision).toBe("ASK");
+    expect((await t.propose(send(5))).decision).toBe("DENY");
+
+    await t.user("POST", `/actions/${b.id}/deny`);
+    expect((await t.propose(send(6))).decision).toBe("ASK");
+
+    t.clock.advance(3_600_000 + 1);
+    // Unanswered past their expiry, but still counted until they are marked expired.
+    expect((await t.propose(send(7))).decision).toBe("DENY");
+    await t.service.sweep();
+    expect((await t.propose(send(8))).decision).toBe("ASK");
+  });
+
+  it("keeps counting an approved action that ran", async () => {
+    const a = await t.propose(send(1));
+    await t.user("POST", `/actions/${a.id}/approve`);
+    await t.propose(send(2));
+    expect((await t.propose(send(3))).decision).toBe("DENY");
+  });
+});
+
+describe("approve, deny, cancel", () => {
+  it("approve -> executing, handed to exactly one gateway with the decrypted params", async () => {
+    const { id } = await t.propose();
+    const approved = await t.user("POST", `/actions/${id}/approve`);
+    expect(approved.status).toBe(200);
+    expect((await t.get(id)).approved_at).not.toBeNull();
+    const claim = await t.claim();
+    expect(claim.actions).toEqual([
+      {
+        id,
+        server: "mail",
+        tool: "send_email",
+        params: { to: "bob@example.com", subject: "Hi", body: BODY },
+        idempotency_key: id,
+      },
+    ]);
+    expect((await t.claim(OTHER_GATEWAY)).actions).toEqual([]);
+    await t.call("POST", `/actions/${id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    const row = await t.row(id);
+    expect(row.status).toBe("done");
+    expect(row.params_ciphertext).toBeNull();
+    expect(row.params_nonce).toBeNull();
+  });
+
+  it("refuses illegal transitions with 409 and the current status", async () => {
+    const { id } = await t.propose({ policies: [DELAY_SENDS] });
+    const approve = await t.user("POST", `/actions/${id}/approve`);
+    expect(approve).toMatchObject({ status: 409, body: { status: "staged" } });
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(409);
+    expect((await t.user("POST", `/actions/${id}/cancel`)).status).toBe(200);
+    const twice = await t.user("POST", `/actions/${id}/cancel`);
+    expect(twice).toMatchObject({ status: 409, body: { status: "cancelled" } });
+    const row = await t.row(id);
+    expect(row.params_ciphertext).toBeNull();
+    expect(row.status_reason).toBe("cancelled by the user");
+  });
+
+  it("a denied action never runs", async () => {
+    const { id } = await t.propose();
+    await t.user("POST", `/actions/${id}/deny`);
+    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(409);
+    expect((await t.claim()).actions).toEqual([]);
+    expect((await t.row(id)).params_ciphertext).toBeNull();
+  });
+
+  it("an action whose stored params fail to decrypt is failed, never run", async () => {
+    const { id } = await t.propose();
+    await t.user("POST", `/actions/${id}/approve`);
+    await t.sql.query(
+      "update actions set params_ciphertext = set_byte(params_ciphertext, 0, get_byte(params_ciphertext, 0) # 1) where id = $1",
+      [id],
+    );
+    expect((await t.claim()).actions).toEqual([]);
+    const row = await t.row(id);
+    expect(row.status).toBe("failed");
+    expect(row.status_reason).toContain("could not read the stored params");
+  });
+
+  it("ciphertext copied onto another action does not decrypt there (AAD)", async () => {
+    const a = await t.propose();
+    const b = await t.propose({
+      params: { to: "eve@example.com", subject: "x", body: "other" },
+    });
+    await t.sql.query(
+      "update actions set (params_ciphertext, params_nonce) = (select params_ciphertext, params_nonce from actions where id = $1) where id = $2",
+      [a.id, b.id],
+    );
+    await t.user("POST", `/actions/${b.id}/approve`);
+    expect((await t.claim()).actions).toEqual([]);
+    expect((await t.row(b.id)).status).toBe("failed");
+  });
+});
+
+describe("kill switch", () => {
+  it("ON cancels staged and pending actions with reason 'kill switch'; OFF revives nothing", async () => {
+    const pending = await t.propose();
+    const staged = await t.propose({
+      policies: [DELAY_SENDS],
+      params: { to: "x@example.com", subject: "s", body: "b" },
+    });
+    expect(await t.killSwitch(true)).toEqual({
+      kill_switch: true,
+      cancelled: 2,
+      failed: 0,
+    });
+    for (const id of [pending.id, staged.id]) {
+      const row = await t.row(id);
+      expect(row).toMatchObject({
+        status: "cancelled",
+        status_reason: "kill switch",
+      });
+      expect(row.params_ciphertext).toBeNull();
+    }
+    expect(await t.propose(READ_CALL)).toMatchObject({
+      decision: "DENY",
+      kill_switch: true,
+    });
+    expect(await t.killSwitch(false)).toEqual({
+      kill_switch: false,
+      cancelled: 0,
+      failed: 0,
+    });
+    expect((await t.get(pending.id)).status).toBe("cancelled");
+    expect((await t.get(staged.id)).status).toBe("cancelled");
+    expect((await t.propose(READ_CALL)).decision).toBe("ALLOW");
+  });
+
+  it("ON stops an action whose undo window ended but that no gateway has started", async () => {
+    const { id } = await t.propose({ policies: [DELAY_SENDS] });
+    t.clock.advance(120_000);
+    expect(await t.service.fire(id)).toBe("fired");
+    expect(await t.killSwitch(true)).toMatchObject({ failed: 1 });
+    expect((await t.row(id)).status).toBe("failed");
+    await t.killSwitch(false);
+    expect((await t.claim()).actions).toEqual([]);
+  });
+
+  it("refuses approval and hands out nothing while on", async () => {
+    await t.killSwitch(true);
+    expect(await t.claim()).toEqual({ kill_switch: true, actions: [] });
+    const { id } = await t.propose();
+    expect((await t.get(id)).status).toBe("denied");
+  });
+
+  it("cancel-held (a gateway's file switch) cancels without setting the API's switch", async () => {
+    const { id } = await t.propose();
+    const res = await t.call("POST", "/actions/cancel-held");
+    expect(res.body).toEqual({ kill_switch: false, cancelled: 1, failed: 0 });
+    expect((await t.row(id)).status_reason).toBe("kill switch");
+    expect((await t.propose(READ_CALL)).decision).toBe("ALLOW");
+  });
+});
+
+describe("timers, sweep and long-poll", () => {
+  it("fire runs only once the undo window is over", async () => {
+    const { id } = await t.propose({ policies: [DELAY_SENDS] });
+    expect(await t.service.fire(id)).toBe("early");
+    t.clock.advance(120_000);
+    expect(await t.service.fire(id)).toBe("fired");
+    expect(await t.service.fire(id)).toBe("skipped");
+    expect((await t.claim()).actions.map((a) => a.id)).toEqual([id]);
+  });
+
+  it("the sweep fires overdue staged actions, expires overdue asks and fails lapsed leases", async () => {
+    const staged = await t.propose({ policies: [DELAY_SENDS] });
+    const asked = await t.propose({
+      params: { to: "x@example.com", subject: "s", body: "b" },
+    });
+    const allowed = await t.propose(READ_CALL);
+    t.clock.advance(3_600_000);
+    await t.service.sweep();
+    expect((await t.get(staged.id)).status).toBe("executing");
+    expect((await t.get(asked.id)).status).toBe("expired");
+    expect((await t.row(asked.id)).params_ciphertext).toBeNull();
+    t.clock.advance(600_000);
+    await t.service.sweep();
+    expect(await t.get(allowed.id)).toMatchObject({
+      status: "failed",
+      status_reason: "the gateway did not report a result in time",
+    });
+    expect(await t.get(staged.id)).toMatchObject({
+      status: "failed",
+      status_reason: "no gateway picked the action up in time",
+    });
+  });
+
+  it("a long-polling claim returns as soon as an action is approved", async () => {
+    const { id } = await t.propose();
+    const started = performance.now();
+    const waiting = t.claim(GATEWAY, 10_000);
+    setTimeout(() => void t.user("POST", `/actions/${id}/approve`), 200);
+    expect((await waiting).actions.map((a) => a.id)).toEqual([id]);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe("offline replay", () => {
+  it("records actions a gateway decided offline, once", async () => {
+    const id = ulid();
+    const event = {
+      id,
+      agent: "test-agent",
+      server: "mail",
+      tool: "list_messages",
+      action: "gmail.read",
+      risk: 0,
+      provenance: "agent",
+      decision: "ALLOW",
+      rule_id: "risk_tier",
+      reason: "Read-only action (risk 0).",
+      status: "done",
+      params_preview: { folder: "[redacted]" },
+      created_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+    };
+    const body = { gateway_id: GATEWAY, actions: [event] };
+    expect((await t.call("POST", "/actions/replay", body)).body).toEqual({
+      inserted: 1,
+    });
+    expect((await t.call("POST", "/actions/replay", body)).body).toEqual({
+      inserted: 0,
+    });
+    expect(await t.get(id)).toMatchObject({
+      status: "done",
+      status_reason: "decided by the gateway while the API was unreachable",
+    });
+  });
+});

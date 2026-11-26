@@ -1,11 +1,14 @@
 import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   LimitSchema,
   type Manifest,
   PolicySchema,
+  type ProtectedPaths,
+  approverSecretFile,
   canonicalJson,
   loadManifests,
 } from "@consent-layer/core";
@@ -60,6 +63,10 @@ export const ConfigSchema = z.strictObject({
     ),
   /** Directory of user-local manifests, relative to this file. */
   manifests_dir: z.string().min(1).optional(),
+  /** The Consent Layer API (apps/api). The service secret comes from CONSENT_SERVICE_SECRET. */
+  api_url: z.url({ protocol: /^https?$/ }).default("http://127.0.0.1:3001"),
+  /** Where the gateway keeps events from while the API was unreachable, relative to this file. */
+  state_dir: z.string().min(1).default(".consent-layer"),
   /** `"<server>.<tool>": "<manifest action>"`, to apply a local manifest to an upstream tool. */
   aliases: z.record(z.string(), z.string()).default({}),
   /** true: every action is denied (rule 1). Applied live when the file changes. */
@@ -110,10 +117,11 @@ export async function loadConfig(path: string): Promise<Config> {
     throw new Error(`Invalid ${file}:\n${z.prettifyError(result.error)}`);
 
   const dir = dirname(file);
-  const { manifests_dir } = result.data;
+  const { manifests_dir, state_dir } = result.data;
   return {
     ...result.data,
     dir,
+    state_dir: resolve(dir, state_dir),
     ...(manifests_dir ? { manifests_dir: resolve(dir, manifests_dir) } : {}),
   };
 }
@@ -187,4 +195,40 @@ export function watchKillSwitch(
 
   watchFile(file, { interval: intervalMs, persistent: false }, check);
   return () => unwatchFile(file, check);
+}
+
+/**
+ * The gateway must never hold the approver's secret: with it, an agent that can read the
+ * gateway's environment could approve its own held actions.
+ */
+export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
+  if (env.CONSENT_APPROVER_SECRET !== undefined)
+    throw new Error(
+      "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only the API reads the approver secret, from its own chmod 600 file.",
+    );
+}
+
+/** What no tool call may touch: the config file, the state and manifests directories, the approver key. */
+export function protectedPathsFor(
+  config: Config,
+  configFile: string,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): ProtectedPaths {
+  return {
+    base_dir: config.dir,
+    home_dir: home,
+    paths: [
+      { path: resolve(configFile), label: "the Consent Layer config file" },
+      { path: config.state_dir, label: "Consent Layer's state directory" },
+      // Its path only: the gateway never reads it.
+      {
+        path: approverSecretFile(env, home),
+        label: "the approver secret file",
+      },
+      ...(config.manifests_dir
+        ? [{ path: config.manifests_dir, label: "your Action Manifests" }]
+        : []),
+    ],
+  };
 }

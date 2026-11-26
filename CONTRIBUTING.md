@@ -1,0 +1,51 @@
+# Contributing
+
+Read [README.md](./README.md), [PLAN.md](./PLAN.md) and [AGENTS.md](./AGENTS.md) (rules and agreed decisions) first.
+
+## Setup
+
+Node 24 and pnpm 9 (`corepack enable`), Python 3.12 with uv for the Python packages.
+
+```bash
+pnpm install
+pnpm lint && pnpm typecheck && pnpm test && pnpm build
+```
+
+Set `DO_NOT_TRACK=1` and `NEXT_TELEMETRY_DISABLED=1` when running tools locally.
+
+## Integration tests
+
+`pnpm test` needs no services. `pnpm test:integration` runs the API's Postgres and Redis tests (`apps/api/src/*.int.test.ts`, including the lifecycle races). [Testcontainers](https://node.testcontainers.org/) starts throwaway `postgres:16-alpine` and `redis:7-alpine` containers, so it needs a container runtime.
+
+**Docker** (and CI, which uses GitHub's Docker): nothing to configure.
+
+```bash
+pnpm test:integration
+```
+
+**Podman** (rootless): start the Docker-compatible socket once, point Testcontainers at it, and turn off Ryuk, its cleanup container, which fails under rootless podman (`Log stream ended and message "/.*Started.*/" was not received`):
+
+```bash
+systemctl --user enable --now podman.socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock   # e.g. /run/user/1000/podman/podman.sock
+export TESTCONTAINERS_RYUK_DISABLED=true
+pnpm test:integration
+```
+
+Without Ryuk, containers of a run that is killed midway are not removed: `podman ps` and `podman rm -f` them. Image names are fully qualified (`docker.io/library/...`), as podman requires without a terminal.
+
+Turbo passes only `DOCKER_HOST` and `TESTCONTAINERS_*` through to the integration task.
+
+## Database migrations
+
+The schema lives in `apps/api/src/db.ts` (Drizzle). After changing it:
+
+```bash
+pnpm --filter @consent-layer/api db:generate
+```
+
+and commit the new file in `apps/api/drizzle/`. The API applies pending migrations at startup.
+
+## Commits
+
+Conventional Commits (`feat(gateway): ...`, `fix(ci): ...`). One milestone or fix per commit; update `CHANGELOG.md` and tick `PLAN.md` when a milestone finishes. Never commit secrets: only `.env.example`.
