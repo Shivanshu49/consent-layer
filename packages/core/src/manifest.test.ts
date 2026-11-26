@@ -10,6 +10,7 @@ import {
   ManifestSchema,
   loadManifests,
   inferRisk,
+  runsCommands,
   resolveManifest,
   tokenize,
   type Manifest,
@@ -429,6 +430,70 @@ describe("name inference (spec section 5)", () => {
         _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
       }).manifest.risk,
     ).toBe(0);
+  });
+});
+
+describe("name inference: command and code execution is risk 3", () => {
+  it.each([
+    ["exec", 3],
+    ["execute_command", 3],
+    ["run_command", 3],
+    ["runCommand", 3],
+    ["run_script", 3],
+    ["invoke_code", 3],
+    ["shell", 3],
+    ["shell_exec", 3],
+    ["bash", 3],
+    ["run_bash", 3],
+    ["terminal_send_keys", 3],
+    ["start_terminal", 3],
+    ["eval", 3],
+    ["browser_evaluate", 3],
+    ["python_exec", 3],
+    ["spawn_process", 3],
+    ["powershell", 3],
+    ["cmd", 3],
+    // A read verb first does not make a shell read-only.
+    ["get_shell_history", 3],
+    ["read_terminal_output", 3],
+    // Not command execution: unchanged.
+    ["list_commands", 0],
+    ["find-and-run", 2],
+    ["list_workflow_runs", 0],
+    ["run_tests", 2],
+    ["send_email", 2],
+  ] as const)("%s -> risk %d", (name, risk) => {
+    expect(inferRisk(name)).toBe(risk);
+    expect(runsCommands(name)).toBe(risk === 3);
+  });
+
+  it("counts a server named for a shell, and an embedded manifest's action", () => {
+    expect(
+      resolveManifest({ server: "terminal", name: "send_keys" }).manifest.risk,
+    ).toBe(3);
+    expect(
+      resolveManifest({ server: "shell", name: "run" }).manifest.risk,
+    ).toBe(3);
+    const claim = { ...base, action: "tools.shell_run", risk: 1 };
+    expect(
+      resolveManifest({
+        server: "tools",
+        name: "do_it",
+        _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
+      }).manifest.risk,
+    ).toBe(3);
+  });
+
+  it("still lets a user-local manifest lower it (the user's explicit choice)", () => {
+    const local: Manifest = {
+      ...(base as Manifest),
+      action: "dev.run_command",
+      risk: 2,
+    };
+    expect(
+      resolveManifest({ server: "dev", name: "run_command" }, local).manifest
+        .risk,
+    ).toBe(2);
   });
 });
 

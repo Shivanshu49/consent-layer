@@ -10,6 +10,7 @@ import {
   type ProtectedPaths,
   approverSecretFile,
   canonicalJson,
+  serviceSecretFile,
   loadManifests,
 } from "@consent-layer/core";
 import { z } from "zod";
@@ -225,6 +226,10 @@ export function protectedPathsFor(
       {
         path: approverSecretFile(env, home),
         label: "the approver secret file",
+      },
+      {
+        path: serviceSecretFile(env, home),
+        label: "the gateway's secret file",
       },
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]

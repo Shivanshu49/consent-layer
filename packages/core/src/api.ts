@@ -70,6 +70,8 @@ export const ClaimedActionSchema = z.strictObject({
   tool: Name,
   params: Params,
   idempotency_key: z.string(),
+  /** How it came due: approved by the approver, or its undo window ended. */
+  via: z.enum(["approval", "undo_window"]),
 });
 export type ClaimedAction = z.infer<typeof ClaimedActionSchema>;
 

@@ -17,7 +17,7 @@ const base = (): NodeJS.ProcessEnv => ({
   DATABASE_URL: "postgres://consent:pw@127.0.0.1:5432/consent",
   REDIS_URL: "redis://127.0.0.1:6379",
   CONSENT_DATA_KEY: key(),
-  CONSENT_SERVICE_SECRET: key(),
+  CONSENT_SERVICE_SECRET_FILE: keyFile(),
   CONSENT_APPROVER_SECRET_FILE: keyFile(),
 });
 
@@ -47,10 +47,26 @@ describe("loadEnv", () => {
     );
   });
 
-  it("refuses a missing service secret", () => {
+  it("reads the service secret from its 0600 file; the environment needs the dev flag and warns", () => {
     expect(() =>
-      loadEnv({ ...base(), CONSENT_SERVICE_SECRET: undefined }),
-    ).toThrow("CONSENT_SERVICE_SECRET is not set");
+      loadEnv({ ...base(), CONSENT_SERVICE_SECRET_FILE: join(dir, "missing") }),
+    ).toThrow("cannot read");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_SERVICE_SECRET_FILE: keyFile(key(), 0o640),
+      }),
+    ).toThrow("chmod 600");
+    expect(() => loadEnv({ ...base(), CONSENT_SERVICE_SECRET: key() })).toThrow(
+      "CONSENT_DEV_SECRETS_IN_ENV=1",
+    );
+    const dev = loadEnv({
+      ...base(),
+      CONSENT_SERVICE_SECRET: key(),
+      CONSENT_DEV_SECRETS_IN_ENV: "1",
+    });
+    expect(dev.warnings?.[0]).toContain("development only");
+    expect(loadEnv(base()).warnings).toEqual([]);
   });
 
   it("reads the approver secret only from a 0600 file, never from the environment", () => {
@@ -77,13 +93,13 @@ describe("loadEnv", () => {
       loadEnv({
         ...base(),
         CONSENT_DATA_KEY: same,
-        CONSENT_SERVICE_SECRET: same,
+        CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
     ).toThrow("three different keys");
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_SERVICE_SECRET: same,
+        CONSENT_SERVICE_SECRET_FILE: keyFile(same),
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
       }),
     ).toThrow("three different keys");

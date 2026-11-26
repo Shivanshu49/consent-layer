@@ -49,6 +49,8 @@ export const actions = pgTable(
     keyVersion: smallint(),
     /** Keyed hash of server + tool + params, set while held, so a retry finds the held action. */
     dedupeKey: text(),
+    /** The gateway that proposed it: only that gateway is handed it to run. */
+    proposedBy: text(),
     /** The gateway that claimed (or is running) the action. */
     gatewayId: text(),
     error: text(),

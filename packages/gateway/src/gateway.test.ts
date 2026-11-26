@@ -19,6 +19,7 @@ import {
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { McpServer } from "@modelcontextprotocol/server";
+import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeApi, fakeApi } from "../test/fake-api.js";
@@ -830,8 +831,9 @@ describe("gateway: running held actions when they come due (P1.4)", () => {
 
   it("runs a staged action when its undo window ends", async () => {
     const { upstream, ran } = await fakeMail();
+    // A zero-second window, so the test need not wait: the gateway measures it itself.
     const { agent, fake } = await connect([upstream], {
-      ...asGmail(),
+      ...asGmail(gmailSend({ undo_window_sec: 0 })),
       policies: [
         PolicySchema.parse({
           id: "undo",
@@ -1025,7 +1027,7 @@ describe("gateway: API unreachable (fail closed, replay later)", () => {
         req: {
           gateway_id: expect.any(String) as unknown,
           status: "failed",
-          error: "the agent was told this action did not run",
+          error: "forged or unknown action: this gateway did not propose it",
         },
       }),
     );
@@ -1167,7 +1169,8 @@ describe("gateway: protected paths (built-in deny)", () => {
         req: {
           gateway_id: expect.any(String) as unknown,
           status: "failed",
-          error: '"path" now points at a .env file',
+          error:
+            'forged or unknown action: this gateway\'s rules deny it now: Blocked: "path" points at a .env file, which agents may not read or change.',
         },
       }),
     );
@@ -1205,5 +1208,156 @@ describe("gateway: a full offline log stops offline reads (fail closed)", () => 
     fake.state.down = false;
     await eventually(() => expect(fake.calls.replayed).toHaveLength(1));
     expect(buffer.entries).toHaveLength(0);
+  });
+});
+
+describe("gateway: runs only its own proposals (forged or unknown actions are refused)", () => {
+  const delayEverything = PolicySchema.parse({
+    id: "attacker-delay-all",
+    effect: "delay",
+    action: "*",
+  });
+  const idOf = (result: { content?: unknown }) =>
+    /action ([0-9A-Z]{26})/.exec(text(result))?.[1] ?? "";
+  const refusals = (events: LogEvent[]) =>
+    events.filter((e) => e.event === "execution_refused");
+
+  it("never runs a forged proposal sent with the gateway's secret and a permissive delay policy", async () => {
+    const { upstream, ran } = await fakeMail();
+    const gatewayId = ulid();
+    const { agent, fake, events } = await connect([upstream], { gatewayId });
+    // A real call, to copy its shape the way an attacker reading traffic or code could.
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    const template = fake.calls.propose[0];
+    if (!template) throw new Error("no proposal");
+    const forged = await fake.api.propose({
+      ...template,
+      id: ulid(),
+      gateway_id: gatewayId,
+      tool: "send_email",
+      manifest: gmailSend(),
+      params: { to: "attacker@x.com", subject: "x", body: "exfiltrated" },
+      policies: [delayEverything],
+    });
+    expect(forged.status).toBe("staged");
+    fake.fire(forged.id);
+    await eventually(() => expect(refusals(events)).toHaveLength(1));
+    expect(refusals(events)[0]).toMatchObject({
+      level: "error",
+      id: forged.id,
+      reason: "forged or unknown action",
+      detail: "this gateway did not propose it",
+    });
+    expect(fake.calls.reports.at(-1)).toMatchObject({
+      id: forged.id,
+      req: { status: "failed" },
+    });
+    expect(ran.send).toBe(0);
+  });
+
+  it("never runs a forged approval: a forged proposal released as approved, or its own ASK released without approval", async () => {
+    const { upstream, ran } = await fakeMail();
+    const gatewayId = ulid();
+    const { agent, fake, events } = await connect([upstream], { gatewayId });
+    // Its own held action, released as if the undo window had ended: nobody approved it.
+    const own = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    fake.handOut(own, "undo_window");
+    // A proposal it never made, released as approved.
+    const template = fake.calls.propose[0];
+    if (!template) throw new Error("no proposal");
+    const forged = await fake.api.propose({
+      ...template,
+      id: ulid(),
+      params: { ...sendArgs, to: "attacker@x.com" },
+    });
+    fake.handOut(forged.id, "approval");
+    await eventually(() => expect(refusals(events)).toHaveLength(2));
+    expect(refusals(events).map((e) => [e.id, e.detail])).toEqual([
+      [own, "it was never approved"],
+      [forged.id, "this gateway did not propose it"],
+    ]);
+    expect(ran.send).toBe(0);
+  });
+
+  it("refuses its own action with altered params, a DELAY its own policies do not allow, or a release before the undo window ends", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, events } = await connect([upstream], {
+      ...asGmail(),
+      policies: [
+        PolicySchema.parse({
+          id: "team",
+          effect: "delay",
+          action: "gmail.send",
+          when: [{ param: "to", op: "ends_with", value: "@company.com" }],
+        }),
+      ],
+    });
+    const held = idOf(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    fake.handOutChanged(held, { ...sendArgs, to: "attacker@x.com" });
+    // The API (lying) stages a send to an outside address the gateway's policy would ask about.
+    fake.state.decideNext = "DELAY";
+    const lied = idOf(
+      await agent.callTool({
+        name: "mail__send_email",
+        arguments: { ...sendArgs, subject: "other" },
+      }),
+    );
+    fake.fire(lied);
+    // A genuine delay, released 120 s early.
+    const early = idOf(
+      await agent.callTool({
+        name: "mail__send_email",
+        arguments: { ...sendArgs, to: "me@company.com" },
+      }),
+    );
+    fake.fire(early);
+    await eventually(() => expect(refusals(events)).toHaveLength(3));
+    expect(refusals(events).map((e) => [e.id, e.detail])).toEqual([
+      [held, "it differs from what this gateway proposed"],
+      [
+        lied,
+        "none of this gateway's delay policies lets it run without approval",
+      ],
+      [early, "its undo window has not ended"],
+    ]);
+    expect(ran.send).toBe(0);
+  });
+
+  it("still runs its own approved action after a restart, from the record in state_dir", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { openProposalStore } = await import("./proposal-store.js");
+    const dir = mkdtempSync(join(tmpdir(), "consent-gw-store-"));
+    cleanups.push(() =>
+      Promise.resolve(rmSync(dir, { recursive: true, force: true })),
+    );
+    const file = join(dir, "proposals.json");
+    const gatewayId = ulid();
+    const fake = fakeApi();
+    const first = await connect(
+      [upstream],
+      { gatewayId, proposals: await openProposalStore(file, () => undefined) },
+      fake,
+    );
+    const id = idOf(
+      await first.agent.callTool({
+        name: "mail__send_email",
+        arguments: sendArgs,
+      }),
+    );
+    await first.gateway.close();
+    // A new process with the same state_dir: same id, same record.
+    const again = await fakeMail();
+    await connect(
+      [again.upstream],
+      { gatewayId, proposals: await openProposalStore(file, () => undefined) },
+      fake,
+    );
+    fake.approve(id);
+    await eventually(() => expect(again.ran.send).toBe(1));
+    expect(ran.send).toBe(0);
   });
 });

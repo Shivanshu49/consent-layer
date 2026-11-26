@@ -1,4 +1,9 @@
-import { approverSecretFile, parseKey, readKeyFile } from "@consent-layer/core";
+import {
+  approverSecretFile,
+  loadServiceSecret,
+  parseKey,
+  readKeyFile,
+} from "@consent-layer/core";
 import { z } from "zod";
 
 const Url = (protocols: RegExp) => z.url({ protocol: protocols });
@@ -24,12 +29,14 @@ export interface ApiEnv {
   host: string;
   /** AES-256-GCM key for held actions' params (CONSENT_DATA_KEY). */
   dataKey: Buffer;
-  /** HMAC secret shared with the gateway (CONSENT_SERVICE_SECRET): gateway-scope tokens. */
+  /** HMAC secret shared with the gateway (its chmod 600 file): gateway-scope tokens. */
   serviceSecret: Buffer;
   /** HMAC secret for approver-scope tokens, read from a 0600 file the gateway never sees. */
   approverSecret: Buffer;
   askExpiryMs: number;
   leaseMs: number;
+  /** To log at startup (a dev-only secret in the environment). */
+  warnings?: string[];
 }
 
 /** Validates the API's environment. Throws a readable error (never echoing a value) if invalid. */
@@ -38,10 +45,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   if (!result.success)
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
   const dataKey = parseKey("CONSENT_DATA_KEY", env.CONSENT_DATA_KEY);
-  const serviceSecret = parseKey(
-    "CONSENT_SERVICE_SECRET",
-    env.CONSENT_SERVICE_SECRET,
-  );
+  const { secret: serviceSecret, warning } = loadServiceSecret(env);
   // In the environment it would sit in an .env file an agent can read: it belongs in a file.
   if (env.CONSENT_APPROVER_SECRET !== undefined)
     throw new Error(
@@ -68,5 +72,6 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     approverSecret,
     askExpiryMs: ASK_EXPIRY_SEC * 1000,
     leaseMs: result.data.EXECUTION_LEASE_SEC * 1000,
+    warnings: warning ? [warning] : [],
   };
 }

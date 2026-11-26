@@ -159,15 +159,16 @@ describe("race: approve after expiry", () => {
 });
 
 describe("race: double execution", () => {
-  it("gateways claiming at once never get the same action", async () => {
+  it("parallel claims (two processes of one gateway) never get the same action", async () => {
     const asks = await many();
     for (const { id } of asks) await t.service.approve(id);
     const rounds = await Promise.all([
       t.claim(GATEWAY),
-      t.claim(OTHER_GATEWAY),
       t.claim(GATEWAY),
-      t.claim(OTHER_GATEWAY),
+      t.claim(OTHER_GATEWAY), // not its actions: gets none
+      t.claim(GATEWAY),
     ]);
+    expect(rounds[2]?.actions).toEqual([]);
     const all = rounds.flatMap((r) => r.actions.map((x) => x.id));
     all.push(...(await t.claimAll()));
     expect(all).toHaveLength(N);

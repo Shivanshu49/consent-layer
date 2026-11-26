@@ -342,6 +342,7 @@ export class ActionsService {
             limitParams: limitParams(req.limits, req.params),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,
+            proposedBy: req.gateway_id,
             // ALLOW: the proposing gateway runs it right away.
             gatewayId: status === "executing" ? req.gateway_id : null,
             createdAt: at,
@@ -628,6 +629,8 @@ export class ActionsService {
           and(
             eq(actions.status, "executing"),
             isNull(actions.gatewayId),
+            // Only the gateway that proposed it, which checks it against its own record.
+            eq(actions.proposedBy, gateway_id),
             inArray(actions.server, servers),
             gt(actions.leaseExpiresAt, new Date(now)),
           ),
@@ -660,6 +663,8 @@ export class ActionsService {
           tool: row.tool,
           params,
           idempotency_key: row.id,
+          // Only the approver scope sets approved_at.
+          via: row.approvedAt ? "approval" : "undo_window",
         });
       }
       return { kill_switch: false, actions: claimed };
@@ -720,6 +725,7 @@ export class ActionsService {
           statusReason: "decided by the gateway while the API was unreachable",
           paramsPreview: e.params_preview,
           limitParams: {},
+          proposedBy: gatewayId,
           gatewayId,
           error: e.error ?? null,
           createdAt: new Date(e.created_at),

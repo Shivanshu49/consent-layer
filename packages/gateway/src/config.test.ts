@@ -362,6 +362,7 @@ describe("approver secret and protected paths", () => {
       file,
       join(dir, ".consent-layer"),
       "/home/u/.config/consent-layer/approver.key",
+      "/home/u/.config/consent-layer/service.key",
       join(dir, "manifests"),
     ]);
     const custom = protectedPathsFor(config, file, {

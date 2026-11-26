@@ -76,14 +76,13 @@ Replace the servers you moved with a single entry:
         "/absolute/path/to/consent-layer/packages/gateway/dist/main.js",
         "--config",
         "/absolute/path/to/consent.config.json"
-      ],
-      "env": { "CONSENT_SERVICE_SECRET": "<same value as the API's>" }
+      ]
     }
   }
 }
 ```
 
-The gateway refuses to start without `CONSENT_SERVICE_SECRET` (32 random bytes, base64: the API's value), and refuses to start if `CONSENT_APPROVER_SECRET` is set: the approver secret belongs only to you and the API (see [the API](./api.md#three-keys-kept-apart)), never to the gateway or anything an agent can read. Tools may not touch `.env*` files, `consent.config.json`, `state_dir` or the approver key file ([protected paths](./policies.md#protected-paths)).
+The gateway reads its secret from `~/.config/consent-layer/service.key` (a `chmod 600` file it shares with the API; see [the API](./api.md#three-keys-kept-apart)) and refuses to start without it. It refuses to start if `CONSENT_APPROVER_SECRET` is set: the approver secret belongs only to you and the API, never to the gateway or anything an agent can read. Do not put either secret in `claude_desktop_config.json`. Tools may not touch `.env*` files, `consent.config.json`, `state_dir` or the key files ([protected paths](./policies.md#protected-paths)).
 
 Use absolute paths. Claude Desktop does not start servers from your shell, so a `node` installed with nvm or similar may not be on its `PATH`: run `which node` and paste the result as `command`. The config path can also be set with the `CONSENT_CONFIG` environment variable.
 

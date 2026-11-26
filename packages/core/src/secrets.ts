@@ -22,6 +22,9 @@ export function parseKey(name: string, value: string | undefined): Buffer {
   return key;
 }
 
+const keyFile = (env: NodeJS.ProcessEnv, home: string, name: string) =>
+  join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "consent-layer", name);
+
 /**
  * Where the approver secret lives by default: outside any workspace an agent works in.
  * `CONSENT_APPROVER_SECRET_FILE` overrides it.
@@ -30,14 +33,44 @@ export function approverSecretFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return (
-    env.CONSENT_APPROVER_SECRET_FILE ??
-    join(
-      env.XDG_CONFIG_HOME ?? join(home, ".config"),
-      "consent-layer",
-      "approver.key",
-    )
-  );
+  return env.CONSENT_APPROVER_SECRET_FILE ?? keyFile(env, home, "approver.key");
+}
+
+/** Where the gateway-scope secret lives by default. `CONSENT_SERVICE_SECRET_FILE` overrides it. */
+export function serviceSecretFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return env.CONSENT_SERVICE_SECRET_FILE ?? keyFile(env, home, "service.key");
+}
+
+/** Development only: allows CONSENT_SERVICE_SECRET in the environment (with a warning). */
+export const DEV_SECRETS_FLAG = "CONSENT_DEV_SECRETS_IN_ENV";
+
+/**
+ * The gateway-scope secret, from its chmod 600 file. In the environment it would usually sit in
+ * an .env file an agent can read, so that needs CONSENT_DEV_SECRETS_IN_ENV=1 and returns a
+ * warning to log.
+ */
+export function loadServiceSecret(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): { secret: Buffer; warning?: string } {
+  if (env.CONSENT_SERVICE_SECRET === undefined)
+    return {
+      secret: readKeyFile(
+        "CONSENT_SERVICE_SECRET_FILE",
+        serviceSecretFile(env, home),
+      ),
+    };
+  if (env[DEV_SECRETS_FLAG] !== "1")
+    throw new Error(
+      `CONSENT_SERVICE_SECRET is set in the environment, where an agent may read it. Put it in a chmod 600 file (CONSENT_SERVICE_SECRET_FILE, default ${serviceSecretFile(env, home)}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+    );
+  return {
+    secret: parseKey("CONSENT_SERVICE_SECRET", env.CONSENT_SERVICE_SECRET),
+    warning: `CONSENT_SERVICE_SECRET is read from the environment (${DEV_SECRETS_FLAG}=1): for development only, an agent that can read the environment can act as the gateway.`,
+  };
 }
 
 /**

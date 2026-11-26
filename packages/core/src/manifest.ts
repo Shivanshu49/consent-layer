@@ -162,11 +162,33 @@ const WRITE_VERBS = new Set([
 const matchesWord = (token: string, word: string) =>
   word.endsWith("*") ? token.startsWith(word.slice(0, -1)) : token === word;
 
+// A tool that runs commands or code can do anything the user can, so it is risk 3 unless a
+// user-local manifest says otherwise.
+const EXEC_WORDS = [
+  "exec*", "shell*", "bash", "zsh", "sh", "fish", "powershell", "pwsh", "cmd", "terminal*",
+  "eval*", "subprocess*", "spawn*",
+]; // prettier-ignore
+const RUN_VERBS = new Set(["run", "invoke", "launch"]);
+const RUN_OBJECTS = ["command*", "cmd*", "script*", "code", "program*"];
+
+/** True if a name (tool, server or action) says it runs commands or code. */
+export function runsCommands(name: string): boolean {
+  const tokens = tokenize(name);
+  if (tokens.some((t) => EXEC_WORDS.some((word) => matchesWord(t, word))))
+    return true;
+  return (
+    tokens.some((t) => RUN_VERBS.has(t)) &&
+    tokens.some((t) => RUN_OBJECTS.some((word) => matchesWord(t, word)))
+  );
+}
+
 /**
- * Risk from a tool name alone (spec section 5): errs towards asking. Read-only (0) only if the
- * first word is a read verb and no other word is a write or dangerous verb.
+ * Risk from a tool name alone (spec section 5): errs towards asking. Command or code execution
+ * (`exec`, `run_command`, `shell`, `bash`, `terminal`, `eval`, ...) is 3. Read-only (0) only if
+ * the first word is a read verb and no other word is a write or dangerous verb.
  */
 export function inferRisk(toolName: string): Risk {
+  if (runsCommands(toolName)) return 3;
   const tokens = tokenize(toolName);
   if (
     tokens.some((token) =>
@@ -183,7 +205,8 @@ export function inferRisk(toolName: string): Risk {
 }
 
 function inferManifest(server: string, tool: string): Manifest {
-  const risk = inferRisk(tool);
+  // A server named for a shell ("terminal", "shell") runs commands whatever its tools are called.
+  const risk = runsCommands(server) ? 3 : inferRisk(tool);
   return {
     action: `${server}.${tool}`,
     risk,
@@ -220,7 +243,10 @@ export function resolveManifest(
       action: claimed.action.startsWith(`${tool.server}.`)
         ? claimed.action
         : inferred.action,
-      risk: higher(claimed.risk, inferred.risk),
+      // The server's own action name counts too: `shell.run` is command execution.
+      risk: runsCommands(claimed.action)
+        ? 3
+        : higher(claimed.risk, inferred.risk),
       external: claimed.external || inferred.external,
       reversible: claimed.reversible && inferred.reversible,
       affects: [...new Set([...claimed.affects, ...inferred.affects])],

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { parseKey } from "@consent-layer/core";
+import { loadServiceSecret } from "@consent-layer/core";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -16,6 +16,7 @@ import {
 import { httpConsentApi } from "./api-client.js";
 import { type Upstream, startGateway, stderrLog } from "./gateway.js";
 import { openOfflineBuffer } from "./offline-buffer.js";
+import { loadGatewayId, openProposalStore } from "./proposal-store.js";
 
 function upstream(server: ServerConfig, cwd: string): Upstream {
   const transport =
@@ -41,10 +42,9 @@ async function main() {
   });
   assertNoApproverSecret(process.env);
   // Refuse to start without the secret: without the API nothing but reads could ever run.
-  const secret = parseKey(
-    "CONSENT_SERVICE_SECRET",
-    process.env.CONSENT_SERVICE_SECRET,
-  );
+  const { secret, warning } = loadServiceSecret(process.env);
+  if (warning)
+    stderrLog({ event: "dev_secret_in_env", level: "warn", message: warning });
   const config = await loadConfig(values.config);
   const manifests = await loadAllManifests(config.manifests_dir);
   const buffer = await openOfflineBuffer(
@@ -54,6 +54,12 @@ async function main() {
   const gateway = await startGateway({
     api: httpConsentApi({ url: config.api_url, secret }),
     buffer,
+    // Persistent, so actions held before a restart still come back to this gateway and run.
+    gatewayId: await loadGatewayId(config.state_dir),
+    proposals: await openProposalStore(
+      join(config.state_dir, "proposals.json"),
+      stderrLog,
+    ),
     protectedPaths: protectedPathsFor(config, values.config),
     upstreams: config.servers.map((server) => upstream(server, config.dir)),
     manifests,

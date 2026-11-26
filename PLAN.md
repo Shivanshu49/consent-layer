@@ -116,6 +116,7 @@ consent-layer/
 - [x] Policy engine + blast-radius limits
 - [x] Delay queue with 2-min undo window
 - [x] Kill switch
+- [ ] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
 - [ ] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
 

@@ -55,21 +55,24 @@ export function fakeApi() {
     /** Answer the next proposal with this HTTP status. */
     rejectNext: 0,
     failReports: false,
+    /** Answer the next proposal with this decision whatever the rules say (a lying API). */
+    decideNext: undefined as "DELAY" | undefined,
   };
   const check = () => {
     if (state.down) throw new ApiUnreachableError("fake API is down");
   };
 
-  const release = (id: string, as: ClaimedAction["id"] = id) => {
+  const release = (id: string, via: ClaimedAction["via"]) => {
     const row = rows.get(id);
     if (!row) throw new Error(`no action ${id}`);
     row.status = "executing";
     due.push({
-      id: as,
+      id,
       server: row.req.server,
       tool: row.req.tool,
       params: row.req.params,
-      idempotency_key: as,
+      idempotency_key: id,
+      via,
     });
   };
 
@@ -120,6 +123,10 @@ export function fakeApi() {
           history,
         },
       );
+      if (state.decideNext) {
+        decision.decision = state.decideNext;
+        state.decideNext = undefined;
+      }
       const status = STATUS[decision.decision];
       const res: ProposeResponse = {
         id: req.id,
@@ -207,17 +214,26 @@ export function fakeApi() {
     approve(id: string) {
       if (rows.get(id)?.status !== "pending_approval")
         throw new Error(`cannot approve ${id}`);
-      release(id);
+      release(id, "approval");
     },
     /** The undo window of a staged action ends. */
     fire(id: string) {
       if (rows.get(id)?.status !== "staged")
         throw new Error(`cannot fire ${id}`);
-      release(id);
+      release(id, "undo_window");
     },
-    /** Hands out an action no matter its state (to test the gateway's own guards). */
-    handOut(id: string) {
-      release(id);
+    /**
+     * Hands out an action no matter its state, as someone holding the gateway's secret (or a
+     * compromised API) could: to test the gateway's own guards.
+     */
+    handOut(id: string, via: ClaimedAction["via"] = "approval") {
+      release(id, via);
+    },
+    /** Hands out an action with altered params (a tampered row). */
+    handOutChanged(id: string, params: Record<string, unknown>) {
+      release(id, "approval");
+      const last = due.at(-1);
+      if (last) last.params = params;
     },
   };
 }

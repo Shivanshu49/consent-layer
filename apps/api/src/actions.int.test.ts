@@ -276,6 +276,7 @@ describe("approve, deny, cancel", () => {
         tool: "send_email",
         params: { to: "bob@example.com", subject: "Hi", body: BODY },
         idempotency_key: id,
+        via: "approval",
       },
     ]);
     expect((await t.claim(OTHER_GATEWAY)).actions).toEqual([]);
@@ -395,6 +396,27 @@ describe("kill switch", () => {
     expect(res.body).toEqual({ kill_switch: false, cancelled: 1, failed: 0 });
     expect((await t.row(id)).status_reason).toBe("kill switch");
     expect((await t.propose(READ_CALL)).decision).toBe("ALLOW");
+  });
+});
+
+describe("claims go only to the proposing gateway", () => {
+  it("never hands one gateway's action to another, and says how it came due", async () => {
+    const asked = await t.propose();
+    const staged = await t.propose({
+      policies: [DELAY_SENDS],
+      params: { to: "x@example.com", subject: "s", body: "b" },
+    });
+    await t.user("POST", `/actions/${asked.id}/approve`);
+    t.clock.advance(120_000);
+    await t.service.fire(staged.id);
+    expect((await t.claim(OTHER_GATEWAY)).actions).toEqual([]);
+    const claimed = (await t.claim(GATEWAY)).actions;
+    expect(claimed.map((a) => [a.id, a.via]).sort()).toEqual(
+      [
+        [asked.id, "approval"],
+        [staged.id, "undo_window"],
+      ].sort(),
+    );
   });
 });
 

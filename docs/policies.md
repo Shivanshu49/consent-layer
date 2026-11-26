@@ -19,7 +19,7 @@ Rules run in this order; the first that applies wins.
 |     | Risk tier: 2 or 3                                                                            | ASK                                                   | `risk_tier`      |
 | –   | Anything goes wrong while deciding                                                           | ASK                                                   | `fail_closed`    |
 
-Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. Rule 4 relies on [provenance tracking](./provenance.md).
+Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. A tool whose name (or server name, or embedded manifest action) says it runs commands or code, such as `exec`, `run_command`, `shell`, `bash`, `terminal` or `eval`, is risk 3 unless your own manifest says otherwise. Rule 4 relies on [provenance tracking](./provenance.md).
 
 **What the agent is told**
 
@@ -143,7 +143,7 @@ Built in, before every policy, and not configurable: a tool call is denied if an
 
 The path is resolved the way the OS would before comparing: relative to the folder that holds `consent.config.json`, `~` and `file://` expanded, `../` collapsed, symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded. Writes (risk 1 and up) are also refused on a directory that contains one of these paths, since moving or deleting it would reach them. A held action is checked again just before it runs, in case a path became a symlink meanwhile.
 
-This covers tools that take paths. It does not see inside shell commands: an agent with a terminal tool can still run `cat .env`. Give agents a terminal only through a server you trust, or not at all.
+This covers tools that take paths. It does not see inside shell commands, so tools that run commands or code are risk 3 by default (below) and asked about every time: read the command before you approve it, because an approved `cat .env` reads the file. See the [threat model](./THREAT_MODEL.md).
 
 ## When the API is unreachable
 

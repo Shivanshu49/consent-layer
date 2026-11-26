@@ -1,7 +1,9 @@
+import { Logger } from "@nestjs/common";
 import { createApi } from "./app.module.js";
 import { loadEnv } from "./env.js";
 
 const env = loadEnv();
+for (const warning of env.warnings ?? []) new Logger("Env").warn(warning);
 const api = await createApi(env);
 let closing = false;
 const shutdown = () => {

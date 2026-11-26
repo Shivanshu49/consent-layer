@@ -1,0 +1,71 @@
+# Threat model
+
+Scope: Phase 1. One user, one machine: the gateway (started by the MCP client, e.g. Claude Desktop), the API (loopback only), Postgres and Redis. Updated with each security change.
+
+## Who is trusted
+
+| Party                                                        | Trust                                                                                   |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| The user                                                     | Trusted. The only one who may approve, deny, cancel or turn the kill switch off.        |
+| The agent (the model)                                        | **Untrusted.** It may be prompt-injected, mistaken, or try to get around Consent Layer. |
+| Content the agent reads (emails, pages, files, tool results) | **Untrusted.**                                                                          |
+| Upstream MCP servers                                         | Partly trusted: they run the tools. Their own manifests and hints may only raise risk.  |
+| The gateway, the API, their config and state                 | Trusted code, as long as the agent cannot change or read them (see the gaps).           |
+
+## What we defend against
+
+**Prompt injection.** Every tool result is untrusted content. Calls that follow it, or copy addresses, hosts or long text from it, are tagged `untrusted_content`: at risk 2 they are asked about, at risk 3 denied ([provenance](./provenance.md)). Copy detection is a heuristic; its limits are documented there.
+
+**An agent doing more than the user wants.** Risk tiers from Action Manifests or name inference, deny and delay policies, blast-radius limits (counted in Postgres, held actions included), the undo window and the kill switch ([policies](./policies.md)). Tools whose names say they run commands or code (`exec`, `run_command`, `shell`, `bash`, `terminal`, `eval`) are risk 3 unless a user-local manifest says otherwise, so they are always asked about, and denied when prompted by content the agent read.
+
+**Self-approval.** Approving, denying, cancelling, reading actions and turning the kill switch off need an approver-scope token. Its secret is read only by the API, from a `chmod 600` file outside the workspace (`~/.config/consent-layer/approver.key`). The gateway never holds it and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment. Gateway-scope tokens get 403 on those routes, and the scope is bound into every token's MAC ([API](./api.md#three-keys-kept-apart)).
+
+**Forged proposals.** Whoever holds the gateway's secret can send proposals with their own policies, for example a delay policy that would let a send run after the undo window without approval. The real gateway runs a due action only if all of these hold:
+
+- it proposed that action itself (recorded in `state_dir`, params hashed);
+- the claimed params are exactly the ones it recorded;
+- its own rules, evaluated again just before running, do not deny it (kill switch, protected paths, deny policies);
+- a staged action matches one of the gateway's own delay policies, and the full undo window has passed by the gateway's own clock;
+- a held action was approved through the approver scope.
+
+Anything else is refused and logged at level `error` as `forged or unknown action`. The API hands an action only to the gateway that proposed it.
+
+**Path tricks.** Path parameters are resolved as the OS would (`../`, `~`, `file://`, symlinks including dangling ones, case, Unicode look-alikes, invisible characters, `\`, trailing dots) and denied when they reach `.env*`, `consent.config.json`, `state_dir`, `manifests_dir` or the key files. Writes to a directory holding one of those paths are denied too, and held actions are checked again just before they run ([protected paths](./policies.md#protected-paths)).
+
+**Secrets in reach of the agent.** The gateway secret and the approver secret live in `chmod 600` files outside the workspace, not in `.env`. Their paths are protected from tools. Environment use of the gateway secret needs `CONSENT_DEV_SECRETS_IN_ENV=1` and logs a warning. Tokens live one minute. Held params are encrypted at rest (AES-256-GCM, the action id as associated data) and deleted when the action ends. Logs carry redacted params only.
+
+**Races and replays.** Every transition happens under a Postgres row lock. Cancel vs. timer, approve vs. expiry, the kill switch vs. approvals, and double execution are tested against real Postgres. Each action runs at most once (idempotency key, one claim).
+
+**Outages.** API down: only reads run, and a read runs only if its record fits the bounded offline log. Database down: 503, which the gateway treats as down. Never ALLOW by default.
+
+## What we do not defend against yet
+
+**An agent with shell access as the same OS user.** `chmod 600` protects against other users, not against the user's own processes. An approved shell command, or any tool that runs code, can do the following:
+
+- read the key files, `state_dir` and the gateway's memory or environment (`/proc/<pid>/environ`, a debugger);
+- act as the gateway: steal due actions so they never run, report false results for them, replay invented offline history into the audit trail, or turn the kill switch on;
+- edit the gateway's code or config, or talk to Postgres directly.
+
+Shell tools are risk 3 and asked about every time, but whatever command you approve runs with your full rights: read it first.
+
+**A malicious upstream MCP server.** It runs the tool, so it sees the params and can lie about the result. It can name a destructive tool like a read (`get_item` inferred risk 0) unless a user-local manifest pins it. It can change its tools or put instructions in their descriptions (tool poisoning, rug pulls; see the PLAN.md backlog), and it can ignore the idempotency key. Its output is untrusted content, which helps against injection, not against the server itself.
+
+**Policies sent per request.** The API still decides with the policies and limits the gateway sends. The gateway's re-check keeps forged ones from running anything here, but they still shape what the API records, counts and shows. That is fixed by P1.4b.
+
+**Other gaps:**
+
+- the approvals UI (P2.1, with user authentication) does not exist yet: approving is `curl` with a hand-minted token;
+- the audit log is not yet hash-chained (P1.5);
+- one key version (no rotation yet);
+- two gateway processes sharing one `state_dir` can overwrite each other's records (fail closed: actions are refused, never run twice);
+- a compromised MCP client, a compromised API host, and network attackers against a non-loopback deployment.
+
+## Planned fixes
+
+| Fix                                                                                                                                                                    | Closes                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| **P1.4b**: policies and limits stored in the API, approver-only writes; the gateway config becomes a sync source                                                       | Policies sent per request                                            |
+| **P1.5**: hash-chained, append-only audit log                                                                                                                          | Silent edits to history                                              |
+| **P2.1**: approvals app with real user authentication                                                                                                                  | `curl` approvals                                                     |
+| Backlog: tool definition pinning and description scanning                                                                                                              | Rug pulls, tool poisoning                                            |
+| **Phase 5**: Rust daemon running as its own OS user, which owns the secrets, state and API, with an encrypted token vault; the agent and its tools run as another user | Shell access as the same user, reading keys, state or process memory |

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   SERVICE_TOKEN_TTL_MS,
   approverSecretFile,
+  loadServiceSecret,
   parseKey,
   readKeyFile,
   signServiceToken,
@@ -176,5 +177,40 @@ describe("approver secret file", () => {
     expect(() => readKeyFile("K", file)).toThrow("chmod 600");
     expect(() => readKeyFile("K", join(dir, "missing"))).toThrow("cannot read");
     expect(() => readKeyFile("K", dir)).toThrow("not a regular file");
+  });
+});
+
+describe("service secret", () => {
+  const dir = mkdtempSync(join(tmpdir(), "consent-service-"));
+  const file = join(dir, "service.key");
+  writeFileSync(file, randomBytes(32).toString("base64"));
+  chmodSync(file, 0o600);
+
+  it("reads it from its chmod 600 file, by default under the config dir", () => {
+    expect(
+      loadServiceSecret({ CONSENT_SERVICE_SECRET_FILE: file }).secret,
+    ).toHaveLength(32);
+    expect(() => loadServiceSecret({}, join(dir, "nohome"))).toThrow(
+      join(dir, "nohome", ".config", "consent-layer", "service.key"),
+    );
+  });
+
+  it("refuses it in the environment unless the dev flag is set, and then warns", () => {
+    const value = randomBytes(32).toString("base64");
+    expect(() => loadServiceSecret({ CONSENT_SERVICE_SECRET: value })).toThrow(
+      "CONSENT_DEV_SECRETS_IN_ENV=1",
+    );
+    const dev = loadServiceSecret({
+      CONSENT_SERVICE_SECRET: value,
+      CONSENT_DEV_SECRETS_IN_ENV: "1",
+    });
+    expect(dev.secret).toHaveLength(32);
+    expect(dev.warning).toContain("development only");
+    expect(() =>
+      loadServiceSecret({
+        CONSENT_SERVICE_SECRET: value,
+        CONSENT_DEV_SECRETS_IN_ENV: "true",
+      }),
+    ).toThrow();
   });
 });

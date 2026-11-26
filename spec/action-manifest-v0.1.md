@@ -118,9 +118,10 @@ The gateway infers a manifest from the tool name, erring towards asking.
 
 **Match whole tokens, never raw substrings.** A list entry ending in `*` matches any token that starts with it (`payment*` matches `payment` and `payments`). Every other entry must equal the token (`pay` matches `pay`, not `payload`).
 
-1. If any token matches `delete* remove* destroy* drop purge* wipe* erase* truncate* pay payment* payout* charge* refund* transfer* share* invite* grant* revoke* permission* merge*` → **risk 3**.
-2. Otherwise, if the **first** token is one of `get list read search find query describe view lookup count` **and no other token is a write verb** → **risk 0**. Write verbs (whole tokens): `send post reply forward publish submit upload push commit deploy create add insert append write save set put patch update upsert edit modify change replace rename move copy fork archive restore import sync apply run rerun execute exec trigger dispatch install start stop restart cancel reset enable disable approve reject accept decline assign close lock unlock mark schedule book order buy sign follow subscribe unsubscribe star unstar mute block ban`. Some are also nouns (`get_commit`); that costs a prompt, never a missed one.
-3. Otherwise → **risk 2**.
+1. If the name says it runs commands or code → **risk 3**: a token matches `exec* shell* bash zsh sh fish powershell pwsh cmd terminal* eval* subprocess* spawn*`, or a token is `run`, `invoke` or `launch` and another matches `command* cmd* script* code program*` (`run_command`, `run_script`). This also applies when the **server** name says so (a server named `terminal` or `shell`) and to the `action` of a server-embedded manifest (`tools.shell_run`). A shell can do anything the user can; only a user-local manifest may lower it.
+2. If any token matches `delete* remove* destroy* drop purge* wipe* erase* truncate* pay payment* payout* charge* refund* transfer* share* invite* grant* revoke* permission* merge*` → **risk 3**.
+3. Otherwise, if the **first** token is one of `get list read search find query describe view lookup count` **and no other token is a write verb** → **risk 0**. Write verbs (whole tokens): `send post reply forward publish submit upload push commit deploy create add insert append write save set put patch update upsert edit modify change replace rename move copy fork archive restore import sync apply run rerun execute exec trigger dispatch install start stop restart cancel reset enable disable approve reject accept decline assign close lock unlock mark schedule book order buy sign follow subscribe unsubscribe star unstar mute block ban`. Some are also nouns (`get_commit`); that costs a prompt, never a missed one.
+4. Otherwise → **risk 2**.
 
 | Tool name            | Tokens               | Risk                                        |
 | -------------------- | -------------------- | ------------------------------------------- |
@@ -135,6 +136,10 @@ The gateway infers a manifest from the tool name, erring towards asking.
 | `list_then_send`     | list, then, send     | 2                                           |
 | `get_and_delete`     | get, and, delete     | 3                                           |
 | `list_posts`         | list, posts          | 0 (`posts` is not `post`)                   |
+| `run_command`        | run, command         | 3 (runs commands)                           |
+| `browser_evaluate`   | browser, evaluate    | 3 (`evaluate` runs code)                    |
+| `get_shell_history`  | get, shell, history  | 3 (a read verb does not make a shell safe)  |
+| `list_commands`      | list, commands       | 0 (nothing runs)                            |
 
 Inferred manifests use `action: "<server>.<tool>"`, `reversible: false`, `external: true`, `affects: ["data"]`, no `params_preview` (all parameters redacted), and a description saying the risk was inferred. Decision reasons SHOULD say when a manifest was inferred.
 

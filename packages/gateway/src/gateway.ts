@@ -15,8 +15,8 @@ import {
   type Provenance,
   type ReportRequest,
   type ResolvedManifest,
+  DEFAULT_UNDO_WINDOW_SEC,
   decide,
-  findProtectedPath,
   matchesAction,
   redactParams,
   resolveManifest,
@@ -38,6 +38,11 @@ import {
   type ConsentApi,
 } from "./api-client.js";
 import { type OfflineBuffer, memoryBuffer } from "./offline-buffer.js";
+import {
+  type ProposalStore,
+  hashParams,
+  memoryProposalStore,
+} from "./proposal-store.js";
 import {
   type ProvenanceOptions,
   USER_TURN_META_KEY,
@@ -88,6 +93,8 @@ export interface GatewayOptions {
   api: ConsentApi;
   /** Where offline events wait for the API. Default: in memory. */
   buffer?: OfflineBuffer;
+  /** What this gateway proposed and the API holds: only these may run. Default: in memory. */
+  proposals?: ProposalStore;
   manifests?: ReadonlyMap<string, Manifest>;
   aliases?: Readonly<Record<string, string>>;
   kill_switch?: boolean;
@@ -127,6 +134,11 @@ interface ProxiedTool {
 const PORTABLE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const ClientInfo = z.object({ name: z.string().min(1).max(100) });
 const EXECUTED_MEMORY = 10_000;
+/** Allowed difference between this gateway's clock and the API's. */
+const CLOCK_SKEW_MS = 2000;
+/** The API holds an action at most this long (ASK expiry up to 7 days). */
+const MAX_HOLD_MS = 7 * 86_400_000;
+const RECORD_MARGIN_MS = 86_400_000;
 
 const errorMessage = (err: unknown) =>
   (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -185,6 +197,7 @@ export async function startGateway({
   upstreams,
   api,
   buffer = memoryBuffer(),
+  proposals = memoryProposalStore(),
   manifests = new Map(),
   aliases = {},
   kill_switch = false,
@@ -257,11 +270,9 @@ export async function startGateway({
   let online = true;
   /** The file switch turned on; held actions must be cancelled as soon as the API answers. */
   let cancelHeldPending = kill_switch;
-  /** Proposals whose reply was lost: the agent was told they did not run, so they never may. */
-  const orphans = new Set(
-    buffer.entries.flatMap((e) => (e.kind === "withdraw" ? [e.id] : [])),
-  );
   const executed = new Set<string>();
+  /** Proposals sent whose answer is not recorded yet: a claim for one waits for it. */
+  const inflight = new Map<string, Promise<unknown>>();
   const closing = new AbortController();
   /** Stops the running claim loop's long-poll (kill switch on). */
   let stopClaiming: AbortController | undefined;
@@ -398,17 +409,34 @@ export async function startGateway({
     }
   };
 
-  /** An action that came due (undo window over, or approved): runs at most once, ever. */
+  /**
+   * An action that came due (undo window over, or approved). It runs at most once, and only if
+   * this gateway proposed it exactly so, its own rules still allow it, and it came due the way it
+   * should: a staged action through one of this gateway's delay policies and a full undo window,
+   * a held one through the approver. Anything else was proposed or released by someone holding
+   * the gateway's secret, not by this gateway: refused.
+   */
   const executeClaimed = async (claimed: ClaimedAction) => {
     const key = claimed.idempotency_key;
-    const refuse = async (why: string) => {
-      log({ event: "execution_refused", id: claimed.id, reason: why });
+    const refuse = async (reason: string, detail?: string) => {
+      log({
+        event: "execution_refused",
+        level: "error",
+        id: claimed.id,
+        server: claimed.server,
+        tool: claimed.tool,
+        reason,
+        ...(detail ? { detail } : {}),
+      });
+      await proposals.delete(claimed.id);
       await report(claimed.id, {
         gateway_id: gatewayId,
         status: "failed",
-        error: why,
+        error: (detail ? `${reason}: ${detail}` : reason).slice(0, 300),
       });
     };
+    const forged = (detail: string) =>
+      refuse("forged or unknown action", detail);
     if (executed.has(key)) {
       log({
         event: "execution_refused",
@@ -417,25 +445,60 @@ export async function startGateway({
       });
       return;
     }
-    if (killSwitch) return refuse("kill switch is on");
-    if (orphans.has(claimed.id))
-      return refuse("the agent was told this action did not run");
+    if (killSwitch || apiKillSwitch) return refuse("kill switch is on");
+    await inflight.get(claimed.id);
+    const record = proposals.get(claimed.id);
+    if (!record) return forged("this gateway did not propose it");
+    if (
+      record.server !== claimed.server ||
+      record.tool !== claimed.tool ||
+      record.params_sha256 !== hashParams(claimed.params)
+    )
+      return forged("it differs from what this gateway proposed");
     const proxied = tools.get(
       `${claimed.server}${TOOL_SEPARATOR}${claimed.tool}`,
     );
     if (!proxied) return refuse("tool not available on this gateway");
-    // Checked again now: a path can have become a symlink to .env since the API decided.
-    const hit = findProtectedPath(
-      claimed.params,
-      protectedPaths,
-      proxied.manifest.risk,
+    // This gateway's own rules, now: deny policies, protected paths (a path may have become a
+    // symlink to .env meanwhile), its own delay policies. Limits are the API's to count.
+    const local = decide(
+      {
+        manifest: proxied.manifest,
+        manifest_source: proxied.source,
+        params: claimed.params,
+        provenance: record.provenance,
+        ...(record.provenance_detail
+          ? { provenance_detail: record.provenance_detail }
+          : {}),
+      },
+      {
+        kill_switch: killSwitch,
+        protected_paths: protectedPaths,
+        policies,
+        limits: [],
+      },
     );
-    if (hit)
-      return refuse(`"${hit.param.slice(0, 64)}" now points at ${hit.what}`);
+    if (local.decision === "DENY")
+      return forged(`this gateway's rules deny it now: ${local.reason}`);
+    if (record.status === "staged") {
+      if (claimed.via !== "undo_window")
+        return forged("a staged action handed out as approved");
+      if (local.decision !== "DELAY")
+        return forged(
+          "none of this gateway's delay policies lets it run without approval",
+        );
+      const undoMs =
+        (proxied.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+      if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
+        return forged("its undo window has not ended");
+    } else if (claimed.via !== "approval") {
+      return forged("it was never approved");
+    }
 
     executed.add(key);
     if (executed.size > EXECUTED_MEMORY)
       executed.delete(executed.values().next().value ?? "");
+    await proposals.delete(claimed.id);
     const run = await runUpstream(proxied, claimed.params, key);
     log({
       event: "action",
@@ -610,6 +673,43 @@ export async function startGateway({
         return blocked(res.reason);
       }
       if (res.decision === "ASK" || res.decision === "DELAY") {
+        if (res.status !== "staged" && res.status !== "pending_approval") {
+          outcome("failed", { error: `unexpected status ${res.status}` });
+          return textResult(
+            "Not run: Consent Layer returned an inconsistent answer.",
+            true,
+          );
+        }
+        // Remember it: when it comes due, only what this gateway recorded may run.
+        const until = Math.max(
+          Date.parse(res.execute_at ?? "") || 0,
+          Date.parse(res.expires_at ?? "") || 0,
+          Date.now() + MAX_HOLD_MS,
+        );
+        const recorded = await proposals
+          .put({
+            id: res.id,
+            server: proxied.server,
+            tool: proxied.tool.name,
+            params_sha256: hashParams(params),
+            provenance: origin.provenance,
+            ...(origin.detail
+              ? { provenance_detail: origin.detail.slice(0, 1000) }
+              : {}),
+            status: res.status,
+            proposed_at: proposedAt,
+            keep_until: until + RECORD_MARGIN_MS,
+          })
+          .catch(() => false);
+        if (!recorded) {
+          log({ event: "proposal_not_recorded", level: "error", id: res.id });
+          void api.withdraw(res.id).catch(() => undefined);
+          outcome("failed", { error: "could not record it locally" });
+          return textResult(
+            "Not run: Consent Layer could not record this action locally, so it was withdrawn.",
+            true,
+          );
+        }
         outcome(res.status);
         return heldResult(res.status, res.id, res.reason, res.execute_at);
       }
@@ -743,9 +843,19 @@ export async function startGateway({
       protected_paths: protectedPaths,
     };
     let res: ProposeResponse;
+    const proposedAt = Date.now();
+    let settled = () => {};
+    inflight.set(
+      proposal.id,
+      new Promise<void>((done) => {
+        settled = done;
+      }),
+    );
     try {
       res = await api.propose(proposal);
     } catch (err) {
+      inflight.delete(proposal.id);
+      settled();
       if (err instanceof ApiRejectedError) {
         log({
           event: "proposal_refused",
@@ -759,8 +869,8 @@ export async function startGateway({
         );
       }
       if (!(err instanceof ApiUnreachableError)) throw err;
-      // It may have been recorded before the reply was lost: make sure it never runs.
-      orphans.add(proposal.id);
+      // It may have been recorded before the reply was lost: withdraw it. It can never run here
+      // anyway (this gateway has no record of it).
       if (!(await buffer.add({ kind: "withdraw", id: proposal.id })))
         log({
           event: "offline_event_lost",
@@ -772,7 +882,12 @@ export async function startGateway({
       return decideOffline();
     }
     apiKillSwitch = res.kill_switch;
-    return onDecision(res);
+    try {
+      return await onDecision(res);
+    } finally {
+      inflight.delete(proposal.id);
+      settled();
+    }
   });
 
   startClaiming();
