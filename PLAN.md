@@ -112,7 +112,7 @@ consent-layer/
 ### Phase 1: MVP gateway (Weeks 2–4)
 - [x] MCP proxy intercepting every `tools/call`
 - [ ] Risk tiers + default manifests (Gmail, Slack, GitHub, filesystem)
-- [ ] Provenance tagging (tool-result content = untrusted)
+- [x] Provenance tagging (tool-result content = untrusted)
 - [x] Policy engine + blast-radius limits
 - [ ] Delay queue with 2-min undo window
 - [ ] Kill switch
@@ -164,6 +164,7 @@ consent-layer/
 - [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
 - [ ] Remote (`url`) server authentication
 - [ ] Progress notification forwarding
+- [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
 
 > Targets and prices are working estimates; revise after launch data.
 

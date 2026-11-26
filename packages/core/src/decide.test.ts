@@ -1527,3 +1527,33 @@ describe("decide: common recipient object shapes", () => {
     );
   });
 });
+
+describe("decide: provenance detail in the reason", () => {
+  const detail =
+    '"hacker@x.com" in "to" appeared in the result of mail.read_inbox';
+  it.each([
+    [
+      2,
+      "ASK",
+      `This action may have been prompted by content the agent read (an email, web page or file), not by you: ${detail}.`,
+    ],
+    [
+      3,
+      "DENY",
+      `Blocked: this high-risk action (risk 3) may have been prompted by content the agent read (an email, web page or file), not by you: ${detail}.`,
+    ],
+  ] as const)("risk %d -> %s with the evidence", (risk, decision, reason) => {
+    expect(
+      decide(
+        send(
+          { to: "hacker@x.com" },
+          {
+            manifest: manifest(risk),
+            provenance: "untrusted_content",
+            provenance_detail: detail,
+          },
+        ),
+      ),
+    ).toEqual({ decision, rule_id: "provenance", reason });
+  });
+});

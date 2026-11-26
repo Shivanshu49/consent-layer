@@ -30,6 +30,8 @@ export interface ProposedAction {
   manifest_source?: ResolvedManifest["source"];
   params: Record<string, unknown>;
   provenance: Provenance;
+  /** Why the action counts as untrusted, e.g. '"x@evil.com" in "to" appeared in the result of mail.read_inbox'. */
+  provenance_detail?: string;
 }
 
 /**
@@ -111,7 +113,13 @@ export function decide(
 }
 
 function evaluate(
-  { manifest, manifest_source = "local", params, provenance }: ProposedAction,
+  {
+    manifest,
+    manifest_source = "local",
+    params,
+    provenance,
+    provenance_detail,
+  }: ProposedAction,
   {
     policies = [],
     limits = [],
@@ -120,6 +128,9 @@ function evaluate(
   }: DecisionContext,
 ): Decision {
   const { action, risk } = manifest;
+  const fromContent = provenance_detail
+    ? `${READ_FROM}: ${provenance_detail}`
+    : READ_FROM;
   // Values a rule could not read ("1.5k", an object without an address). They never decide on
   // their own: the call is asked about (never allowed, never silently denied), unless a later rule
   // denies it for its own reason.
@@ -157,7 +168,7 @@ function evaluate(
         decision: "DENY",
         rule_id: "provenance",
         reason: withNotes(
-          `Blocked: this action ${READ_FROM}, and part of it could not be checked.`,
+          `Blocked: this action ${fromContent}, and part of it could not be checked.`,
           review,
         ),
       };
@@ -166,12 +177,12 @@ function evaluate(
       ? {
           decision: "DENY",
           rule_id: "provenance",
-          reason: `Blocked: this high-risk action (risk 3) ${READ_FROM}.`,
+          reason: `Blocked: this high-risk action (risk 3) ${fromContent}.`,
         }
       : {
           decision: "ASK",
           rule_id: "provenance",
-          reason: `This action ${READ_FROM}.`,
+          reason: `This action ${fromContent}.`,
         };
   }
 

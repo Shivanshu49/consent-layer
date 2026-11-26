@@ -74,6 +74,13 @@ export const ConfigSchema = z.strictObject({
     .array(LimitSchema)
     .default([])
     .refine(uniqueIds, "limit ids must be unique"),
+  /** Provenance tracking (docs/provenance.md). */
+  provenance: z
+    .strictObject({
+      /** Calls after a read that stay tainted. Omit: until a new user turn. 0: copy detection only. */
+      taint_calls: z.int().min(0).max(10_000).optional(),
+    })
+    .default({}),
 });
 
 export type ServerConfig =

@@ -48,6 +48,7 @@ Take the servers from Claude Desktop's `mcpServers` and list them in a `consent.
 - `manifests_dir` (optional): your own [Action Manifests](../spec/action-manifest-v0.1.md). They decide which parameters may appear in logs; without one, every parameter is logged as `[redacted]`.
 - `aliases` (optional): apply a local manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.
 - `kill_switch`, `policies`, `limits` (optional): see [Policies, limits and the kill switch](./policies.md).
+- `provenance` (optional): how long content the agent read keeps later actions untrusted; see [Provenance](./provenance.md). Claude Desktop does not signal new user turns, so by default this lasts until the gateway restarts.
 
 Name the official filesystem and GitHub servers `filesystem` and `github` to use the manifests bundled with the gateway.
 

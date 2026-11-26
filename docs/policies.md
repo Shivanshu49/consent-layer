@@ -18,7 +18,7 @@ Rules run in this order; the first that applies wins.
 |     | Risk tier: 2 or 3                                                                            | ASK                                                   | `risk_tier`    |
 | –   | Anything goes wrong while deciding                                                           | ASK                                                   | `fail_closed`  |
 
-Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. Rule 4 starts working with provenance tracking (P1.3).
+Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. Rule 4 relies on [provenance tracking](./provenance.md).
 
 **What the agent is told**
 

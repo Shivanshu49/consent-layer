@@ -31,6 +31,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `docs/policies.md`.
 - Name inference is stricter: read-only (risk 0) only if the first word is a read verb and no other word is a write or dangerous verb (`search_and_replace` -> 2, `list_then_send` -> 2, `get_and_delete` -> 3).
 - Kill switch hot reload: the gateway polls `consent.config.json` and applies `kill_switch` within about a second (`kill_switch_changed`); other edits are logged as `config_change_ignored`. An invalid or missing file forces the kill switch on (`config_invalid`, level error) until it is valid again.
+- P1.3 provenance tracking in the gateway (`provenance.ts`): every tool result is untrusted content. It taints the session for the next `provenance.taint_calls` calls (default: until the client signals a new user turn via `_meta["consent-layer/user_turn"]`; `0`: off). Separately, and across user turns, an action whose params contain an email address, URL host or 21+ character run of text from an earlier result is tagged `untrusted_content`. Untainted calls are tagged `agent`. Memory is bounded per session (256,000 characters, 5,000 addresses and hosts).
+- `provenance_detail` on the action log line and in decision reasons, e.g. `"hacker@x.com" in "to" appeared in the result of mail.read_inbox` (copied text is never quoted).
+- `docs/provenance.md`, including the limits of the heuristic.
 
 ### Changed
 

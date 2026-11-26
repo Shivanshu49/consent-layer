@@ -24,6 +24,11 @@ import {
 } from "@modelcontextprotocol/server";
 import { ulid } from "ulid";
 import { z } from "zod";
+import {
+  type ProvenanceOptions,
+  USER_TURN_META_KEY,
+  createProvenanceTracker,
+} from "./provenance.js";
 
 const VERSION = "0.0.0";
 export const TOOL_SEPARATOR = "__";
@@ -70,6 +75,7 @@ export interface GatewayOptions {
   kill_switch?: boolean;
   policies?: readonly Policy[];
   limits?: readonly Limit[];
+  provenance?: ProvenanceOptions;
   log?: Log;
 }
 
@@ -154,6 +160,7 @@ export async function startGateway({
   kill_switch = false,
   policies = [],
   limits = [],
+  provenance = {},
   log = stderrLog,
 }: GatewayOptions): Promise<Gateway> {
   let killSwitch = kill_switch;
@@ -206,6 +213,8 @@ export async function startGateway({
       }
     }),
   );
+
+  const tracker = createProvenanceTracker(provenance);
 
   // ponytail: in-memory history and pending calls, lost on restart; Postgres takes over in P1.4.
   const history: CountedAction[] = [];
@@ -268,6 +277,14 @@ export async function startGateway({
     }
     pending.delete(pendingKey);
 
+    // Provenance: is this call influenced by content an earlier tool call returned?
+    const session = ctx.sessionId ?? "default";
+    const meta = ctx.mcpReq._meta;
+    const rawTurn = meta?.[USER_TURN_META_KEY];
+    const turn =
+      typeof rawTurn === "string" ? rawTurn.slice(0, 200) : undefined;
+    const origin = tracker.check(session, args ?? {}, turn);
+
     const record: ActionRecord = {
       id: ulid(),
       agent,
@@ -275,7 +292,7 @@ export async function startGateway({
       tool: proxied.tool.name,
       action: proxied.manifest.action,
       params: args ?? {},
-      provenance: "unknown",
+      provenance: origin.provenance,
       status: "proposed",
       created_at: new Date(now).toISOString(),
     };
@@ -285,6 +302,7 @@ export async function startGateway({
         manifest_source: proxied.source,
         params: record.params,
         provenance: record.provenance,
+        ...(origin.detail ? { provenance_detail: origin.detail } : {}),
       },
       { kill_switch: killSwitch, policies, limits, history, now },
     );
@@ -292,6 +310,7 @@ export async function startGateway({
     log({
       event: "action",
       ...summary,
+      ...(origin.detail ? { provenance_detail: origin.detail } : {}),
       ...decision,
       params: redactParams(params, proxied.manifest),
     });
@@ -357,6 +376,8 @@ export async function startGateway({
         { name: proxied.tool.name, arguments: args },
         { signal: ctx.mcpReq.signal },
       );
+      // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
+      tracker.record(session, record.action, result, turn);
       outcome(result.isError ? "failed" : "done", duration());
       return result;
     } catch (err) {

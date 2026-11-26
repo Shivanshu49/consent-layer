@@ -42,6 +42,7 @@ async function main() {
     kill_switch: config.kill_switch,
     policies: config.policies,
     limits: config.limits,
+    provenance: config.provenance,
   });
 
   const stopWatching = watchKillSwitch(
