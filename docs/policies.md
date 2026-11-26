@@ -29,7 +29,7 @@ Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): y
 - Calling the same tool again with the same arguments while an action is held returns that action instead of a new one.
 - While the Consent Layer API is unreachable: `Not run: Consent Layer API unreachable.` for everything except reads (see [below](#when-the-api-is-unreachable)).
 
-Decisions are made by the Consent Layer API (`apps/api`), which also holds and schedules actions; the gateway sends it each call with your policies and limits, and runs what comes due. See [the API](./api.md) for approving, denying and cancelling.
+Decisions are made by the Consent Layer API (`apps/api`), which also holds and schedules actions, using the rules it keeps (see [where the rules live](#where-the-rules-live)). The gateway sends it each call and runs what comes due. See [the API](./api.md) for approving, denying and cancelling.
 
 ## Configuration
 
@@ -122,6 +122,19 @@ Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo
 The API has its own switch (`POST /kill-switch`). The kill switch is **on if either is on**. Turning either on cancels every held action (staged or waiting for approval) with the reason `kill switch`, and stops any action whose undo window had ended but that had not started. Turning it off never brings them back. Approval is refused while it is on.
 
 If the file becomes invalid or is deleted, the gateway keeps its last valid configuration but **forces the kill switch on** and logs `config_invalid` (level `error`). It follows the file's `kill_switch` again once the file is valid (`config_valid_again`).
+
+## Where the rules live
+
+Your policies and limits live in the API, as numbered **revisions**. `consent.config.json` is where you write them: the gateway uploads them as a pending revision at startup and whenever you change them (no restart needed). The API decides with:
+
+- **the confirmed revision**, the last one you confirmed;
+- **plus whatever the pending revision makes stricter, at once.** That means its added deny policies, its added or lowered limits, and the delay policies it drops.
+
+What would make things looser waits for you to confirm the revision: removing a deny policy, removing or raising a limit, adding a delay policy. Until you confirm the first revision, your file counts as stricter-only: deny policies and limits apply, delay policies do not.
+
+To confirm, review the pending revision (`GET /policies/revisions/<id>` shows what it changes and what waits for you) and confirm exactly that content: `POST /policies/revisions/<id>/confirm` with its `content_hash` and your approver token ([the API](./api.md)). The gateway logs `policies_synced`, with the revision's status.
+
+**Which gateways share your limits.** Confirming a revision also confirms the gateway that uploaded it. Your limits count across your confirmed gateways together. Any other gateway id is counted on its own and rate-limited: 20 proposals a minute each, 60 a minute for all of them together. So a proposal forged under a made-up gateway id cannot use up your limits. To stop trusting a gateway (an old machine, or an id you think leaked), revoke it (`POST /gateways/<id>/revoke`): its held actions are cancelled, and it goes back to its own counters and the unconfirmed rate limits. A confirmed gateway may make 600 proposals a minute. Over a rate limit, a proposal is refused (HTTP 429) and not recorded.
 
 ## Bundled manifests
 

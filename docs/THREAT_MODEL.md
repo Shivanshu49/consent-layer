@@ -20,12 +20,12 @@ Scope: Phase 1. One user, one machine: the gateway (started by the MCP client, e
 
 **Self-approval.** Approving, denying, cancelling, reading actions and turning the kill switch off need an approver-scope token. Its secret is read only by the API, from a `chmod 600` file outside the workspace (`~/.config/consent-layer/approver.key`). The gateway never holds it and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment. Gateway-scope tokens get 403 on those routes, and the scope is bound into every token's MAC ([API](./api.md#three-keys-kept-apart)).
 
-**Forged proposals.** Whoever holds the gateway's secret can send proposals with their own policies, for example a delay policy that would let a send run after the undo window without approval. The real gateway runs a due action only if all of these hold:
+**Forged proposals.** Whoever holds the gateway's secret can send proposals. They can no longer bring their own policies (P1.4b), but defence in depth still applies: the real gateway runs a due action only if all of these hold:
 
 - it proposed that action itself (recorded in `state_dir`, params hashed);
 - the claimed params are exactly the ones it recorded;
 - its own rules, evaluated again just before running, do not deny it (kill switch, protected paths, deny policies);
-- a staged action matches one of the gateway's own delay policies, and the full undo window has passed by the gateway's own clock;
+- a staged action matches a confirmed delay policy, and the full undo window has passed by the gateway's own clock;
 - a held action was approved through the approver scope.
 
 Anything else is refused and logged at level `error` as `forged or unknown action`. The API hands an action only to the gateway that proposed it.
@@ -50,7 +50,10 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 
 **A malicious upstream MCP server.** It runs the tool, so it sees the params and can lie about the result. It can name a destructive tool like a read (`get_item` inferred risk 0) unless a user-local manifest pins it. It can change its tools or put instructions in their descriptions (tool poisoning, rug pulls; see the PLAN.md backlog), and it can ignore the idempotency key. Its output is untrusted content, which helps against injection, not against the server itself.
 
-**Policies sent per request.** The API still decides with the policies and limits the gateway sends. The gateway's re-check keeps forged ones from running anything here, but they still shape what the API records, counts and shows. That is fixed by P1.4b.
+**What a holder of the gateway's secret can still do (after P1.4b).** The API now decides with its own confirmed rules, never with rules sent in a proposal. A gateway-scope caller can only upload a pending revision, and a pending revision only tightens. Even so, such a caller can:
+
+- **Create proposals** that are never executed. Under a made-up gateway id they are counted on their own and rate-limited (20 a minute per id, 60 for all unconfirmed ids). Under your real gateway's id, which it can only read from `state_dir` (a protected path), they would count against your limits; revoking that gateway (`POST /gateways/<id>/revoke`) cancels what it holds and stops that.
+- **Upload a stricter pending revision**, for example one denying everything. That is a denial of service until your gateway uploads its config again or you confirm a revision. It is no worse than turning the kill switch on, which gateway scope may also do.
 
 **Other gaps:**
 
@@ -64,7 +67,7 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 
 | Fix                                                                                                                                                                    | Closes                                                               |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| **P1.4b**: policies and limits stored in the API, approver-only writes; the gateway config becomes a sync source                                                       | Policies sent per request                                            |
+| **P1.4b** (done): policies and limits stored in the API, approver-only confirmation; the gateway config is a sync source                                               | Policies sent per request; forged proposals using up limits          |
 | **P1.5**: hash-chained, append-only audit log                                                                                                                          | Silent edits to history                                              |
 | **P2.1**: approvals app with real user authentication                                                                                                                  | `curl` approvals                                                     |
 | Backlog: tool definition pinning and description scanning                                                                                                              | Rug pulls, tool poisoning                                            |

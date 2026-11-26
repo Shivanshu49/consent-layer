@@ -68,6 +68,9 @@ importers:
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
+      ulid:
+        specifier: ^3
+        version: 3.0.2
       zod:
         specifier: ^4
         version: 4.6.7
@@ -93,9 +96,6 @@ importers:
       testcontainers:
         specifier: ^12
         version: 12.2.2(bare-buffer@3.7.3)
-      ulid:
-        specifier: ^3
-        version: 3.0.2
       unplugin-swc:
         specifier: ^2.0.0
         version: 2.0.0(@swc/core@1.16.22(@swc/helpers@0.5.23))(esbuild@0.28.2)(rolldown@1.2.19)(vite@8.3.8(@types/node@24.19.4)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))

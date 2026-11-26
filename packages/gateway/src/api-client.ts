@@ -2,6 +2,8 @@ import {
   type ClaimRequest,
   type ClaimResponse,
   ClaimResponseSchema,
+  type EffectivePolicies,
+  EffectivePoliciesSchema,
   type KillSwitchResponse,
   KillSwitchResponseSchema,
   type OfflineAction,
@@ -9,6 +11,9 @@ import {
   type ProposeResponse,
   ProposeResponseSchema,
   type ReportRequest,
+  type RevisionUpload,
+  type RevisionView,
+  RevisionViewSchema,
   signServiceToken,
 } from "@consent-layer/core";
 import type { z } from "zod";
@@ -38,6 +43,10 @@ export interface ConsentApi {
   withdraw(id: string): Promise<void>;
   cancelHeld(): Promise<KillSwitchResponse>;
   replay(gatewayId: string, actions: OfflineAction[]): Promise<void>;
+  /** The config file's policies and limits, as a revision for the approver to confirm. */
+  uploadRevision(req: RevisionUpload): Promise<RevisionView>;
+  /** The rules in force (confirmed, tightened by the latest pending revision). */
+  effectivePolicies(): Promise<EffectivePolicies>;
   /** True if the API (and its database) answer. Never throws. */
   health(): Promise<boolean>;
 }
@@ -136,6 +145,13 @@ export function httpConsentApi({
       call("POST", "/actions/replay", {
         body: { gateway_id: gatewayId, actions },
       }),
+    uploadRevision: (req) =>
+      call("POST", "/policies/revisions", {
+        body: req,
+        schema: RevisionViewSchema,
+      }),
+    effectivePolicies: () =>
+      call("GET", "/policies/effective", { schema: EffectivePoliciesSchema }),
     health: async () => {
       try {
         const res = await fetch(`${base}/health`, {

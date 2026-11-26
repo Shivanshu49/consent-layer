@@ -75,6 +75,8 @@ async function main() {
     config,
     gateway.setKillSwitch,
     stderrLog,
+    undefined,
+    gateway.setPolicies,
   );
 
   let closing = false;

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   LimitSchema,
   type Manifest,
+  type PolicySet,
   PolicySchema,
   type ProtectedPaths,
   approverSecretFile,
@@ -130,8 +131,9 @@ export async function loadConfig(path: string): Promise<Config> {
 type ConfigLog = (event: { event: string } & Record<string, unknown>) => void;
 
 /**
- * Watches the config file and applies `kill_switch` changes live. Other changes need a restart
- * and are logged as ignored. If the file becomes unreadable or invalid, the last valid config is
+ * Watches the config file and applies `kill_switch` changes live, and hands `policies`/`limits`
+ * changes to `setPolicies` (the gateway uploads them as a revision for the approver). Other
+ * changes need a restart and are logged as ignored. If the file becomes unreadable or invalid, the last valid config is
  * kept but the kill switch is forced on (fail closed) until the file is valid again.
  * ponytail: stat polling (~1 s latency) instead of fs.watch, which misses editors' atomic renames.
  */
@@ -141,12 +143,23 @@ export function watchKillSwitch(
   setKillSwitch: (on: boolean) => void,
   log: ConfigLog,
   intervalMs = 1000,
+  setPolicies?: (set: PolicySet) => void,
 ): () => void {
   const file = resolve(path);
-  const withoutKillSwitch = (config: Config) =>
-    canonicalJson({ ...config, kill_switch: null });
+  const withoutLive = (config: Config) =>
+    canonicalJson({
+      ...config,
+      kill_switch: null,
+      policies: null,
+      limits: null,
+    });
+  const rulesOf = (config: Config): PolicySet => ({
+    policies: config.policies,
+    limits: config.limits,
+  });
   let applied = initial.kill_switch;
-  let rest = withoutKillSwitch(initial);
+  let rest = withoutLive(initial);
+  let rules = canonicalJson(rulesOf(initial));
   let invalid = false;
   let queue = Promise.resolve();
 
@@ -166,14 +179,20 @@ export function watchKillSwitch(
           log({ event: "config_valid_again", file });
         }
         apply(config.kill_switch, { source: "config" });
-        const next = withoutKillSwitch(config);
+        const nextRules = canonicalJson(rulesOf(config));
+        if (setPolicies && nextRules !== rules) {
+          rules = nextRules;
+          setPolicies(rulesOf(config));
+          log({ event: "policies_changed", file });
+        }
+        const next = withoutLive(config);
         if (next !== rest) {
           rest = next;
           log({
             event: "config_change_ignored",
             file,
             message:
-              "Only kill_switch applies live; restart the gateway for other changes.",
+              "Only kill_switch, policies and limits apply live; restart the gateway for other changes.",
           });
         }
       } catch (err) {

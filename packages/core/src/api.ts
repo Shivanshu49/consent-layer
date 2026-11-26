@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
-import { LimitSchema, PolicySchema } from "./policy.js";
+import { PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
 
 export const DECISION_KINDS = ["ALLOW", "DELAY", "ASK", "DENY"] as const;
@@ -32,8 +32,8 @@ export const ProposeRequestSchema = z.strictObject({
   provenance_detail: z.string().max(1000).optional(),
   /** The gateway's config-file kill switch. The API ORs it with its own. */
   kill_switch: z.boolean(),
-  policies: z.array(PolicySchema).max(1000),
-  limits: z.array(LimitSchema).max(1000),
+  // No policies or limits: the API decides with its own revision (P1.4b). A proposal that still
+  // carries them is rejected (strict object).
   /** Checked where the files are: the API runs on the gateway's machine (loopback). */
   protected_paths: ProtectedPathsSchema,
 });
@@ -126,3 +126,34 @@ export type KillSwitchResponse = z.infer<typeof KillSwitchResponseSchema>;
 
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";
+
+/** Gateway scope: the policies and limits in its consent.config.json, as a revision to confirm. */
+export const RevisionUploadSchema = z.strictObject({
+  gateway_id: Ulid,
+  ...PolicySetSchema.shape,
+});
+export type RevisionUpload = z.infer<typeof RevisionUploadSchema>;
+
+export const RevisionViewSchema = z.strictObject({
+  id: Ulid,
+  status: z.enum(["pending", "confirmed", "superseded"]),
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  proposed_by: z.string(),
+  created_at: Instant,
+  confirmed_at: Instant.nullable(),
+  ...PolicySetSchema.shape,
+});
+export type RevisionView = z.infer<typeof RevisionViewSchema>;
+
+/** The rules in force (confirmed, tightened by the latest pending revision). */
+export const EffectivePoliciesSchema = z.strictObject({
+  ...PolicySetSchema.shape,
+  confirmed_revision: Ulid.nullable(),
+  pending_revision: Ulid.nullable(),
+});
+export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
+
+/** Approver scope: confirm exactly the content reviewed. */
+export const ConfirmRevisionSchema = z.strictObject({
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});

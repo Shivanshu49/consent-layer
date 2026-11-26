@@ -215,12 +215,14 @@ describe("watchKillSwitch", () => {
     const config = await loadConfig(file);
     const states: boolean[] = [];
     const events: { event: string; [key: string]: unknown }[] = [];
+    const rules: unknown[] = [];
     const stop = watchKillSwitch(
       file,
       config,
       (on) => states.push(on),
       (e) => events.push(e),
       POLL_MS,
+      (set) => rules.push(set),
     );
     // Let the poller take its first stat before the file changes.
     await new Promise((r) => setTimeout(r, POLL_MS * 3));
@@ -229,7 +231,7 @@ describe("watchKillSwitch", () => {
         file,
         typeof content === "string" ? content : JSON.stringify(content),
       );
-    return { file, states, events, stop, write };
+    return { file, states, events, rules, stop, write };
   }
   const base = { servers: [{ name: "a", command: "x" }] };
 
@@ -292,13 +294,26 @@ describe("watchKillSwitch", () => {
     }
   });
 
+  it("hands policy and limit changes on live (to upload as a revision)", async () => {
+    const w = await watched(base);
+    try {
+      const limits = [{ id: "l", action: "*", max: 1, per: "hour" }];
+      await w.write({ ...base, limits });
+      await vi.waitFor(() =>
+        expect(w.rules).toEqual([{ policies: [], limits }]),
+      );
+      expect(w.events.some((e) => e.event === "config_change_ignored")).toBe(
+        false,
+      );
+    } finally {
+      w.stop();
+    }
+  });
+
   it("logs other changes as needing a restart and leaves the kill switch alone", async () => {
     const w = await watched(base);
     try {
-      await w.write({
-        ...base,
-        limits: [{ id: "l", action: "*", max: 1, per: "hour" }],
-      });
+      await w.write({ ...base, provenance: { taint_calls: 3 } });
       await vi.waitFor(() =>
         expect(w.events.some((e) => e.event === "config_change_ignored")).toBe(
           true,

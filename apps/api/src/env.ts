@@ -20,6 +20,10 @@ const EnvSchema = z.object({
   ASK_EXPIRY_SEC: Seconds(60, 7 * 86_400, 3600),
   /** How long a gateway has to run an action and report back before it is marked failed. */
   EXECUTION_LEASE_SEC: Seconds(10, 86_400, 600),
+  /** Proposals per minute: per confirmed gateway, per unconfirmed gateway, all unconfirmed. */
+  PROPOSALS_PER_MIN: Seconds(1, 100_000, 600),
+  UNCONFIRMED_PROPOSALS_PER_MIN: Seconds(1, 100_000, 20),
+  UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN: Seconds(1, 100_000, 60),
 });
 
 export interface ApiEnv {
@@ -35,6 +39,11 @@ export interface ApiEnv {
   approverSecret: Buffer;
   askExpiryMs: number;
   leaseMs: number;
+  rates: {
+    confirmedPerMin: number;
+    unconfirmedPerMin: number;
+    unconfirmedGlobalPerMin: number;
+  };
   /** To log at startup (a dev-only secret in the environment). */
   warnings?: string[];
 }
@@ -72,6 +81,11 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     approverSecret,
     askExpiryMs: ASK_EXPIRY_SEC * 1000,
     leaseMs: result.data.EXECUTION_LEASE_SEC * 1000,
+    rates: {
+      confirmedPerMin: result.data.PROPOSALS_PER_MIN,
+      unconfirmedPerMin: result.data.UNCONFIRMED_PROPOSALS_PER_MIN,
+      unconfirmedGlobalPerMin: result.data.UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN,
+    },
     warnings: warning ? [warning] : [],
   };
 }

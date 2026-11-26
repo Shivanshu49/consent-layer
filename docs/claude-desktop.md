@@ -88,6 +88,8 @@ Use absolute paths. Claude Desktop does not start servers from your shell, so a 
 
 Quit Claude Desktop completely and reopen it. The tools appear under `consent-layer`, prefixed with their server name.
 
+On first start the gateway uploads your policies and limits to the API as a pending revision: deny policies and limits apply at once, delay policies once you confirm it. Confirm it once ([where the rules live](./policies.md#where-the-rules-live)); that also confirms this gateway, so it shares your limits.
+
 ## 4. Read the log
 
 The gateway writes one JSON line per event to stderr; Claude Desktop saves it to:

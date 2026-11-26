@@ -18,7 +18,11 @@ import {
 } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
 import { z } from "zod";
-import { ConflictError, NotFoundError } from "./actions.service.js";
+import {
+  ConflictError,
+  NotFoundError,
+  TooManyRequestsError,
+} from "./errors.js";
 
 const PUBLIC = "consent-layer/public";
 const SCOPES = "consent-layer/scopes";
@@ -108,6 +112,8 @@ export class ErrorFilter implements ExceptionFilter {
       res
         .status(409)
         .json({ message: err.message, status: err.status ?? null });
+    } else if (err instanceof TooManyRequestsError) {
+      res.status(429).json({ message: err.message });
     } else if (err instanceof IllegalTransitionError) {
       res.status(409).json({ message: err.message, status: err.from });
     } else {

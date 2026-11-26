@@ -7,9 +7,11 @@ import {
   KillSwitchResponseSchema,
   type Manifest,
   type Policy,
+  type PolicySet,
   type ProposeRequest,
   type ProposeResponse,
   ProposeResponseSchema,
+  RevisionViewSchema,
   signServiceToken,
 } from "@consent-layer/core";
 import pg from "pg";
@@ -66,8 +68,6 @@ export const proposal = (
   params: { to: "bob@example.com", subject: "Hi", body: BODY },
   provenance: "agent",
   kill_switch: false,
-  policies: [],
-  limits: [],
   protected_paths: { base_dir: "/work", home_dir: "/home/test", paths: [] },
   ...over,
 });
@@ -105,6 +105,12 @@ export async function startTestApi({
     approverSecret: randomBytes(32),
     askExpiryMs: 3_600_000,
     leaseMs: 600_000,
+    // Generous for the test gateway (confirmed); the defaults for unconfirmed ones.
+    rates: {
+      confirmedPerMin: 100_000,
+      unconfirmedPerMin: 20,
+      unconfirmedGlobalPerMin: 60,
+    },
     ...overrides,
   };
   let now = Date.now();
@@ -157,6 +163,27 @@ export async function startTestApi({
     return reply.body;
   };
 
+  const proposeRaw = async (
+    over: Partial<ProposeRequest> = {},
+  ): Promise<ProposeResponse> =>
+    ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over)));
+  let activeRules = "";
+  const setRules = async (set: PolicySet, gateway_id = GATEWAY) => {
+    const key = JSON.stringify(set);
+    if (key === activeRules) return;
+    const revision = RevisionViewSchema.parse(
+      await ok("POST", "/policies/revisions", { gateway_id, ...set }),
+    );
+    if (revision.status === "pending")
+      await ok(
+        "POST",
+        `/policies/revisions/${revision.id}/confirm`,
+        { content_hash: revision.content_hash },
+        "approver",
+      );
+    activeRules = key;
+  };
+
   return {
     env,
     service: api.service,
@@ -170,10 +197,22 @@ export async function startTestApi({
         now += ms;
       },
     },
-    propose: async (
-      over: Partial<ProposeRequest> = {},
-    ): Promise<ProposeResponse> =>
-      ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over))),
+    /** Uploads a revision as the test gateway and confirms it as the approver. */
+    rules: setRules,
+    /**
+     * Proposes as the test gateway, with `policies`/`limits` as the confirmed rules (none if not
+     * given): what a proposal carried before P1.4b. Use proposeRaw to keep the current rules.
+     */
+    propose: async ({
+      policies,
+      limits,
+      ...over
+    }: Partial<ProposeRequest> &
+      Partial<PolicySet> = {}): Promise<ProposeResponse> => {
+      await setRules({ policies: policies ?? [], limits: limits ?? [] });
+      return proposeRaw(over);
+    },
+    proposeRaw,
     get: async (id: string) =>
       (await ok("GET", `/actions/${id}`, undefined, "approver")) as ActionView,
     claim: async (gateway_id = GATEWAY, wait_ms = 0): Promise<ClaimResponse> =>
@@ -253,10 +292,17 @@ export async function startTestApi({
       }
     },
     reset: async () => {
-      await sql.query("truncate actions");
+      await sql.query("truncate actions, policy_revisions, gateways");
       await sql.query("update settings set kill_switch = false");
+      // The test gateway is one the user has confirmed: it shares the user's limits.
+      await sql.query(
+        "insert into gateways (id, confirmed_at, first_seen_at, last_seen_at) values ($1, now(), now(), now())",
+        [GATEWAY],
+      );
+      activeRules = "";
       timers.calls.length = 0;
-      now = Date.now();
+      // Forward, never back: each test starts in a fresh rate-limit minute.
+      now = Math.max(Date.now(), now) + 120_000;
     },
     close: async () => {
       await api.close();

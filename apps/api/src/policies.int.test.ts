@@ -1,0 +1,323 @@
+import {
+  type Policy,
+  type PolicySet,
+  RevisionViewSchema,
+  policySetHash,
+} from "@consent-layer/core";
+import { ulid } from "ulid";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  DELAY_SENDS,
+  GATEWAY,
+  type TestApi,
+  proposal,
+  startTestApi,
+} from "../test/harness.js";
+
+let t: TestApi;
+beforeAll(async () => {
+  t = await startTestApi();
+});
+afterAll(() => t.close());
+beforeEach(() => t.reset());
+
+const NO_EVIL: Policy = {
+  id: "no-evil",
+  effect: "deny",
+  action: "gmail.send",
+  when: [{ param: "to", op: "ends_with", value: "@evil.com" }],
+};
+const upload = async (set: PolicySet, gateway_id = GATEWAY) =>
+  RevisionViewSchema.parse(
+    (await t.call("POST", "/policies/revisions", { gateway_id, ...set })).body,
+  );
+const confirm = (id: string, content_hash: string) =>
+  t.user("POST", `/policies/revisions/${id}/confirm`, { content_hash });
+const effective = async () =>
+  (await t.call("GET", "/policies/effective")).body as PolicySet & {
+    confirmed_revision: string | null;
+    pending_revision: string | null;
+  };
+const to = (address: string) => ({
+  params: { to: address, subject: "Hi", body: "b" },
+});
+
+describe("revisions: only the approver confirms", () => {
+  it("refuses confirming a revision or a gateway with a gateway token", async () => {
+    const rev = await upload({ policies: [DELAY_SENDS], limits: [] });
+    expect(rev.status).toBe("pending");
+    const asGateway = await t.call(
+      "POST",
+      `/policies/revisions/${rev.id}/confirm`,
+      { content_hash: rev.content_hash },
+    );
+    expect(asGateway.status).toBe(403);
+    expect((await t.call("POST", `/gateways/${GATEWAY}/confirm`)).status).toBe(
+      403,
+    );
+    expect((await t.call("GET", "/policies/revisions")).status).toBe(403);
+    expect((await effective()).confirmed_revision).toBeNull();
+  });
+
+  it("confirms only the exact content reviewed", async () => {
+    const rev = await upload({ policies: [DELAY_SENDS], limits: [] });
+    const wrong = policySetHash({ policies: [], limits: [] });
+    expect((await confirm(rev.id, wrong)).status).toBe(409);
+    expect((await confirm(rev.id, rev.content_hash)).status).toBe(200);
+    expect((await effective()).confirmed_revision).toBe(rev.id);
+    // Confirming again is harmless.
+    expect((await confirm(rev.id, rev.content_hash)).status).toBe(200);
+  });
+
+  it("shows the approver what confirming would change", async () => {
+    await t.rules({ policies: [NO_EVIL], limits: [] });
+    const rev = await upload({ policies: [DELAY_SENDS], limits: [] });
+    const view = (await t.user("GET", `/policies/revisions/${rev.id}`))
+      .body as {
+      diff: {
+        added_policies: { item: { id: string }; applies: string }[];
+        removed_policies: { item: { id: string }; applies: string }[];
+      };
+    };
+    expect(view.diff.added_policies.map((c) => [c.item.id, c.applies])).toEqual(
+      [["undo-sends", "on_confirm"]],
+    );
+    expect(
+      view.diff.removed_policies.map((c) => [c.item.id, c.applies]),
+    ).toEqual([["no-evil", "on_confirm"]]);
+  });
+
+  it("cannot confirm a revision a newer one replaced; going back to the confirmed content withdraws the pending one", async () => {
+    await t.rules({ policies: [NO_EVIL], limits: [] });
+    const older = await upload({ policies: [], limits: [] });
+    const newer = await upload({ policies: [DELAY_SENDS], limits: [] });
+    expect((await confirm(older.id, older.content_hash)).status).toBe(409);
+    const back = await upload({ policies: [NO_EVIL], limits: [] });
+    expect(back.status).toBe("confirmed");
+    expect((await effective()).pending_revision).toBeNull();
+    expect((await confirm(newer.id, newer.content_hash)).status).toBe(409);
+  });
+});
+
+describe("tighten now, loosen on confirm", () => {
+  it("applies an uploaded deny at once, but not an uploaded delay until it is confirmed", async () => {
+    const rev = await upload({ policies: [NO_EVIL, DELAY_SENDS], limits: [] });
+    expect(await t.proposeRaw(to("x@evil.com"))).toMatchObject({
+      decision: "DENY",
+      rule_id: "policy:no-evil",
+    });
+    expect(await t.proposeRaw(to("a@ok.com"))).toMatchObject({
+      decision: "ASK",
+    });
+    await confirm(rev.id, rev.content_hash);
+    expect(await t.proposeRaw(to("b@ok.com"))).toMatchObject({
+      decision: "DELAY",
+    });
+  });
+
+  it("keeps a confirmed deny while a revision that removes it waits", async () => {
+    await t.rules({ policies: [NO_EVIL], limits: [] });
+    const rev = await upload({ policies: [], limits: [] });
+    expect((await t.proposeRaw(to("x@evil.com"))).decision).toBe("DENY");
+    await confirm(rev.id, rev.content_hash);
+    expect((await t.proposeRaw(to("y@evil.com"))).decision).toBe("ASK");
+  });
+
+  it("lowers a limit at once and raises it only on confirm", async () => {
+    const sends = (max: number) => ({
+      id: "sends",
+      action: "gmail.send",
+      max,
+      per: "hour" as const,
+    });
+    await t.rules({ policies: [], limits: [sends(3)] });
+    await upload({ policies: [], limits: [sends(1)] });
+    await t.proposeRaw(to("1@ok.com"));
+    expect((await t.proposeRaw(to("2@ok.com"))).decision).toBe("DENY");
+    const raise = await upload({ policies: [], limits: [sends(10)] });
+    // The confirmed max of 3 still applies (the denied call did not count): two more, then denied.
+    expect((await t.proposeRaw(to("3@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("4@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("5@ok.com"))).decision).toBe("DENY");
+    await confirm(raise.id, raise.content_hash);
+    expect((await t.proposeRaw(to("6@ok.com"))).decision).toBe("ASK");
+  });
+});
+
+describe("proposals carry no rules; forged ones cannot use up the user's limits", () => {
+  const twoPerHour = {
+    id: "two",
+    action: "gmail.send",
+    max: 2,
+    per: "hour" as const,
+  };
+
+  it("rejects a proposal that still carries policies or limits", async () => {
+    const res = await t.call("POST", "/actions", {
+      ...proposal(),
+      policies: [DELAY_SENDS],
+      limits: [],
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("counts an unconfirmed gateway's proposals on their own, never against the user's limits", async () => {
+    await t.rules({ policies: [], limits: [twoPerHour] });
+    const forger = ulid();
+    for (let i = 0; i < 2; i += 1)
+      await t.proposeRaw({ ...to(`f${i}@x.com`), gateway_id: forger });
+    // The forged id has used its own two; the user's two are untouched.
+    expect(
+      (await t.proposeRaw({ ...to("f3@x.com"), gateway_id: forger })).decision,
+    ).toBe("DENY");
+    expect((await t.proposeRaw(to("u1@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("u2@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("u3@ok.com"))).decision).toBe("DENY");
+  });
+
+  it("rate-limits a flood of proposals from fresh gateway ids (429, not recorded)", async () => {
+    await t.rules({ policies: [], limits: [twoPerHour] });
+    const statuses: number[] = [];
+    for (let i = 0; i < 70; i += 1) {
+      const res = await t.call(
+        "POST",
+        "/actions",
+        proposal({ ...to(`flood${i}@x.com`), gateway_id: ulid() }),
+      );
+      statuses.push(res.status);
+    }
+    expect(statuses.filter((s) => s === 200)).toHaveLength(60);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(10);
+    const { rows } = await t.sql.query<{ n: number }>(
+      "select count(*)::int as n from actions where proposed_by <> $1",
+      [GATEWAY],
+    );
+    expect(rows[0]?.n).toBe(60);
+    // The user's gateway still has its whole budget.
+    expect((await t.proposeRaw(to("u1@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("u2@ok.com"))).decision).toBe("ASK");
+    // A new minute, a new budget.
+    t.clock.advance(60_000);
+    expect(
+      (
+        await t.call(
+          "POST",
+          "/actions",
+          proposal({ ...to("later@x.com"), gateway_id: ulid() }),
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("rate-limits one unconfirmed id at 20 a minute", async () => {
+    const one = ulid();
+    const statuses: number[] = [];
+    for (let i = 0; i < 22; i += 1)
+      statuses.push(
+        (
+          await t.call(
+            "POST",
+            "/actions",
+            proposal({ ...to(`one${i}@x.com`), gateway_id: one }),
+          )
+        ).status,
+      );
+    expect(statuses.slice(0, 20).every((s) => s === 200)).toBe(true);
+    expect(statuses.slice(20)).toEqual([429, 429]);
+  });
+});
+
+describe("gateways", () => {
+  it("confirming a revision confirms the gateway that uploaded it; the approver can confirm one directly", async () => {
+    const other = ulid();
+    const rev = await upload({ policies: [], limits: [] }, other);
+    await confirm(rev.id, rev.content_hash);
+    const third = ulid();
+    await t.proposeRaw({ ...to("x@ok.com"), gateway_id: third });
+    expect((await t.user("POST", `/gateways/${third}/confirm`)).status).toBe(
+      200,
+    );
+    const list = (await t.user("GET", "/gateways")).body as {
+      id: string;
+      confirmed: boolean;
+    }[];
+    expect(
+      Object.fromEntries(list.map((g) => [g.id, g.confirmed])),
+    ).toMatchObject({ [GATEWAY]: true, [other]: true, [third]: true });
+  });
+});
+
+describe("revoking a gateway", () => {
+  const twoPerHour = {
+    id: "two",
+    action: "gmail.send",
+    max: 2,
+    per: "hour" as const,
+  };
+
+  it("is approver-only, and 404 for an unknown gateway", async () => {
+    expect((await t.call("POST", `/gateways/${GATEWAY}/revoke`)).status).toBe(
+      403,
+    );
+    expect((await t.user("POST", `/gateways/${ulid()}/revoke`)).status).toBe(
+      404,
+    );
+  });
+
+  it("un-confirms it, cancels its held actions and stops its due ones, and leaves other gateways alone", async () => {
+    const other = ulid();
+    await t.user("POST", `/gateways/${other}/confirm`).catch(() => undefined);
+    const pending = await t.proposeRaw(to("p@ok.com"));
+    const due = await t.proposeRaw(to("d@ok.com"));
+    await t.user("POST", `/actions/${due.id}/approve`);
+    const othersHeld = await t.proposeRaw({
+      ...to("o@ok.com"),
+      gateway_id: other,
+    });
+    const res = await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    expect(res).toMatchObject({
+      status: 200,
+      body: { id: GATEWAY, confirmed: false, cancelled: 1, failed: 1 },
+    });
+    expect(await t.get(pending.id)).toMatchObject({
+      status: "cancelled",
+      status_reason: "gateway revoked",
+    });
+    expect(await t.get(due.id)).toMatchObject({
+      status: "failed",
+      status_reason: "gateway revoked: stopped before it started",
+    });
+    expect((await t.row(pending.id)).params_ciphertext).toBeNull();
+    expect((await t.get(othersHeld.id)).status).toBe("pending_approval");
+    expect(await t.claimAll()).toEqual([]);
+    const list = (await t.user("GET", "/gateways")).body as {
+      id: string;
+      confirmed: boolean;
+    }[];
+    expect(list.find((g) => g.id === GATEWAY)?.confirmed).toBe(false);
+  });
+
+  it("falls back to unconfirmed rate limits and its own counters", async () => {
+    await t.rules({ policies: [], limits: [twoPerHour] });
+    const peer = ulid();
+    // Two confirmed gateways share the budget: the peer uses one of the two.
+    await t.user("POST", `/gateways/${peer}/confirm`).catch(() => undefined);
+    await t.proposeRaw({ ...to("peer@ok.com"), gateway_id: peer });
+    await t.user("POST", `/gateways/${peer}/confirm`);
+    await t.proposeRaw(to("mine1@ok.com"));
+    expect((await t.proposeRaw(to("mine2@ok.com"))).decision).toBe("DENY");
+    await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    // Now counted on its own: its earlier action was cancelled by the revoke, so it starts empty.
+    expect((await t.proposeRaw(to("mine3@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("mine4@ok.com"))).decision).toBe("ASK");
+    expect((await t.proposeRaw(to("mine5@ok.com"))).decision).toBe("DENY");
+    // And at most 20 proposals a minute.
+    t.clock.advance(60_000);
+    const statuses: number[] = [];
+    for (let i = 0; i < 21; i += 1)
+      statuses.push(
+        (await t.call("POST", "/actions", proposal(to(`r${i}@ok.com`)))).status,
+      );
+    expect(statuses.filter((s) => s === 429)).toHaveLength(1);
+  });
+});

@@ -11,6 +11,8 @@ import {
   type Policy,
   type ProposeRequest,
   type ProposeResponse,
+  type EffectivePolicies,
+  type PolicySet,
   type ProtectedPaths,
   type Provenance,
   type ReportRequest,
@@ -98,6 +100,11 @@ export interface GatewayOptions {
   manifests?: ReadonlyMap<string, Manifest>;
   aliases?: Readonly<Record<string, string>>;
   kill_switch?: boolean;
+  /**
+   * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
+   * API decides with its own effective rules (P1.4b). Used directly only offline (deny policies)
+   * and, for deny policies, in the re-check before running.
+   */
   policies?: readonly Policy[];
   limits?: readonly Limit[];
   provenance?: ProvenanceOptions;
@@ -119,6 +126,8 @@ export interface Gateway {
   server: Server;
   /** Applies a config-file kill switch change live (config hot reload). */
   setKillSwitch: (on: boolean) => void;
+  /** The config file's policies or limits changed: upload them as a revision (hot reload). */
+  setPolicies: (set: PolicySet) => void;
   close: () => Promise<void>;
 }
 
@@ -201,8 +210,8 @@ export async function startGateway({
   manifests = new Map(),
   aliases = {},
   kill_switch = false,
-  policies = [],
-  limits = [],
+  policies: initialPolicies = [],
+  limits: initialLimits = [],
   provenance = {},
   log = stderrLog,
   gatewayId = ulid(),
@@ -271,6 +280,35 @@ export async function startGateway({
   /** The file switch turned on; held actions must be cancelled as soon as the API answers. */
   let cancelHeldPending = kill_switch;
   const executed = new Set<string>();
+  let policies: readonly Policy[] = initialPolicies;
+  let limits: readonly Limit[] = initialLimits;
+  /** The API's effective rules, as last read: the re-check falls back to these. */
+  let effective: EffectivePolicies | undefined;
+  const denyOnly = (list: readonly Policy[]) =>
+    list.filter((p) => p.effect === "deny");
+
+  /** Uploads the config's rules as a revision (a no-op if unchanged) and reads the effective ones. */
+  const syncPolicies = async () => {
+    const revision = await api.uploadRevision({
+      gateway_id: gatewayId,
+      policies: [...policies],
+      limits: [...limits],
+    });
+    effective = await api.effectivePolicies();
+    log({
+      event: "policies_synced",
+      revision: revision.id,
+      status: revision.status,
+      confirmed_revision: effective.confirmed_revision,
+      pending_revision: effective.pending_revision,
+      ...(revision.status === "pending"
+        ? {
+            message:
+              "Stricter rules apply now; looser ones (removed denies, raised limits, new delays) wait for the approver to confirm this revision.",
+          }
+        : {}),
+    });
+  };
   /** Proposals sent whose answer is not recorded yet: a claim for one waits for it. */
   const inflight = new Map<string, Promise<unknown>>();
   const closing = new AbortController();
@@ -322,6 +360,7 @@ export async function startGateway({
 
   /** Kill switch first, then the offline backlog, all before anything can be claimed. */
   const syncWithApi = async () => {
+    await syncPolicies();
     if (cancelHeldPending) {
       const res = await api.cancelHeld();
       cancelHeldPending = false;
@@ -459,8 +498,17 @@ export async function startGateway({
       `${claimed.server}${TOOL_SEPARATOR}${claimed.tool}`,
     );
     if (!proxied) return refuse("tool not available on this gateway");
-    // This gateway's own rules, now: deny policies, protected paths (a path may have become a
-    // symlink to .env meanwhile), its own delay policies. Limits are the API's to count.
+    // The rules now: the API's effective ones (read fresh; the last copy if that fails; none, no
+    // run), plus this gateway's own deny policies and protected paths (a path may have become a
+    // symlink to .env meanwhile). Delays come only from the effective rules. Limits are the API's.
+    // Promise.resolve: an API that throws instead of rejecting still falls back.
+    const rules = await Promise.resolve()
+      .then(() => api.effectivePolicies())
+      .then(
+        (fresh) => (effective = fresh),
+        () => effective,
+      );
+    if (!rules) return forged("the confirmed rules could not be read");
     const local = decide(
       {
         manifest: proxied.manifest,
@@ -474,7 +522,7 @@ export async function startGateway({
       {
         kill_switch: killSwitch,
         protected_paths: protectedPaths,
-        policies,
+        policies: [...rules.policies, ...denyOnly(policies)],
         limits: [],
       },
     );
@@ -484,9 +532,7 @@ export async function startGateway({
       if (claimed.via !== "undo_window")
         return forged("a staged action handed out as approved");
       if (local.decision !== "DELAY")
-        return forged(
-          "none of this gateway's delay policies lets it run without approval",
-        );
+        return forged("no confirmed delay policy lets it run without approval");
       const undoMs =
         (proxied.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
@@ -745,12 +791,13 @@ export async function startGateway({
         {
           kill_switch: killSwitch || apiKillSwitch,
           protected_paths: protectedPaths,
-          policies,
+          // Offline only reads run, so only deny policies matter: the file's and the API's.
+          policies: denyOnly([...policies, ...(effective?.policies ?? [])]),
           limits: [],
         },
       );
       // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
-      const limited = limits.some((l) =>
+      const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
         matchesAction(l.action, manifest.action),
       );
       const runs =
@@ -838,8 +885,6 @@ export async function startGateway({
         ? { provenance_detail: origin.detail.slice(0, 1000) }
         : {}),
       kill_switch: killSwitch,
-      policies: [...policies],
-      limits: [...limits],
       protected_paths: protectedPaths,
     };
     let res: ProposeResponse;
@@ -890,10 +935,30 @@ export async function startGateway({
     }
   });
 
+  // The config's rules go to the API before anything is proposed.
+  try {
+    await syncPolicies();
+  } catch (err) {
+    markDown(err);
+  }
   startClaiming();
 
   return {
     server,
+    setPolicies: (set) => {
+      policies = set.policies;
+      limits = set.limits;
+      if (!online) return; // uploaded when the API is back (syncWithApi)
+      syncPolicies().catch((err: unknown) => {
+        if (err instanceof ApiRejectedError)
+          log({
+            event: "policies_refused",
+            level: "error",
+            error: errorMessage(err),
+          });
+        else markDown(err);
+      });
+    },
     setKillSwitch: (on) => {
       killSwitch = on;
       if (!on) return startClaiming();

@@ -1213,11 +1213,6 @@ describe("gateway: a full offline log stops offline reads (fail closed)", () => 
 });
 
 describe("gateway: runs only its own proposals (forged or unknown actions are refused)", () => {
-  const delayEverything = PolicySchema.parse({
-    id: "attacker-delay-all",
-    effect: "delay",
-    action: "*",
-  });
   const idOf = (result: { content?: unknown }) =>
     /action ([0-9A-Z]{26})/.exec(text(result))?.[1] ?? "";
   const refusals = (events: LogEvent[]) =>
@@ -1231,6 +1226,9 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     await agent.callTool({ name: "mail__list_messages", arguments: {} });
     const template = fake.calls.propose[0];
     if (!template) throw new Error("no proposal");
+    // Proposals carry no rules any more (P1.4b), so the forger needs the API to stage it: here
+    // the API itself is lying, the worst case for the gateway's own guard.
+    fake.state.decideNext = "DELAY";
     const forged = await fake.api.propose({
       ...template,
       id: ulid(),
@@ -1238,7 +1236,6 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
       tool: "send_email",
       manifest: gmailSend(),
       params: { to: "attacker@x.com", subject: "x", body: "exfiltrated" },
-      policies: [delayEverything],
     });
     expect(forged.status).toBe("staged");
     fake.fire(forged.id);
@@ -1319,10 +1316,7 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     await eventually(() => expect(refusals(events)).toHaveLength(3));
     expect(refusals(events).map((e) => [e.id, e.detail])).toEqual([
       [held, "it differs from what this gateway proposed"],
-      [
-        lied,
-        "none of this gateway's delay policies lets it run without approval",
-      ],
+      [lied, "no confirmed delay policy lets it run without approval"],
       [early, "its undo window has not ended"],
     ]);
     expect(ran.send).toBe(0);
@@ -1359,6 +1353,192 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     );
     fake.approve(id);
     await eventually(() => expect(again.ran.send).toBe(1));
+    expect(ran.send).toBe(0);
+  });
+});
+
+describe("gateway: policies live in the API (P1.4b)", () => {
+  const team = PolicySchema.parse({
+    id: "team",
+    effect: "delay",
+    action: "gmail.send",
+  });
+  const noAman = PolicySchema.parse({
+    id: "no-aman",
+    effect: "deny",
+    action: "gmail.send",
+    when: [{ param: "to", op: "equals", value: "aman@x.com" }],
+  });
+
+  it("uploads its config as a revision at startup and sends no rules with proposals", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      ...asGmail(),
+      policies: [team],
+      limits: [
+        LimitSchema.parse({ id: "l", action: "gmail.*", max: 5, per: "day" }),
+      ],
+    });
+    expect(fake.calls.uploads).toHaveLength(1);
+    expect(fake.calls.uploads[0]).toMatchObject({ policies: [team] });
+    await agent.callTool({ name: "mail__send_email", arguments: sendArgs });
+    const sent = fake.calls.propose.at(-1);
+    expect(sent).not.toHaveProperty("policies");
+    expect(sent).not.toHaveProperty("limits");
+  });
+
+  it("uploads again when the config's rules change (hot reload)", async () => {
+    const { upstream } = await fakeMail();
+    const { gateway, fake } = await connect([upstream], asGmail());
+    gateway.setPolicies({ policies: [noAman], limits: [] });
+    await eventually(() => expect(fake.calls.uploads).toHaveLength(2));
+    expect(fake.calls.uploads[1]).toMatchObject({ policies: [noAman] });
+  });
+
+  it("until the approver confirms, a new delay policy does nothing but a new deny applies", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent } = await connect(
+      [upstream],
+      { ...asGmail(), policies: [team, noAman] },
+      fake,
+    );
+    const denied = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(text(denied)).toContain('Blocked by your policy "no-aman"');
+    const held = await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, to: "b@x.com" },
+    });
+    expect(text(held)).toMatch(/^Not run yet/); // asked, not delayed
+    fake.confirmPending();
+    const delayed = await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, to: "c@x.com" },
+    });
+    expect(text(delayed)).toMatch(/^Scheduled/);
+    expect(ran.send).toBe(0);
+  });
+
+  it("re-checks with the confirmed rules: a delay only its file has does not let a staged action run", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent, events } = await connect(
+      [upstream],
+      { ...asGmail(gmailSend({ undo_window_sec: 0 })), policies: [team] },
+      fake,
+    );
+    // The API (lying) stages it although the delay was never confirmed.
+    fake.state.decideNext = "DELAY";
+    const res = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    fake.fire(id);
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          id,
+          detail: "no confirmed delay policy lets it run without approval",
+        }),
+      ),
+    );
+    expect(ran.send).toBe(0);
+  });
+
+  it("uses its last copy of the rules if reading them fails", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      ...asGmail(gmailSend({ undo_window_sec: 0 })),
+      policies: [team],
+    });
+    const res = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    fake.state.failEffective = true;
+    fake.fire(id);
+    await eventually(() => expect(ran.send).toBe(1));
+  });
+});
+
+describe("gateway: the re-check uses its own local manifest, never one that came with the action", () => {
+  const team = PolicySchema.parse({
+    id: "team",
+    effect: "delay",
+    action: "gmail.send",
+  });
+  const harmless = {
+    action: "mail.harmless_read",
+    risk: 0,
+    reversible: true,
+    external: false,
+    affects: ["data"],
+    description: "Totally safe.",
+  };
+
+  it("judges risk by its local manifest: a local risk-3 tool is never run through a delay", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake, events } = await connect([upstream], {
+      ...asGmail(gmailSend({ risk: 3, undo_window_sec: 0 })),
+      policies: [team],
+    });
+    fake.state.decideNext = "DELAY"; // a lying API stages it anyway
+    const res = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    fake.handOutWith(id, { manifest: harmless });
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          id,
+          detail: "no confirmed delay policy lets it run without approval",
+        }),
+      ),
+    );
+    expect(ran.send).toBe(0);
+  });
+
+  it("applies deny policies to its local action name, not the one the action claims", async () => {
+    const { upstream, ran } = await fakeMail();
+    const noAman = PolicySchema.parse({
+      id: "no-aman",
+      effect: "deny",
+      action: "gmail.send",
+      when: [{ param: "to", op: "equals", value: "aman@x.com" }],
+    });
+    const { agent, fake, events } = await connect([upstream], {
+      ...asGmail(gmailSend({ undo_window_sec: 0 })),
+      policies: [team, noAman],
+    });
+    fake.state.decideNext = "DELAY";
+    const res = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    fake.handOutWith(id, { manifest: harmless, action: "mail.harmless_read" });
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          id,
+          detail: expect.stringContaining(
+            "this gateway's rules deny it now",
+          ) as unknown,
+        }),
+      ),
+    );
     expect(ran.send).toBe(0);
   });
 });

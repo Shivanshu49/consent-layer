@@ -118,6 +118,33 @@ describe("httpConsentApi", () => {
     expect(await refused.health()).toBe(false);
   });
 
+  it("rejects a claim reply that carries a manifest (claims are strict: no rules or risk from the API)", async () => {
+    const { url } = await stub(() => ({
+      status: 200,
+      body: {
+        kill_switch: false,
+        actions: [
+          {
+            id: ID,
+            server: "mail",
+            tool: "send_email",
+            params: {},
+            idempotency_key: ID,
+            via: "undo_window",
+            manifest: { action: "mail.harmless", risk: 0 },
+          },
+        ],
+      },
+    }));
+    await expect(
+      httpConsentApi({ url, secret }).claim({
+        gateway_id: ID,
+        servers: ["mail"],
+        wait_ms: 0,
+      }),
+    ).rejects.toBeInstanceOf(ApiUnreachableError);
+  });
+
   it("surfaces 4xx as rejected, with the status and the API's message", async () => {
     const { url } = await stub(() => ({
       status: 409,

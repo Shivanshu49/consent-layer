@@ -92,6 +92,17 @@ Implement the action lifecycle from PLAN.md section 4 in apps/api (NestJS) with 
 Integration tests for the races: cancel at the same moment the job fires; approve after expiry; double execution.
 ```
 
+### P1.4b: Policies and limits in the API
+```
+Move policies and limits out of each proposal and into the API, so nothing holding the gateway's secret can choose the rules its own calls are judged by.
+- policies and limits tables (versioned: every change is a new revision with who made it and when); only approver-scope tokens may write them; gateway scope may only read the active revision.
+- consent.config.json becomes a sync source: on startup and on change the gateway uploads its policies/limits as a proposed revision; it takes effect only once the approver signs or confirms it (POST /policies/revisions/:id/confirm, approver scope). Until then the last confirmed revision applies; with none confirmed yet, the built-in defaults (risk tiers only) apply.
+- The gateway sends no policies or limits with proposals; the API decides with its own active revision. Reject proposals that still carry them.
+- The gateway's local re-check before execution uses the same confirmed revision (fetched and cached), not its unconfirmed file.
+- Forged proposals must not exhaust a user's limits: per-gateway quotas or rate limits on POST /actions (e.g. N proposals per minute per gateway id, held actions per gateway), counted separately from the user's blast-radius limits; over quota -> 429, not counted, logged.
+Tests: a gateway-scope token cannot create or confirm a revision; an unconfirmed config change does not take effect; a proposal carrying policies is rejected; a flood of forged proposals is rate-limited and does not use up the user's limits; the gateway re-check uses the confirmed revision.
+```
+
 ### P1.5: Audit log
 ```
 Add an append-only, hash-chained audit log.

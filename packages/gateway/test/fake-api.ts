@@ -1,13 +1,18 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { ulid } from "ulid";
 import {
   type ActionStatus,
   type ClaimedAction,
   type OfflineAction,
+  type PolicySet,
+  type RevisionUpload,
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
   canonicalJson,
   decide,
+  effectivePolicySet,
+  policySetHash,
 } from "@consent-layer/core";
 import {
   ApiRejectedError,
@@ -46,7 +51,12 @@ export function fakeApi() {
     withdrawals: [] as string[],
     cancelHeld: 0,
     replayed: [] as OfflineAction[],
+    uploads: [] as RevisionUpload[],
   };
+  /** Policy revisions: by default every upload is confirmed at once (as if the user had). */
+  const revisions: { confirmed?: PolicySet; pending?: PolicySet } = {};
+  const rules = () =>
+    effectivePolicySet(revisions.confirmed, revisions.pending);
   const state = {
     down: false,
     killSwitch: false,
@@ -57,6 +67,10 @@ export function fakeApi() {
     failReports: false,
     /** Runs just before a claim hands actions out (while the reply is "in flight"). */
     beforeHandOut: undefined as (() => void) | undefined,
+    /** Confirm uploaded revisions at once (true) or leave them pending (false). */
+    autoConfirm: true,
+    /** Fail reads of the effective rules (the re-check then uses its last copy). */
+    failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
     decideNext: undefined as "DELAY" | undefined,
   };
@@ -120,8 +134,8 @@ export function fakeApi() {
         {
           kill_switch: kill,
           protected_paths: req.protected_paths,
-          policies: req.policies,
-          limits: req.limits,
+          policies: rules().policies,
+          limits: rules().limits,
           history,
         },
       );
@@ -208,6 +222,33 @@ export function fakeApi() {
       calls.replayed.push(...actions);
       return Promise.resolve();
     },
+    uploadRevision(req) {
+      check();
+      calls.uploads.push(req);
+      const set: PolicySet = { policies: req.policies, limits: req.limits };
+      if (state.autoConfirm) {
+        revisions.confirmed = set;
+        revisions.pending = undefined;
+      } else revisions.pending = set;
+      return Promise.resolve({
+        id: ulid(),
+        status: state.autoConfirm ? "confirmed" : "pending",
+        content_hash: policySetHash(set),
+        proposed_by: req.gateway_id,
+        created_at: new Date().toISOString(),
+        confirmed_at: state.autoConfirm ? new Date().toISOString() : null,
+        ...set,
+      });
+    },
+    effectivePolicies() {
+      check();
+      if (state.failEffective) throw new ApiUnreachableError("effective lost");
+      return Promise.resolve({
+        ...rules(),
+        confirmed_revision: revisions.confirmed ? ulid() : null,
+        pending_revision: revisions.pending ? ulid() : null,
+      });
+    },
     health: () => Promise.resolve(!state.down),
   };
 
@@ -222,6 +263,12 @@ export function fakeApi() {
         throw new Error(`cannot approve ${id}`);
       release(id, "approval");
     },
+    /** The approver confirms the pending revision. */
+    confirmPending() {
+      if (revisions.pending) revisions.confirmed = revisions.pending;
+      revisions.pending = undefined;
+    },
+    revisions,
     /** The undo window of a staged action ends. */
     fire(id: string) {
       if (rows.get(id)?.status !== "staged")
@@ -234,6 +281,12 @@ export function fakeApi() {
      */
     handOut(id: string, via: ClaimedAction["via"] = "approval") {
       release(id, via);
+    },
+    /** Hands out an action with extra fields, e.g. a manifest of the sender's choosing. */
+    handOutWith(id: string, extra: Record<string, unknown>) {
+      release(id, "undo_window");
+      const last = due.at(-1);
+      if (last) Object.assign(last, extra);
     },
     /** Hands out an action with altered params (a tampered row). */
     handOutChanged(id: string, params: Record<string, unknown>) {

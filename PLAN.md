@@ -116,7 +116,7 @@ consent-layer/
 - [x] Policy engine + blast-radius limits
 - [x] Delay queue with 2-min undo window
 - [x] Kill switch
-- [ ] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
+- [x] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
 - [ ] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
 
@@ -166,6 +166,8 @@ consent-layer/
 - [ ] Remote (`url`) server authentication
 - [ ] Progress notification forwarding
 - [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
+- [ ] Move manifests into the API like policies: proposals still carry the manifest that sets an action's risk. The gateway's re-check uses its own local manifests, but the API should decide with approver-confirmed manifests, not ones sent per request.
+- [ ] Rate limits in Redis for a multi-instance API (today: in memory, per API process).
 
 > Targets and prices are working estimates; revise after launch data.
 

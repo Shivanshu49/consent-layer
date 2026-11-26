@@ -13,6 +13,8 @@ import { openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
 import { ErrorFilter, TokenGuard, bodyErrorHandler } from "./http.js";
+import { PoliciesController } from "./policies.controller.js";
+import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, startTimerWorker } from "./timers.js";
 
 const SWEEP_MS = 60_000;
@@ -22,12 +24,14 @@ export class AppModule {
   static register(
     service: ActionsService,
     secrets: Readonly<Record<TokenScope, Buffer>>,
+    policies?: PoliciesService,
   ): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, ActionsController],
+      controllers: [HealthController, ActionsController, PoliciesController],
       providers: [
         { provide: ActionsService, useValue: service },
+        { provide: PoliciesService, useValue: policies },
         {
           provide: APP_GUARD,
           useFactory: (reflector: Reflector) =>
@@ -60,7 +64,16 @@ export async function createApi(
 ): Promise<Api> {
   const { db, close: closeDb } = await openDb(env.databaseUrl);
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
-  const service = new ActionsService(db, env, timers ?? bull!, now);
+  const policies = new PoliciesService(db, now);
+  const limiter = new ProposalRateLimiter(env.rates, now);
+  const service = new ActionsService(
+    db,
+    env,
+    timers ?? bull!,
+    policies,
+    limiter,
+    now,
+  );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const logger = new Logger("Sweep");
   const sweep = setInterval(() => {
@@ -73,10 +86,11 @@ export async function createApi(
   sweep.unref();
 
   const app = await NestFactory.create<NestExpressApplication>(
-    AppModule.register(service, {
-      gateway: env.serviceSecret,
-      approver: env.approverSecret,
-    }),
+    AppModule.register(
+      service,
+      { gateway: env.serviceSecret, approver: env.approverSecret },
+      policies,
+    ),
     { logger: logLevels },
   );
   // Tool params (file contents, email bodies) can exceed the 100 kB default.

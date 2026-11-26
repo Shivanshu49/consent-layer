@@ -56,22 +56,28 @@ curl -s -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:3001/actions?status=
 curl -s -X POST -H "authorization: Bearer $TOKEN" http://127.0.0.1:3001/actions/<id>/approve
 ```
 
-| Endpoint                                          | Scope    | For                                                                                                                                                 |
-| ------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                                     | none     | 200 while Postgres answers, else 503                                                                                                                |
-| `GET /actions?status=&limit=`, `GET /actions/:id` | approver | Read actions (never params)                                                                                                                         |
-| `POST /actions/:id/approve`                       | approver | `pending_approval -> executing`; refused once expired or while the kill switch is on                                                                |
-| `POST /actions/:id/deny`                          | approver | `pending_approval -> denied`                                                                                                                        |
-| `POST /actions/:id/cancel`                        | approver | `staged` (or `pending_approval`) `-> cancelled`: the undo                                                                                           |
-| `GET /kill-switch`                                | both     | The API's kill switch                                                                                                                               |
-| `POST /kill-switch {"on": true}`                  | both     | On: cancels every held action                                                                                                                       |
-| `POST /kill-switch {"on": false}`                 | approver | Off: revives nothing                                                                                                                                |
-| `POST /actions`                                   | gateway  | Decide and record a call                                                                                                                            |
-| `POST /executions/claim`                          | gateway  | Long-poll for due actions; each is handed out once, only to the gateway that proposed it, with how it came due (`via`: `approval` or `undo_window`) |
-| `POST /actions/:id/result`                        | gateway  | `executing -> done / failed`                                                                                                                        |
-| `POST /actions/:id/withdraw`                      | gateway  | Cancel a held proposal whose reply it lost (the agent was told it did not run)                                                                      |
-| `POST /actions/cancel-held`                       | gateway  | Its file kill switch went on                                                                                                                        |
-| `POST /actions/replay`                            | gateway  | What it decided while the API was unreachable                                                                                                       |
+| Endpoint                                                     | Scope    | For                                                                                                                                                 |
+| ------------------------------------------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                                                | none     | 200 while Postgres answers, else 503                                                                                                                |
+| `GET /actions?status=&limit=`, `GET /actions/:id`            | approver | Read actions (never params)                                                                                                                         |
+| `POST /actions/:id/approve`                                  | approver | `pending_approval -> executing`; refused once expired or while the kill switch is on                                                                |
+| `POST /actions/:id/deny`                                     | approver | `pending_approval -> denied`                                                                                                                        |
+| `POST /actions/:id/cancel`                                   | approver | `staged` (or `pending_approval`) `-> cancelled`: the undo                                                                                           |
+| `GET /kill-switch`                                           | both     | The API's kill switch                                                                                                                               |
+| `POST /kill-switch {"on": true}`                             | both     | On: cancels every held action                                                                                                                       |
+| `POST /kill-switch {"on": false}`                            | approver | Off: revives nothing                                                                                                                                |
+| `POST /actions`                                              | gateway  | Decide and record a call                                                                                                                            |
+| `POST /executions/claim`                                     | gateway  | Long-poll for due actions; each is handed out once, only to the gateway that proposed it, with how it came due (`via`: `approval` or `undo_window`) |
+| `POST /actions/:id/result`                                   | gateway  | `executing -> done / failed`                                                                                                                        |
+| `POST /actions/:id/withdraw`                                 | gateway  | Cancel a held proposal whose reply it lost (the agent was told it did not run)                                                                      |
+| `POST /actions/cancel-held`                                  | gateway  | Its file kill switch went on                                                                                                                        |
+| `POST /actions/replay`                                       | gateway  | What it decided while the API was unreachable                                                                                                       |
+| `POST /policies/revisions`                                   | gateway  | Upload the config's policies and limits as a pending revision (no-op if unchanged)                                                                  |
+| `GET /policies/effective`                                    | both     | The rules in force: confirmed, tightened by the latest pending revision                                                                             |
+| `GET /policies/revisions`, `GET /policies/revisions/:id`     | approver | Revisions; one with what confirming it changes (`diff`, each item `now` or `on_confirm`)                                                            |
+| `POST /policies/revisions/:id/confirm {"content_hash": ...}` | approver | Confirm exactly that content; also confirms the gateway that uploaded it                                                                            |
+| `GET /gateways`, `POST /gateways/:id/confirm`                | approver | Gateways seen; confirmed ones share your limits                                                                                                     |
+| `POST /gateways/:id/revoke`                                  | approver | Un-confirm a gateway: cancels its held actions, stops its due ones, and it falls back to unconfirmed rate limits and its own counters               |
 
 Everything the gateway scope can do either records, runs what was already decided, or stops things: it cannot approve, deny, read actions or turn the kill switch off.
 

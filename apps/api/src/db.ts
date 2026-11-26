@@ -1,5 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { ACTION_STATUSES, DECISION_KINDS } from "@consent-layer/core";
+import {
+  ACTION_STATUSES,
+  DECISION_KINDS,
+  type PolicySet,
+} from "@consent-layer/core";
 import { sql } from "drizzle-orm";
 import { type NodePgDatabase, drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -81,7 +85,45 @@ export const settings = pgTable("settings", {
   updatedAt: instant().notNull().defaultNow(),
 });
 
-export const schema = { actions, settings };
+export const revisionStatus = pgEnum("revision_status", [
+  "pending",
+  "confirmed",
+  "superseded",
+]);
+
+/**
+ * Versions of the user's policies and limits (P1.4b). Gateways upload pending ones from their
+ * config file; only the approver confirms. In force: the latest confirmed, tightened by the latest
+ * pending (core effectivePolicySet).
+ */
+export const policyRevisions = pgTable(
+  "policy_revisions",
+  {
+    id: text().primaryKey(),
+    status: revisionStatus().notNull(),
+    content: jsonb().$type<PolicySet>().notNull(),
+    /** sha256 of the canonical content: what the approver confirms. */
+    contentHash: text().notNull(),
+    /** The gateway that uploaded it. */
+    proposedBy: text().notNull(),
+    createdAt: instant().notNull(),
+    confirmedAt: instant(),
+  },
+  (t) => [index("policy_revisions_status_idx").on(t.status, t.createdAt)],
+);
+
+/**
+ * Gateways seen by the API. Confirmed ones share the user's limits; any other id is counted on
+ * its own and rate-limited, so forged ids cannot use up the user's limits.
+ */
+export const gateways = pgTable("gateways", {
+  id: text().primaryKey(),
+  confirmedAt: instant(),
+  firstSeenAt: instant().notNull(),
+  lastSeenAt: instant().notNull(),
+});
+
+export const schema = { actions, settings, policyRevisions, gateways };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
 

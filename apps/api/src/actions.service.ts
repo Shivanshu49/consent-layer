@@ -41,18 +41,20 @@ import {
 } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { dedupeKey, openParams, sealParams } from "./crypto.js";
-import { type ActionRow, type Db, actions, settings } from "./db.js";
+import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
 import type { ApiEnv } from "./env.js";
 
-export class NotFoundError extends Error {}
-export class ConflictError extends Error {
-  constructor(
-    message: string,
-    readonly status?: ActionStatus,
-  ) {
-    super(message);
-  }
-}
+import {
+  ConflictError,
+  NotFoundError,
+  TooManyRequestsError,
+} from "./errors.js";
+import type {
+  PoliciesService,
+  ProposalRateLimiter,
+} from "./policies.service.js";
+
+export { ConflictError, NotFoundError, TooManyRequestsError };
 
 /** BullMQ timers. Never awaited on the request path: the sweep catches anything they miss. */
 export interface Timers {
@@ -144,6 +146,8 @@ export class ActionsService {
     private readonly db: Db,
     private readonly env: ApiEnv,
     private readonly timers: Timers,
+    private readonly policies: PoliciesService,
+    private readonly limiter: ProposalRateLimiter,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -233,7 +237,16 @@ export class ActionsService {
 
   // --- proposals --------------------------------------------------------------------------------
 
-  private async history(tx: Tx, now: number): Promise<CountedAction[]> {
+  /**
+   * Actions counting towards limits: those of every confirmed gateway when the proposer is
+   * confirmed (the user's shared budget), otherwise only the proposer's own.
+   */
+  private async history(
+    tx: Tx,
+    now: number,
+    gatewayId: string,
+    confirmed: boolean,
+  ): Promise<CountedAction[]> {
     const rows = await tx
       .select({
         id: actions.id,
@@ -246,6 +259,9 @@ export class ActionsService {
         and(
           gt(actions.createdAt, new Date(now - LONGEST_WINDOW_MS)),
           notInArray(actions.status, RELEASED),
+          confirmed
+            ? sql`${actions.proposedBy} in ${this.policies.confirmedGatewayIds}`
+            : eq(actions.proposedBy, gatewayId),
         ),
       );
     return rows.map((r) => ({
@@ -256,8 +272,22 @@ export class ActionsService {
     }));
   }
 
-  /** Decides one tools/call (core decide, limits counted from Postgres) and records it. */
+  /**
+   * Decides one tools/call with the API's own rules (core decide, limits counted from Postgres)
+   * and records it. Rate-limited per gateway; unconfirmed gateways tightly.
+   */
   async propose(req: ProposeRequest): Promise<ProposeResponse> {
+    const confirmedGateway = await this.policies.isConfirmedGateway(
+      req.gateway_id,
+    );
+    if (!this.limiter.take(req.gateway_id, confirmedGateway)) {
+      this.logger.warn(
+        `Proposal refused: gateway ${req.gateway_id} (${confirmedGateway ? "confirmed" : "unconfirmed"}) is over its rate limit`,
+      );
+      throw new TooManyRequestsError(
+        "Too many proposals from this gateway; try again in a minute",
+      );
+    }
     const now = this.now();
     const dedupe = dedupeKey(
       this.env.dataKey,
@@ -269,6 +299,8 @@ export class ActionsService {
       async (tx) => {
         const apiKill = await this.killSwitch(tx, "share");
         await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
+        await this.policies.touchGateway(tx, req.gateway_id);
+        const rules = await this.policies.effective(tx);
         // The gateway retrying the same proposal gets the same answer.
         const [same] = await tx
           .select()
@@ -310,10 +342,13 @@ export class ActionsService {
           },
           {
             kill_switch: killSwitch,
-            policies: req.policies,
-            limits: req.limits,
+            policies: rules.policies,
+            limits: rules.limits,
             protected_paths: req.protected_paths,
-            history: req.limits.length > 0 ? await this.history(tx, now) : [],
+            history:
+              rules.limits.length > 0
+                ? await this.history(tx, now, req.gateway_id, confirmedGateway)
+                : [],
             now,
           },
         );
@@ -339,7 +374,7 @@ export class ActionsService {
             reason: decision.reason,
             status,
             paramsPreview: redactParams(req.params, req.manifest),
-            limitParams: limitParams(req.limits, req.params),
+            limitParams: limitParams(rules.limits, req.params),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,
             proposedBy: req.gateway_id,
@@ -763,6 +798,43 @@ export class ActionsService {
       { statusReason: "kill switch: stopped before it started" },
     );
     return { cancelled, failed };
+  }
+
+  /**
+   * Approver scope: un-confirms a gateway. Its held actions are cancelled and its due-but-unstarted
+   * ones stopped; from now on it gets unconfirmed rate limits and its own separate counters.
+   */
+  async revokeGateway(id: string): Promise<{
+    id: string;
+    confirmed: false;
+    cancelled: number;
+    failed: number;
+  }> {
+    return this.db.transaction(async (tx) => {
+      // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
+      await this.killSwitch(tx, "update");
+      const [gateway] = await tx
+        .update(gateways)
+        .set({ confirmedAt: null })
+        .where(eq(gateways.id, id))
+        .returning({ id: gateways.id });
+      if (!gateway) throw new NotFoundError(`No gateway ${id}`);
+      const cancelled = await this.moveAll(
+        tx,
+        statusesThatCanBecome("cancelled"),
+        "cancelled",
+        eq(actions.proposedBy, id),
+        { statusReason: "gateway revoked" },
+      );
+      const failed = await this.moveAll(
+        tx,
+        ["executing"],
+        "failed",
+        and(isNull(actions.gatewayId), eq(actions.proposedBy, id)),
+        { statusReason: "gateway revoked: stopped before it started" },
+      );
+      return { id, confirmed: false, cancelled, failed };
+    });
   }
 
   /** ON cancels every held action; OFF never revives them. */
