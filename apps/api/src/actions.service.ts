@@ -40,6 +40,12 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
+import {
+  type Actor,
+  type AuditEntry,
+  type AuditLog,
+  RefusalTally,
+} from "./audit.js";
 import { dedupeKey, openParams, sealParams } from "./crypto.js";
 import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
 import type { ApiEnv } from "./env.js";
@@ -105,6 +111,62 @@ function limitParams(
   );
 }
 
+/** An action's identity in audit payloads: never params, only the redacted preview. */
+const actionRef = (row: ActionRow) => ({
+  server: row.server,
+  tool: row.tool,
+  action: row.action,
+});
+
+function transition(
+  row: ActionRow,
+  from: ActionStatus | null | undefined,
+  actor: Actor,
+): AuditEntry {
+  return {
+    event_type: `action.${row.status}`,
+    actor,
+    action_id: row.id,
+    agent: row.agent,
+    payload: {
+      ...actionRef(row),
+      ...(from ? { from } : {}),
+      to: row.status,
+      ...(row.statusReason ? { status_reason: row.statusReason } : {}),
+      ...(row.error ? { error: row.error } : {}),
+      ...(row.gatewayId ? { gateway_id: row.gatewayId } : {}),
+    },
+  };
+}
+
+function proposedEntry(
+  row: ActionRow,
+  source: "live" | "offline_replay" = "live",
+): AuditEntry {
+  return {
+    event_type: "action.proposed",
+    actor: "agent",
+    action_id: row.id,
+    agent: row.agent,
+    source,
+    occurred_at: row.createdAt,
+    payload: {
+      ...actionRef(row),
+      risk: row.risk,
+      provenance: row.provenance,
+      ...(row.provenanceDetail
+        ? { provenance_detail: row.provenanceDetail }
+        : {}),
+      decision: row.decision,
+      rule_id: row.ruleId,
+      reason: row.reason,
+      status: row.status,
+      params_preview: row.paramsPreview,
+      ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
+    },
+  };
+}
+
 /** What callers may see of an action: never params or ciphertext. */
 export function view(row: ActionRow) {
   return {
@@ -139,6 +201,8 @@ export type ActionView = ReturnType<typeof view>;
  */
 export class ActionsService {
   private readonly ready = new EventEmitter().setMaxListeners(0);
+  /** Rate-limited proposals, recorded as one summary per gateway per minute (by the sweep). */
+  private readonly refusals = new RefusalTally();
   private readonly closing = new AbortController();
   private readonly logger = new Logger("Actions");
 
@@ -148,11 +212,17 @@ export class ActionsService {
     private readonly timers: Timers,
     private readonly policies: PoliciesService,
     private readonly limiter: ProposalRateLimiter,
+    private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
   ) {}
 
   close(): void {
     this.closing.abort();
+  }
+
+  /** On shutdown: records the refusals of the minute still open. */
+  async flushRefusals(): Promise<void> {
+    await this.audit.appendNow(this.refusals.drain(this.now(), true));
   }
 
   // --- the one place statuses change ---------------------------------------------------------
@@ -176,6 +246,7 @@ export class ActionsService {
     row: Pick<ActionRow, "id" | "status">,
     to: ActionStatus,
     set: ActionUpdate = {},
+    actor: Actor = "system",
   ): Promise<ActionRow> {
     assertTransition(row.status, to);
     const at = new Date(this.now());
@@ -190,6 +261,7 @@ export class ActionsService {
       .where(and(eq(actions.id, row.id), eq(actions.status, row.status)))
       .returning();
     if (!updated) throw new ConflictError(`Action ${row.id} changed meanwhile`);
+    await this.audit.append(tx, [transition(updated, row.status, actor)]);
     return updated;
   }
 
@@ -200,6 +272,7 @@ export class ActionsService {
     to: ActionStatus,
     where: SQL | undefined,
     set: ActionUpdate,
+    actor: Actor,
   ): Promise<number> {
     for (const status of from) assertTransition(status, to);
     const at = new Date(this.now());
@@ -212,7 +285,14 @@ export class ActionsService {
         ...this.terminalFields(to, at),
       })
       .where(and(inArray(actions.status, from), where))
-      .returning({ id: actions.id });
+      .returning();
+    // A bulk move has no single "from": each row's comes from the transition table's sources.
+    await this.audit.append(
+      tx,
+      moved.map((row) =>
+        transition(row, from.length === 1 ? from[0] : null, actor),
+      ),
+    );
     return moved.length;
   }
 
@@ -281,6 +361,7 @@ export class ActionsService {
       req.gateway_id,
     );
     if (!this.limiter.take(req.gateway_id, confirmedGateway)) {
+      this.refusals.record(req.gateway_id, confirmedGateway, this.now());
       this.logger.warn(
         `Proposal refused: gateway ${req.gateway_id} (${confirmedGateway ? "confirmed" : "unconfirmed"}) is over its rate limit`,
       );
@@ -393,6 +474,7 @@ export class ActionsService {
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
+        await this.audit.append(tx, [proposedEntry(row)]);
         return { row, duplicate: false, apiKill, created: true };
       },
     );
@@ -447,9 +529,13 @@ export class ActionsService {
           `Cannot cancel: the action is ${row.status}`,
           row.status,
         );
-      return this.move(tx, row, "cancelled", {
-        statusReason: "cancelled by the user",
-      });
+      return this.move(
+        tx,
+        row,
+        "cancelled",
+        { statusReason: "cancelled by the user" },
+        "user",
+      );
     });
     return view(row);
   }
@@ -467,10 +553,16 @@ export class ActionsService {
           `Cannot withdraw: the action is ${row.status}`,
           row.status,
         );
-      return this.move(tx, row, "cancelled", {
-        statusReason:
-          "withdrawn by the gateway: its reply was lost and the agent was told it did not run",
-      });
+      return this.move(
+        tx,
+        row,
+        "cancelled",
+        {
+          statusReason:
+            "withdrawn by the gateway: its reply was lost and the agent was told it did not run",
+        },
+        "agent",
+      );
     });
     return view(row);
   }
@@ -490,13 +582,21 @@ export class ActionsService {
           conflict: "Cannot approve: the approval window has closed",
         };
       }
-      const approved = await this.move(tx, row, "approved", {
-        approvedAt: new Date(this.now()),
-      });
+      const approved = await this.move(
+        tx,
+        row,
+        "approved",
+        { approvedAt: new Date(this.now()) },
+        "user",
+      );
       return {
-        row: await this.move(tx, approved, "executing", {
-          leaseExpiresAt: new Date(this.now() + this.env.leaseMs),
-        }),
+        row: await this.move(
+          tx,
+          approved,
+          "executing",
+          { leaseExpiresAt: new Date(this.now() + this.env.leaseMs) },
+          "user",
+        ),
         conflict: undefined,
       };
     });
@@ -516,9 +616,13 @@ export class ActionsService {
           conflict: "Cannot deny: the approval window has closed",
         };
       return {
-        row: await this.move(tx, row, "denied", {
-          statusReason: "denied by the user",
-        }),
+        row: await this.move(
+          tx,
+          row,
+          "denied",
+          { statusReason: "denied by the user" },
+          "user",
+        ),
         conflict: undefined,
       };
     });
@@ -582,6 +686,7 @@ export class ActionsService {
 
   /** Backstop for lost timers and crashed gateways; runs every minute without Redis. */
   async sweep(): Promise<void> {
+    await this.audit.appendNow(this.refusals.drain(this.now()));
     const now = new Date(this.now());
     const due = (status: ActionStatus, column: PgColumn) =>
       this.db
@@ -705,6 +810,18 @@ export class ActionsService {
           via: row.approvedAt ? "approval" : "undo_window",
         });
       }
+      await this.audit.append(
+        tx,
+        rows
+          .filter((row) => claimed.some((c) => c.id === row.id))
+          .map((row) => ({
+            event_type: "action.claimed",
+            actor: "agent" as const,
+            action_id: row.id,
+            agent: row.agent,
+            payload: { ...actionRef(row), gateway_id },
+          })),
+      );
       return { kill_switch: false, actions: claimed };
     });
   }
@@ -723,12 +840,18 @@ export class ActionsService {
           "Cannot report: another gateway holds this action",
           row.status,
         );
-      return this.move(tx, row, req.status, {
-        error: req.error ?? null,
-        ...(req.status === "failed"
-          ? { statusReason: "the tool call failed" }
-          : {}),
-      });
+      return this.move(
+        tx,
+        row,
+        req.status,
+        {
+          error: req.error ?? null,
+          ...(req.status === "failed"
+            ? { statusReason: "the tool call failed" }
+            : {}),
+        },
+        "agent",
+      );
     });
     return view(row);
   }
@@ -745,34 +868,48 @@ export class ActionsService {
         assertTransition("proposed", "executing");
         assertTransition("executing", e.status);
       }
-      const rows = await this.db
-        .insert(actions)
-        .values({
-          id: e.id,
-          agent: e.agent,
-          server: e.server,
-          tool: e.tool,
-          action: e.action,
-          risk: e.risk,
-          provenance: e.provenance,
-          provenanceDetail: e.provenance_detail ?? null,
-          decision: e.decision,
-          ruleId: e.rule_id,
-          reason: e.reason,
-          status: e.status,
-          statusReason: "decided by the gateway while the API was unreachable",
-          paramsPreview: e.params_preview,
-          limitParams: {},
-          proposedBy: gatewayId,
-          gatewayId,
-          error: e.error ?? null,
-          createdAt: new Date(e.created_at),
-          updatedAt: new Date(this.now()),
-          finishedAt: new Date(e.finished_at),
-        })
-        .onConflictDoNothing()
-        .returning({ id: actions.id });
-      inserted += rows.length;
+      const created = await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(actions)
+          .values({
+            id: e.id,
+            agent: e.agent,
+            server: e.server,
+            tool: e.tool,
+            action: e.action,
+            risk: e.risk,
+            provenance: e.provenance,
+            provenanceDetail: e.provenance_detail ?? null,
+            decision: e.decision,
+            ruleId: e.rule_id,
+            reason: e.reason,
+            status: e.status,
+            statusReason:
+              "decided by the gateway while the API was unreachable",
+            paramsPreview: e.params_preview,
+            limitParams: {},
+            proposedBy: gatewayId,
+            gatewayId,
+            error: e.error ?? null,
+            createdAt: new Date(e.created_at),
+            updatedAt: new Date(this.now()),
+            finishedAt: new Date(e.finished_at),
+          })
+          .onConflictDoNothing()
+          .returning();
+        if (!row) return false;
+        // Recorded with their original times, marked as replayed from the gateway's offline log.
+        await this.audit.append(tx, [
+          proposedEntry(row, "offline_replay"),
+          {
+            ...transition(row, null, "agent"),
+            source: "offline_replay",
+            occurred_at: new Date(e.finished_at),
+          },
+        ]);
+        return true;
+      });
+      if (created) inserted += 1;
     }
     return { inserted };
   }
@@ -781,6 +918,7 @@ export class ActionsService {
 
   private async cancelHeldIn(
     tx: Tx,
+    actor: Actor,
   ): Promise<Omit<KillSwitchResponse, "kill_switch">> {
     const cancelled = await this.moveAll(
       tx,
@@ -788,6 +926,7 @@ export class ActionsService {
       "cancelled",
       undefined,
       { statusReason: "kill switch" },
+      actor,
     );
     // Undo window over or approved, but no gateway has started it: it must not start now.
     const failed = await this.moveAll(
@@ -796,6 +935,7 @@ export class ActionsService {
       "failed",
       isNull(actions.gatewayId),
       { statusReason: "kill switch: stopped before it started" },
+      actor,
     );
     return { cancelled, failed };
   }
@@ -825,6 +965,7 @@ export class ActionsService {
         "cancelled",
         eq(actions.proposedBy, id),
         { statusReason: "gateway revoked" },
+        "user",
       );
       const failed = await this.moveAll(
         tx,
@@ -832,21 +973,39 @@ export class ActionsService {
         "failed",
         and(isNull(actions.gatewayId), eq(actions.proposedBy, id)),
         { statusReason: "gateway revoked: stopped before it started" },
+        "user",
       );
+      await this.audit.append(tx, [
+        {
+          event_type: "gateway.revoked",
+          actor: "user",
+          payload: { gateway_id: id, cancelled, failed },
+        },
+      ]);
       return { id, confirmed: false, cancelled, failed };
     });
   }
 
   /** ON cancels every held action; OFF never revives them. */
-  async setKillSwitch(on: boolean): Promise<KillSwitchResponse> {
+  async setKillSwitch(
+    on: boolean,
+    actor: Actor = "user",
+  ): Promise<KillSwitchResponse> {
     return this.db.transaction(async (tx) => {
       await tx
         .update(settings)
         .set({ killSwitch: on, updatedAt: new Date(this.now()) })
         .where(eq(settings.id, 1));
       const counts = on
-        ? await this.cancelHeldIn(tx)
+        ? await this.cancelHeldIn(tx, actor)
         : { cancelled: 0, failed: 0 };
+      await this.audit.append(tx, [
+        {
+          event_type: on ? "kill_switch.on" : "kill_switch.off",
+          actor,
+          payload: counts,
+        },
+      ]);
       return { kill_switch: on, ...counts };
     });
   }
@@ -855,7 +1014,11 @@ export class ActionsService {
   async cancelHeld(): Promise<KillSwitchResponse> {
     return this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "update");
-      return { kill_switch: killSwitch, ...(await this.cancelHeldIn(tx)) };
+      const counts = await this.cancelHeldIn(tx, "agent");
+      await this.audit.append(tx, [
+        { event_type: "kill_switch.file_on", actor: "agent", payload: counts },
+      ]);
+      return { kill_switch: killSwitch, ...counts };
     });
   }
 

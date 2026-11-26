@@ -19,6 +19,8 @@ const base = (): NodeJS.ProcessEnv => ({
   CONSENT_DATA_KEY: key(),
   CONSENT_SERVICE_SECRET_FILE: keyFile(),
   CONSENT_APPROVER_SECRET_FILE: keyFile(),
+  CONSENT_AUDIT_KEY_FILE: keyFile(),
+  MIGRATION_DATABASE_URL: "postgres://owner:pw@127.0.0.1:5432/consent",
 });
 
 describe("loadEnv", () => {
@@ -95,14 +97,39 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY: same,
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("three different keys");
+    ).toThrow("four different keys");
     expect(() =>
       loadEnv({
         ...base(),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("three different keys");
+    ).toThrow("four different keys");
+  });
+
+  it("reads the audit key only from a 0600 file, distinct from the other keys", () => {
+    expect(loadEnv(base()).auditKey).toHaveLength(32);
+    expect(() => loadEnv({ ...base(), CONSENT_AUDIT_KEY: key() })).toThrow(
+      "must not be set in the environment",
+    );
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_AUDIT_KEY_FILE: keyFile(key(), 0o604) }),
+    ).toThrow("chmod 600");
+    const same = key();
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_DATA_KEY: same,
+        CONSENT_AUDIT_KEY_FILE: keyFile(same),
+      }),
+    ).toThrow("four different keys");
+  });
+
+  it("warns when one role does both migrations and runtime", () => {
+    expect(loadEnv(base()).warnings).toEqual([]);
+    expect(
+      loadEnv({ ...base(), MIGRATION_DATABASE_URL: undefined }).warnings?.[0],
+    ).toContain("MIGRATION_DATABASE_URL is not set");
   });
 
   it("refuses bad URLs without echoing them", () => {

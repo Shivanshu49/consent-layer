@@ -36,6 +36,8 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 
 **Races and replays.** Every transition happens under a Postgres row lock. Cancel vs. timer, approve vs. expiry, the kill switch vs. approvals, and double execution are tested against real Postgres. Each action runs at most once (idempotency key, one claim).
 
+**Silent changes to history.** The audit log is one hash chain (RFC 8785 JSON, sha256) written in the same transaction as each change. The runtime role can only append to it, and triggers stop edits and deletions even by the owner. Signed checkpoints use a key that lives outside the database. Every checkpoint is also appended to a local anchor file outside the database. `GET /audit/verify` finds edits, deletions, truncation (including the newest events deleted along with their checkpoints) and whole-chain rewrites by anyone without the audit key. Rate-limited proposals are summarised per gateway per minute, so a flood cannot flood the log.
+
 **Outages.** API down: only reads run, and a read runs only if its record fits the bounded offline log. Database down: 503, which the gateway treats as down. Never ALLOW by default.
 
 ## What we do not defend against yet
@@ -58,7 +60,7 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 **Other gaps:**
 
 - the approvals UI (P2.1, with user authentication) does not exist yet: approving is `curl` with a hand-minted token;
-- the audit log is not yet hash-chained (P1.5);
+- audit checkpoints are anchored in a local file, not remotely yet: someone with a shell as the user could delete the newest events and edit both the database and that file. The log is also append-only, so a GDPR erasure request needs crypto-shredding (backlog);
 - one key version (no rotation yet);
 - two gateway processes sharing one `state_dir` can overwrite each other's records (fail closed: actions are refused, never run twice);
 - a compromised MCP client, a compromised API host, and network attackers against a non-loopback deployment.
@@ -68,7 +70,7 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 | Fix                                                                                                                                                                    | Closes                                                               |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | **P1.4b** (done): policies and limits stored in the API, approver-only confirmation; the gateway config is a sync source                                               | Policies sent per request; forged proposals using up limits          |
-| **P1.5**: hash-chained, append-only audit log                                                                                                                          | Silent edits to history                                              |
+| **P1.5** (done): hash-chained, append-only audit log with signed checkpoints                                                                                           | Silent edits to history                                              |
 | **P2.1**: approvals app with real user authentication                                                                                                                  | `curl` approvals                                                     |
 | Backlog: tool definition pinning and description scanning                                                                                                              | Rug pulls, tool poisoning                                            |
 | **Phase 5**: Rust daemon running as its own OS user, which owns the secrets, state and API, with an encrypted token vault; the agent and its tools run as another user | Shell access as the same user, reading keys, state or process memory |

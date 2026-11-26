@@ -11,6 +11,7 @@ import {
 } from "@consent-layer/core";
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
+import type { AuditLog } from "./audit.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { type Db, gateways, policyRevisions } from "./db.js";
 
@@ -42,8 +43,18 @@ function viewOf(row: RevisionRow): RevisionView {
 export class PoliciesService {
   constructor(
     private readonly db: Db,
+    private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
   ) {}
+
+  private record(
+    tx: Tx,
+    event: string,
+    actor: "agent" | "user",
+    payload: Record<string, unknown>,
+  ) {
+    return this.audit.append(tx, [{ event_type: event, actor, payload }]);
+  }
 
   private async latest(
     db: Reader,
@@ -131,7 +142,14 @@ export class PoliciesService {
         );
       if (own?.contentHash === hash) return viewOf(own);
       await this.supersedePending(tx, req.gateway_id);
-      if (confirmed?.contentHash === hash) return viewOf(confirmed);
+      if (confirmed?.contentHash === hash) {
+        if (own)
+          await this.record(tx, "policies.withdrawn", "agent", {
+            revision_id: own.id,
+            gateway_id: req.gateway_id,
+          });
+        return viewOf(confirmed);
+      }
       const [row] = await tx
         .insert(policyRevisions)
         .values({
@@ -144,6 +162,13 @@ export class PoliciesService {
         })
         .returning();
       if (!row) throw new Error("insert returned no row");
+      await this.record(tx, "policies.uploaded", "agent", {
+        revision_id: row.id,
+        content_hash: hash,
+        gateway_id: req.gateway_id,
+        policies: content.policies.length,
+        limits: content.limits.length,
+      });
       return viewOf(row);
     });
   }
@@ -180,7 +205,13 @@ export class PoliciesService {
           ),
         )
         .returning();
-      if (row) return viewOf(row);
+      if (row) {
+        await this.record(tx, "policies.rejected", "user", {
+          revision_id: row.id,
+          content_hash: row.contentHash,
+        });
+        return viewOf(row);
+      }
       const [existing] = await tx
         .select({ status: policyRevisions.status })
         .from(policyRevisions)
@@ -231,6 +262,11 @@ export class PoliciesService {
         .set({ confirmedAt: at })
         .where(eq(gateways.id, row.proposedBy));
       if (!confirmed) throw new Error("update returned no row");
+      await this.record(tx, "policies.confirmed", "user", {
+        revision_id: confirmed.id,
+        content_hash: confirmed.contentHash,
+        gateway_id: confirmed.proposedBy,
+      });
       return viewOf(confirmed);
     });
   }
@@ -274,13 +310,16 @@ export class PoliciesService {
 
   /** Approver scope: this gateway shares the user's limits from now on. */
   async confirmGateway(id: string) {
-    const [row] = await this.db
-      .update(gateways)
-      .set({ confirmedAt: new Date(this.now()) })
-      .where(eq(gateways.id, id))
-      .returning();
-    if (!row) throw new NotFoundError(`No gateway ${id}`);
-    return { id: row.id, confirmed: true };
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(gateways)
+        .set({ confirmedAt: new Date(this.now()) })
+        .where(eq(gateways.id, id))
+        .returning();
+      if (!row) throw new NotFoundError(`No gateway ${id}`);
+      await this.record(tx, "gateway.confirmed", "user", { gateway_id: id });
+      return { id: row.id, confirmed: true };
+    });
   }
 }
 

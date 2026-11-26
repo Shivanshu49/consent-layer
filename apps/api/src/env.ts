@@ -1,5 +1,7 @@
 import {
   approverSecretFile,
+  auditAnchorFile,
+  auditKeyFile,
   loadServiceSecret,
   parseKey,
   readKeyFile,
@@ -11,7 +13,10 @@ const Seconds = (min: number, max: number, fallback: number) =>
   z.coerce.number().int().min(min).max(max).default(fallback);
 
 const EnvSchema = z.object({
+  /** The runtime role: may INSERT/SELECT audit events, not change or delete them. */
   DATABASE_URL: Url(/^postgres(ql)?$/),
+  /** The migration role (owns the tables, runs DDL). Unset: DATABASE_URL does both (dev only). */
+  MIGRATION_DATABASE_URL: Url(/^postgres(ql)?$/).optional(),
   REDIS_URL: Url(/^rediss?$/),
   API_PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   /** Loopback by default: approval endpoints must not be reachable from the network. */
@@ -37,6 +42,11 @@ export interface ApiEnv {
   serviceSecret: Buffer;
   /** HMAC secret for approver-scope tokens, read from a 0600 file the gateway never sees. */
   approverSecret: Buffer;
+  /** Signs audit checkpoints (HMAC of the chain head). Read from a 0600 file, never stored in the DB. */
+  auditKey: Buffer;
+  /** Every checkpoint is also appended here (chmod 600, outside the DB). */
+  auditAnchorFile: string;
+  migrationDatabaseUrl?: string;
   askExpiryMs: number;
   leaseMs: number;
   rates: {
@@ -64,10 +74,20 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     "CONSENT_APPROVER_SECRET_FILE",
     approverSecretFile(env),
   );
-  const keys = [dataKey, serviceSecret, approverSecret];
+  if (env.CONSENT_AUDIT_KEY !== undefined)
+    throw new Error(
+      "CONSENT_AUDIT_KEY must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_AUDIT_KEY_FILE)",
+    );
+  const auditKey = readKeyFile("CONSENT_AUDIT_KEY_FILE", auditKeyFile(env));
+  const keys = [dataKey, serviceSecret, approverSecret, auditKey];
   if (new Set(keys.map((k) => k.toString("base64"))).size !== keys.length)
     throw new Error(
-      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET and the approver secret must be three different keys",
+      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret and the audit key must be four different keys",
+    );
+  const warnings = warning ? [warning] : [];
+  if (!result.data.MIGRATION_DATABASE_URL)
+    warnings.push(
+      "MIGRATION_DATABASE_URL is not set: the API runs as the tables' owner, which can disable the audit log's append-only trigger. Use two roles outside development (docs/api.md).",
     );
   const { DATABASE_URL, REDIS_URL, API_PORT, API_HOST, ASK_EXPIRY_SEC } =
     result.data;
@@ -79,6 +99,11 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     dataKey,
     serviceSecret,
     approverSecret,
+    auditKey,
+    auditAnchorFile: auditAnchorFile(env),
+    ...(result.data.MIGRATION_DATABASE_URL
+      ? { migrationDatabaseUrl: result.data.MIGRATION_DATABASE_URL }
+      : {}),
     askExpiryMs: ASK_EXPIRY_SEC * 1000,
     leaseMs: result.data.EXECUTION_LEASE_SEC * 1000,
     rates: {
@@ -86,6 +111,6 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
       unconfirmedPerMin: result.data.UNCONFIRMED_PROPOSALS_PER_MIN,
       unconfirmedGlobalPerMin: result.data.UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN,
     },
-    warnings: warning ? [warning] : [],
+    warnings,
   };
 }

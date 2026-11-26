@@ -117,7 +117,7 @@ consent-layer/
 - [x] Delay queue with 2-min undo window
 - [x] Kill switch
 - [x] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
-- [ ] Syscall-style action records + hash-chained audit log
+- [x] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
 
 ### Phase 2: Approvals app + dev launch (Weeks 5–8)
@@ -168,6 +168,8 @@ consent-layer/
 - [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
 - [ ] Move manifests into the API like policies: proposals still carry the manifest that sets an action's risk. The gateway's re-check uses its own local manifests, but the API should decide with approver-confirmed manifests, not ones sent per request.
 - [ ] Rate limits in Redis for a multi-instance API (today: in memory, per API process).
+- [ ] GDPR delete vs append-only: crypto-shredding with per-user keys (encrypt each user's audit payloads with their own key; erasure destroys the key, the chain stays verifiable).
+- [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 
 > Targets and prices are working estimates; revise after launch data.
 
@@ -187,7 +189,7 @@ consent-layer/
 - [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races)
 - [x] Idempotency keys on every executed action
 - [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW
-- [ ] Hash-chained, append-only audit log
+- [x] Hash-chained, append-only audit log
 
 **Reliability & ops**
 - [ ] Timeouts, exponential backoff, circuit breaker per downstream tool

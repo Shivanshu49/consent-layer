@@ -65,3 +65,12 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 - **Confirming:** `POST /policies/revisions/:id/confirm` with an approver token and the revision's `content_hash` (sha256 of its canonical JSON), so you confirm exactly the content you reviewed.
 - **Limit accounting:** limits are shared across confirmed gateways. A gateway is confirmed when the approver confirms a revision it uploaded, or confirms it directly. Any other gateway id is counted on its own, separately, and is rate-limited tightly, so forged ids cannot use up the user's limits. Proposals over a rate limit get 429, are not recorded, and are logged.
 - **Gateway re-check before execution** uses the API's effective rules (fetched fresh, cached as fallback, refused if neither) plus the gateway's own file deny policies; delay policies come only from the effective rules.
+
+## Agreed decisions (2026-11-27, P1.5)
+
+- **Audit log:** one global chain in `audit_events`: `hash = sha256(prev_hash + JCS(event))` with RFC 8785 canonical JSON, `seq` contiguous from 1, appends serialised by a Postgres advisory lock, written in the same transaction as the change. Actors: `agent`, `user`, `system` (timers). Payloads are redacted summaries only; offline replays keep their original timestamp with `source: "offline_replay"`.
+- **Checkpoints:** every 100 events or 5 minutes, `HMAC(audit key, seq + head hash)` in `audit_checkpoints`. The audit key lives in a `chmod 600` file (`~/.config/consent-layer/audit.key`), differs from the other keys and is never stored in the DB. `/audit/verify` checks the chain and the checkpoints (truncation, whole-chain rewrites, missing checkpoints).
+- **Two DB roles:** a migration role (owner, DDL) and a runtime role with only INSERT/SELECT on the audit tables, not the owner, so it cannot disable the append-only triggers. Without `MIGRATION_DATABASE_URL` one role does both (dev only, warned).
+- **Access:** `GET /audit` and `/audit/verify` are approver-only.
+- **Anchor file:** every checkpoint is also appended (after commit, append-only open, `chmod 600`, protected path) to `~/.config/consent-layer/audit-checkpoints.log`; `verify` reports a checkpoint in the file but missing from the DB as truncation. A remote anchor is the backlog's real fix.
+- **Rate-limited proposals:** one `proposal.rate_limited` summary per gateway id per minute (count, first/last time), at most 20 ids a minute plus one `.others` summary; no per-request events. Duplicates stay unrecorded.

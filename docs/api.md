@@ -9,12 +9,21 @@
 | `CONSENT_DATA_KEY` | the API                 | the API's environment (`.env`). Encrypts held actions' params                                                                                                                                        |
 | gateway secret     | the API and the gateway | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/service.key` (`CONSENT_SERVICE_SECRET_FILE` to move it). Gateway-scope tokens: propose, claim, report, kill switch **on** |
 | approver secret    | the API and you, only   | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/approver.key` (`CONSENT_APPROVER_SECRET_FILE`). Approver-scope tokens: approve, deny, cancel, read, kill switch **off**   |
+| audit key          | the API only            | a `chmod 600` file, default `~/.config/consent-layer/audit.key` (`CONSENT_AUDIT_KEY_FILE`). Signs audit checkpoints; never stored in the database                                                    |
 
 Neither secret goes in the repo `.env`, in `consent.config.json` or anywhere else an agent can read. Both key files are [protected paths](./policies.md#protected-paths), so tools may not touch them. A key file that others can read is refused.
 
-The approver secret is never read from the environment. The gateway secret is read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, and both processes log a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
+The approver secret and the audit key are never read from the environment. The gateway secret is read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, and both processes log a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
 
-All three are 32 random bytes, base64, and must differ. The API refuses to start if one is missing, malformed or weak. What this does and does not protect against: [threat model](./THREAT_MODEL.md).
+All four are 32 random bytes, base64, and must differ. The API refuses to start if one is missing, malformed or weak. What this does and does not protect against: [threat model](./THREAT_MODEL.md).
+
+## Two database roles
+
+The API connects as a **runtime role** that owns nothing. It may read and write the lifecycle tables, but on `audit_events` and `audit_checkpoints` it has only `INSERT` and `SELECT`. Not being the owner, it cannot disable the triggers that refuse `UPDATE`, `DELETE` and `TRUNCATE` there (those stop even the owner). Migrations run as the **migration role**, the owner, from `MIGRATION_DATABASE_URL`. After migrating, the API grants the runtime role exactly those privileges.
+
+- With `pnpm infra:up`, the first start of the Postgres volume creates the runtime role (`infra/postgres-init/10-runtime-role.sh`, from `CONSENT_DB_APP_USER` and `CONSENT_DB_APP_PASSWORD` in `.env`). `DATABASE_URL` uses it, and `MIGRATION_DATABASE_URL` uses `POSTGRES_USER`.
+- Elsewhere: `CREATE ROLE consent_app LOGIN PASSWORD '...'` as an admin, then point the two URLs at the two roles.
+- With `MIGRATION_DATABASE_URL` unset, one role does both and the API warns at startup. That is for development only, because an owner could switch the triggers off.
 
 ## Run it
 
@@ -23,22 +32,26 @@ cp .env.example .env          # fill in CONSENT_DATA_KEY: openssl rand -base64 3
 mkdir -p ~/.config/consent-layer && chmod 700 ~/.config/consent-layer
 (umask 077; openssl rand -base64 32 > ~/.config/consent-layer/service.key)
 (umask 077; openssl rand -base64 32 > ~/.config/consent-layer/approver.key)
+(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/audit.key)
 pnpm infra:up                 # Postgres + Redis (docker compose)
 pnpm build
 set -a; . ./.env; set +a
 node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 ```
 
-| Variable                       | Default                                | Meaning                                                                 |
-| ------------------------------ | -------------------------------------- | ----------------------------------------------------------------------- |
-| `DATABASE_URL`                 | required                               | Postgres                                                                |
-| `REDIS_URL`                    | required                               | Redis (BullMQ timers)                                                   |
-| `CONSENT_DATA_KEY`             | required                               | Encrypts held actions' params                                           |
-| `CONSENT_SERVICE_SECRET_FILE`  | `~/.config/consent-layer/service.key`  | Gateway secret file                                                     |
-| `CONSENT_APPROVER_SECRET_FILE` | `~/.config/consent-layer/approver.key` | Approver secret file                                                    |
-| `API_HOST`, `API_PORT`         | `127.0.0.1`, `3001`                    | Loopback only by default: these endpoints approve actions               |
-| `ASK_EXPIRY_SEC`               | `3600`                                 | An unanswered ASK expires after this                                    |
-| `EXECUTION_LEASE_SEC`          | `600`                                  | A due action a gateway has not reported on within this is marked failed |
+| Variable                       | Default                                         | Meaning                                                                 |
+| ------------------------------ | ----------------------------------------------- | ----------------------------------------------------------------------- |
+| `DATABASE_URL`                 | required                                        | Postgres                                                                |
+| `REDIS_URL`                    | required                                        | Redis (BullMQ timers)                                                   |
+| `CONSENT_DATA_KEY`             | required                                        | Encrypts held actions' params                                           |
+| `CONSENT_SERVICE_SECRET_FILE`  | `~/.config/consent-layer/service.key`           | Gateway secret file                                                     |
+| `CONSENT_APPROVER_SECRET_FILE` | `~/.config/consent-layer/approver.key`          | Approver secret file                                                    |
+| `CONSENT_AUDIT_KEY_FILE`       | `~/.config/consent-layer/audit.key`             | Audit key file                                                          |
+| `CONSENT_AUDIT_ANCHOR_FILE`    | `~/.config/consent-layer/audit-checkpoints.log` | Every checkpoint is also appended here                                  |
+| `MIGRATION_DATABASE_URL`       | unset (dev: one role)                           | The migration role (owner)                                              |
+| `API_HOST`, `API_PORT`         | `127.0.0.1`, `3001`                             | Loopback only by default: these endpoints approve actions               |
+| `ASK_EXPIRY_SEC`               | `3600`                                          | An unanswered ASK expires after this                                    |
+| `EXECUTION_LEASE_SEC`          | `600`                                           | A due action a gateway has not reported on within this is marked failed |
 
 `$XDG_CONFIG_HOME` is honoured for both key files.
 
@@ -79,7 +92,33 @@ curl -s -X POST -H "authorization: Bearer $TOKEN" http://127.0.0.1:3001/actions/
 | `POST /policies/revisions/:id/reject`                        | approver | Dismiss a pending revision                                                                                                                          |
 | `GET /gateways`, `POST /gateways/:id/confirm`                | approver | Gateways seen; confirmed ones share your limits                                                                                                     |
 | `POST /gateways/:id/revoke`                                  | approver | Un-confirm a gateway: cancels its held actions, stops its due ones, and it falls back to unconfirmed rate limits and its own counters               |
+| `GET /audit?agent=&from=&to=&after=&limit=`                  | approver | The audit log, oldest first; `next_after` is the cursor for the next page                                                                           |
+| `GET /audit/verify`                                          | approver | Recompute the hash chain and check the signed checkpoints                                                                                           |
 
 Everything the gateway scope can do either records, runs what was already decided, or stops things: it cannot approve, deny, read actions or turn the kill switch off.
 
 A move the lifecycle does not allow is a `409` with the current `status`. Every transition happens under the action's row lock, and approve, fire, claim and propose also take the settings row that the kill switch locks exclusively, so cancel vs. timer, approve vs. expiry and double execution cannot race (`apps/api/src/races.int.test.ts`).
+
+## The audit log
+
+Every change is recorded in the same transaction that makes it, so nothing changes without its record. That covers each action's proposal (with the decision), every status change, claims and results, the kill switch, policy revisions, gateway confirmations and revocations, and offline replays. Each event says who did it (`actor`: `agent`, `user`, or `system` for timers), which action and agent it concerns, and a redacted summary (`payload`): the parameter preview, never params or bodies. Offline replays keep their original times and are marked `source: "offline_replay"`.
+
+**The chain.** Events form one chain:
+
+- `hash = sha256(prev_hash + JCS(event))`, where JCS is RFC 8785, the canonical JSON;
+- `seq` runs 1, 2, 3 with no gaps;
+- appends are serialised by a Postgres advisory lock, so concurrent writers cannot fork the chain.
+
+**Checkpoints.** Every 100 events, or 5 minutes after the last checkpoint if the head has moved, the API stores `HMAC(audit key, seq + head hash)`. The key is never in the database.
+
+`GET /audit/verify` recomputes the chain from the genesis hash and checks every checkpoint. It reports:
+
+- **edits, deletions and reordering**, as the first broken link;
+- **truncation**: the chain ends before a signed checkpoint;
+- **whole-chain rewrites**: a signed head no longer matches, a checkpoint signature is not the audit key's, or checkpoints are missing.
+
+**The anchor file.** Every checkpoint is also appended, after it commits, to `~/.config/consent-layer/audit-checkpoints.log` (`CONSENT_AUDIT_ANCHOR_FILE`). The file is opened for append only, created `chmod 600`, and is a protected path. `verify` compares it with the database. A checkpoint in the file but missing from the database is reported as truncation: someone deleted the newest events together with their checkpoints. A file line not signed with the audit key is reported too.
+
+**Rate-limited proposals** are recorded as one `proposal.rate_limited` summary per gateway id per minute, with a count and the first and last time. At most 20 ids get their own summary each minute; the rest share one `proposal.rate_limited.others` summary. A flood cannot flood the log. Duplicate proposals are not recorded.
+
+**Limits.** The anchor file lives on the same machine. Someone with a shell as your user could edit it along with the database, and only a remote anchor (checkpoints sent to the approver, or published) would catch that. That is in the backlog.

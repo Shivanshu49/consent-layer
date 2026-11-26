@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type ClaimResponse,
@@ -91,18 +94,55 @@ export interface Reply {
 }
 
 /** A real API on a random port, against the shared test containers, with a settable clock. */
+/** URL for `database` as `user` (the owner's host and port). */
+function urlFor(database: string, user?: { name: string; password: string }) {
+  const url = new URL(inject("ownerUrl"));
+  url.pathname = `/${database}`;
+  if (user) {
+    url.username = user.name;
+    url.password = user.password;
+  }
+  return url.toString();
+}
+
 export async function startTestApi({
   env: overrides = {},
   realTimers = false,
-}: { env?: Partial<ApiEnv>; realTimers?: boolean } = {}) {
+  freshDatabase = false,
+}: {
+  env?: Partial<ApiEnv>;
+  realTimers?: boolean;
+  /** A database of its own (for tests that tamper with the audit log). */
+  freshDatabase?: boolean;
+} = {}) {
+  let database = new URL(inject("ownerUrl")).pathname.slice(1);
+  if (freshDatabase) {
+    database = `t_${randomBytes(6).toString("hex")}`;
+    const admin = new pg.Client({ connectionString: inject("ownerUrl") });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+  }
+  const runtime = {
+    name: inject("runtimeUser"),
+    password: inject("runtimePassword"),
+  };
   const env: ApiEnv = {
-    databaseUrl: inject("databaseUrl"),
+    // The API runs as the runtime role; migrations (and the grants) as the owner.
+    databaseUrl: urlFor(database, runtime),
+    migrationDatabaseUrl: urlFor(database),
     redisUrl: inject("redisUrl"),
     port: 0,
     host: "127.0.0.1",
     dataKey: randomBytes(32),
     serviceSecret: randomBytes(32),
     approverSecret: randomBytes(32),
+    auditKey: randomBytes(32),
+    // An anchor file of its own per test API.
+    auditAnchorFile: join(
+      mkdtempSync(join(tmpdir(), "consent-anchor-")),
+      "audit-checkpoints.log",
+    ),
     askExpiryMs: 3_600_000,
     leaseMs: 600_000,
     // Generous for the test gateway (confirmed); the defaults for unconfirmed ones.
@@ -121,7 +161,8 @@ export async function startTestApi({
   });
   await api.app.listen(0, "127.0.0.1");
   const base = await api.app.getUrl();
-  const sql = new pg.Pool({ connectionString: env.databaseUrl });
+  // The owner: tests inspect (and tamper with) the database through it.
+  const sql = new pg.Pool({ connectionString: urlFor(database) });
 
   const tokens = {
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
@@ -187,6 +228,9 @@ export async function startTestApi({
   return {
     env,
     service: api.service,
+    audit: api.audit,
+    /** The runtime role's own connection (what the API uses), to test its privileges. */
+    runtimeUrl: env.databaseUrl,
     timers,
     tokens,
     call,

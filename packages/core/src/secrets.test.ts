@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   SERVICE_TOKEN_TTL_MS,
   approverSecretFile,
+  auditAnchorFile,
+  auditKeyFile,
   loadServiceSecret,
   parseKey,
   readKeyFile,
@@ -167,6 +169,15 @@ describe("approver secret file", () => {
     expect(
       approverSecretFile({ CONSENT_APPROVER_SECRET_FILE: "/k" }, "/home/u"),
     ).toBe("/k");
+    expect(auditKeyFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/audit.key",
+    );
+    expect(auditKeyFile({ CONSENT_AUDIT_KEY_FILE: "/a" }, "/home/u")).toBe(
+      "/a",
+    );
+    expect(auditAnchorFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/audit-checkpoints.log",
+    );
   });
 
   it("reads a 0600 key file and refuses one others can read", () => {

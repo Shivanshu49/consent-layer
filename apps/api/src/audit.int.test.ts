@@ -1,0 +1,562 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { appendFile, readFile, rm, stat } from "node:fs/promises";
+import pg from "pg";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  BODY,
+  DELAY_SENDS,
+  GATEWAY,
+  READ_CALL,
+  type TestApi,
+  proposal,
+  startTestApi,
+} from "../test/harness.js";
+import {
+  CHECKPOINT_EVERY_MS,
+  GENESIS_HASH,
+  RefusalTally,
+  hashOf,
+} from "./audit.js";
+
+// Each test gets a database of its own: several tamper with the chain on purpose.
+const apis: TestApi[] = [];
+afterEach(async () => {
+  await Promise.all(apis.splice(0).map((a) => a.close()));
+});
+async function fresh() {
+  const t = await startTestApi({ freshDatabase: true });
+  apis.push(t);
+  await t.reset();
+  return t;
+}
+
+interface EventView {
+  seq: number;
+  event_type: string;
+  actor: string;
+  action_id: string | null;
+  agent: string | null;
+  source: string;
+  payload: Record<string, unknown>;
+  occurred_at: string;
+  prev_hash: string;
+  hash: string;
+}
+const events = async (t: TestApi, query = "") =>
+  (
+    (await t.user("GET", `/audit?limit=500${query}`)).body as {
+      events: EventView[];
+    }
+  ).events;
+const verify = async (t: TestApi) =>
+  (await t.user("GET", "/audit/verify")).body as {
+    valid: boolean;
+    events: number;
+    first_broken: { seq: number; problem: string } | null;
+    problems: string[];
+    warnings: string[];
+  };
+const entries = (n: number, tag = "e") =>
+  Array.from({ length: n }, (_, i) => ({
+    event_type: "test.event",
+    actor: "system" as const,
+    payload: { tag, i },
+  }));
+/** As the owner, with the append-only triggers off: what an attacker with the owner role can do. */
+async function asAttacker(
+  t: TestApi,
+  statements: (db: pg.Pool) => Promise<void>,
+) {
+  await t.sql.query("alter table audit_events disable trigger user");
+  await t.sql.query("alter table audit_checkpoints disable trigger user");
+  try {
+    await statements(t.sql);
+  } finally {
+    await t.sql.query("alter table audit_events enable trigger user");
+    await t.sql.query("alter table audit_checkpoints enable trigger user");
+  }
+}
+
+describe("what the audit log records", () => {
+  it("records the lifecycle with who did it, as redacted summaries", async () => {
+    const t = await fresh();
+    const { id } = await t.propose();
+    await t.user("POST", `/actions/${id}/approve`);
+    await t.claimAll();
+    await t.call("POST", `/actions/${id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    const staged = await t.propose({
+      policies: [DELAY_SENDS],
+      params: { to: "x@example.com", subject: "s", body: BODY },
+    });
+    t.clock.advance(120_000);
+    await t.service.fire(staged.id);
+    await t.killSwitch(true);
+    const log = await events(t);
+    const mine = log
+      .filter((e) => e.action_id === id)
+      .map((e) => [e.event_type, e.actor]);
+    expect(mine).toEqual([
+      ["action.proposed", "agent"],
+      ["action.approved", "user"],
+      ["action.executing", "user"],
+      ["action.claimed", "agent"],
+      ["action.done", "agent"],
+    ]);
+    expect(
+      log
+        .filter((e) => e.action_id === staged.id)
+        .map((e) => [e.event_type, e.actor]),
+    ).toEqual([
+      ["action.proposed", "agent"],
+      ["action.executing", "system"],
+      ["action.failed", "user"], // the kill switch stopped it before it started
+    ]);
+    expect(
+      log.some(
+        (e) => e.event_type === "policies.confirmed" && e.actor === "user",
+      ),
+    ).toBe(true);
+    expect(log.at(-1)).toMatchObject({
+      event_type: "kill_switch.on",
+      actor: "user",
+    });
+    // Summaries only: the redacted preview, never params or bodies.
+    const text = JSON.stringify(log);
+    expect(text).not.toContain(BODY);
+    expect(
+      log.find((e) => e.event_type === "action.proposed")?.payload,
+    ).toMatchObject({
+      params_preview: {
+        to: "bob@example.com",
+        subject: "Hi",
+        body: "[redacted]",
+      },
+    });
+    expect(log.every((e) => !("params" in e.payload))).toBe(true);
+    expect(log.every((e) => e.agent === null || e.agent === "test-agent")).toBe(
+      true,
+    );
+    expect((await verify(t)).valid).toBe(true);
+  });
+
+  it("keeps offline replays' original times, marked offline_replay", async () => {
+    const t = await fresh();
+    const id = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+    const created = "2026-01-02T03:04:05.000Z";
+    const finished = "2026-01-02T03:04:06.000Z";
+    await t.call("POST", "/actions/replay", {
+      gateway_id: GATEWAY,
+      actions: [
+        {
+          id,
+          agent: "test-agent",
+          server: "mail",
+          tool: "list_messages",
+          action: "gmail.read",
+          risk: 0,
+          provenance: "agent",
+          decision: "ALLOW",
+          rule_id: "risk_tier",
+          reason: "Read-only action (risk 0).",
+          status: "done",
+          params_preview: {},
+          created_at: created,
+          finished_at: finished,
+        },
+      ],
+    });
+    const log = (await events(t)).filter((e) => e.action_id === id);
+    expect(log.map((e) => [e.event_type, e.source, e.occurred_at])).toEqual([
+      ["action.proposed", "offline_replay", created],
+      ["action.done", "offline_replay", finished],
+    ]);
+  });
+
+  it("is approver-only, and pages and filters", async () => {
+    const t = await fresh();
+    expect((await t.call("GET", "/audit")).status).toBe(403);
+    expect((await t.call("GET", "/audit/verify")).status).toBe(403);
+    await t.audit.appendNow(entries(5));
+    await t.propose(READ_CALL);
+    const page1 = (await t.user("GET", "/audit?limit=2")).body as {
+      events: EventView[];
+      next_after: number | null;
+    };
+    expect(page1.events.map((e) => e.seq)).toEqual([1, 2]);
+    const page2 = (
+      await t.user("GET", `/audit?limit=2&after=${page1.next_after}`)
+    ).body as { events: EventView[] };
+    expect(page2.events.map((e) => e.seq)).toEqual([3, 4]);
+    const agent = await events(t, "&agent=test-agent");
+    expect(agent.length).toBeGreaterThan(0);
+    expect(agent.every((e) => e.agent === "test-agent")).toBe(true);
+    const future = new Date(Date.now() + 365 * 86_400_000).toISOString();
+    expect(await events(t, `&from=${encodeURIComponent(future)}`)).toEqual([]);
+  });
+});
+
+describe("append-only", () => {
+  it("the runtime role cannot change, delete, truncate or unprotect the log", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(3));
+    const runtime = new pg.Client({ connectionString: t.runtimeUrl });
+    await runtime.connect();
+    try {
+      for (const statement of [
+        "update audit_events set payload = '{}' where seq = 1",
+        "delete from audit_events where seq = 1",
+        "truncate audit_events",
+        "delete from audit_checkpoints",
+        "alter table audit_events disable trigger user",
+      ])
+        await expect(runtime.query(statement), statement).rejects.toThrow(
+          /permission denied|must be owner/,
+        );
+      // It can append and read.
+      expect(
+        (await runtime.query("select count(*)::int as n from audit_events"))
+          .rows[0],
+      ).toEqual({ n: 3 });
+    } finally {
+      await runtime.end();
+    }
+  });
+
+  it("even the owner is stopped by the triggers", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(2));
+    for (const statement of [
+      "update audit_events set payload = '{}' where seq = 1",
+      "delete from audit_events where seq = 1",
+      "truncate audit_events",
+    ])
+      await expect(t.sql.query(statement), statement).rejects.toThrow(
+        /append-only/,
+      );
+  });
+});
+
+describe("verify: tampering, deletion, truncation, rewrites", () => {
+  it("finds an edited event: the first broken link", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(10));
+    expect((await verify(t)).valid).toBe(true);
+    await asAttacker(t, (db) =>
+      db
+        .query(
+          `update audit_events set payload = '{"tag":"forged"}' where seq = 4`,
+        )
+        .then(() => undefined),
+    );
+    expect(await verify(t)).toMatchObject({
+      valid: false,
+      first_broken: {
+        seq: 4,
+        problem: "hash does not match the event's content (edited)",
+      },
+    });
+  });
+
+  it("finds a deleted event", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(10));
+    await asAttacker(t, (db) =>
+      db.query("delete from audit_events where seq = 6").then(() => undefined),
+    );
+    expect(await verify(t)).toMatchObject({
+      valid: false,
+      first_broken: { seq: 6, problem: "events 6..6 are missing (deleted)" },
+    });
+  });
+
+  it("finds truncation: the chain ends before a signed checkpoint", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100)); // signs a checkpoint at seq 100
+    await t.audit.appendNow(entries(5));
+    expect(await verify(t)).toMatchObject({ valid: true, events: 105 });
+    await asAttacker(t, (db) =>
+      db.query("delete from audit_events where seq > 95").then(() => undefined),
+    );
+    const report = await verify(t);
+    expect(report.valid).toBe(false);
+    expect(report.first_broken).toBeNull(); // what is left is a consistent chain...
+    expect(report.problems).toContain(
+      "truncated: the chain ends at seq 95, before the signed checkpoint at seq 100",
+    );
+  });
+
+  it("finds a whole-chain rewrite done without the audit key", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await t.audit.appendNow(entries(3));
+    // The attacker recomputes every hash over edited content: the chain itself checks out.
+    const rewrite = async (db: pg.Pool) => {
+      const { rows } = await db.query<{
+        seq: string;
+        id: string;
+        action_id: string | null;
+        event_type: string;
+        actor: "agent" | "user" | "system";
+        agent: string | null;
+        source: string;
+        payload: Record<string, unknown>;
+        occurred_at: Date;
+        recorded_at: Date;
+      }>("select * from audit_events order by seq");
+      let prev = GENESIS_HASH;
+      for (const r of rows) {
+        const row = {
+          seq: Number(r.seq),
+          id: r.id,
+          actionId: r.action_id,
+          eventType: r.event_type,
+          actor: r.actor,
+          agent: r.agent,
+          source: r.source,
+          payload: { ...r.payload, tag: "rewritten" },
+          occurredAt: r.occurred_at,
+          recordedAt: r.recorded_at,
+          prevHash: prev,
+        };
+        const hash = hashOf(row);
+        await db.query(
+          "update audit_events set payload = $1, prev_hash = $2, hash = $3 where seq = $4",
+          [row.payload, prev, hash, row.seq],
+        );
+        prev = hash;
+      }
+    };
+    await asAttacker(t, rewrite);
+    const kept = await verify(t);
+    expect(kept.first_broken).toBeNull();
+    expect(kept.problems).toContain(
+      "rewritten: the chain at seq 100 differs from what was signed there",
+    );
+    // Re-signing the checkpoint without the real key does not help...
+    await asAttacker(t, async (db) => {
+      const { rows } = await db.query<{ hash: string }>(
+        "select hash from audit_events where seq = 100",
+      );
+      const forged = createHmac("sha256", randomBytes(32))
+        .update(`consent-layer/audit-checkpoint/v1\n100\n${rows[0]?.hash}`)
+        .digest("hex");
+      await db.query(
+        "update audit_checkpoints set head_hash = $1, mac = $2 where seq = 100",
+        [rows[0]?.hash, forged],
+      );
+    });
+    expect((await verify(t)).problems).toContain(
+      "checkpoint at seq 100 has an invalid signature (not written with the audit key)",
+    );
+    // ...and neither does deleting the checkpoints: the anchor file outside the DB still has them...
+    await asAttacker(t, (db) =>
+      db.query("delete from audit_checkpoints").then(() => undefined),
+    );
+    const gone = await verify(t);
+    expect(gone.valid).toBe(false);
+    expect(gone.problems).toContain(
+      "rewritten: the chain at seq 100 differs from the checkpoint in the anchor file",
+    );
+    // ...and without the anchor file too (an attacker with a shell), the count rule still fires.
+    await rm(t.env.auditAnchorFile);
+    const bare = await verify(t);
+    expect(bare.valid).toBe(false);
+    expect(bare.problems).toContain(
+      "checkpoints missing: 103 events since the last signed checkpoint (one is written every 100)",
+    );
+  });
+});
+
+describe("checkpoints and concurrency", () => {
+  it("signs a checkpoint every 100 events, and after 5 minutes for fewer", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(3));
+    expect(await t.audit.checkpointIfDue()).toBe(false);
+    t.clock.advance(CHECKPOINT_EVERY_MS);
+    expect(await t.audit.checkpointIfDue()).toBe(true);
+    expect(await t.audit.checkpointIfDue()).toBe(false); // the head has not moved
+    const { rows } = await t.sql.query<{ seq: string }>(
+      "select seq from audit_checkpoints",
+    );
+    expect(rows.map((r) => Number(r.seq))).toEqual([3]);
+    expect((await verify(t)).valid).toBe(true);
+  });
+
+  it("concurrent writers never fork the chain", async () => {
+    const t = await fresh();
+    await Promise.all([
+      ...Array.from({ length: 40 }, (_, i) =>
+        t.audit.appendNow(entries(3, `w${i}`)),
+      ),
+      ...Array.from({ length: 20 }, (_, i) =>
+        t.propose({
+          params: { to: `c${i}@example.com`, subject: "s", body: "b" },
+        }),
+      ),
+    ]);
+    const { rows } = await t.sql.query<{ seq: string; prev_hash: string }>(
+      "select seq, prev_hash from audit_events order by seq",
+    );
+    const seqs = rows.map((r) => Number(r.seq));
+    expect(seqs).toEqual(Array.from({ length: seqs.length }, (_, i) => i + 1));
+    // A fork would be two events claiming the same predecessor.
+    expect(new Set(rows.map((r) => r.prev_hash)).size).toBe(rows.length);
+    const report = await verify(t);
+    expect(report).toMatchObject({
+      valid: true,
+      first_broken: null,
+      problems: [],
+    });
+    expect(report.events).toBe(rows.length);
+  });
+});
+
+describe("the anchor file: checkpoints outside the database", () => {
+  const anchors = async (t: TestApi) =>
+    (await readFile(t.env.auditAnchorFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { seq: number; head_hash: string; mac: string },
+      );
+
+  it("gets every checkpoint (0600, appended), the same as the database", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100)); // count checkpoint at 100
+    await t.audit.appendNow(entries(2));
+    t.clock.advance(CHECKPOINT_EVERY_MS);
+    expect(await t.audit.checkpointIfDue()).toBe(true); // time checkpoint at 102
+    expect((await stat(t.env.auditAnchorFile)).mode & 0o777).toBe(0o600);
+    const file = await anchors(t);
+    const { rows } = await t.sql.query<{
+      seq: string;
+      head_hash: string;
+      mac: string;
+    }>("select seq, head_hash, mac from audit_checkpoints order by seq");
+    expect(file.map((a) => [a.seq, a.head_hash, a.mac])).toEqual(
+      rows.map((r) => [Number(r.seq), r.head_hash, r.mac]),
+    );
+    expect(file.map((a) => a.seq)).toEqual([100, 102]);
+  });
+
+  it("reports a checkpoint in the file but gone from the database as truncation", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await t.audit.appendNow(entries(5));
+    // The newest events cut off together with every checkpoint after them: the DB alone checks out.
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 95");
+      await db.query("delete from audit_checkpoints");
+    });
+    const report = await verify(t);
+    expect(report.first_broken).toBeNull();
+    expect(report.valid).toBe(false);
+    expect(report.problems).toContain(
+      "truncated: the checkpoint at seq 100 in the anchor file is missing from the database, and the chain ends at seq 95",
+    );
+  });
+
+  it("flags an anchor line written without the audit key", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(3));
+    await appendFile(
+      t.env.auditAnchorFile,
+      `${JSON.stringify({ seq: 3, head_hash: "f".repeat(64), mac: "0".repeat(64), created_at: new Date().toISOString() })}\n`,
+    );
+    expect((await verify(t)).problems).toContain(
+      "anchor file entry at seq 3 has an invalid signature (not written with the audit key)",
+    );
+  });
+});
+
+describe("rate-limited proposals: one summary per gateway per minute", () => {
+  type Rated = {
+    event_type: string;
+    payload: {
+      gateway_id?: string;
+      gateway_ids?: number;
+      count: number;
+      first_at: string;
+      last_at: string;
+    };
+  };
+  const rated = async (t: TestApi) =>
+    (await events(t)).filter((e) =>
+      e.event_type.startsWith("proposal.rate_limited"),
+    ) as unknown as Rated[];
+  const flood = async (t: TestApi, gateway: () => string, n: number) => {
+    const statuses: number[] = [];
+    for (let i = 0; i < n; i += 1)
+      statuses.push(
+        (
+          await t.call(
+            "POST",
+            "/actions",
+            proposal({
+              gateway_id: gateway(),
+              params: { to: `f${i}@x.com`, subject: "s", body: "b" },
+            }),
+          )
+        ).status,
+      );
+    return statuses;
+  };
+
+  it("records refusals as one summary with a count and first/last time, not one event each", async () => {
+    const t = await fresh();
+    const forger = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    const statuses = await flood(t, () => forger, 30);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(10);
+    // Nothing yet: the minute is still open. Refused proposals leave no action events at all.
+    expect(await rated(t)).toEqual([]);
+    expect(
+      (await events(t)).filter((e) => e.event_type === "action.proposed"),
+    ).toHaveLength(20);
+    t.clock.advance(60_000);
+    await t.service.sweep();
+    const [summary, ...more] = await rated(t);
+    expect(more).toEqual([]);
+    expect(summary).toMatchObject({
+      event_type: "proposal.rate_limited",
+      payload: { gateway_id: forger, count: 10 },
+    });
+    expect(Date.parse(summary?.payload.first_at ?? "")).toBeLessThanOrEqual(
+      Date.parse(summary?.payload.last_at ?? ""),
+    );
+    // Swept once, recorded once.
+    await t.service.sweep();
+    expect(await rated(t)).toHaveLength(1);
+  });
+
+  it("a flood of fresh ids is at most 20 summaries plus one for the rest", async () => {
+    const t = await fresh();
+    let n = 0;
+    const statuses = await flood(
+      t,
+      () => `01JY${String(n++).padStart(22, "0")}`,
+      100,
+    );
+    expect(statuses.filter((s) => s === 429)).toHaveLength(40); // 60 a minute for all unconfirmed
+    t.clock.advance(60_000);
+    await t.service.sweep();
+    const summaries = await rated(t);
+    expect(
+      summaries.filter((e) => e.event_type === "proposal.rate_limited"),
+    ).toHaveLength(RefusalTally.TOP_IDS);
+    expect(
+      summaries.filter((e) => e.event_type === "proposal.rate_limited.others"),
+    ).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          gateway_ids: 20,
+          count: 20,
+        }) as unknown,
+      }),
+    ]);
+    expect((await verify(t)).valid).toBe(true);
+  });
+});

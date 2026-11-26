@@ -44,6 +44,31 @@ export function serviceSecretFile(
   return env.CONSENT_SERVICE_SECRET_FILE ?? keyFile(env, home, "service.key");
 }
 
+/**
+ * Where the audit key lives by default: it signs audit checkpoints, so it is never in the
+ * database. `CONSENT_AUDIT_KEY_FILE` overrides it.
+ */
+export function auditKeyFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return env.CONSENT_AUDIT_KEY_FILE ?? keyFile(env, home, "audit.key");
+}
+
+/**
+ * Where every signed audit checkpoint is also appended, outside the database: deleting the newest
+ * events together with their checkpoints in the DB still shows here. `CONSENT_AUDIT_ANCHOR_FILE`
+ * overrides it.
+ */
+export function auditAnchorFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return (
+    env.CONSENT_AUDIT_ANCHOR_FILE ?? keyFile(env, home, "audit-checkpoints.log")
+  );
+}
+
 /** Development only: allows CONSENT_SERVICE_SECRET in the environment (with a warning). */
 export const DEV_SECRETS_FLAG = "CONSENT_DEV_SECRETS_IN_ENV";
 

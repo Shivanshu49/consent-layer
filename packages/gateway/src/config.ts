@@ -10,6 +10,8 @@ import {
   PolicySchema,
   type ProtectedPaths,
   approverSecretFile,
+  auditAnchorFile,
+  auditKeyFile,
   canonicalJson,
   serviceSecretFile,
   loadManifests,
@@ -249,6 +251,11 @@ export function protectedPathsFor(
       {
         path: serviceSecretFile(env, home),
         label: "the gateway's secret file",
+      },
+      { path: auditKeyFile(env, home), label: "the audit key file" },
+      {
+        path: auditAnchorFile(env, home),
+        label: "the audit checkpoint log",
       },
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]

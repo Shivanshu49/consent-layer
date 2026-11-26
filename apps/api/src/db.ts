@@ -8,6 +8,7 @@ import { sql } from "drizzle-orm";
 import { type NodePgDatabase, drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import {
+  bigint,
   boolean,
   customType,
   index,
@@ -123,21 +124,105 @@ export const gateways = pgTable("gateways", {
   lastSeenAt: instant().notNull(),
 });
 
-export const schema = { actions, settings, policyRevisions, gateways };
+export const auditActor = pgEnum("audit_actor", ["agent", "user", "system"]);
+
+/**
+ * The audit log (P1.5): one global hash chain. `hash` = sha256(prev_hash + JCS of the event).
+ * Append-only: triggers refuse UPDATE, DELETE and TRUNCATE, and the runtime role is only granted
+ * INSERT and SELECT. Payloads are redacted summaries, never params or bodies.
+ */
+export const auditEvents = pgTable(
+  "audit_events",
+  {
+    /** Position in the chain, 1, 2, 3, ...: a gap means deleted events. */
+    seq: bigint({ mode: "number" }).primaryKey(),
+    id: text().notNull().unique(),
+    actionId: text(),
+    eventType: text().notNull(),
+    actor: auditActor().notNull(),
+    /** The agent the event concerns, for filtering. */
+    agent: text(),
+    /** "live", or "offline_replay" for what a gateway recorded while the API was unreachable. */
+    source: text().notNull(),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    /** When it happened (for offline replays: the original time). */
+    occurredAt: instant().notNull(),
+    recordedAt: instant().notNull(),
+    prevHash: text().notNull(),
+    hash: text().notNull(),
+  },
+  (t) => [
+    index("audit_events_action_idx").on(t.actionId),
+    index("audit_events_agent_idx").on(t.agent, t.seq),
+    index("audit_events_occurred_idx").on(t.occurredAt),
+  ],
+);
+
+/** Signed chain heads: HMAC(audit key, seq + head hash). The key is never in the database. */
+export const auditCheckpoints = pgTable("audit_checkpoints", {
+  seq: bigint({ mode: "number" }).primaryKey(),
+  headHash: text().notNull(),
+  mac: text().notNull(),
+  createdAt: instant().notNull(),
+});
+
+export const schema = {
+  actions,
+  settings,
+  policyRevisions,
+  gateways,
+  auditEvents,
+  auditCheckpoints,
+};
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
 
 const MIGRATIONS = fileURLToPath(new URL("../drizzle", import.meta.url));
 
-/** Connects, applies migrations and makes sure the settings row exists. */
+const roleOf = (url: string) => decodeURIComponent(new URL(url).username);
+
+/**
+ * What the runtime role may do: read and write the lifecycle tables, but only INSERT and SELECT
+ * the audit log. It owns nothing, so it cannot disable the append-only triggers either.
+ */
+async function grantRuntime(db: Db, role: string): Promise<void> {
+  const r = sql.identifier(role);
+  await db.execute(sql`grant usage on schema public to ${r}`);
+  await db.execute(
+    sql`grant select, insert, update on actions, settings, policy_revisions, gateways to ${r}`,
+  );
+  await db.execute(
+    sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert on audit_events, audit_checkpoints to ${r}`,
+  );
+}
+
+/**
+ * Applies migrations as the migration role (the owner), grants the runtime role what it needs,
+ * and connects as the runtime role. Without a migration URL, one role does both (dev only).
+ */
 export async function openDb(
   url: string,
+  migrationUrl?: string,
 ): Promise<{ db: Db; close: () => Promise<void> }> {
-  const pool = new pg.Pool({ connectionString: url, max: 20 });
-  // An idle client losing its connection must not crash the process.
-  pool.on("error", () => undefined);
-  const db = drizzle(pool, { schema, casing: "snake_case" });
-  await migrate(db, { migrationsFolder: MIGRATIONS });
-  await db.insert(settings).values({ id: 1 }).onConflictDoNothing();
-  return { db, close: () => pool.end() };
+  const connect = (connectionString: string, max: number) => {
+    const pool = new pg.Pool({ connectionString, max });
+    // An idle client losing its connection must not crash the process.
+    pool.on("error", () => undefined);
+    return { pool, db: drizzle(pool, { schema, casing: "snake_case" }) };
+  };
+  const owner = connect(migrationUrl ?? url, migrationUrl ? 2 : 20);
+  await migrate(owner.db, { migrationsFolder: MIGRATIONS });
+  await owner.db.insert(settings).values({ id: 1 }).onConflictDoNothing();
+  if (!migrationUrl) return { db: owner.db, close: () => owner.pool.end() };
+  try {
+    if (roleOf(url) !== roleOf(migrationUrl))
+      await grantRuntime(owner.db, roleOf(url));
+  } finally {
+    await owner.pool.end();
+  }
+  const runtime = connect(url, 20);
+  return { db: runtime.db, close: () => runtime.pool.end() };
 }

@@ -8,6 +8,8 @@ import {
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { ActionsController } from "./actions.controller.js";
+import { AuditController } from "./audit.controller.js";
+import { AuditLog } from "./audit.js";
 import { ActionsService, type Timers } from "./actions.service.js";
 import { openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
@@ -25,13 +27,20 @@ export class AppModule {
     service: ActionsService,
     secrets: Readonly<Record<TokenScope, Buffer>>,
     policies?: PoliciesService,
+    audit?: AuditLog,
   ): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, ActionsController, PoliciesController],
+      controllers: [
+        HealthController,
+        ActionsController,
+        PoliciesController,
+        AuditController,
+      ],
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
+        { provide: AuditLog, useValue: audit },
         {
           provide: APP_GUARD,
           useFactory: (reflector: Reflector) =>
@@ -47,6 +56,7 @@ export class AppModule {
 export interface Api {
   app: NestExpressApplication;
   service: ActionsService;
+  audit: AuditLog;
   close: () => Promise<void>;
 }
 
@@ -62,9 +72,13 @@ export async function createApi(
     logLevels = ["error", "warn", "log"],
   }: { timers?: Timers; now?: () => number; logLevels?: LogLevel[] } = {},
 ): Promise<Api> {
-  const { db, close: closeDb } = await openDb(env.databaseUrl);
+  const { db, close: closeDb } = await openDb(
+    env.databaseUrl,
+    env.migrationDatabaseUrl,
+  );
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
-  const policies = new PoliciesService(db, now);
+  const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
+  const policies = new PoliciesService(db, audit, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
   const service = new ActionsService(
     db,
@@ -72,6 +86,7 @@ export async function createApi(
     timers ?? bull!,
     policies,
     limiter,
+    audit,
     now,
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
@@ -79,6 +94,7 @@ export async function createApi(
   const sweep = setInterval(() => {
     service
       .sweep()
+      .then(() => audit.checkpointIfDue())
       .catch((err: unknown) =>
         logger.warn(err instanceof Error ? err.name : "sweep failed"),
       );
@@ -90,6 +106,7 @@ export async function createApi(
       service,
       { gateway: env.serviceSecret, approver: env.approverSecret },
       policies,
+      audit,
     ),
     { logger: logLevels },
   );
@@ -100,8 +117,11 @@ export async function createApi(
   return {
     app,
     service,
+    audit,
     close: async () => {
       clearInterval(sweep);
+      await service.flushRefusals().catch(() => undefined);
+      await audit.settled();
       service.close();
       await app.close();
       await worker?.close();

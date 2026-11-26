@@ -153,6 +153,9 @@ export class ActionsController {
       throw new ForbiddenException(
         "Only the approver can turn the kill switch off",
       );
-    return this.actions.setKillSwitch(on);
+    return this.actions.setKillSwitch(
+      on,
+      req.consentScope === "approver" ? "user" : "agent",
+    );
   }
 }
