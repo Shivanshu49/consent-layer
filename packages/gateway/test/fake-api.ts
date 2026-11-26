@@ -55,6 +55,8 @@ export function fakeApi() {
     /** Answer the next proposal with this HTTP status. */
     rejectNext: 0,
     failReports: false,
+    /** Runs just before a claim hands actions out (while the reply is "in flight"). */
+    beforeHandOut: undefined as (() => void) | undefined,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
     decideNext: undefined as "DELAY" | undefined,
   };
@@ -155,9 +157,13 @@ export function fakeApi() {
       const deadline = Date.now() + req.wait_ms;
       for (;;) {
         check();
+        // Like the API: a claimer that has gone away is handed nothing.
+        if (signal?.aborted) return { kill_switch: false, actions: [] };
         if (state.killSwitch) return { kill_switch: true, actions: [] };
-        if (due.length > 0)
+        if (due.length > 0) {
+          state.beforeHandOut?.();
           return { kill_switch: false, actions: due.splice(0) };
+        }
         if (Date.now() >= deadline || signal?.aborted)
           return { kill_switch: false, actions: [] };
         await sleep(5);

@@ -870,16 +870,15 @@ describe("gateway: running held actions when they come due (P1.4)", () => {
     expect(ran.send).toBe(1);
   });
 
-  it("never runs a due action while the file kill switch is on", async () => {
+  it("never runs a due action whose claim reply arrives after the file kill switch went on", async () => {
     const { upstream, ran } = await fakeMail();
     const { agent, fake, gateway } = await connect([upstream]);
     const id = idOf(
       await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
     );
-    gateway.setKillSwitch(true);
-    await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
-    // A claim answered just as the switch went on: the gateway refuses it.
-    fake.handOut(id);
+    // The switch goes on while the claim's reply, carrying the approved action, is in flight.
+    fake.state.beforeHandOut = () => gateway.setKillSwitch(true);
+    fake.approve(id);
     await eventually(() =>
       expect(fake.calls.reports).toContainEqual({
         id,
@@ -890,6 +889,8 @@ describe("gateway: running held actions when they come due (P1.4)", () => {
         },
       }),
     );
+    expect(fake.calls.cancelHeld).toBe(1);
+    fake.state.beforeHandOut = undefined;
     gateway.setKillSwitch(false);
     await sleep(150);
     expect(ran.send).toBe(0);

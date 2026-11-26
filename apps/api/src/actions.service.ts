@@ -580,6 +580,9 @@ export class ActionsService {
   async claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse> {
     const deadline = performance.now() + req.wait_ms;
     for (;;) {
+      // A gateway that hung up gets nothing: what it was handed would never run.
+      if (signal?.aborted || this.closing.signal.aborted)
+        return { kill_switch: false, actions: [] };
       const result = await this.tryClaim(req);
       const left = deadline - performance.now();
       if (
