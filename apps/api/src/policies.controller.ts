@@ -54,6 +54,13 @@ export class PoliciesController {
     );
   }
 
+  @Post("policies/revisions/:id/reject")
+  @HttpCode(200)
+  @Scopes("approver")
+  reject(@Param("id") id: string) {
+    return this.policies.reject(parse(Ulid, id));
+  }
+
   @Get("gateways")
   @Scopes("approver")
   listGateways() {

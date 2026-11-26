@@ -128,11 +128,11 @@ If the file becomes invalid or is deleted, the gateway keeps its last valid conf
 Your policies and limits live in the API, as numbered **revisions**. `consent.config.json` is where you write them: the gateway uploads them as a pending revision at startup and whenever you change them (no restart needed). The API decides with:
 
 - **the confirmed revision**, the last one you confirmed;
-- **plus whatever the pending revision makes stricter, at once.** That means its added deny policies, its added or lowered limits, and the delay policies it drops.
+- **plus whatever any pending revision makes stricter, at once.** That means its added deny policies, its added or lowered limits, and the delay policies it drops. Each gateway has at most one pending revision, and an upload replaces only its own: no upload can undo another gateway's tightening.
 
 What would make things looser waits for you to confirm the revision: removing a deny policy, removing or raising a limit, adding a delay policy. Until you confirm the first revision, your file counts as stricter-only: deny policies and limits apply, delay policies do not.
 
-To confirm, review the pending revision (`GET /policies/revisions/<id>` shows what it changes and what waits for you) and confirm exactly that content: `POST /policies/revisions/<id>/confirm` with its `content_hash` and your approver token ([the API](./api.md)). The gateway logs `policies_synced`, with the revision's status.
+If a pending revision you don't recognise tightens too much (say, a forged one that denies everything), reject it: `POST /policies/revisions/<id>/reject`. To confirm, review the pending revision (`GET /policies/revisions/<id>` shows what it changes and what waits for you) and confirm exactly that content: `POST /policies/revisions/<id>/confirm` with its `content_hash` and your approver token ([the API](./api.md)). The gateway logs `policies_synced`, with the revision's status.
 
 **Which gateways share your limits.** Confirming a revision also confirms the gateway that uploaded it. Your limits count across your confirmed gateways together. Any other gateway id is counted on its own and rate-limited: 20 proposals a minute each, 60 a minute for all of them together. So a proposal forged under a made-up gateway id cannot use up your limits. To stop trusting a gateway (an old machine, or an id you think leaked), revoke it (`POST /gateways/<id>/revoke`): its held actions are cancelled, and it goes back to its own counters and the unconfirmed rate limits. A confirmed gateway may make 600 proposals a minute. Over a rate limit, a proposal is refused (HTTP 429) and not recorded.
 

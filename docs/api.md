@@ -73,9 +73,10 @@ curl -s -X POST -H "authorization: Bearer $TOKEN" http://127.0.0.1:3001/actions/
 | `POST /actions/cancel-held`                                  | gateway  | Its file kill switch went on                                                                                                                        |
 | `POST /actions/replay`                                       | gateway  | What it decided while the API was unreachable                                                                                                       |
 | `POST /policies/revisions`                                   | gateway  | Upload the config's policies and limits as a pending revision (no-op if unchanged)                                                                  |
-| `GET /policies/effective`                                    | both     | The rules in force: confirmed, tightened by the latest pending revision                                                                             |
+| `GET /policies/effective`                                    | both     | The rules in force: confirmed, tightened by every pending revision (one per gateway)                                                                |
 | `GET /policies/revisions`, `GET /policies/revisions/:id`     | approver | Revisions; one with what confirming it changes (`diff`, each item `now` or `on_confirm`)                                                            |
 | `POST /policies/revisions/:id/confirm {"content_hash": ...}` | approver | Confirm exactly that content; also confirms the gateway that uploaded it                                                                            |
+| `POST /policies/revisions/:id/reject`                        | approver | Dismiss a pending revision                                                                                                                          |
 | `GET /gateways`, `POST /gateways/:id/confirm`                | approver | Gateways seen; confirmed ones share your limits                                                                                                     |
 | `POST /gateways/:id/revoke`                                  | approver | Un-confirm a gateway: cancels its held actions, stops its due ones, and it falls back to unconfirmed rate limits and its own counters               |
 

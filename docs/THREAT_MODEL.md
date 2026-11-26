@@ -53,7 +53,7 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 **What a holder of the gateway's secret can still do (after P1.4b).** The API now decides with its own confirmed rules, never with rules sent in a proposal. A gateway-scope caller can only upload a pending revision, and a pending revision only tightens. Even so, such a caller can:
 
 - **Create proposals** that are never executed. Under a made-up gateway id they are counted on their own and rate-limited (20 a minute per id, 60 for all unconfirmed ids). Under your real gateway's id, which it can only read from `state_dir` (a protected path), they would count against your limits; revoking that gateway (`POST /gateways/<id>/revoke`) cancels what it holds and stops that.
-- **Upload a stricter pending revision**, for example one denying everything. That is a denial of service until your gateway uploads its config again or you confirm a revision. It is no worse than turning the kill switch on, which gateway scope may also do.
+- **Upload a stricter pending revision**, for example one denying everything. That is a denial of service until you reject it (`POST /policies/revisions/<id>/reject`). It is no worse than turning the kill switch on, which gateway scope may also do. It cannot undo your own gateway's pending tightening: each gateway has its own pending revision, and every one of them tightens.
 
 **Other gaps:**
 

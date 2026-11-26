@@ -300,7 +300,7 @@ export async function startGateway({
       revision: revision.id,
       status: revision.status,
       confirmed_revision: effective.confirmed_revision,
-      pending_revision: effective.pending_revision,
+      pending_revisions: effective.pending_revisions,
       ...(revision.status === "pending"
         ? {
             message:

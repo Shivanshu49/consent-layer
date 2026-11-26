@@ -39,8 +39,8 @@ describe("effectivePolicySet: tighten now, loosen on confirm", () => {
   const confirmed = set([deny("no-evil"), delay("undo")], [limit("sends", 10)]);
 
   it("is the confirmed revision when nothing is pending", () => {
-    expect(effectivePolicySet(confirmed, undefined)).toEqual(confirmed);
-    expect(effectivePolicySet(undefined, undefined)).toEqual(set([]));
+    expect(effectivePolicySet(confirmed, [])).toEqual(confirmed);
+    expect(effectivePolicySet(undefined, [])).toEqual(set([]));
   });
 
   it("applies an added deny and an added or lowered limit at once", () => {
@@ -48,7 +48,7 @@ describe("effectivePolicySet: tighten now, loosen on confirm", () => {
       [deny("no-evil"), deny("no-rival", "@rival.com"), delay("undo")],
       [limit("sends", 3), limit("pays", 1)],
     );
-    expect(ids(effectivePolicySet(confirmed, pending))).toEqual({
+    expect(ids(effectivePolicySet(confirmed, [pending]))).toEqual({
       policies: ["delay:undo", "deny:no-evil", "deny:no-rival"],
       // Both versions of "sends" apply: the lower one wins.
       limits: ["pays:1", "sends:10", "sends:3"],
@@ -57,7 +57,7 @@ describe("effectivePolicySet: tighten now, loosen on confirm", () => {
 
   it("keeps a removed deny and the old version of a raised limit until confirmed", () => {
     const pending = set([delay("undo")], [limit("sends", 100)]);
-    expect(ids(effectivePolicySet(confirmed, pending))).toEqual({
+    expect(ids(effectivePolicySet(confirmed, [pending]))).toEqual({
       policies: ["delay:undo", "deny:no-evil"],
       limits: ["sends:10", "sends:100"],
     });
@@ -65,25 +65,50 @@ describe("effectivePolicySet: tighten now, loosen on confirm", () => {
 
   it("drops a removed delay at once, and waits to add a new one", () => {
     expect(
-      ids(effectivePolicySet(confirmed, set([deny("no-evil")]))).policies,
+      ids(effectivePolicySet(confirmed, [set([deny("no-evil")])])).policies,
     ).toEqual(["deny:no-evil"]);
     expect(
-      ids(effectivePolicySet(set([]), set([delay("new-undo")]))).policies,
+      ids(effectivePolicySet(set([]), [set([delay("new-undo")])])).policies,
     ).toEqual([]);
     // A delay changed in any way is a new delay: it waits too.
     const changed = { ...delay("undo"), action: "*" };
     expect(
-      ids(effectivePolicySet(confirmed, set([deny("no-evil"), changed])))
+      ids(effectivePolicySet(confirmed, [set([deny("no-evil"), changed])]))
         .policies,
     ).toEqual(["deny:no-evil"]);
   });
 
   it("treats the first upload, with nothing confirmed, as stricter-only", () => {
     const first = set([deny("no-evil"), delay("undo")], [limit("sends", 5)]);
-    expect(ids(effectivePolicySet(undefined, first))).toEqual({
+    expect(ids(effectivePolicySet(undefined, [first]))).toEqual({
       policies: ["deny:no-evil"],
       limits: ["sends:5"],
     });
+  });
+});
+
+describe("effectivePolicySet: several pending revisions (one per gateway)", () => {
+  const confirmed = set([delay("undo")], [limit("sends", 10)]);
+
+  it("applies every pending revision's tightening: one upload cannot undo another's", () => {
+    const mine = set([delay("undo"), deny("no-evil")], [limit("sends", 2)]);
+    // Another gateway (or a forger) uploads the confirmed content again.
+    const theirs = set([delay("undo")], [limit("sends", 10)]);
+    expect(ids(effectivePolicySet(confirmed, [mine, theirs]))).toEqual({
+      policies: ["delay:undo", "deny:no-evil"],
+      limits: ["sends:10", "sends:2"],
+    });
+  });
+
+  it("keeps a delay only if every pending revision still has it", () => {
+    const keeps = set([delay("undo")]);
+    const drops = set([]);
+    expect(ids(effectivePolicySet(confirmed, [keeps, drops])).policies).toEqual(
+      [],
+    );
+    expect(ids(effectivePolicySet(confirmed, [keeps, keeps])).policies).toEqual(
+      ["delay:undo"],
+    );
   });
 });
 

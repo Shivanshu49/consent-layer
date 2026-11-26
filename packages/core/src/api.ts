@@ -149,7 +149,8 @@ export type RevisionView = z.infer<typeof RevisionViewSchema>;
 export const EffectivePoliciesSchema = z.strictObject({
   ...PolicySetSchema.shape,
   confirmed_revision: Ulid.nullable(),
-  pending_revision: Ulid.nullable(),
+  /** One per gateway with an unconfirmed upload; every one of them tightens. */
+  pending_revisions: z.array(Ulid),
 });
 export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
 

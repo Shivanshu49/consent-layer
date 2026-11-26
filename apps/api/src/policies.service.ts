@@ -84,20 +84,34 @@ export class PoliciesService {
   /** SQL: the ids of confirmed gateways (for shared limit accounting). */
   readonly confirmedGatewayIds = sql`(select ${gateways.id} from ${gateways} where ${isNotNull(gateways.confirmedAt)})`;
 
-  /** The rules in force: the latest confirmed revision, tightened by the latest pending one. */
+  /** Pending revisions: at most one per gateway (an upload replaces only its own). */
+  private pendingRevisions(db: Reader): Promise<RevisionRow[]> {
+    return db
+      .select()
+      .from(policyRevisions)
+      .where(eq(policyRevisions.status, "pending"))
+      .orderBy(policyRevisions.createdAt, policyRevisions.id);
+  }
+
+  /** The rules in force: the latest confirmed revision, tightened by every pending one. */
   async effective(db: Reader = this.db): Promise<EffectivePolicies> {
     const confirmed = await this.latest(db, "confirmed");
-    const pending = await this.latest(db, "pending");
+    const pending = await this.pendingRevisions(db);
     return {
-      ...effectivePolicySet(confirmed?.content, pending?.content),
+      ...effectivePolicySet(
+        confirmed?.content,
+        pending.map((r) => r.content),
+      ),
       confirmed_revision: confirmed?.id ?? null,
-      pending_revision: pending?.id ?? null,
+      pending_revisions: pending.map((r) => r.id),
     };
   }
 
   /**
-   * A gateway's config. The same content as the latest pending or the confirmed revision is not
-   * stored again; going back to the confirmed content withdraws the pending one.
+   * A gateway's config, as its pending revision. It replaces only that gateway's own earlier
+   * pending revision, never another's: every pending revision tightens, so no upload can undo
+   * someone else's tightening. Its own content again is a no-op; the confirmed content withdraws
+   * its own pending revision (the user went back).
    */
   async upload(req: RevisionUpload): Promise<RevisionView> {
     const content: PolicySet = { policies: req.policies, limits: req.limits };
@@ -106,13 +120,18 @@ export class PoliciesService {
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       await this.touchGateway(tx, req.gateway_id);
       const confirmed = await this.latest(tx, "confirmed");
-      const pending = await this.latest(tx, "pending");
-      if (pending?.contentHash === hash) return viewOf(pending);
-      if (confirmed?.contentHash === hash) {
-        await this.supersedePending(tx);
-        return viewOf(confirmed);
-      }
-      await this.supersedePending(tx);
+      const [own] = await tx
+        .select()
+        .from(policyRevisions)
+        .where(
+          and(
+            eq(policyRevisions.status, "pending"),
+            eq(policyRevisions.proposedBy, req.gateway_id),
+          ),
+        );
+      if (own?.contentHash === hash) return viewOf(own);
+      await this.supersedePending(tx, req.gateway_id);
+      if (confirmed?.contentHash === hash) return viewOf(confirmed);
       const [row] = await tx
         .insert(policyRevisions)
         .values({
@@ -129,16 +148,48 @@ export class PoliciesService {
     });
   }
 
-  private async supersedePending(tx: Tx, before?: Date): Promise<void> {
+  /** Withdraws a gateway's own pending revision(s), optionally only those older than `before`. */
+  private async supersedePending(
+    tx: Tx,
+    gatewayId: string,
+    before?: Date,
+  ): Promise<void> {
     await tx
       .update(policyRevisions)
       .set({ status: "superseded" })
       .where(
         and(
           eq(policyRevisions.status, "pending"),
+          eq(policyRevisions.proposedBy, gatewayId),
           before ? lt(policyRevisions.createdAt, before) : undefined,
         ),
       );
+  }
+
+  /** Approver scope: dismisses a pending revision (say, a forged one that denies everything). */
+  async reject(id: string): Promise<RevisionView> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
+      const [row] = await tx
+        .update(policyRevisions)
+        .set({ status: "superseded" })
+        .where(
+          and(
+            eq(policyRevisions.id, id),
+            eq(policyRevisions.status, "pending"),
+          ),
+        )
+        .returning();
+      if (row) return viewOf(row);
+      const [existing] = await tx
+        .select({ status: policyRevisions.status })
+        .from(policyRevisions)
+        .where(eq(policyRevisions.id, id));
+      if (!existing) throw new NotFoundError(`No revision ${id}`);
+      throw new ConflictError(
+        `Cannot reject: the revision is ${existing.status}`,
+      );
+    });
   }
 
   /**
@@ -168,7 +219,8 @@ export class PoliciesService {
         .update(policyRevisions)
         .set({ status: "superseded" })
         .where(eq(policyRevisions.status, "confirmed"));
-      await this.supersedePending(tx, row.createdAt);
+      // Its gateway's older uploads are replaced; other gateways' pending ones still tighten.
+      await this.supersedePending(tx, row.proposedBy, row.createdAt);
       const [confirmed] = await tx
         .update(policyRevisions)
         .set({ status: "confirmed", confirmedAt: at })

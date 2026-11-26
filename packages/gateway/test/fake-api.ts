@@ -56,7 +56,10 @@ export function fakeApi() {
   /** Policy revisions: by default every upload is confirmed at once (as if the user had). */
   const revisions: { confirmed?: PolicySet; pending?: PolicySet } = {};
   const rules = () =>
-    effectivePolicySet(revisions.confirmed, revisions.pending);
+    effectivePolicySet(
+      revisions.confirmed,
+      revisions.pending ? [revisions.pending] : [],
+    );
   const state = {
     down: false,
     killSwitch: false,
@@ -246,7 +249,7 @@ export function fakeApi() {
       return Promise.resolve({
         ...rules(),
         confirmed_revision: revisions.confirmed ? ulid() : null,
-        pending_revision: revisions.pending ? ulid() : null,
+        pending_revisions: revisions.pending ? [ulid()] : [],
       });
     },
     health: () => Promise.resolve(!state.down),

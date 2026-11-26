@@ -36,7 +36,7 @@ const confirm = (id: string, content_hash: string) =>
 const effective = async () =>
   (await t.call("GET", "/policies/effective")).body as PolicySet & {
     confirmed_revision: string | null;
-    pending_revision: string | null;
+    pending_revisions: string[];
   };
 const to = (address: string) => ({
   params: { to: address, subject: "Hi", body: "b" },
@@ -94,8 +94,55 @@ describe("revisions: only the approver confirms", () => {
     expect((await confirm(older.id, older.content_hash)).status).toBe(409);
     const back = await upload({ policies: [NO_EVIL], limits: [] });
     expect(back.status).toBe("confirmed");
-    expect((await effective()).pending_revision).toBeNull();
+    expect((await effective()).pending_revisions).toEqual([]);
     expect((await confirm(newer.id, newer.content_hash)).status).toBe(409);
+  });
+});
+
+describe("no upload can undo another gateway's pending tightening", () => {
+  it("keeps the user's pending deny when another gateway id uploads the confirmed content, or anything else", async () => {
+    await t.rules({ policies: [DELAY_SENDS], limits: [] });
+    // The user's gateway adds a deny: pending, applied at once.
+    await upload({ policies: [DELAY_SENDS, NO_EVIL], limits: [] });
+    const forger = ulid();
+    const back = await upload({ policies: [DELAY_SENDS], limits: [] }, forger);
+    expect(back.status).toBe("confirmed"); // nothing new stored for it
+    await upload({ policies: [], limits: [] }, forger);
+    expect((await t.proposeRaw(to("x@evil.com"))).decision).toBe("DENY");
+    const rules = await effective();
+    expect(rules.pending_revisions).toHaveLength(2);
+    // The forger's pending upload dropped the delay: that tightens too.
+    expect((await t.proposeRaw(to("a@ok.com"))).decision).toBe("ASK");
+  });
+
+  it("lets a gateway withdraw only its own pending revision by going back to the confirmed content", async () => {
+    await t.rules({ policies: [], limits: [] });
+    await upload({ policies: [NO_EVIL], limits: [] });
+    expect((await t.proposeRaw(to("x@evil.com"))).decision).toBe("DENY");
+    await upload({ policies: [], limits: [] }); // the user reverted the file
+    expect((await effective()).pending_revisions).toEqual([]);
+    expect((await t.proposeRaw(to("y@evil.com"))).decision).toBe("ASK");
+  });
+
+  it("lets the approver reject a pending revision (a forged one denying everything), and nobody else", async () => {
+    const denyAll: Policy = {
+      id: "all",
+      effect: "deny",
+      action: "*",
+      when: [],
+    };
+    const forged = await upload({ policies: [denyAll], limits: [] }, ulid());
+    expect((await t.proposeRaw(to("a@ok.com"))).decision).toBe("DENY");
+    expect(
+      (await t.call("POST", `/policies/revisions/${forged.id}/reject`)).status,
+    ).toBe(403);
+    expect(
+      (await t.user("POST", `/policies/revisions/${forged.id}/reject`)).status,
+    ).toBe(200);
+    expect((await t.proposeRaw(to("b@ok.com"))).decision).toBe("ASK");
+    expect(
+      (await t.user("POST", `/policies/revisions/${forged.id}/reject`)).status,
+    ).toBe(409);
   });
 });
 
