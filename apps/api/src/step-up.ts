@@ -4,8 +4,18 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse,
 } from "@simplewebauthn/server";
-import { and, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
-import { ulid } from "ulid";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+} from "drizzle-orm";
+import { monotonicFactory } from "ulid";
 import { z } from "zod";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
@@ -32,6 +42,10 @@ export const LOOSENING_OPS = [
 export type LooseningOp = (typeof LOOSENING_OPS)[number];
 
 export const STEP_UP_TTL_MS = 2 * 60_000;
+/** Unanswered challenges kept per session: asking for another drops the oldest. */
+export const MAX_OUTSTANDING = 5;
+/** Ids that sort by creation, even within one millisecond: "oldest" is well defined. */
+const nextId = monotonicFactory();
 
 export const StepUpRequestSchema = z.strictObject({
   op: z.enum(LOOSENING_OPS),
@@ -64,8 +78,9 @@ const REFUSED = "Step-up failed: confirm with your passkey again";
  * by the first attempt, right or wrong. An agent driving the signed-in browser cannot produce the
  * proof: it takes the user's authenticator with user verification.
  *
- * Asking for challenges is never limited, and a correct proof is never refused. Only failed
- * proofs are counted, per session: the first FAILURES_PER_MIN a minute are recorded one by one,
+ * Asking for challenges is never refused (a session keeps its MAX_OUTSTANDING newest unanswered
+ * ones; the oldest are dropped), and a correct proof is never refused. Only failed proofs are
+ * counted, per session: the first FAILURES_PER_MIN a minute are recorded one by one,
  * the rest get 429 and one summary (by the minute sweep). So an agent sharing the session cannot
  * stop the user from confirming by asking or failing on purpose.
  */
@@ -118,7 +133,7 @@ export class StepUps {
           : {}),
       })),
     });
-    const id = ulid();
+    const id = nextId(this.now());
     await this.db.insert(stepUps).values({
       id,
       sessionId: session.sessionId,
@@ -129,6 +144,7 @@ export class StepUps {
       createdAt: new Date(this.now()),
       expiresAt: new Date(this.now() + STEP_UP_TTL_MS),
     });
+    await this.evictOldest(session);
     return { id, options };
   }
 
@@ -213,6 +229,24 @@ export class StepUps {
       .set({ counter: result.authenticationInfo.newCounter })
       .where(eq(authPasskey.id, key.id));
     return { credential: ref(key.credentialID) };
+  }
+
+  /** Keeps the session's MAX_OUTSTANDING newest unanswered challenges; deletes the rest. */
+  private async evictOldest(session: SessionInfo): Promise<void> {
+    const open = await this.db
+      .select({ id: stepUps.id })
+      .from(stepUps)
+      .where(
+        and(
+          eq(stepUps.sessionId, session.sessionId),
+          isNull(stepUps.consumedAt),
+          gt(stepUps.expiresAt, new Date(this.now())),
+        ),
+      )
+      .orderBy(desc(stepUps.id));
+    const evicted = open.slice(MAX_OUTSTANDING).map((r) => r.id);
+    if (evicted.length)
+      await this.db.delete(stepUps).where(inArray(stepUps.id, evicted));
   }
 
   /** The minute sweep: used and expired challenges are deleted. Returns how many. */

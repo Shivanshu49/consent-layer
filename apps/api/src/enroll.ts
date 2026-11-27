@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { approverSecretFile, readKeyFile } from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
+import { knownProvider } from "./passkey-providers.js";
 
 const Issued = z.object({
   id: z.string(),
@@ -77,17 +78,46 @@ export function describeNewPasskey(p: Passkey): string[] {
     `  AAGUID      ${p.aaguid ?? "none"}`,
     `  kind        ${p.device_type === "multiDevice" ? "synced (multi-device)" : "this device only"}${p.backed_up ? ", backed up" : ""}`,
     `  transports  ${p.transports.join(", ") || "not reported"}`,
+    ...(recognised(p)
+      ? []
+      : [
+          "",
+          "!!! WARNING: Unknown authenticator. If you didn't just see your OS biometric/security-key prompt, answer N. !!!",
+          "",
+        ]),
+    "You should have just approved this with your own device: your OS's fingerprint, face or PIN prompt, your phone, or your security key.",
     "Activate it only if you just created it yourself, in a browser profile no agent controls.",
     "If your browser said the link was used or had expired, someone else used it: answer N.",
   ];
+}
+
+/** An AAGUID in the built-in table: anything else (none, or one it does not know) is unknown. */
+export const recognised = (p: Pick<Passkey, "aaguid">) =>
+  knownProvider(p.aaguid) !== undefined;
+
+/** The question: an unknown authenticator has to be activated by typing the word. */
+export const activationQuestion = (p: Pick<Passkey, "aaguid">) =>
+  recognised(p)
+    ? "Activate this passkey? [y/N] "
+    : 'Unknown authenticator. Type "activate" to activate it; anything else deletes it: ';
+
+/**
+ * Whether `answer` activates the passkey: "y" or "yes" for a recognised provider, only the word
+ * "activate" for an unknown one (also accepted for a recognised one). Anything else deletes it.
+ */
+export function activates(p: Pick<Passkey, "aaguid">, answer: string): boolean {
+  const said = answer.trim().toLowerCase();
+  if (said === "activate") return true;
+  return recognised(p) && (said === "y" || said === "yes");
 }
 
 export type Outcome =
   "activated" | "discarded" | "removed" | "expired" | "void";
 
 /**
- * Waits for the link's passkey, shows it and asks. Only "y" or "yes" activates it; anything else
- * (an empty answer, no terminal) deletes it.
+ * Waits for the link's passkey, shows it and asks. Only "y" or "yes" activates a recognised
+ * provider's passkey, only "activate" an unknown one; anything else (an empty answer, no
+ * terminal) deletes it.
  */
 export async function confirmPasskey({
   apiUrl,
@@ -112,10 +142,8 @@ export async function confirmPasskey({
     if (status.status === "active") return "activated";
     if (status.status !== "registered") return status.status;
     for (const line of describeNewPasskey(status.passkey)) print(line);
-    const answer = (await ask("Activate this passkey? [y/N] "))
-      .trim()
-      .toLowerCase();
-    if (answer === "y" || answer === "yes") {
+    const answer = await ask(activationQuestion(status.passkey));
+    if (activates(status.passkey, answer)) {
       await call("POST", `/enrollments/${id}/activate`);
       return "activated";
     }

@@ -22,9 +22,16 @@ const PROVIDERS: Readonly<Record<string, string>> = {
 
 const NONE = "00000000-0000-0000-0000-000000000000";
 
+/** The provider's name if the AAGUID is one of the table's; undefined for none or any other. */
+export function knownProvider(
+  aaguid: string | null | undefined,
+): string | undefined {
+  return aaguid ? PROVIDERS[aaguid.toLowerCase()] : undefined;
+}
+
 /** What the authenticator says it is, in words. */
 export function providerName(aaguid: string | null | undefined): string {
   if (!aaguid || aaguid === NONE)
     return "not reported (a security key, a browser that hides it, or a software authenticator)";
-  return PROVIDERS[aaguid.toLowerCase()] ?? "not recognised";
+  return knownProvider(aaguid) ?? "not recognised";
 }

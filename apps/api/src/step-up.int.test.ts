@@ -458,6 +458,45 @@ describe("the other loosening operations", () => {
       ).toBe(200);
   });
 
+  it("keeps a session's five newest unanswered challenges; asking for more drops the oldest", async () => {
+    const { browser, key } = await signedIn();
+    const id = await pending();
+    const asked: { id: string; options: AuthenticationOptions }[] = [];
+    for (let i = 0; i < 7; i++) {
+      const begun = await browser.fetch("POST", "/step-up", {
+        op: "approve",
+        target: id,
+      });
+      expect(begun.status).toBe(200);
+      asked.push(begun.body as { id: string; options: AuthenticationOptions });
+    }
+    const { rows } = await t.sql.query<{ id: string }>(
+      "select id from auth_step_ups where consumed_at is null order by id",
+    );
+    expect(rows.map((r) => r.id)).toEqual(asked.slice(2).map((a) => a.id));
+    const answer = (n: number) => ({
+      id: asked[n]?.id ?? "",
+      response: key.assert(
+        asked[n]?.options ?? { challenge: "" },
+        browser.origin,
+      ),
+    });
+    expect(
+      (
+        await browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: answer(0),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: answer(6),
+        })
+      ).status,
+    ).toBe(200);
+  });
+
   it("failed proofs past ten a minute get 429 and one summary; a correct proof still passes", async () => {
     const { browser, key } = await signedIn();
     const id = await pending();

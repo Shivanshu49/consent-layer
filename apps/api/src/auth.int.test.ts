@@ -195,16 +195,23 @@ describe("a new passkey waits for the terminal (consent:enroll)", () => {
     ]);
   });
 
-  it("waits until the browser adds it, and anything but yes deletes it", async () => {
-    for (const answer of ["", "n", "no", "sure"]) {
+  it("waits until the browser adds it; an unknown authenticator needs the word activate, y deletes it", async () => {
+    // The soft authenticator reports no AAGUID: unknown.
+    for (const answer of ["", "n", "y", "yes"]) {
       const key = new SoftAuthenticator();
-      const { outcome, asked } = await terminal(answer, key);
+      const { outcome, asked, printed } = await terminal(answer, key);
       expect(outcome, answer).toBe("discarded");
-      expect(asked).toEqual(["Activate this passkey? [y/N] "]);
+      expect(asked).toEqual([
+        'Unknown authenticator. Type "activate" to activate it; anything else deletes it: ',
+      ]);
+      expect(printed.join("\n")).toContain("WARNING: Unknown authenticator");
       expect((await new Browser(t.base).signIn(key)).status).not.toBe(200);
     }
     expect(await passkeys()).toBe(0);
     expect(await audit("auth.passkey.discarded")).toHaveLength(4);
+    const key = new SoftAuthenticator();
+    expect((await terminal("activate", key)).outcome).toBe("activated");
+    expect((await new Browser(t.base).signIn(key)).status).toBe(200);
   });
 
   it("an inactive passkey cannot confirm a step-up, and is deleted after ten minutes", async () => {

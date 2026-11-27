@@ -162,7 +162,9 @@ consent-layer/
 
 ### Backlog (unscheduled; do not build yet)
 - [ ] Manifest undo spec (how to reverse an action), so the timeline's Revert can follow.
-- [ ] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stores the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ends or expires (about 5 minutes). Fix: use the code up when the ceremony starts and bind the registration to that ceremony's signed challenge cookie, so a copy read from the database is already spent.
+- [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
+- [ ] FIDO MDS (the FIDO Alliance Metadata Service) for authenticator metadata: name authenticators from signed metadata instead of `consent:enroll`'s built-in table of 12 AAGUIDs (the community AAGUID list is unlicensed and is emptied on 2027-01-06), and consider requesting attestation so an AAGUID can be checked, not just reported.
+- [ ] An interactive `consent:enroll` test through a pty and through piped stdin: the readline prompt, Ctrl-C while waiting, and that piped (non-TTY) input never activates a passkey. Today only `confirmPasskey` and the decision logic are tested.
 - [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today, risk comes from name inference, plus user-local manifests such as the demo's Gmail ones.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
