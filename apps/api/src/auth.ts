@@ -8,13 +8,14 @@ import {
   getSessionFromCtx,
 } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
+import { desc, notInArray } from "drizzle-orm";
 import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
-import { type Db, OWNER_ID, authSchema } from "./db.js";
+import { type Db, OWNER_ID, authSchema, authVerification } from "./db.js";
 import { ENROLLMENT_REFUSED, type Enrollments, ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { FailureTally } from "./failures.js";
-import { redactSecrets, safeMessage } from "./http.js";
+import { redactSecrets, safeMessage, sameOrigin } from "./http.js";
 
 /**
  * Sessions last a week from sign-in, never longer: using one does not extend it (no sliding
@@ -84,6 +85,15 @@ export function authPathAllowed(method: string, url: string): boolean {
   return AUTH_ENDPOINTS.has(`${method.toUpperCase()} ${path}`);
 }
 
+/** Starts a sign-in without a session: only the app's own page may (it writes a challenge row). */
+const SIGN_IN_OPTIONS = "/auth/passkey/generate-authenticate-options";
+
+/**
+ * Passkey challenges Better Auth keeps at once (each lives five minutes): past that, starting a
+ * ceremony deletes the oldest, so asking for sign-in options cannot grow the table without bound.
+ */
+export const MAX_AUTH_CHALLENGES = 100;
+
 /** Better Auth reads its own bodies; a passkey ceremony is a few KB. */
 export const AUTH_BODY_LIMIT = 100 * 1024;
 
@@ -111,6 +121,11 @@ export function authMiddleware(
     if (url !== "/auth" && !url.startsWith("/auth/")) return next();
     if (!authPathAllowed(req.method ?? "", url))
       return reply(res, 404, "Not found");
+    if (
+      url.split("?", 1)[0] === SIGN_IN_OPTIONS &&
+      !sameOrigin(req.headers, webOrigins)
+    )
+      return reply(res, 403, "Only the approvals app can start a sign-in");
     // Node reads exactly Content-Length bytes, so checking the header bounds the body.
     if (req.headers["transfer-encoding"] !== undefined)
       return reply(res, 411, "Send a Content-Length");
@@ -236,6 +251,24 @@ export function createAuth(
       }),
       // After, once the session exists. No record, no session: it is deleted again.
       after: createAuthMiddleware(async (ctx) => {
+        // A ceremony started: keep the MAX_AUTH_CHALLENGES newest challenges, table-wide.
+        if (
+          ctx.path === "/passkey/generate-authenticate-options" ||
+          ctx.path === "/passkey/generate-register-options"
+        ) {
+          const newest = db
+            .select({ id: authVerification.id })
+            .from(authVerification)
+            .orderBy(
+              desc(authVerification.createdAt),
+              desc(authVerification.id),
+            )
+            .limit(MAX_AUTH_CHALLENGES);
+          await db
+            .delete(authVerification)
+            .where(notInArray(authVerification.id, newest));
+          return;
+        }
         if (ctx.path !== "/passkey/verify-authentication") return;
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;

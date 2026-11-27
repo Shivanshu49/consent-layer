@@ -6,6 +6,7 @@ import { signedInBrowser } from "../test/enrol.js";
 import { confirmPasskey, enroll } from "./enroll.js";
 import { formatPasskeys, listPasskeys, revokePasskey } from "./passkeys.js";
 import { ref } from "./enrollments.js";
+import { MAX_AUTH_CHALLENGES } from "./auth.js";
 
 let t: TestApi;
 /** The audit chain's head when the test began: it is shared by every test file. */
@@ -649,6 +650,66 @@ describe("failed sign-ins (no lock-out)", () => {
       "select ip_address from auth_session",
     );
     expect(rows.map((r) => r.ip_address)).not.toContain("203.0.113.9");
+  });
+});
+
+describe("starting a sign-in (no session needed, so it is bounded)", () => {
+  const OPTIONS = "/auth/passkey/generate-authenticate-options";
+  const challenges = async () =>
+    Number(
+      (
+        await t.sql.query<{ n: string }>(
+          "select count(*) as n from auth_verification",
+        )
+      ).rows[0]?.n,
+    );
+
+  it("only the app's own page (or a client naming its origin) may ask: other web pages get 403 and write nothing", async () => {
+    const raw = (headers: Record<string, string>) =>
+      fetch(`${t.base}${OPTIONS}`, { headers }).then((r) => r.status);
+    // An <img> or fetch from another site, a request that says nothing, another origin.
+    expect(await raw({})).toBe(403);
+    expect(await raw({ "sec-fetch-site": "cross-site" })).toBe(403);
+    expect(await raw({ "sec-fetch-site": "same-site" })).toBe(403);
+    expect(await raw({ origin: "http://evil.com" })).toBe(403);
+    expect(
+      await raw({
+        "sec-fetch-site": "cross-site",
+        origin: "http://localhost:3000",
+      }),
+    ).toBe(403);
+    expect(await challenges()).toBe(0);
+    // The app's page (a browser), and a script that names the app's origin.
+    expect(await raw({ "sec-fetch-site": "same-origin" })).toBe(200);
+    expect(await raw({ origin: "http://localhost:3000" })).toBe(200);
+    expect(await challenges()).toBe(2);
+  });
+
+  it(`keeps at most ${MAX_AUTH_CHALLENGES} challenges: a flood drops the oldest, and the user can still sign in`, async () => {
+    const { key } = await enrolled();
+    const early = new Browser(t.base);
+    const started = await early.fetch("GET", OPTIONS);
+    expect(started.status).toBe(200);
+    for (let i = 0; i < MAX_AUTH_CHALLENGES + 20; i++)
+      expect((await new Browser(t.base).fetch("GET", OPTIONS)).status).toBe(
+        200,
+      );
+    expect(await challenges()).toBe(MAX_AUTH_CHALLENGES);
+    // The ceremony started before the flood was the oldest: its challenge is gone.
+    const late = await early.fetch(
+      "POST",
+      "/auth/passkey/verify-authentication",
+      {
+        response: key.assert(
+          started.body as Parameters<SoftAuthenticator["assert"]>[0],
+          early.origin,
+        ),
+      },
+    );
+    expect(late.status).not.toBe(200);
+    // A new one works.
+    expect((await new Browser(t.base).signIn(key)).status).toBe(200);
+    expect(await challenges()).toBeLessThanOrEqual(MAX_AUTH_CHALLENGES);
   });
 });
 

@@ -127,6 +127,27 @@ export function csrfOk(
     one(headers["x-consent-csrf"]) === "1"
   );
 }
+
+/**
+ * A request the approvals app's own page made, for the unauthenticated GET that starts a sign-in
+ * (it writes a challenge row). `Sec-Fetch-Site`, when sent, must be `same-origin`; `Origin`, when
+ * sent, must be the app's; and one of them must be there. A page elsewhere (an `<img>`, a fetch)
+ * gets neither right; a browser sends `Sec-Fetch-Site`, other clients send `Origin`.
+ */
+export function sameOrigin(
+  headers: ScopedRequest["headers"],
+  webOrigins: readonly string[],
+): boolean {
+  const site = headers["sec-fetch-site"];
+  const origin = headers.origin;
+  if (site === undefined && origin === undefined) return false;
+  return (
+    (site === undefined || site === "same-origin") &&
+    (origin === undefined ||
+      (typeof origin === "string" && webOrigins.includes(origin)))
+  );
+}
+
 interface HttpResponse {
   status(code: number): HttpResponse;
   json(body: unknown): void;

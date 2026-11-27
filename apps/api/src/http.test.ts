@@ -9,6 +9,7 @@ import {
   StepUp,
   TokenGuard,
   csrfOk,
+  sameOrigin,
 } from "./http.js";
 
 const ORIGINS = ["http://localhost:3000"];
@@ -45,6 +46,36 @@ describe("csrfOk (requests authenticated by the session cookie)", () => {
       { ...good, origin: ["http://localhost:3000", "http://evil.com"] },
     ])
       expect(csrfOk("POST", headers, ORIGINS)).toBe(false);
+  });
+});
+
+describe("sameOrigin (the GET that starts a sign-in without a session)", () => {
+  it("lets the app's own page through, and other clients that name the app's origin", () => {
+    expect(sameOrigin({ "sec-fetch-site": "same-origin" }, ORIGINS)).toBe(true);
+    expect(sameOrigin({ origin: "http://localhost:3000" }, ORIGINS)).toBe(true);
+    expect(
+      sameOrigin(
+        { "sec-fetch-site": "same-origin", origin: "http://localhost:3000" },
+        ORIGINS,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses other web pages (an <img>, a fetch) and requests that say nothing", () => {
+    for (const headers of [
+      {},
+      { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-site": "same-site" },
+      { "sec-fetch-site": "none" },
+      { "sec-fetch-site": ["same-origin", "same-origin"] },
+      { origin: "http://evil.com" },
+      { origin: "null" },
+      { origin: "http://localhost:3001" },
+      { origin: ["http://localhost:3000"] },
+      { "sec-fetch-site": "same-origin", origin: "http://evil.com" },
+      { "sec-fetch-site": "cross-site", origin: "http://localhost:3000" },
+    ])
+      expect(sameOrigin(headers, ORIGINS), JSON.stringify(headers)).toBe(false);
   });
 });
 
