@@ -9,9 +9,10 @@ import {
 } from "@consent-layer/core";
 import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
+import { randomBytes } from "node:crypto";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Browser } from "../test/browser.js";
+import { Browser } from "../test/browser.js";
 import { signedInBrowser } from "../test/enrol.js";
 import {
   DELAY_SENDS,
@@ -19,10 +20,12 @@ import {
   OTHER_GATEWAY,
   SEND,
   type TestApi,
+  WEB_ORIGIN,
   startTestApi,
 } from "../test/harness.js";
+import type { SoftAuthenticator } from "../test/webauthn.js";
 import { CONTROLLERS } from "./app.module.js";
-import { ROUTE_METADATA } from "./http.js";
+import { ROUTE_METADATA, type StepUpSpec } from "./http.js";
 
 // Every route a browser session can call without a passkey proof must never loosen anything: the
 // rules in force (denies, limits, delays), how limits are counted (confirmed gateways), the kill
@@ -34,9 +37,9 @@ beforeAll(async () => {
 });
 afterAll(() => t.close());
 
-/** "METHOD /path" of every approver route a session may reach at all (not bearer-only). */
-function sessionReachableRoutes(): string[] {
-  const routes: string[] = [];
+/** Every approver route a session may reach at all (not bearer-only), with its handler. */
+function sessionReachable(): { route: string; handler: object }[] {
+  const routes: { route: string; handler: object }[] = [];
   for (const controller of CONTROLLERS) {
     const prefix = String(Reflect.getMetadata(PATH_METADATA, controller) ?? "");
     const proto = controller.prototype as unknown as Record<string, unknown>;
@@ -60,11 +63,17 @@ function sessionReachableRoutes(): string[] {
         .map((p) => p.replace(/^\/+|\/+$/g, ""))
         .filter(Boolean)
         .join("/");
-      routes.push(`${method} /${full}`);
+      routes.push({ route: `${method} /${full}`, handler });
     }
   }
-  return routes.sort();
+  return routes;
 }
+
+/** "METHOD /path" of every approver route a session may reach at all (not bearer-only). */
+const sessionReachableRoutes = () =>
+  sessionReachable()
+    .map((r) => r.route)
+    .sort();
 
 const deny = (id: string, action: string): Policy => ({
   id,
@@ -88,6 +97,7 @@ const DOCS_WRITE = { ...SEND, action: "docs.write", params_preview: [] };
 
 interface World {
   browser: Browser;
+  key: SoftAuthenticator;
   pendingAction: string;
   stagedAction: string;
   pendingRevision: { id: string; content_hash: string };
@@ -100,9 +110,9 @@ interface World {
  * confirmed gateways, an unconfirmed one, an action waiting for approval, a staged one, and a
  * signed-in browser.
  */
-async function world(killSwitch: boolean): Promise<World> {
-  await t.reset();
-  await t.rules({
+async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
+  await api.reset();
+  await api.rules({
     policies: [
       deny("no-delete", "gmail.delete"),
       DELAY_SENDS,
@@ -112,7 +122,7 @@ async function world(killSwitch: boolean): Promise<World> {
   });
   const pending = RevisionViewSchema.parse(
     (
-      await t.call("POST", "/policies/revisions", {
+      await api.call("POST", "/policies/revisions", {
         gateway_id: OTHER_GATEWAY,
         policies: [
           deny("no-delete", "gmail.delete"),
@@ -127,29 +137,31 @@ async function world(killSwitch: boolean): Promise<World> {
     ).body,
   );
   expect(pending.status).toBe("pending");
-  await t.sql.query("update gateways set confirmed_at = now() where id = $1", [
-    OTHER_GATEWAY,
-  ]);
+  await api.sql.query(
+    "update gateways set confirmed_at = now() where id = $1",
+    [OTHER_GATEWAY],
+  );
   const unconfirmedGateway = ulid();
-  await t.sql.query(
+  await api.sql.query(
     "insert into gateways (id, first_seen_at, last_seen_at) values ($1, now(), now())",
     [unconfirmedGateway],
   );
-  const staged = await t.proposeRaw({
+  const staged = await api.proposeRaw({
     params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
   });
   expect(staged.status).toBe("staged");
-  const asked = await t.proposeRaw({
+  const asked = await api.proposeRaw({
     manifest: DOCS_WRITE,
     tool: "write_doc",
     params: { path: `/docs/${ulid()}` },
   });
   expect(asked.status).toBe("pending_approval");
-  if (killSwitch) await t.sql.query("update settings set kill_switch = true");
+  if (killSwitch) await api.sql.query("update settings set kill_switch = true");
 
-  const { browser } = await signedInBrowser(t);
+  const { browser, key } = await signedInBrowser(api);
   return {
     browser,
+    key,
     pendingAction: asked.id,
     stagedAction: staged.id,
     pendingRevision: pending,
@@ -158,17 +170,17 @@ async function world(killSwitch: boolean): Promise<World> {
 }
 
 /** Everything a session could try to loosen. */
-async function state() {
-  const effective = (await t.user("GET", "/policies/effective"))
+async function state(api: TestApi = t) {
+  const effective = (await api.user("GET", "/policies/effective"))
     .body as EffectivePolicies;
   const keyed = (items: unknown[]) => new Set(items.map(canonicalJson));
-  const { rows: confirmed } = await t.sql.query<{ id: string }>(
+  const { rows: confirmed } = await api.sql.query<{ id: string }>(
     "select id from gateways where confirmed_at is not null",
   );
-  const { rows: settings } = await t.sql.query<{ kill_switch: boolean }>(
+  const { rows: settings } = await api.sql.query<{ kill_switch: boolean }>(
     "select kill_switch from settings",
   );
-  const { rows: released } = await t.sql.query<{ id: string }>(
+  const { rows: released } = await api.sql.query<{ id: string }>(
     "select id from actions where status in ('approved', 'executing', 'done')",
   );
   return {
@@ -364,5 +376,144 @@ describe("routes a browser session can call", () => {
         `held action released to run: ${w.pendingAction}`,
       ]),
     );
+  });
+});
+
+/**
+ * A proof the API would accept for exactly this request if browser approvals were on: a challenge
+ * for the route's own operation, target and hash, in this client's session, signed by its passkey.
+ */
+async function validProof(
+  api: TestApi,
+  client: Browser,
+  key: SoftAuthenticator,
+  route: string,
+  path: string,
+  body: unknown,
+) {
+  const found = sessionReachable().find((r) => r.route === route);
+  const spec = Reflect.getMetadata(
+    ROUTE_METADATA.STEP_UP,
+    found?.handler ?? {},
+  ) as StepUpSpec | undefined;
+  if (!spec) throw new Error(`${route} has no @StepUp`);
+  // The route's :id, as Nest would extract it from the path.
+  const pattern = route.split(" ")[1]?.split("/") ?? [];
+  const id = path.split("/")[pattern.indexOf(":id")];
+  const target = spec.target({
+    method: "POST",
+    headers: {},
+    params: id ? { id } : {},
+    body,
+  });
+  const hash = spec.hash
+    ? (body as { content_hash?: string } | undefined)?.content_hash
+    : undefined;
+  const { session } = (await client.fetch("GET", "/auth/get-session")).body as {
+    session: { id: string };
+  };
+  const challenge = randomBytes(32).toString("base64url");
+  const stepUpId = ulid();
+  await api.sql.query(
+    "insert into auth_step_ups (id, session_id, op, target, content_hash, challenge, created_at, expires_at) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+    [
+      stepUpId,
+      session.id,
+      spec.op,
+      target,
+      hash ?? null,
+      challenge,
+      new Date(api.clock.now()),
+      new Date(api.clock.now() + 60_000),
+    ],
+  );
+  return {
+    op: spec.op,
+    target,
+    hash,
+    proof: { id: stepUpId, response: key.assert({ challenge }, client.origin) },
+  };
+}
+
+describe("CONSENT_BROWSER_APPROVALS=off, the default: no session loosens anything, however it was opened", () => {
+  let off: TestApi;
+  beforeAll(async () => {
+    off = await startTestApi({
+      env: { browserApprovals: false },
+      freshDatabase: true,
+    });
+  });
+  afterAll(() => off.close());
+
+  const loosening = CASES.filter((c) => c.session === "refused");
+  it("covers every step-up route", () => {
+    const stepUpRoutes = sessionReachable()
+      .filter((r) => Reflect.getMetadata(ROUTE_METADATA.STEP_UP, r.handler))
+      .map((r) => r.route)
+      .sort();
+    expect([...new Set(loosening.map((c) => c.route))].sort()).toEqual(
+      stepUpRoutes,
+    );
+  });
+
+  for (const [i, c] of loosening.entries()) {
+    const label = `${c.route} #${i}${c.killSwitch ? " (kill switch on)" : ""}`;
+    it(`${label}: refused to a browser's and a script's session, even with a valid passkey proof`, async () => {
+      const w = await world(c.killSwitch ?? false, off);
+      // The same passkey signed in again by a plain HTTP client: no fetch metadata, only the
+      // headers it chose to send.
+      const script = new Browser(off.base, WEB_ORIGIN, null);
+      expect((await script.signIn(w.key)).status).toBe(200);
+      for (const [client, as] of [
+        [w.browser, "browser"],
+        [script, "script"],
+      ] as const) {
+        const [method, path, body] = c.call(w);
+        const before = await state(off);
+        const { op, target, hash, proof } = await validProof(
+          off,
+          client,
+          w.key,
+          c.route,
+          path,
+          body,
+        );
+        const reply = await client.fetch(method, path, {
+          ...(body as object | undefined),
+          step_up: proof,
+        });
+        expect(reply.status, `${as}: ${label}`).toBe(403);
+        expect(JSON.stringify(reply.body), `${as}: ${label}`).toContain(
+          "CONSENT_BROWSER_APPROVALS=off",
+        );
+        // No challenge to answer either.
+        const asked = await client.fetch("POST", "/step-up", {
+          op,
+          target,
+          ...(hash ? { content_hash: hash } : {}),
+        });
+        expect(asked.status, `${as}: POST /step-up for ${op}`).toBe(403);
+        expect(loosened(before, await state(off)), `${as}: ${label}`).toEqual(
+          [],
+        );
+      }
+    });
+  }
+
+  it("still lets a session read and tighten, and the approver key loosen", async () => {
+    const w = await world(false, off);
+    for (const c of CASES.filter(
+      (c) => c.session === "allowed" && c.route !== "POST /step-up",
+    )) {
+      const [method, path, body] = c.call(w);
+      const reply = await w.browser.fetch(method, path, body);
+      // A second cancel/deny of the same action is a 409; anything but a 403 is fine here.
+      expect(reply.status, c.route).not.toBe(403);
+    }
+    const again = await world(false, off);
+    expect(
+      (await off.user("POST", `/actions/${again.pendingAction}/approve`))
+        .status,
+    ).toBe(200);
   });
 });

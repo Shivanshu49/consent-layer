@@ -120,6 +120,16 @@ export async function createApi(
   );
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
+  // Opting in to browser approvals is recorded every time the API starts with it (no record, no
+  // start): the audit log shows when sessions could loosen anything.
+  if (env.browserApprovals)
+    await audit.appendNow([
+      {
+        event_type: "settings.browser_approvals",
+        actor: "system",
+        payload: { on: true, source: "CONSENT_BROWSER_APPROVALS" },
+      },
+    ]);
   const policies = new PoliciesService(db, audit, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
   const service = new ActionsService(

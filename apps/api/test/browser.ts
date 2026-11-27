@@ -11,7 +11,10 @@ export interface BrowserReply {
   body: unknown;
 }
 
-/** The approvals app as the API sees it: same-origin fetches that keep cookies. */
+/**
+ * The approvals app as the API sees it: same-origin fetches that keep cookies. With `fetchSite`
+ * null it is any other client (curl, a script): no `Sec-Fetch-Site`, just the headers it chose.
+ */
 export class Browser {
   readonly cookies = new Map<string, string>();
   /** The raw Set-Cookie lines of the last response, to check their attributes. */
@@ -20,6 +23,7 @@ export class Browser {
   constructor(
     private readonly base: string,
     readonly origin = WEB_ORIGIN,
+    private readonly fetchSite: string | null = "same-origin",
   ) {}
 
   async fetch(
@@ -35,7 +39,9 @@ export class Browser {
       method,
       headers: {
         origin: this.origin,
-        "sec-fetch-site": "same-origin",
+        ...(this.fetchSite === null
+          ? {}
+          : { "sec-fetch-site": this.fetchSite }),
         ...(this.cookies.size
           ? {
               cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; "),

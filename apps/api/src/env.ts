@@ -14,6 +14,10 @@ const Url = (protocols: RegExp) => z.url({ protocol: protocols });
 const Seconds = (min: number, max: number, fallback: number) =>
   z.coerce.number().int().min(min).max(max).default(fallback);
 
+/** Logged at startup when browser approvals are on (also recorded in the audit log). */
+export const BROWSER_APPROVALS_ON =
+  "!!! SECURITY: CONSENT_BROWSER_APPROVALS=on. A browser session can approve actions, turn the kill switch off and confirm rules with a passkey tap. An agent that controls that browser (CDP, Playwright, an extension) can redirect your tap to a different action, or may have enrolled a passkey of its own (docs/THREAT_MODEL.md). Turn it on only if no agent can drive the browser profile you approve in. !!!";
+
 const EnvSchema = z.object({
   /** The runtime role: may INSERT/SELECT audit events, not change or delete them. */
   DATABASE_URL: Url(/^postgres(ql)?$/),
@@ -32,10 +36,11 @@ const EnvSchema = z.object({
   UNCONFIRMED_PROPOSALS_PER_MIN: Seconds(1, 100_000, 20),
   UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN: Seconds(1, 100_000, 60),
   /**
-   * `off`: a browser session may not approve or loosen anything, even with a passkey proof (the
-   * approver key's token still can). For users who run agents that drive a browser.
+   * `off` (the default, fail closed): a browser session may not approve or loosen anything, even
+   * with a passkey proof (the approver key's token still can). `on` lets a session do it with a
+   * passkey tap; the browser is not a trusted display yet (docs/THREAT_MODEL.md).
    */
-  CONSENT_BROWSER_APPROVALS: z.enum(["on", "off"]).default("on"),
+  CONSENT_BROWSER_APPROVALS: z.enum(["on", "off"]).default("off"),
 });
 
 /**
@@ -107,7 +112,7 @@ export interface ApiEnv {
   webOrigins: string[];
   /** The passkey relying party: the web origins' shared hostname. */
   rpId: string;
-  /** False with CONSENT_BROWSER_APPROVALS=off: step-up operations are refused to sessions. */
+  /** False unless CONSENT_BROWSER_APPROVALS=on: step-up operations are refused to sessions. */
   browserApprovals: boolean;
   migrationDatabaseUrl?: string;
   askExpiryMs: number;
@@ -168,6 +173,8 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     );
   const { webOrigins, rpId } = parseWebOrigins(env.CONSENT_WEB_ORIGINS);
   const warnings = warning ? [warning] : [];
+  if (result.data.CONSENT_BROWSER_APPROVALS === "on")
+    warnings.push(BROWSER_APPROVALS_ON);
   if (!result.data.MIGRATION_DATABASE_URL)
     warnings.push(
       "MIGRATION_DATABASE_URL is not set: the API runs as the tables' owner, which can disable the audit log's append-only trigger. Use two roles outside development (docs/api.md).",

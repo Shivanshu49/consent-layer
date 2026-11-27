@@ -538,7 +538,7 @@ describe("the other loosening operations", () => {
   });
 });
 
-describe("CONSENT_BROWSER_APPROVALS=off (for users who run browser-driving agents)", () => {
+describe("CONSENT_BROWSER_APPROVALS=off, the default", () => {
   let off: TestApi;
   beforeAll(async () => {
     off = await startTestApi({
@@ -617,5 +617,29 @@ describe("CONSENT_BROWSER_APPROVALS=off (for users who run browser-driving agent
     expect((await off.user("POST", `/actions/${again}/approve`)).status).toBe(
       200,
     );
+  });
+
+  it("starting with browser approvals on is recorded in the audit log every time; off records nothing", async () => {
+    const recorded = (api: TestApi) =>
+      api.sql
+        .query<{ actor: string; payload: unknown }>(
+          "select actor, payload from audit_events where event_type = 'settings.browser_approvals'",
+        )
+        .then((r) => r.rows);
+    expect(await recorded(off)).toEqual([]);
+    const on = await startTestApi({
+      env: { browserApprovals: true },
+      freshDatabase: true,
+    });
+    try {
+      expect(await recorded(on)).toEqual([
+        {
+          actor: "system",
+          payload: { on: true, source: "CONSENT_BROWSER_APPROVALS" },
+        },
+      ]);
+    } finally {
+      await on.close();
+    }
   });
 });
