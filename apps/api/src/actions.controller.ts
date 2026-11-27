@@ -21,7 +21,14 @@ import {
 } from "@nestjs/common";
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
-import { Scopes, type ScopedRequest, parse } from "./http.js";
+import {
+  Scopes,
+  type ScopedRequest,
+  StepUp,
+  isRecord,
+  parse,
+  routeId,
+} from "./http.js";
 
 const ListQuery = z.strictObject({
   status: z.enum(ACTION_STATUSES).optional(),
@@ -125,8 +132,9 @@ export class ActionsController {
   @Post("actions/:id/approve")
   @HttpCode(200)
   @Scopes("approver")
-  approve(@Param("id") id: string) {
-    return this.actions.approve(parse(Ulid, id));
+  @StepUp({ op: "approve", target: routeId })
+  approve(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.approve(parse(Ulid, id), req.consentVia);
   }
 
   @Post("actions/:id/deny")
@@ -147,8 +155,14 @@ export class ActionsController {
   @Post("kill-switch")
   @HttpCode(200)
   @Scopes("gateway", "approver")
-  setKillSwitch(@Body() body: unknown, @Req() req: ScopedRequest) {
-    const { on } = parse(KillSwitchRequestSchema, body);
+  @StepUp({
+    op: "kill_switch_off",
+    target: () => "kill-switch",
+    when: (req) => isRecord(req.body) && req.body.on === false,
+  })
+  setKillSwitch(@Req() req: ScopedRequest) {
+    // The guard took any step-up proof out of req.body: read it there, not via @Body().
+    const { on } = parse(KillSwitchRequestSchema, req.body);
     if (!on && req.consentScope !== "approver")
       throw new ForbiddenException(
         "Only the approver can turn the kill switch off",
@@ -156,6 +170,7 @@ export class ActionsController {
     return this.actions.setKillSwitch(
       on,
       req.consentScope === "approver" ? "user" : "agent",
+      on ? undefined : req.consentVia,
     );
   }
 }

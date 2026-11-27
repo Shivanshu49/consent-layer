@@ -7,14 +7,24 @@ import {
 } from "@nestjs/common";
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import { toNodeHandler } from "better-auth/node";
 import { ActionsController } from "./actions.controller.js";
 import { AuditController } from "./audit.controller.js";
+import { AuthController, WEB_ORIGIN } from "./auth.controller.js";
 import { AuditLog } from "./audit.js";
+import { type Auth, authMiddleware, createAuth, getSession } from "./auth.js";
+import { Enrollments } from "./enrollments.js";
+import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
 import { openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
-import { ErrorFilter, TokenGuard, bodyErrorHandler } from "./http.js";
+import {
+  ErrorFilter,
+  type SessionLookup,
+  TokenGuard,
+  bodyErrorHandler,
+} from "./http.js";
 import { PoliciesController } from "./policies.controller.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, startTimerWorker } from "./timers.js";
@@ -28,6 +38,12 @@ export class AppModule {
     secrets: Readonly<Record<TokenScope, Buffer>>,
     policies?: PoliciesService,
     audit?: AuditLog,
+    browser?: {
+      sessions: SessionLookup;
+      webOrigins: readonly string[];
+      enrollments: Enrollments;
+      stepUps: StepUps;
+    },
   ): DynamicModule {
     return {
       module: AppModule,
@@ -36,15 +52,25 @@ export class AppModule {
         ActionsController,
         PoliciesController,
         AuditController,
+        AuthController,
       ],
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
         { provide: AuditLog, useValue: audit },
+        { provide: Enrollments, useValue: browser?.enrollments },
+        { provide: StepUps, useValue: browser?.stepUps },
+        { provide: WEB_ORIGIN, useValue: browser?.webOrigins[0] },
         {
           provide: APP_GUARD,
           useFactory: (reflector: Reflector) =>
-            new TokenGuard(secrets, reflector),
+            new TokenGuard(
+              secrets,
+              reflector,
+              browser?.sessions,
+              browser?.webOrigins,
+              browser?.stepUps,
+            ),
           inject: [Reflector],
         },
         { provide: APP_FILTER, useClass: ErrorFilter },
@@ -57,6 +83,10 @@ export interface Api {
   app: NestExpressApplication;
   service: ActionsService;
   audit: AuditLog;
+  auth: Auth;
+  enrollments: Enrollments;
+  /** One run of the once-a-minute sweep (tests). */
+  sweep: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -90,15 +120,23 @@ export async function createApi(
     now,
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
+  const enrollments = new Enrollments(db, audit, now);
+  const auth = createAuth(db, env, enrollments, audit);
+  const stepUps = new StepUps(db, audit, env, now);
   const logger = new Logger("Sweep");
-  const sweep = setInterval(() => {
-    service
-      .sweep()
-      .then(() => audit.checkpointIfDue())
-      .catch((err: unknown) =>
-        logger.warn(err instanceof Error ? err.name : "sweep failed"),
-      );
-  }, SWEEP_MS);
+  const warn = (err: unknown) =>
+    logger.warn(err instanceof Error ? err.name : "sweep failed");
+  /** Once a minute: overdue held actions, audit checkpoints, used and expired step-ups. */
+  const sweepOnce = async () => {
+    await Promise.all([
+      service
+        .sweep()
+        .then(() => audit.checkpointIfDue())
+        .catch(warn),
+      stepUps.sweep().catch(warn),
+    ]);
+  };
+  const sweep = setInterval(() => void sweepOnce(), SWEEP_MS);
   sweep.unref();
 
   const app = await NestFactory.create<NestExpressApplication>(
@@ -107,9 +145,17 @@ export async function createApi(
       { gateway: env.serviceSecret, approver: env.approverSecret },
       policies,
       audit,
+      {
+        sessions: (headers) => getSession(auth, headers),
+        webOrigins: env.webOrigins,
+        enrollments,
+        stepUps,
+      },
     ),
     { logger: logLevels },
   );
+  const authHandler = toNodeHandler(auth);
+  app.use(authMiddleware(authHandler, env.webOrigins));
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });
   app.use(bodyErrorHandler);
@@ -118,6 +164,9 @@ export async function createApi(
     app,
     service,
     audit,
+    auth,
+    enrollments,
+    sweep: sweepOnce,
     close: async () => {
       clearInterval(sweep);
       await service.flushRefusals().catch(() => undefined);

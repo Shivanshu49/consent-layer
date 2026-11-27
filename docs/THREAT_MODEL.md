@@ -1,6 +1,6 @@
 # Threat model
 
-Scope: Phase 1. One user, one machine: the gateway (started by the MCP client, e.g. Claude Desktop), the API (loopback only), Postgres and Redis. Updated with each security change.
+Scope: Phase 1 and P2.1 (the approvals app's sign-in). One user, one machine: the gateway (started by the MCP client, e.g. Claude Desktop), the API (loopback only), Postgres, Redis, and the approvals app in a browser on the same machine. Updated with each security change.
 
 ## Who is trusted
 
@@ -18,7 +18,16 @@ Scope: Phase 1. One user, one machine: the gateway (started by the MCP client, e
 
 **An agent doing more than the user wants.** Risk tiers from Action Manifests or name inference, deny and delay policies, blast-radius limits (counted in Postgres, held actions included), the undo window and the kill switch ([policies](./policies.md)). Tools whose names say they run commands or code (`exec`, `run_command`, `shell`, `bash`, `terminal`, `eval`) are risk 3 unless a user-local manifest says otherwise, so they are always asked about, and denied when prompted by content the agent read.
 
-**Self-approval.** Approving, denying, cancelling, reading actions and turning the kill switch off need an approver-scope token. Its secret is read only by the API, from a `chmod 600` file outside the workspace (`~/.config/consent-layer/approver.key`). The gateway never holds it and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment. Gateway-scope tokens get 403 on those routes, and the scope is bound into every token's MAC ([API](./api.md#three-keys-kept-apart)).
+**Self-approval.** Approving, denying, cancelling, reading actions and turning the kill switch off need an approver-scope token, or the approvals app's passkey session (below). Its secret is read only by the API, from a `chmod 600` file outside the workspace (`~/.config/consent-layer/approver.key`). The gateway never holds it and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment. Gateway-scope tokens get 403 on those routes, and the scope is bound into every token's MAC ([API](./api.md#three-keys-kept-apart)).
+
+**An agent driving your browser, or reaching the API.** The approvals app signs in with a passkey; its session is the approver on approver routes only, never the gateway. Defences, each tested:
+
+- **Adding a credential takes the approver key.** Every new passkey needs a one-time code (`pnpm consent:enroll`, which signs with the approver key; 256 bits, 10 minutes, one use), even from a browser that is already signed in. An agent on `localhost` cannot enrol, and one driving your signed-in browser cannot register its own passkey (a virtual authenticator, say). Only the Better Auth endpoints the app uses exist; credential changes and deletions are not among them.
+- **Loosening takes a fresh passkey tap.** Approving, turning the kill switch off, confirming a policy revision or a gateway with a session needs a step-up proof: a challenge bound to the session, the operation, the target and (for revisions) the content hash you reviewed, answered with user verification (biometric or PIN), valid two minutes, used up by its first attempt. An agent clicking around in your signed-in browser can deny, cancel or stop things, which is no worse than the gateway scope, but cannot approve anything.
+- **CSRF:** `SameSite=Lax`, `HttpOnly`, `Secure` cookies; anything that changes state needs the app's own `Origin`, `Sec-Fetch-Site: same-origin` when sent, and a custom header a cross-site page cannot send.
+- **DNS rebinding:** the API serves only loopback names and the app's own hostname.
+- **Phishing:** passkeys are bound to the app's hostname; a look-alike site gets nothing it can use.
+- **Session theft:** a stolen cookie can read and stop, not loosen (step-up). `pnpm consent:enroll --reset` ends every session and removes every passkey.
 
 **Forged proposals.** Whoever holds the gateway's secret can send proposals. They can no longer bring their own policies (P1.4b), but defence in depth still applies: the real gateway runs a due action only if all of these hold:
 
@@ -46,9 +55,10 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 
 - read the key files, `state_dir` and the gateway's memory or environment (`/proc/<pid>/environ`, a debugger);
 - act as the gateway: steal due actions so they never run, report false results for them, replay invented offline history into the audit trail, or turn the kill switch on;
-- edit the gateway's code or config, or talk to Postgres directly.
+- edit the gateway's code or config, or talk to Postgres directly;
+- run `pnpm consent:enroll` itself (the approver key is readable by that user) and add its own passkey to the approvals app, then approve anything with it.
 
-Shell tools are risk 3 and asked about every time, but whatever command you approve runs with your full rights: read it first.
+Shell tools are risk 3 and asked about every time, but whatever command you approve runs with your full rights: read it first. The fix is Phase 5's OS-user isolation (below).
 
 **A malicious upstream MCP server.** It runs the tool, so it sees the params and can lie about the result. It can name a destructive tool like a read (`get_item` inferred risk 0) unless a user-local manifest pins it. It can change its tools or put instructions in their descriptions (tool poisoning, rug pulls; see the PLAN.md backlog), and it can ignore the idempotency key. Its output is untrusted content, which helps against injection, not against the server itself.
 
@@ -59,7 +69,8 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 
 **Other gaps:**
 
-- the approvals UI (P2.1, with user authentication) does not exist yet: approving is `curl` with a hand-minted token;
+- the approvals app's screens arrive in P2.1b–f; until then a passkey session works against the API, and scripts use a hand-minted approver token. The password + TOTP fallback is P2.1a2;
+- the session's step-up check trusts the browser to show you what you are approving: an XSS in the app could show one action and ask a proof for another. The CSP (P2.1b) is the defence;
 - audit checkpoints are anchored in a local file, not remotely yet: someone with a shell as the user could delete the newest events and edit both the database and that file. The log is also append-only, so a GDPR erasure request needs crypto-shredding (backlog);
 - one key version (no rotation yet);
 - two gateway processes sharing one `state_dir` can overwrite each other's records (fail closed: actions are refused, never run twice);
@@ -67,10 +78,11 @@ Shell tools are risk 3 and asked about every time, but whatever command you appr
 
 ## Planned fixes
 
-| Fix                                                                                                                                                                    | Closes                                                               |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| **P1.4b** (done): policies and limits stored in the API, approver-only confirmation; the gateway config is a sync source                                               | Policies sent per request; forged proposals using up limits          |
-| **P1.5** (done): hash-chained, append-only audit log with signed checkpoints                                                                                           | Silent edits to history                                              |
-| **P2.1**: approvals app with real user authentication                                                                                                                  | `curl` approvals                                                     |
-| Backlog: tool definition pinning and description scanning                                                                                                              | Rug pulls, tool poisoning                                            |
-| **Phase 5**: Rust daemon running as its own OS user, which owns the secrets, state and API, with an encrypted token vault; the agent and its tools run as another user | Shell access as the same user, reading keys, state or process memory |
+| Fix                                                                                                                                                                    | Closes                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **P1.4b** (done): policies and limits stored in the API, approver-only confirmation; the gateway config is a sync source                                               | Policies sent per request; forged proposals using up limits                                       |
+| **P1.5** (done): hash-chained, append-only audit log with signed checkpoints                                                                                           | Silent edits to history                                                                           |
+| **P2.1a** (done): passkey sign-in in the API, enrolment with the approver key, step-up on loosening operations, CSRF and DNS-rebinding checks                          | `curl` approvals; an agent driving a signed-in browser                                            |
+| **P2.1b–f**: the approvals app's screens, CSP, web push; P2.1a2 the password + TOTP fallback                                                                           | No UI yet                                                                                         |
+| Backlog: tool definition pinning and description scanning                                                                                                              | Rug pulls, tool poisoning                                                                         |
+| **Phase 5**: Rust daemon running as its own OS user, which owns the secrets, state and API, with an encrypted token vault; the agent and its tools run as another user | Shell access as the same user: reading keys, state or process memory, or running `consent:enroll` |

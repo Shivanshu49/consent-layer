@@ -11,6 +11,7 @@ import {
   loadServiceSecret,
   parseKey,
   readKeyFile,
+  sessionSecretFile,
   signServiceToken,
   verifyServiceToken,
 } from "./secrets.js";
@@ -178,6 +179,12 @@ describe("approver secret file", () => {
     expect(auditAnchorFile({}, "/home/u")).toBe(
       "/home/u/.config/consent-layer/audit-checkpoints.log",
     );
+    expect(sessionSecretFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/session.key",
+    );
+    expect(
+      sessionSecretFile({ CONSENT_SESSION_SECRET_FILE: "/s" }, "/home/u"),
+    ).toBe("/s");
   });
 
   it("reads a 0600 key file and refuses one others can read", () => {

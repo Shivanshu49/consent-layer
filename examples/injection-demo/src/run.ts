@@ -112,7 +112,7 @@ export async function runDemo(
   const work = mkdtempSync(join(tmpdir(), "consent-demo-"));
   const keys = join(work, "config", "consent-layer");
   mkdirSync(keys, { recursive: true, mode: 0o700 });
-  for (const name of ["service", "approver", "audit"])
+  for (const name of ["service", "approver", "audit", "session"])
     writeFileSync(
       join(keys, `${name}.key`),
       randomBytes(32).toString("base64"),

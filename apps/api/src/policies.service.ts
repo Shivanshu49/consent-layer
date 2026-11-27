@@ -14,6 +14,7 @@ import { ulid } from "ulid";
 import type { AuditLog } from "./audit.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { type Db, gateways, policyRevisions } from "./db.js";
+import type { Via } from "./step-up.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Reader = Db | Tx;
@@ -227,7 +228,11 @@ export class PoliciesService {
    * Approver scope: makes a revision the confirmed one, if its content is exactly what was
    * reviewed (`contentHash`). Also confirms the gateway that uploaded it.
    */
-  async confirm(id: string, contentHash: string): Promise<RevisionView> {
+  async confirm(
+    id: string,
+    contentHash: string,
+    via?: Via,
+  ): Promise<RevisionView> {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
@@ -266,6 +271,7 @@ export class PoliciesService {
         revision_id: confirmed.id,
         content_hash: confirmed.contentHash,
         gateway_id: confirmed.proposedBy,
+        ...via,
       });
       return viewOf(confirmed);
     });
@@ -309,7 +315,7 @@ export class PoliciesService {
   }
 
   /** Approver scope: this gateway shares the user's limits from now on. */
-  async confirmGateway(id: string) {
+  async confirmGateway(id: string, via?: Via) {
     return this.db.transaction(async (tx) => {
       const [row] = await tx
         .update(gateways)
@@ -317,7 +323,10 @@ export class PoliciesService {
         .where(eq(gateways.id, id))
         .returning();
       if (!row) throw new NotFoundError(`No gateway ${id}`);
-      await this.record(tx, "gateway.confirmed", "user", { gateway_id: id });
+      await this.record(tx, "gateway.confirmed", "user", {
+        gateway_id: id,
+        ...via,
+      });
       return { id: row.id, confirmed: true };
     });
   }

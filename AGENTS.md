@@ -74,3 +74,26 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 - **Access:** `GET /audit` and `/audit/verify` are approver-only.
 - **Anchor file:** every checkpoint is also appended (after commit, append-only open, `chmod 600`, protected path) to `~/.config/consent-layer/audit-checkpoints.log`; `verify` reports a checkpoint in the file but missing from the DB as truncation. A remote anchor is the backlog's real fix.
 - **Rate-limited proposals:** one `proposal.rate_limited` summary per gateway id per minute (count, first/last time), at most 20 ids a minute plus one `.others` summary; no per-request events. Duplicates stay unrecorded.
+
+## Agreed decisions (2026-11-27, P2.1)
+
+Design: `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
+
+- **Auth lives in the API**, not in Next.js: Better Auth with passkeys, mounted on the API's Express instance under `/auth`. Next.js only serves the UI and forwards `/api/*`; it holds no secrets. One user (`owner`), no sign-up.
+- **Enrolment uses the approver key:** `pnpm consent:enroll` signs an approver token and gets a one-time link (`POST /enrollments`, Bearer only, never a session). Every new credential needs a code, even from a signed-in session. `--reset` removes every passkey and session.
+- **A session is the approver** on approver routes (never gateway routes, never `@BearerOnly` ones), with CSRF checks (app `Origin`, `Sec-Fetch-Site: same-origin` if sent, `x-consent-csrf: 1`). 7-day sessions.
+- **Step-up (option A):** approve, kill switch off, confirm revision and confirm gateway need a single-use passkey proof bound to the session, operation, target and (revisions) content hash; 2 minutes; used up by its first attempt; TOTP code for the fallback (P2.1a2). Bearer approver tokens are exempt. Audit records `via`.
+- **Approve/Deny keep fixed positions on every card** (Deny left, Approve right); only the emphasis (filled vs outline) follows risk and provenance.
+- **Keys:** `session.key` (`CONSENT_SESSION_SECRET_FILE`) like the others: `chmod 600`, distinct, protected path, never from the environment. `vapid.key` the same way in P2.1f.
+- **Origins:** `CONSENT_WEB_ORIGINS` (default `http://localhost:3000`) drives RP ID, CSRF, Host allowlist and CSP. One hostname for all origins (Better Auth takes one RP ID), never an IP; http only for localhost.
+- **Phone access later** via a private tunnel (Tailscale Serve); relay for Phase 4; never a public tunnel.
+- **Milestones:** P2.1a passkey auth (API), P2.1a2 password + TOTP fallback, P2.1b web shell, P2.1c inbox, P2.1d timeline, P2.1e revisions and gateways, P2.1f web push.
+- **Dependencies are pinned to exact versions**, each listed below with its maintenance status when added.
+
+### Dependencies (P2.1)
+
+| Package                  | Pinned | Licence | Maintenance (checked 2026-11-27)                                                                                                                                                                                                                 |
+| ------------------------ | ------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `better-auth`            | 1.7.28 | MIT     | Active: company-backed team, frequent releases (1.7.28 on 2026-11-24), first published 2024-04. Upgrade with `@better-auth/passkey` in lockstep; re-run `auth.int.test.ts` and `step-up.int.test.ts`.                                            |
+| `@better-auth/passkey`   | 1.7.28 | MIT     | Same team and release train as `better-auth`.                                                                                                                                                                                                    |
+| `@simplewebauthn/server` | 13.3.3 | MIT     | Active, widely used, mostly one maintainer. 14.x exists (14.1.0, 2026-11-06), but `@better-auth/passkey` 1.7.28 depends on `^13.3.2`: pinned to 13.3.3 so the plugin and our step-up verify with one copy. Move to 14 only when the plugin does. |

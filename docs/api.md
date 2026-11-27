@@ -2,7 +2,7 @@
 
 `apps/api` (NestJS, Postgres, BullMQ on Redis) decides every tool call the gateway sees, holds the ones that wait (approval or an undo window), runs the timers, and hands due actions back to the gateway to run. It follows the action lifecycle in [PLAN.md section 4](../PLAN.md#action-lifecycle-state-machine).
 
-## Three keys, kept apart
+## Five keys, kept apart
 
 | Key                | Who holds it            | Where                                                                                                                                                                                                |
 | ------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -10,12 +10,13 @@
 | gateway secret     | the API and the gateway | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/service.key` (`CONSENT_SERVICE_SECRET_FILE` to move it). Gateway-scope tokens: propose, claim, report, kill switch **on** |
 | approver secret    | the API and you, only   | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/approver.key` (`CONSENT_APPROVER_SECRET_FILE`). Approver-scope tokens: approve, deny, cancel, read, kill switch **off**   |
 | audit key          | the API only            | a `chmod 600` file, default `~/.config/consent-layer/audit.key` (`CONSENT_AUDIT_KEY_FILE`). Signs audit checkpoints; never stored in the database                                                    |
+| session key        | the API only            | a `chmod 600` file, default `~/.config/consent-layer/session.key` (`CONSENT_SESSION_SECRET_FILE`). Signs the approvals app's session cookies (Better Auth's secret)                                  |
 
 Neither secret goes in the repo `.env`, in `consent.config.json` or anywhere else an agent can read. Both key files are [protected paths](./policies.md#protected-paths), so tools may not touch them. A key file that others can read is refused.
 
-The approver secret and the audit key are never read from the environment. The gateway secret is read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, and both processes log a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
+The approver secret, the audit key and the session key are never read from the environment. The gateway secret is read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, and both processes log a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
 
-All four are 32 random bytes, base64, and must differ. The API refuses to start if one is missing, malformed or weak. What this does and does not protect against: [threat model](./THREAT_MODEL.md).
+All five are 32 random bytes, base64, and must differ. The API refuses to start if one is missing, malformed or weak. What this does and does not protect against: [threat model](./THREAT_MODEL.md).
 
 ## Two database roles
 
@@ -33,6 +34,7 @@ mkdir -p ~/.config/consent-layer && chmod 700 ~/.config/consent-layer
 (umask 077; openssl rand -base64 32 > ~/.config/consent-layer/service.key)
 (umask 077; openssl rand -base64 32 > ~/.config/consent-layer/approver.key)
 (umask 077; openssl rand -base64 32 > ~/.config/consent-layer/audit.key)
+(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/session.key)
 pnpm infra:up                 # Postgres + Redis (docker compose)
 pnpm build
 set -a; . ./.env; set +a
@@ -48,6 +50,8 @@ node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 | `CONSENT_APPROVER_SECRET_FILE` | `~/.config/consent-layer/approver.key`          | Approver secret file                                                    |
 | `CONSENT_AUDIT_KEY_FILE`       | `~/.config/consent-layer/audit.key`             | Audit key file                                                          |
 | `CONSENT_AUDIT_ANCHOR_FILE`    | `~/.config/consent-layer/audit-checkpoints.log` | Every checkpoint is also appended here                                  |
+| `CONSENT_SESSION_SECRET_FILE`  | `~/.config/consent-layer/session.key`           | Session key file                                                        |
+| `CONSENT_WEB_ORIGINS`          | `http://localhost:3000`                         | Where the approvals app is served (comma-separated, one hostname)       |
 | `MIGRATION_DATABASE_URL`       | unset (dev: one role)                           | The migration role (owner)                                              |
 | `API_HOST`, `API_PORT`         | `127.0.0.1`, `3001`                             | Loopback only by default: these endpoints approve actions               |
 | `ASK_EXPIRY_SEC`               | `3600`                                          | An unanswered ASK expires after this                                    |
@@ -59,9 +63,33 @@ node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 
 One `actions` row per tool call: who asked, the action, the decision and its reason, the status, and the **redacted** params (`params_preview`). The real params of a held action are stored only encrypted (AES-256-GCM, random 96-bit nonce, the action id bound as associated data, `key_version` for rotation) and deleted as soon as the action reaches `done`, `failed`, `cancelled`, `denied` or `expired`. A sweep every minute also catches anything a lost timer missed. Params and ciphertext are never logged.
 
+## Signing in to the approvals app
+
+The approvals app signs you in with a **passkey** (Touch ID, Windows Hello, a phone, a security key or a password manager), through [Better Auth](https://better-auth.com) running inside the API. There is one user, you, and no sign-up.
+
+**Adding a passkey takes the approver key.** From your own shell (never one an agent controls):
+
+```bash
+pnpm consent:enroll            # prints http://localhost:3000/enroll#<code>: works once, for 10 minutes
+pnpm consent:enroll --reset    # a lost or stolen device: removes every passkey and session first
+```
+
+The CLI signs an approver token and calls `POST /enrollments`. Every new passkey needs such a code, even from a browser that is already signed in, so neither an agent on `localhost` nor one driving your signed-in browser can add its own. `CONSENT_API_URL` tells the CLI where the API is (default `http://127.0.0.1:3001`).
+
+**A session is the approver, with limits.** The session cookie (`__Secure-consent.session_token`: `HttpOnly`, `Secure`, `SameSite=Lax`, no `Domain`, 7 days) is accepted on approver routes only, never on the gateway's, and never on `POST /enrollments`. A request that changes something also needs an `Origin` from `CONSENT_WEB_ORIGINS`, `Sec-Fetch-Site: same-origin` when the browser sends it, and the header `x-consent-csrf: 1`.
+
+**Loosening needs a fresh passkey tap (step-up).** Approving, turning the kill switch off, confirming a policy revision and confirming a gateway, when done with a session, need a proof made for exactly that operation:
+
+1. `POST /step-up {"op": "approve", "target": "<action id>"}` returns `{id, options}`: a WebAuthn challenge for your passkeys, user verification required. `op` is one of `approve`, `kill_switch_off` (target `kill-switch`), `confirm_revision` (also send that revision's `content_hash`) and `confirm_gateway`.
+2. Answer it with the passkey (`navigator.credentials.get`) and send the result with the operation: `POST /actions/<id>/approve {"step_up": {"id": "...", "response": {...}}}`.
+
+A challenge works once, for two minutes, only in the session that asked for it, and only for its operation and target. The first attempt uses it up, right or wrong. Ten challenges or proofs a minute per session; the minute sweep deletes used and expired ones. Denying, cancelling, turning the kill switch on, rejecting a revision and revoking a gateway need only the session. The audit log records how each loosening operation was authorised: `via: "passkey"` with a short hash of the passkey's id, or `via: "approver_token"`.
+
+**What else is hardened.** The API answers only requests whose `Host` is a loopback name or the approvals app's hostname (DNS rebinding gets `421`). Only the Better Auth endpoints the app uses exist: the passkey ceremonies, `get-session` and `sign-out`. Everything else under `/auth` is a 404. Bodies sent to `/auth` are limited to 100 KB, and must carry a `Content-Length`. Every response is `Cache-Control: no-store`. Better Auth's telemetry is off, and the API refuses to start with `BETTER_AUTH_TELEMETRY` set. A passkey is bound to one hostname, so all of `CONSENT_WEB_ORIGINS` must share one, and it cannot be an IP address: open the app as `localhost`, not `127.0.0.1`.
+
 ## Endpoints
 
-Everything but `GET /health` needs `Authorization: Bearer <token>` of the right scope: a valid token of the other scope gets `403`, anything else `401`. Tokens live one minute. Until the approvals app (P2.1), mint an approver token by hand, from a shell the agent does not control:
+Everything but `GET /health` needs `Authorization: Bearer <token>` of the right scope, or the approvals app's session where the table says so: a valid token of the other scope gets `403`, anything else `401`. Tokens live one minute. Scripts can still mint an approver token by hand, from a shell the agent does not control:
 
 ```bash
 TOKEN=$(node -e 'import("./packages/core/dist/index.js").then(m => console.log(m.signServiceToken(m.readKeyFile("approver", m.approverSecretFile()), "approver")))')
@@ -69,31 +97,36 @@ curl -s -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:3001/actions?status=
 curl -s -X POST -H "authorization: Bearer $TOKEN" http://127.0.0.1:3001/actions/<id>/approve
 ```
 
-| Endpoint                                                     | Scope    | For                                                                                                                                                 |
-| ------------------------------------------------------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /health`                                                | none     | 200 while Postgres answers, else 503                                                                                                                |
-| `GET /actions?status=&limit=`, `GET /actions/:id`            | approver | Read actions (never params)                                                                                                                         |
-| `POST /actions/:id/approve`                                  | approver | `pending_approval -> executing`; refused once expired or while the kill switch is on                                                                |
-| `POST /actions/:id/deny`                                     | approver | `pending_approval -> denied`                                                                                                                        |
-| `POST /actions/:id/cancel`                                   | approver | `staged` (or `pending_approval`) `-> cancelled`: the undo                                                                                           |
-| `GET /kill-switch`                                           | both     | The API's kill switch                                                                                                                               |
-| `POST /kill-switch {"on": true}`                             | both     | On: cancels every held action                                                                                                                       |
-| `POST /kill-switch {"on": false}`                            | approver | Off: revives nothing                                                                                                                                |
-| `POST /actions`                                              | gateway  | Decide and record a call                                                                                                                            |
-| `POST /executions/claim`                                     | gateway  | Long-poll for due actions; each is handed out once, only to the gateway that proposed it, with how it came due (`via`: `approval` or `undo_window`) |
-| `POST /actions/:id/result`                                   | gateway  | `executing -> done / failed`                                                                                                                        |
-| `POST /actions/:id/withdraw`                                 | gateway  | Cancel a held proposal whose reply it lost (the agent was told it did not run)                                                                      |
-| `POST /actions/cancel-held`                                  | gateway  | Its file kill switch went on                                                                                                                        |
-| `POST /actions/replay`                                       | gateway  | What it decided while the API was unreachable                                                                                                       |
-| `POST /policies/revisions`                                   | gateway  | Upload the config's policies and limits as a pending revision (no-op if unchanged)                                                                  |
-| `GET /policies/effective`                                    | both     | The rules in force: confirmed, tightened by every pending revision (one per gateway)                                                                |
-| `GET /policies/revisions`, `GET /policies/revisions/:id`     | approver | Revisions; one with what confirming it changes (`diff`, each item `now` or `on_confirm`)                                                            |
-| `POST /policies/revisions/:id/confirm {"content_hash": ...}` | approver | Confirm exactly that content; also confirms the gateway that uploaded it                                                                            |
-| `POST /policies/revisions/:id/reject`                        | approver | Dismiss a pending revision                                                                                                                          |
-| `GET /gateways`, `POST /gateways/:id/confirm`                | approver | Gateways seen; confirmed ones share your limits                                                                                                     |
-| `POST /gateways/:id/revoke`                                  | approver | Un-confirm a gateway: cancels its held actions, stops its due ones, and it falls back to unconfirmed rate limits and its own counters               |
-| `GET /audit?agent=&from=&to=&after=&limit=`                  | approver | The audit log, oldest first; `next_after` is the cursor for the next page                                                                           |
-| `GET /audit/verify`                                          | approver | Recompute the hash chain and check the signed checkpoints                                                                                           |
+| Endpoint                                                     | Scope               | For                                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                                                | none                | 200 while Postgres answers, else 503                                                                                                                |
+| `GET /actions?status=&limit=`, `GET /actions/:id`            | approver            | Read actions (never params)                                                                                                                         |
+| `POST /actions/:id/approve`                                  | approver            | `pending_approval -> executing`; refused once expired or while the kill switch is on                                                                |
+| `POST /actions/:id/deny`                                     | approver            | `pending_approval -> denied`                                                                                                                        |
+| `POST /actions/:id/cancel`                                   | approver            | `staged` (or `pending_approval`) `-> cancelled`: the undo                                                                                           |
+| `GET /kill-switch`                                           | both                | The API's kill switch                                                                                                                               |
+| `POST /kill-switch {"on": true}`                             | both                | On: cancels every held action                                                                                                                       |
+| `POST /kill-switch {"on": false}`                            | approver            | Off: revives nothing                                                                                                                                |
+| `POST /actions`                                              | gateway             | Decide and record a call                                                                                                                            |
+| `POST /executions/claim`                                     | gateway             | Long-poll for due actions; each is handed out once, only to the gateway that proposed it, with how it came due (`via`: `approval` or `undo_window`) |
+| `POST /actions/:id/result`                                   | gateway             | `executing -> done / failed`                                                                                                                        |
+| `POST /actions/:id/withdraw`                                 | gateway             | Cancel a held proposal whose reply it lost (the agent was told it did not run)                                                                      |
+| `POST /actions/cancel-held`                                  | gateway             | Its file kill switch went on                                                                                                                        |
+| `POST /actions/replay`                                       | gateway             | What it decided while the API was unreachable                                                                                                       |
+| `POST /policies/revisions`                                   | gateway             | Upload the config's policies and limits as a pending revision (no-op if unchanged)                                                                  |
+| `GET /policies/effective`                                    | both                | The rules in force: confirmed, tightened by every pending revision (one per gateway)                                                                |
+| `GET /policies/revisions`, `GET /policies/revisions/:id`     | approver            | Revisions; one with what confirming it changes (`diff`, each item `now` or `on_confirm`)                                                            |
+| `POST /policies/revisions/:id/confirm {"content_hash": ...}` | approver            | Confirm exactly that content; also confirms the gateway that uploaded it                                                                            |
+| `POST /policies/revisions/:id/reject`                        | approver            | Dismiss a pending revision                                                                                                                          |
+| `GET /gateways`, `POST /gateways/:id/confirm`                | approver            | Gateways seen; confirmed ones share your limits                                                                                                     |
+| `POST /gateways/:id/revoke`                                  | approver            | Un-confirm a gateway: cancels its held actions, stops its due ones, and it falls back to unconfirmed rate limits and its own counters               |
+| `GET /audit?agent=&from=&to=&after=&limit=`                  | approver            | The audit log, oldest first; `next_after` is the cursor for the next page                                                                           |
+| `GET /audit/verify`                                          | approver            | Recompute the hash chain and check the signed checkpoints                                                                                           |
+| `POST /enrollments`, `POST /enrollments/reset`               | approver token only | A one-time passkey enrolment link; reset removes every passkey and session                                                                          |
+| `POST /step-up {op, target, content_hash?}`                  | session only        | A passkey challenge for one loosening operation                                                                                                     |
+| `/auth/passkey/*`, `/auth/get-session`, `/auth/sign-out`     | none / session      | Better Auth: passkey registration (with an enrolment code) and sign-in, the current session, sign-out                                               |
+
+Approver routes accept the approvals app's session too (with the CSRF checks above). Approving, `kill-switch` off, confirming a revision and confirming a gateway also need a step-up proof when called with a session.
 
 Everything the gateway scope can do either records, runs what was already decided, or stops things: it cannot approve, deny, read actions or turn the kill switch off.
 

@@ -69,6 +69,17 @@ export function auditAnchorFile(
   );
 }
 
+/**
+ * Where the browser session key lives by default: it signs the approvals app's session cookies,
+ * so it is only ever read by the API. `CONSENT_SESSION_SECRET_FILE` overrides it.
+ */
+export function sessionSecretFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return env.CONSENT_SESSION_SECRET_FILE ?? keyFile(env, home, "session.key");
+}
+
 /** Development only: allows CONSENT_SERVICE_SECRET in the environment (with a warning). */
 export const DEV_SECRETS_FLAG = "CONSENT_DEV_SECRETS_IN_ENV";
 

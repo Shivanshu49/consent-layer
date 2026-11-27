@@ -20,6 +20,7 @@ const base = (): NodeJS.ProcessEnv => ({
   CONSENT_SERVICE_SECRET_FILE: keyFile(),
   CONSENT_APPROVER_SECRET_FILE: keyFile(),
   CONSENT_AUDIT_KEY_FILE: keyFile(),
+  CONSENT_SESSION_SECRET_FILE: keyFile(),
   MIGRATION_DATABASE_URL: "postgres://owner:pw@127.0.0.1:5432/consent",
 });
 
@@ -97,14 +98,14 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY: same,
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("four different keys");
+    ).toThrow("five different keys");
     expect(() =>
       loadEnv({
         ...base(),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("four different keys");
+    ).toThrow("five different keys");
   });
 
   it("reads the audit key only from a 0600 file, distinct from the other keys", () => {
@@ -122,7 +123,70 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY: same,
         CONSENT_AUDIT_KEY_FILE: keyFile(same),
       }),
-    ).toThrow("four different keys");
+    ).toThrow("five different keys");
+  });
+
+  it("reads the browser session key only from a 0600 file, distinct from the other keys", () => {
+    expect(loadEnv(base()).sessionSecret).toHaveLength(32);
+    expect(() => loadEnv({ ...base(), CONSENT_SESSION_SECRET: key() })).toThrow(
+      "must not be set in the environment",
+    );
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_SESSION_SECRET_FILE: keyFile(key(), 0o640),
+      }),
+    ).toThrow("chmod 600");
+    const same = key();
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_APPROVER_SECRET_FILE: keyFile(same),
+        CONSENT_SESSION_SECRET_FILE: keyFile(same),
+      }),
+    ).toThrow("five different keys");
+  });
+
+  it("serves the approvals app on localhost by default; the passkey RP ID is its hostname", () => {
+    const env = loadEnv(base());
+    expect(env.webOrigins).toEqual(["http://localhost:3000"]);
+    expect(env.rpId).toBe("localhost");
+    const two = loadEnv({
+      ...base(),
+      CONSENT_WEB_ORIGINS:
+        "https://box.tail1.ts.net, https://box.tail1.ts.net:8443/",
+    });
+    expect(two.webOrigins).toEqual([
+      "https://box.tail1.ts.net",
+      "https://box.tail1.ts.net:8443",
+    ]);
+    expect(two.rpId).toBe("box.tail1.ts.net");
+  });
+
+  it("refuses web origins a passkey cannot work with", () => {
+    const bad = (CONSENT_WEB_ORIGINS: string, message: string) =>
+      expect(() => loadEnv({ ...base(), CONSENT_WEB_ORIGINS })).toThrow(
+        message,
+      );
+    bad("http://127.0.0.1:3000", "not an IP address");
+    bad("http://[::1]:3000", "not an IP address");
+    bad("http://box.local:3000", "https");
+    bad("http://localhost:3000,https://other.example", "one hostname");
+    bad("http://localhost:3000/app", "an origin");
+    bad("ftp://localhost", "https");
+    bad("", "CONSENT_WEB_ORIGINS");
+  });
+
+  it("refuses Better Auth telemetry", () => {
+    expect(() => loadEnv({ ...base(), BETTER_AUTH_TELEMETRY: "1" })).toThrow(
+      "telemetry",
+    );
+    expect(() => loadEnv({ ...base(), BETTER_AUTH_TELEMETRY: "true" })).toThrow(
+      "telemetry",
+    );
+    expect(loadEnv({ ...base(), BETTER_AUTH_TELEMETRY: "0" }).rpId).toBe(
+      "localhost",
+    );
   });
 
   it("warns when one role does both migrations and runtime", () => {

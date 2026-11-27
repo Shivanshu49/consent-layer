@@ -1,0 +1,216 @@
+import { BadRequestException, ForbiddenException } from "@nestjs/common";
+import {
+  type AuthenticatorTransportFuture,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+} from "@simplewebauthn/server";
+import { and, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { ulid } from "ulid";
+import { z } from "zod";
+import type { AuditLog } from "./audit.js";
+import type { SessionInfo } from "./auth.js";
+import { type Db, authPasskey, stepUps } from "./db.js";
+import { credentialRef } from "./enrollments.js";
+import type { ApiEnv } from "./env.js";
+import { TooManyRequestsError } from "./errors.js";
+
+/** What a browser session may do only with a fresh passkey proof: the operations that loosen. */
+export const LOOSENING_OPS = [
+  "approve",
+  "kill_switch_off",
+  "confirm_revision",
+  "confirm_gateway",
+] as const;
+export type LooseningOp = (typeof LOOSENING_OPS)[number];
+
+export const STEP_UP_TTL_MS = 2 * 60_000;
+/** Challenges and proofs per session per minute. */
+export const STEP_UPS_PER_MIN = 10;
+
+export const StepUpRequestSchema = z.strictObject({
+  op: z.enum(LOOSENING_OPS),
+  target: z.string().min(1).max(200),
+  content_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+
+const ProofSchema = z.strictObject({
+  id: z.string().min(1).max(100),
+  response: z.object({ id: z.string().min(1).max(1024) }).loose(),
+});
+
+/** How a loosening operation was authorised, for its audit event. */
+export type Via =
+  { via: "approver_token" } | { via: "passkey"; credential: string };
+
+const REFUSED = "Step-up failed: confirm with your passkey again";
+
+/**
+ * Single-use passkey proofs for loosening operations. A challenge is bound to one session,
+ * operation, target and (for revisions) content hash, expires after two minutes, and is used up
+ * by the first attempt, right or wrong. An agent driving the signed-in browser cannot produce the
+ * proof: it takes the user's authenticator with user verification.
+ */
+export class StepUps {
+  private window = 0;
+  private readonly used = new Map<string, number>();
+
+  constructor(
+    private readonly db: Db,
+    private readonly audit: AuditLog,
+    private readonly env: Pick<ApiEnv, "webOrigins" | "rpId">,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** A challenge for `op` on `target`, answerable by the owner's passkeys only. */
+  async begin(
+    session: SessionInfo,
+    request: unknown,
+  ): Promise<{ id: string; options: unknown }> {
+    const parsed = StepUpRequestSchema.safeParse(request);
+    if (!parsed.success)
+      throw new BadRequestException(z.prettifyError(parsed.error));
+    this.take(session);
+    const { op, target, content_hash } = parsed.data;
+    const keys = await this.db
+      .select()
+      .from(authPasskey)
+      .where(eq(authPasskey.userId, session.userId));
+    if (keys.length === 0)
+      throw new ForbiddenException("No passkey to confirm with");
+    const options = await generateAuthenticationOptions({
+      rpID: this.env.rpId,
+      userVerification: "required",
+      timeout: STEP_UP_TTL_MS,
+      allowCredentials: keys.map((k) => ({
+        id: k.credentialID,
+        ...(k.transports
+          ? {
+              transports: k.transports.split(
+                ",",
+              ) as AuthenticatorTransportFuture[],
+            }
+          : {}),
+      })),
+    });
+    const id = ulid();
+    await this.db.insert(stepUps).values({
+      id,
+      sessionId: session.sessionId,
+      op,
+      target,
+      contentHash: content_hash ?? null,
+      challenge: options.challenge,
+      createdAt: new Date(this.now()),
+      expiresAt: new Date(this.now() + STEP_UP_TTL_MS),
+    });
+    return { id, options };
+  }
+
+  /**
+   * Checks and uses up a proof for exactly this operation. Returns which passkey gave it; throws
+   * 403 otherwise (recorded as `auth.step_up.failed`), 429 past the rate limit.
+   */
+  async verify(
+    session: SessionInfo,
+    proof: unknown,
+    op: LooseningOp,
+    target: string,
+    contentHash?: string,
+  ): Promise<{ credential: string }> {
+    this.take(session);
+    const fail = async (reason: string): Promise<never> => {
+      await this.audit.appendNow([
+        {
+          event_type: "auth.step_up.failed",
+          actor: "user",
+          payload: { op, target, reason },
+        },
+      ]);
+      throw new ForbiddenException(REFUSED);
+    };
+    const parsed = ProofSchema.safeParse(proof);
+    if (!parsed.success) return fail("no proof");
+    const at = new Date(this.now());
+    // Used up first, whatever follows: one challenge, one attempt, even at the wrong target.
+    const [challenge] = await this.db
+      .update(stepUps)
+      .set({ consumedAt: at })
+      .where(
+        and(
+          eq(stepUps.id, parsed.data.id),
+          eq(stepUps.sessionId, session.sessionId),
+          isNull(stepUps.consumedAt),
+          gt(stepUps.expiresAt, at),
+        ),
+      )
+      .returning();
+    if (!challenge) return fail("no usable challenge");
+    if (
+      challenge.op !== op ||
+      challenge.target !== target ||
+      challenge.contentHash !== (contentHash ?? null)
+    )
+      return fail("challenge for another operation");
+    const [key] = await this.db
+      .select()
+      .from(authPasskey)
+      .where(
+        and(
+          eq(authPasskey.userId, session.userId),
+          eq(authPasskey.credentialID, parsed.data.response.id),
+        ),
+      );
+    if (!key) return fail("unknown passkey");
+    const result = await verifyAuthenticationResponse({
+      response: parsed.data.response as unknown as Parameters<
+        typeof verifyAuthenticationResponse
+      >[0]["response"],
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: [...this.env.webOrigins],
+      expectedRPID: this.env.rpId,
+      requireUserVerification: true,
+      credential: {
+        id: key.credentialID,
+        publicKey: new Uint8Array(Buffer.from(key.publicKey, "base64")),
+        counter: key.counter,
+      },
+    }).catch(() => null);
+    if (!result?.verified) return fail("signature");
+    await this.db
+      .update(authPasskey)
+      .set({ counter: result.authenticationInfo.newCounter })
+      .where(eq(authPasskey.id, key.id));
+    return { credential: credentialRef(key.credentialID) };
+  }
+
+  /** The minute sweep: used and expired challenges are deleted. Returns how many. */
+  async sweep(): Promise<number> {
+    const gone = await this.db
+      .delete(stepUps)
+      .where(
+        or(
+          isNotNull(stepUps.consumedAt),
+          lte(stepUps.expiresAt, new Date(this.now())),
+        ),
+      )
+      .returning({ id: stepUps.id });
+    return gone.length;
+  }
+
+  private take(session: SessionInfo): void {
+    const window = Math.floor(this.now() / 60_000);
+    if (window !== this.window) {
+      this.window = window;
+      this.used.clear();
+    }
+    const n = this.used.get(session.sessionId) ?? 0;
+    if (n >= STEP_UPS_PER_MIN)
+      throw new TooManyRequestsError(
+        "Too many confirmations; wait a minute and try again",
+      );
+    this.used.set(session.sessionId, n + 1);
+  }
+}

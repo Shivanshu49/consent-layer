@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "infra:up": "docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down",
-    "demo": "pnpm --filter @consent-layer/injection-demo demo"
+    "demo": "pnpm --filter @consent-layer/injection-demo demo",
+    "consent:enroll": "node apps/api/dist/enroll.js"
   },
   "devDependencies": {
     "@eslint/js": "^10",

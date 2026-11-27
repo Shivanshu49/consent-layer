@@ -18,6 +18,8 @@ import {
 } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
 import { z } from "zod";
+import type { SessionInfo } from "./auth.js";
+import type { LooseningOp, StepUps, Via } from "./step-up.js";
 import {
   ConflictError,
   NotFoundError,
@@ -32,11 +34,74 @@ const ALL_SCOPES: readonly TokenScope[] = ["gateway", "approver"];
 export const Public = () => SetMetadata(PUBLIC, true);
 /** Which token scopes may call a route. A route without @Scopes or @Public is refused. */
 export const Scopes = (...scopes: TokenScope[]) => SetMetadata(SCOPES, scopes);
+const BEARER_ONLY = "consent-layer/bearer-only";
+/**
+ * An approver route a browser session may not call, only the approver key's holder (issuing
+ * enrolment codes): a signed-in browser an agent drives must not add credentials.
+ */
+export const BearerOnly = () => SetMetadata(BEARER_ONLY, true);
 
 export interface ScopedRequest {
+  method: string;
   headers: Record<string, string | string[] | undefined>;
+  params?: Record<string, string | undefined>;
+  body?: unknown;
   /** Set by TokenGuard: the scope the token was verified for. */
   consentScope?: TokenScope;
+  /** Set by TokenGuard when the approver is a signed-in browser rather than a Bearer token. */
+  consentSession?: SessionInfo;
+  /** Set by TokenGuard on approver requests: how a loosening operation was authorised. */
+  consentVia?: Via;
+}
+
+const STEP_UP = "consent-layer/step-up";
+export interface StepUpSpec {
+  op: LooseningOp;
+  /** What the proof must name, e.g. the action id from the route. */
+  target: (req: ScopedRequest) => string;
+  /** Bind the proof to the body's `content_hash` too (policy revisions). */
+  hash?: boolean;
+  /** Only when this holds (the kill switch: only turning it off). */
+  when?: (req: ScopedRequest) => boolean;
+}
+/**
+ * A loosening operation: a browser session must send `step_up`, a fresh passkey proof for exactly
+ * this operation and target (POST /step-up). The approver key's Bearer token needs none.
+ */
+export const StepUp = (spec: StepUpSpec) => SetMetadata(STEP_UP, spec);
+
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+export const routeId = (req: ScopedRequest) => req.params?.id ?? "";
+
+/** Looks up the session behind a request's cookie. */
+export type SessionLookup = (
+  headers: ScopedRequest["headers"],
+) => Promise<SessionInfo | null>;
+
+const one = (value: string | string[] | undefined) =>
+  typeof value === "string" ? value : undefined;
+
+/**
+ * CSRF for requests authenticated by the session cookie. Reads pass. Anything else needs an
+ * `Origin` of the approvals app, `Sec-Fetch-Site: same-origin` when the browser sends it, and
+ * `x-consent-csrf: 1`, which a cross-site form cannot set and a cross-site fetch cannot send
+ * without a CORS preflight the API never answers.
+ */
+export function csrfOk(
+  method: string,
+  headers: ScopedRequest["headers"],
+  webOrigins: readonly string[],
+): boolean {
+  if (method === "GET" || method === "HEAD") return true;
+  const origin = one(headers.origin);
+  const site = headers["sec-fetch-site"];
+  return (
+    origin !== undefined &&
+    webOrigins.includes(origin) &&
+    (site === undefined || site === "same-origin") &&
+    one(headers["x-consent-csrf"]) === "1"
+  );
 }
 interface HttpResponse {
   status(code: number): HttpResponse;
@@ -46,21 +111,41 @@ interface HttpResponse {
 /**
  * Every route needs `Authorization: Bearer <token>` of one of its @Scopes, each verified with its
  * own secret. A valid token of another scope is a 403 (a gateway token cannot approve), anything
- * else a 401.
+ * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
+ * approver on approver routes (not @BearerOnly ones), with CSRF checks; never as the gateway.
  */
 export class TokenGuard implements CanActivate {
   constructor(
     private readonly secrets: Readonly<Record<TokenScope, Buffer>>,
     private readonly reflector: Reflector,
+    private readonly sessions: SessionLookup = () => Promise.resolve(null),
+    private readonly webOrigins: readonly string[] = [],
+    private readonly stepUps?: StepUps,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
     if (this.reflector.getAllAndOverride<boolean>(PUBLIC, targets)) return true;
     const allowed =
       this.reflector.getAllAndOverride<TokenScope[]>(SCOPES, targets) ?? [];
     const req = context.switchToHttp().getRequest<ScopedRequest>();
     const header = req.headers.authorization;
+    if (header === undefined) {
+      const session = await this.sessions(req.headers);
+      if (session) {
+        if (
+          !allowed.includes("approver") ||
+          this.reflector.getAllAndOverride<boolean>(BEARER_ONLY, targets)
+        )
+          throw new ForbiddenException("A browser session cannot do this");
+        if (!csrfOk(req.method, req.headers, this.webOrigins))
+          throw new ForbiddenException("Missing CSRF protection");
+        req.consentScope = "approver";
+        req.consentSession = session;
+        await this.stepUp(context, req, session);
+        return true;
+      }
+    }
     const token =
       typeof header === "string" && header.startsWith("Bearer ")
         ? header.slice("Bearer ".length)
@@ -70,6 +155,7 @@ export class TokenGuard implements CanActivate {
     const scope = allowed.find(verifies);
     if (scope) {
       req.consentScope = scope;
+      if (scope === "approver") req.consentVia = { via: "approver_token" };
       return true;
     }
     const other = ALL_SCOPES.find((s) => !allowed.includes(s) && verifies(s));
@@ -78,6 +164,42 @@ export class TokenGuard implements CanActivate {
         `A ${other} token is not allowed to do this`,
       );
     throw new UnauthorizedException("Invalid or expired token");
+  }
+
+  /**
+   * For a session on a @StepUp route: verifies and uses up the body's `step_up` proof. The proof
+   * is taken out of the body either way, so the route's strict schema never sees it.
+   */
+  private async stepUp(
+    context: ExecutionContext,
+    req: ScopedRequest,
+    session: SessionInfo,
+  ): Promise<void> {
+    let proof: unknown;
+    if (isRecord(req.body) && "step_up" in req.body) {
+      const { step_up, ...rest } = req.body;
+      proof = step_up;
+      req.body = rest;
+    }
+    const spec = this.reflector.get<StepUpSpec | undefined>(
+      STEP_UP,
+      context.getHandler(),
+    );
+    if (!spec || (spec.when && !spec.when(req))) return;
+    if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
+    const hash = spec.hash
+      ? isRecord(req.body) && typeof req.body.content_hash === "string"
+        ? req.body.content_hash
+        : ""
+      : undefined;
+    const { credential } = await this.stepUps.verify(
+      session,
+      proof,
+      spec.op,
+      spec.target(req),
+      hash,
+    );
+    req.consentVia = { via: "passkey", credential };
   }
 }
 

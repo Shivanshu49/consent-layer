@@ -3,9 +3,17 @@ import {
   RevisionUploadSchema,
   Ulid,
 } from "@consent-layer/core";
-import { Body, Controller, Get, HttpCode, Param, Post } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Req,
+} from "@nestjs/common";
 import { ActionsService } from "./actions.service.js";
-import { Scopes, parse } from "./http.js";
+import { Scopes, type ScopedRequest, StepUp, parse, routeId } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
 
 /**
@@ -47,10 +55,12 @@ export class PoliciesController {
   @Post("policies/revisions/:id/confirm")
   @HttpCode(200)
   @Scopes("approver")
-  confirm(@Param("id") id: string, @Body() body: unknown) {
+  @StepUp({ op: "confirm_revision", target: routeId, hash: true })
+  confirm(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.confirm(
       parse(Ulid, id),
-      parse(ConfirmRevisionSchema, body).content_hash,
+      parse(ConfirmRevisionSchema, req.body).content_hash,
+      req.consentVia,
     );
   }
 
@@ -70,8 +80,9 @@ export class PoliciesController {
   @Post("gateways/:id/confirm")
   @HttpCode(200)
   @Scopes("approver")
-  confirmGateway(@Param("id") id: string) {
-    return this.policies.confirmGateway(parse(Ulid, id));
+  @StepUp({ op: "confirm_gateway", target: routeId })
+  confirmGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.policies.confirmGateway(parse(Ulid, id), req.consentVia);
   }
 
   /** Un-confirms a gateway and cancels what it has held. */

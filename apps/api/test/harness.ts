@@ -24,6 +24,8 @@ import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import type { ApiEnv } from "../src/env.js";
 
+/** Where the approvals app is served in tests (the passkey origin). */
+export const WEB_ORIGIN = "http://localhost:3000";
 export const GATEWAY = ulid();
 export const OTHER_GATEWAY = ulid();
 export const BODY = "Quarterly numbers attached, do not forward";
@@ -138,6 +140,9 @@ export async function startTestApi({
     serviceSecret: randomBytes(32),
     approverSecret: randomBytes(32),
     auditKey: randomBytes(32),
+    sessionSecret: randomBytes(32),
+    webOrigins: [WEB_ORIGIN],
+    rpId: "localhost",
     // An anchor file of its own per test API.
     auditAnchorFile: join(
       mkdtempSync(join(tmpdir(), "consent-anchor-")),
@@ -227,10 +232,16 @@ export async function startTestApi({
 
   return {
     env,
+    /** The API's base URL, e.g. http://127.0.0.1:41234. */
+    base,
     service: api.service,
     audit: api.audit,
     /** The runtime role's own connection (what the API uses), to test its privileges. */
     runtimeUrl: env.databaseUrl,
+    /** The runtime role's name, to revoke and grant its privileges in tests. */
+    runtimeRole: runtime.name,
+    /** One run of the API's once-a-minute sweep. */
+    sweep: () => api.sweep(),
     timers,
     tokens,
     call,
@@ -337,6 +348,9 @@ export async function startTestApi({
     },
     reset: async () => {
       await sql.query("truncate actions, policy_revisions, gateways");
+      await sql.query(
+        "truncate auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups",
+      );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.
       await sql.query(

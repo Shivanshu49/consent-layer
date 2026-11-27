@@ -5,7 +5,9 @@ import {
   loadServiceSecret,
   parseKey,
   readKeyFile,
+  sessionSecretFile,
 } from "@consent-layer/core";
+import { isIP } from "node:net";
 import { z } from "zod";
 
 const Url = (protocols: RegExp) => z.url({ protocol: protocols });
@@ -31,6 +33,54 @@ const EnvSchema = z.object({
   UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN: Seconds(1, 100_000, 60),
 });
 
+/**
+ * The approvals app's origins (`CONSENT_WEB_ORIGINS`, comma-separated). A passkey is bound to one
+ * RP ID, a hostname that is never an IP address, so every origin shares one hostname. Plain http
+ * only on localhost, which browsers treat as a secure context.
+ */
+export function parseWebOrigins(value: string | undefined): {
+  webOrigins: string[];
+  rpId: string;
+} {
+  const raw = (value ?? "http://localhost:3000")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (raw.length === 0)
+    throw new Error("CONSENT_WEB_ORIGINS must list at least one origin");
+  const urls = raw.map((origin) => {
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error("CONSENT_WEB_ORIGINS: each entry must be a URL");
+    }
+    if (url.pathname !== "/" || url.search || url.hash || url.username)
+      throw new Error(
+        "CONSENT_WEB_ORIGINS: each entry must be an origin (scheme, host, port), without a path",
+      );
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (isIP(host))
+      throw new Error(
+        "CONSENT_WEB_ORIGINS: the hostname must be a name, not an IP address (passkeys need one); use localhost",
+      );
+    if (
+      url.protocol !== "https:" &&
+      !(url.protocol === "http:" && host === "localhost")
+    )
+      throw new Error(
+        "CONSENT_WEB_ORIGINS: use https (plain http only for localhost)",
+      );
+    return url;
+  });
+  const hosts = new Set(urls.map((u) => u.hostname));
+  if (hosts.size !== 1)
+    throw new Error(
+      "CONSENT_WEB_ORIGINS: all origins must share one hostname (a passkey is bound to one)",
+    );
+  return { webOrigins: urls.map((u) => u.origin), rpId: urls[0]!.hostname };
+}
+
 export interface ApiEnv {
   databaseUrl: string;
   redisUrl: string;
@@ -46,6 +96,12 @@ export interface ApiEnv {
   auditKey: Buffer;
   /** Every checkpoint is also appended here (chmod 600, outside the DB). */
   auditAnchorFile: string;
+  /** Signs the approvals app's session cookies (Better Auth's secret). Read from a 0600 file. */
+  sessionSecret: Buffer;
+  /** Where the approvals app is served; drives CSRF and Host checks and the passkey RP ID. */
+  webOrigins: string[];
+  /** The passkey relying party: the web origins' shared hostname. */
+  rpId: string;
   migrationDatabaseUrl?: string;
   askExpiryMs: number;
   leaseMs: number;
@@ -79,11 +135,31 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
       "CONSENT_AUDIT_KEY must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_AUDIT_KEY_FILE)",
     );
   const auditKey = readKeyFile("CONSENT_AUDIT_KEY_FILE", auditKeyFile(env));
-  const keys = [dataKey, serviceSecret, approverSecret, auditKey];
+  if (env.CONSENT_SESSION_SECRET !== undefined)
+    throw new Error(
+      "CONSENT_SESSION_SECRET must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_SESSION_SECRET_FILE)",
+    );
+  const sessionSecret = readKeyFile(
+    "CONSENT_SESSION_SECRET_FILE",
+    sessionSecretFile(env),
+  );
+  const keys = [
+    dataKey,
+    serviceSecret,
+    approverSecret,
+    auditKey,
+    sessionSecret,
+  ];
   if (new Set(keys.map((k) => k.toString("base64"))).size !== keys.length)
     throw new Error(
-      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret and the audit key must be four different keys",
+      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key and the session key must be five different keys",
     );
+  // Better Auth turns telemetry on from this variable even when its options say off.
+  if (/^(1|true|yes|on)$/i.test(env.BETTER_AUTH_TELEMETRY?.trim() ?? ""))
+    throw new Error(
+      "BETTER_AUTH_TELEMETRY is set: Consent Layer runs with telemetry off; unset it",
+    );
+  const { webOrigins, rpId } = parseWebOrigins(env.CONSENT_WEB_ORIGINS);
   const warnings = warning ? [warning] : [];
   if (!result.data.MIGRATION_DATABASE_URL)
     warnings.push(
@@ -101,6 +177,9 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     approverSecret,
     auditKey,
     auditAnchorFile: auditAnchorFile(env),
+    sessionSecret,
+    webOrigins,
+    rpId,
     ...(result.data.MIGRATION_DATABASE_URL
       ? { migrationDatabaseUrl: result.data.MIGRATION_DATABASE_URL }
       : {}),

@@ -14,6 +14,7 @@ import {
   auditKeyFile,
   canonicalJson,
   serviceSecretFile,
+  sessionSecretFile,
   loadManifests,
 } from "@consent-layer/core";
 import { z } from "zod";
@@ -256,6 +257,10 @@ export function protectedPathsFor(
       {
         path: auditAnchorFile(env, home),
         label: "the audit checkpoint log",
+      },
+      {
+        path: sessionSecretFile(env, home),
+        label: "the browser session key file",
       },
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]

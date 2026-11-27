@@ -49,6 +49,7 @@ import {
 import { dedupeKey, openParams, sealParams } from "./crypto.js";
 import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
 import type { ApiEnv } from "./env.js";
+import type { Via } from "./step-up.js";
 
 import {
   ConflictError,
@@ -122,6 +123,7 @@ function transition(
   row: ActionRow,
   from: ActionStatus | null | undefined,
   actor: Actor,
+  via?: Via,
 ): AuditEntry {
   return {
     event_type: `action.${row.status}`,
@@ -133,6 +135,7 @@ function transition(
       ...(from ? { from } : {}),
       to: row.status,
       ...(row.statusReason ? { status_reason: row.statusReason } : {}),
+      ...via,
       ...(row.error ? { error: row.error } : {}),
       ...(row.gatewayId ? { gateway_id: row.gatewayId } : {}),
     },
@@ -247,6 +250,7 @@ export class ActionsService {
     to: ActionStatus,
     set: ActionUpdate = {},
     actor: Actor = "system",
+    via?: Via,
   ): Promise<ActionRow> {
     assertTransition(row.status, to);
     const at = new Date(this.now());
@@ -261,7 +265,7 @@ export class ActionsService {
       .where(and(eq(actions.id, row.id), eq(actions.status, row.status)))
       .returning();
     if (!updated) throw new ConflictError(`Action ${row.id} changed meanwhile`);
-    await this.audit.append(tx, [transition(updated, row.status, actor)]);
+    await this.audit.append(tx, [transition(updated, row.status, actor, via)]);
     return updated;
   }
 
@@ -567,7 +571,7 @@ export class ActionsService {
     return view(row);
   }
 
-  async approve(id: string): Promise<ActionView> {
+  async approve(id: string, via?: Via): Promise<ActionView> {
     const { row, conflict } = await this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
@@ -588,6 +592,7 @@ export class ActionsService {
         "approved",
         { approvedAt: new Date(this.now()) },
         "user",
+        via,
       );
       return {
         row: await this.move(
@@ -990,6 +995,7 @@ export class ActionsService {
   async setKillSwitch(
     on: boolean,
     actor: Actor = "user",
+    via?: Via,
   ): Promise<KillSwitchResponse> {
     return this.db.transaction(async (tx) => {
       await tx
@@ -1003,7 +1009,7 @@ export class ActionsService {
         {
           event_type: on ? "kill_switch.on" : "kill_switch.off",
           actor,
-          payload: counts,
+          payload: { ...counts, ...via },
         },
       ]);
       return { kill_switch: on, ...counts };

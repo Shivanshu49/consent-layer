@@ -1,0 +1,227 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { passkey } from "@better-auth/passkey";
+import { betterAuth } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import {
+  APIError,
+  createAuthMiddleware,
+  getSessionFromCtx,
+} from "better-auth/api";
+import { fromNodeHeaders } from "better-auth/node";
+import type { AuditLog } from "./audit.js";
+import { type Db, OWNER_ID, authSchema } from "./db.js";
+import { type Enrollments, credentialRef } from "./enrollments.js";
+import type { ApiEnv } from "./env.js";
+
+/** Sessions last a week: a session alone can read and stop things, never loosen them (step-up). */
+export const SESSION_TTL_SEC = 7 * 86_400;
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * DNS rebinding: a web page on evil.com that resolves to 127.0.0.1 reaches the API with
+ * `Host: evil.com`. Only loopback names and the approvals app's own hostname are served.
+ */
+export function hostAllowed(
+  host: string | undefined,
+  webOrigins: readonly string[],
+): boolean {
+  if (!host) return false;
+  let hostname: string;
+  try {
+    const url = new URL(`http://${host}`);
+    if (url.host !== host.toLowerCase()) return false;
+    hostname = url.hostname;
+  } catch {
+    return false;
+  }
+  return (
+    LOOPBACK.has(hostname) ||
+    webOrigins.some((origin) => new URL(origin).hostname === hostname)
+  );
+}
+
+/**
+ * The Better Auth endpoints the approvals app uses. Everything else (sign-up, account changes,
+ * passkey deletion, and whatever a library upgrade adds) is a 404: an agent driving a signed-in
+ * browser must not find a way to add, change or remove credentials.
+ */
+const AUTH_ENDPOINTS = new Set([
+  "GET /auth/passkey/generate-register-options",
+  "POST /auth/passkey/verify-registration",
+  "GET /auth/passkey/generate-authenticate-options",
+  "POST /auth/passkey/verify-authentication",
+  "GET /auth/get-session",
+  "POST /auth/sign-out",
+]);
+
+/** `url` as Express gives it (path and query, undecoded): compared literally, so no tricks pass. */
+export function authPathAllowed(method: string, url: string): boolean {
+  const path = url.split("?", 1)[0] ?? "";
+  return AUTH_ENDPOINTS.has(`${method.toUpperCase()} ${path}`);
+}
+
+/** Better Auth reads its own bodies; a passkey ceremony is a few KB. */
+export const AUTH_BODY_LIMIT = 100 * 1024;
+
+const reply = (res: ServerResponse, status: number, message: string) => {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ message }));
+};
+
+/**
+ * In front of every route: the Host check, `Cache-Control: no-store`, and the allowlisted Better
+ * Auth endpoints, served before the JSON body parser (Better Auth reads its own bodies). A
+ * Better Auth failure answers 503; it must never become an unhandled rejection that ends the API.
+ */
+export function authMiddleware(
+  handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>,
+  webOrigins: readonly string[],
+) {
+  return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    if (!hostAllowed(req.headers.host, webOrigins))
+      return reply(res, 421, "Unknown host");
+    // Nothing the API answers (actions, the audit log, sessions) belongs in a cache.
+    res.setHeader("cache-control", "no-store");
+    const url = req.url ?? "";
+    if (url !== "/auth" && !url.startsWith("/auth/")) return next();
+    if (!authPathAllowed(req.method ?? "", url))
+      return reply(res, 404, "Not found");
+    // Node reads exactly Content-Length bytes, so checking the header bounds the body.
+    if (req.headers["transfer-encoding"] !== undefined)
+      return reply(res, 411, "Send a Content-Length");
+    const length = req.headers["content-length"];
+    if (
+      length !== undefined &&
+      !(/^\d+$/.test(length) && Number(length) <= AUTH_BODY_LIMIT)
+    )
+      return reply(res, 413, "Body too large");
+    handler(req, res).catch(() => {
+      if (!res.headersSent)
+        reply(res, 503, "Consent Layer could not process this request");
+      else res.end();
+    });
+  };
+}
+
+export type Auth = ReturnType<typeof createAuth>;
+
+/**
+ * Better Auth with passkeys only, for the one owner user. A passkey is added only with an
+ * enrolment code, even from a signed-in session; sign-in needs user verification (biometric or
+ * PIN). Telemetry is off.
+ */
+export function createAuth(
+  db: Db,
+  env: Pick<ApiEnv, "sessionSecret" | "webOrigins" | "rpId">,
+  enrollments: Enrollments,
+  audit: AuditLog,
+) {
+  const refused = (message: string) =>
+    new APIError("UNAUTHORIZED", { message });
+  return betterAuth({
+    appName: "Consent Layer",
+    baseURL: env.webOrigins[0],
+    basePath: "/auth",
+    secret: env.sessionSecret.toString("base64"),
+    trustedOrigins: env.webOrigins,
+    database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
+    telemetry: { enabled: false },
+    emailAndPassword: { enabled: false },
+    session: { expiresIn: SESSION_TTL_SEC, updateAge: 86_400 },
+    rateLimit: {
+      enabled: true,
+      storage: "database",
+      window: 60,
+      max: 60,
+      customRules: {
+        "/passkey/verify-authentication": { window: 60, max: 20 },
+        "/passkey/verify-registration": { window: 60, max: 10 },
+      },
+    },
+    advanced: { useSecureCookies: true, cookiePrefix: "consent" },
+    hooks: {
+      // Before, while the session still exists: sign-out works without one, and a stranger's
+      // calls must not reach the audit log.
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/sign-out" && (await getSessionFromCtx(ctx)))
+          await audit.appendNow([
+            { event_type: "auth.sign_out", actor: "user", payload: {} },
+          ]);
+      }),
+      // After, once the session exists. No record, no session: it is deleted again.
+      after: createAuthMiddleware(async (ctx) => {
+        const created = ctx.context.newSession;
+        if (ctx.path !== "/passkey/verify-authentication" || !created) return;
+        const body = ctx.body as { response?: { id?: unknown } } | undefined;
+        const id = body?.response?.id;
+        try {
+          await audit.appendNow([
+            {
+              event_type: "auth.sign_in",
+              actor: "user",
+              payload: {
+                method: "passkey",
+                credential: credentialRef(typeof id === "string" ? id : ""),
+              },
+            },
+          ]);
+        } catch {
+          await ctx.context.internalAdapter
+            .deleteSession(created.session.token)
+            .catch(() => undefined);
+          throw new APIError("SERVICE_UNAVAILABLE", {
+            message: "Consent Layer could not record this sign-in",
+          });
+        }
+      }),
+    },
+    plugins: [
+      passkey({
+        rpID: env.rpId,
+        rpName: "Consent Layer",
+        origin: env.webOrigins,
+        authenticatorSelection: {
+          userVerification: "required",
+          residentKey: "preferred",
+        },
+        registration: {
+          requireSession: false,
+          resolveUser: async ({ context }) => {
+            if (!(await enrollments.isValid(context)))
+              throw refused(ENROLLMENT_REFUSED);
+            return { id: OWNER_ID, name: "owner", displayName: "Owner" };
+          },
+          // Runs for every registration, with or without a session: no code, no passkey.
+          afterVerification: async ({ context, verification }) => {
+            const id = verification.registrationInfo?.credential.id;
+            if (!id || !(await enrollments.consume(context, credentialRef(id))))
+              throw refused(ENROLLMENT_REFUSED);
+            return { userId: OWNER_ID };
+          },
+        },
+      }),
+    ],
+  });
+}
+
+const ENROLLMENT_REFUSED =
+  "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.";
+
+export interface SessionInfo {
+  sessionId: string;
+  userId: string;
+}
+
+/** The owner's session behind the request's cookie, or null. */
+export async function getSession(
+  auth: Auth,
+  headers: Record<string, string | string[] | undefined>,
+): Promise<SessionInfo | null> {
+  const found = await auth.api.getSession({
+    headers: fromNodeHeaders(headers),
+  });
+  if (!found || found.user.id !== OWNER_ID) return null;
+  return { sessionId: found.session.id, userId: found.user.id };
+}

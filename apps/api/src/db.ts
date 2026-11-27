@@ -12,6 +12,7 @@ import {
   boolean,
   customType,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -166,6 +167,132 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
   createdAt: instant().notNull(),
 });
 
+// --- the approvals app's sign-in (P2.1): Better Auth's tables, plus enrolment codes and step-ups ---
+
+/** The only user is the owner, created at startup; nobody can sign up. */
+export const OWNER_ID = "owner";
+
+export const authUser = pgTable("auth_user", {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  email: text().notNull().unique(),
+  emailVerified: boolean().notNull().default(false),
+  image: text(),
+  createdAt: instant().notNull().defaultNow(),
+  updatedAt: instant().notNull().defaultNow(),
+});
+
+const owner = () =>
+  text()
+    .notNull()
+    .references(() => authUser.id, { onDelete: "cascade" });
+
+export const authSession = pgTable(
+  "auth_session",
+  {
+    id: text().primaryKey(),
+    expiresAt: instant().notNull(),
+    token: text().notNull().unique(),
+    createdAt: instant().notNull().defaultNow(),
+    updatedAt: instant().notNull().defaultNow(),
+    ipAddress: text(),
+    userAgent: text(),
+    userId: owner(),
+  },
+  (t) => [index("auth_session_user_idx").on(t.userId)],
+);
+
+/** Unused by passkeys; Better Auth's core schema requires it (the fallback's password, P2.1a2). */
+export const authAccount = pgTable("auth_account", {
+  id: text().primaryKey(),
+  accountId: text().notNull(),
+  providerId: text().notNull(),
+  userId: owner(),
+  accessToken: text(),
+  refreshToken: text(),
+  idToken: text(),
+  accessTokenExpiresAt: instant(),
+  refreshTokenExpiresAt: instant(),
+  scope: text(),
+  password: text(),
+  createdAt: instant().notNull().defaultNow(),
+  updatedAt: instant().notNull().defaultNow(),
+});
+
+/** Better Auth's short-lived values, e.g. a passkey ceremony's challenge. */
+export const authVerification = pgTable(
+  "auth_verification",
+  {
+    id: text().primaryKey(),
+    identifier: text().notNull(),
+    value: text().notNull(),
+    expiresAt: instant().notNull(),
+    createdAt: instant().notNull().defaultNow(),
+    updatedAt: instant().notNull().defaultNow(),
+  },
+  (t) => [index("auth_verification_identifier_idx").on(t.identifier)],
+);
+
+export const authPasskey = pgTable(
+  "auth_passkey",
+  {
+    id: text().primaryKey(),
+    name: text(),
+    /** Base64 COSE public key. */
+    publicKey: text().notNull(),
+    userId: owner(),
+    credentialID: text("credential_id").notNull().unique(),
+    counter: integer().notNull(),
+    deviceType: text().notNull(),
+    backedUp: boolean().notNull(),
+    transports: text(),
+    createdAt: instant(),
+    aaguid: text(),
+  },
+  (t) => [index("auth_passkey_user_idx").on(t.userId)],
+);
+
+/** Better Auth's rate-limit counters, in the database so a restart does not reset them. */
+export const authRateLimit = pgTable("auth_rate_limit", {
+  id: text().primaryKey(),
+  key: text().notNull().unique(),
+  count: integer().notNull(),
+  lastRequest: bigint({ mode: "number" }).notNull(),
+});
+
+/** One-time enrolment codes, issued only to the approver key's holder. Only their sha256 is kept. */
+export const enrollmentCodes = pgTable("auth_enrollment_codes", {
+  codeHash: text().primaryKey(),
+  createdAt: instant().notNull(),
+  expiresAt: instant().notNull(),
+  consumedAt: instant(),
+});
+
+/** Step-up challenges: each bound to one session, operation and target, used at most once. */
+export const stepUps = pgTable("auth_step_ups", {
+  id: text().primaryKey(),
+  sessionId: text()
+    .notNull()
+    .references(() => authSession.id, { onDelete: "cascade" }),
+  op: text().notNull(),
+  target: text().notNull(),
+  contentHash: text(),
+  challenge: text().notNull(),
+  createdAt: instant().notNull(),
+  expiresAt: instant().notNull(),
+  consumedAt: instant(),
+});
+
+/** What Better Auth's Drizzle adapter reads and writes, by its model names. */
+export const authSchema = {
+  user: authUser,
+  session: authSession,
+  account: authAccount,
+  verification: authVerification,
+  passkey: authPasskey,
+  rateLimit: authRateLimit,
+};
+
 export const schema = {
   actions,
   settings,
@@ -173,6 +300,14 @@ export const schema = {
   gateways,
   auditEvents,
   auditCheckpoints,
+  authUser,
+  authSession,
+  authAccount,
+  authVerification,
+  authPasskey,
+  authRateLimit,
+  enrollmentCodes,
+  stepUps,
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
@@ -190,6 +325,9 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   await db.execute(sql`grant usage on schema public to ${r}`);
   await db.execute(
     sql`grant select, insert, update on actions, settings, policy_revisions, gateways to ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,
@@ -216,6 +354,15 @@ export async function openDb(
   const owner = connect(migrationUrl ?? url, migrationUrl ? 2 : 20);
   await migrate(owner.db, { migrationsFolder: MIGRATIONS });
   await owner.db.insert(settings).values({ id: 1 }).onConflictDoNothing();
+  await owner.db
+    .insert(authUser)
+    .values({
+      id: OWNER_ID,
+      name: "Owner",
+      email: "owner@consent-layer.invalid",
+      emailVerified: true,
+    })
+    .onConflictDoNothing();
   if (!migrationUrl) return { db: owner.db, close: () => owner.pool.end() };
   try {
     if (roleOf(url) !== roleOf(migrationUrl))
