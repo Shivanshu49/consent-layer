@@ -452,19 +452,56 @@ describe("the other loosening operations", () => {
     expect(rows.map((r) => r.id)).toEqual([(live.body as { id: string }).id]);
   });
 
-  it("step-up challenges are rate-limited per session", async () => {
+  it("asking for challenges is never limited: an agent in the same session cannot use up the user's", async () => {
     const { browser } = await signedIn();
-    const statuses: number[] = [];
-    for (let i = 0; i < 12; i++)
-      statuses.push(
+    for (let i = 0; i < 25; i++)
+      expect(
         (
           await browser.fetch("POST", "/step-up", {
             op: "approve",
             target: ulid(),
           })
         ).status,
+      ).toBe(200);
+  });
+
+  it("failed proofs past ten a minute get 429 and one summary; a correct proof still passes", async () => {
+    const { browser, key } = await signedIn();
+    const id = await pending();
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const forged = await proof(
+        browser,
+        new SoftAuthenticator(),
+        "approve",
+        id,
       );
-    expect(statuses.slice(0, 10).every((s) => s === 200)).toBe(true);
-    expect(statuses.at(-1)).toBe(429);
+      // The user's passkey id, someone else's signature.
+      forged.response.id = key.id;
+      forged.response.rawId = key.id;
+      statuses.push(
+        (
+          await browser.fetch("POST", `/actions/${id}/approve`, {
+            step_up: forged,
+          })
+        ).status,
+      );
+    }
+    expect(statuses).toEqual([...Array<number>(10).fill(403), 429, 429]);
+    const step_up = await proof(browser, key, "approve", id);
+    expect(
+      (await browser.fetch("POST", `/actions/${id}/approve`, { step_up }))
+        .status,
+    ).toBe(200);
+    expect(await events("auth.step_up.failed")).toHaveLength(10);
+    t.clock.advance(60_000);
+    await t.sweep();
+    expect(await events("auth.step_up.failures")).toEqual([
+      expect.objectContaining({
+        session: expect.stringMatching(/^[0-9a-f]{16}$/) as unknown,
+        count: 12,
+        recorded: 10,
+      }),
+    ]);
   });
 });

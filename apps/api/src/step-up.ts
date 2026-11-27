@@ -7,12 +7,13 @@ import {
 import { and, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { ulid } from "ulid";
 import { z } from "zod";
-import type { AuditLog } from "./audit.js";
+import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
 import { type Db, authPasskey, stepUps } from "./db.js";
-import { credentialRef } from "./enrollments.js";
+import { ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
+import { FAILURES_PER_MIN, FailureTally } from "./failures.js";
 
 /**
  * What a browser session may do only with a fresh passkey proof: every operation whose result
@@ -30,8 +31,6 @@ export const LOOSENING_OPS = [
 export type LooseningOp = (typeof LOOSENING_OPS)[number];
 
 export const STEP_UP_TTL_MS = 2 * 60_000;
-/** Challenges and proofs per session per minute. */
-export const STEP_UPS_PER_MIN = 10;
 
 export const StepUpRequestSchema = z.strictObject({
   op: z.enum(LOOSENING_OPS),
@@ -63,10 +62,14 @@ const REFUSED = "Step-up failed: confirm with your passkey again";
  * operation, target and (for revisions) content hash, expires after two minutes, and is used up
  * by the first attempt, right or wrong. An agent driving the signed-in browser cannot produce the
  * proof: it takes the user's authenticator with user verification.
+ *
+ * Asking for challenges is never limited, and a correct proof is never refused. Only failed
+ * proofs are counted, per session: the first FAILURES_PER_MIN a minute are recorded one by one,
+ * the rest get 429 and one summary (by the minute sweep). So an agent sharing the session cannot
+ * stop the user from confirming by asking or failing on purpose.
  */
 export class StepUps {
-  private window = 0;
-  private readonly used = new Map<string, number>();
+  private readonly failures = new FailureTally();
 
   constructor(
     private readonly db: Db,
@@ -83,7 +86,6 @@ export class StepUps {
     const parsed = StepUpRequestSchema.safeParse(request);
     if (!parsed.success)
       throw new BadRequestException(z.prettifyError(parsed.error));
-    this.take(session);
     const { op, target, content_hash } = parsed.data;
     const keys = await this.db
       .select()
@@ -122,7 +124,8 @@ export class StepUps {
 
   /**
    * Checks and uses up a proof for exactly this operation. Returns which passkey gave it; throws
-   * 403 otherwise (recorded as `auth.step_up.failed`), 429 past the rate limit.
+   * 403 otherwise (recorded as `auth.step_up.failed`), or 429 once this session has failed
+   * FAILURES_PER_MIN times this minute (summarised instead).
    */
   async verify(
     session: SessionInfo,
@@ -131,8 +134,12 @@ export class StepUps {
     target: string,
     contentHash?: string,
   ): Promise<{ credential: string }> {
-    this.take(session);
     const fail = async (reason: string): Promise<never> => {
+      const count = this.failures.record(ref(session.sessionId), this.now());
+      if (count > FAILURES_PER_MIN)
+        throw new TooManyRequestsError(
+          "Too many failed confirmations; wait a minute and try again",
+        );
       await this.audit.appendNow([
         {
           event_type: "auth.step_up.failed",
@@ -194,7 +201,7 @@ export class StepUps {
       .update(authPasskey)
       .set({ counter: result.authenticationInfo.newCounter })
       .where(eq(authPasskey.id, key.id));
-    return { credential: credentialRef(key.credentialID) };
+    return { credential: ref(key.credentialID) };
   }
 
   /** The minute sweep: used and expired challenges are deleted. Returns how many. */
@@ -211,17 +218,20 @@ export class StepUps {
     return gone.length;
   }
 
-  private take(session: SessionInfo): void {
-    const window = Math.floor(this.now() / 60_000);
-    if (window !== this.window) {
-      this.window = window;
-      this.used.clear();
-    }
-    const n = this.used.get(session.sessionId) ?? 0;
-    if (n >= STEP_UPS_PER_MIN)
-      throw new TooManyRequestsError(
-        "Too many confirmations; wait a minute and try again",
-      );
-    this.used.set(session.sessionId, n + 1);
+  /**
+   * The minute sweep (and shutdown, with `all`): one `auth.step_up.failures` summary per session
+   * and minute that went past FAILURES_PER_MIN, for the failures not recorded one by one.
+   */
+  async flush(all = false): Promise<void> {
+    const entries: AuditEntry[] = this.failures
+      .drain(this.now(), all)
+      .filter((f) => f.count > FAILURES_PER_MIN)
+      .map(({ key, ...f }) => ({
+        event_type: "auth.step_up.failures",
+        actor: "user",
+        occurred_at: new Date(f.last_at),
+        payload: { session: key, ...f, recorded: FAILURES_PER_MIN },
+      }));
+    if (entries.length) await this.audit.appendNow(entries);
   }
 }

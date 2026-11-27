@@ -8,15 +8,22 @@ import {
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { toNodeHandler } from "better-auth/node";
+import { lte } from "drizzle-orm";
 import { ActionsController } from "./actions.controller.js";
 import { AuditController } from "./audit.controller.js";
 import { AuthController, WEB_ORIGIN } from "./auth.controller.js";
 import { AuditLog } from "./audit.js";
-import { type Auth, authMiddleware, createAuth, getSession } from "./auth.js";
+import {
+  type Auth,
+  SignInFailures,
+  authMiddleware,
+  createAuth,
+  getSession,
+} from "./auth.js";
 import { Enrollments } from "./enrollments.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
-import { openDb } from "./db.js";
+import { authVerification, openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
 import {
@@ -124,12 +131,22 @@ export async function createApi(
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
-  const auth = createAuth(db, env, enrollments, audit);
+  const signInFailures = new SignInFailures(now);
+  const auth = createAuth(db, env, enrollments, audit, signInFailures);
   const stepUps = new StepUps(db, audit, env, now);
   const logger = new Logger("Sweep");
   const warn = (err: unknown) =>
     logger.warn(err instanceof Error ? err.name : "sweep failed");
-  /** Once a minute: overdue held actions, audit checkpoints, used and expired step-ups. */
+  /** Failed sign-ins and step-ups of the minutes that ended (all of them, on shutdown). */
+  const flushFailures = async (all = false) => {
+    const signIns = signInFailures.entries(all);
+    if (signIns.length) await audit.appendNow(signIns);
+    await stepUps.flush(all);
+  };
+  /**
+   * Once a minute: overdue held actions, audit checkpoints, used and expired step-ups and
+   * Better Auth challenges, failure summaries.
+   */
   const sweepOnce = async () => {
     await Promise.all([
       service
@@ -137,6 +154,12 @@ export async function createApi(
         .then(() => audit.checkpointIfDue())
         .catch(warn),
       stepUps.sweep().catch(warn),
+      // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
+      db
+        .delete(authVerification)
+        .where(lte(authVerification.expiresAt, new Date(now?.() ?? Date.now())))
+        .catch(warn),
+      flushFailures().catch(warn),
     ]);
   };
   const sweep = setInterval(() => void sweepOnce(), SWEEP_MS);
@@ -173,6 +196,7 @@ export async function createApi(
     close: async () => {
       clearInterval(sweep);
       await service.flushRefusals().catch(() => undefined);
+      await flushFailures(true).catch(() => undefined);
       await audit.settled();
       service.close();
       await app.close();

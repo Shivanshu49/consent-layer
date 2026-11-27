@@ -3,6 +3,7 @@ import { Browser, codeOf, withHost } from "../test/browser.js";
 import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
 import { enroll } from "./enroll.js";
+import { ref } from "./enrollments.js";
 
 let t: TestApi;
 /** The audit chain's head when the test began: it is shared by every test file. */
@@ -281,6 +282,76 @@ describe("signing in and out", () => {
     expect((await browser.fetch("GET", "/actions")).status).toBe(401);
     expect((await new Browser(t.base).signIn(key)).status).not.toBe(200);
     expect(await audit("auth.reset")).toHaveLength(1);
+  });
+});
+
+describe("failed sign-ins (no lock-out)", () => {
+  it("a flood of junk sign-ins from anywhere local cannot lock the user out", async () => {
+    const { key } = await enrolled();
+    const flood = new Browser(t.base);
+    for (let i = 0; i < 40; i++) {
+      const status = (
+        await flood.fetch("POST", "/auth/passkey/verify-authentication", {
+          response: { id: `junk-${i}` },
+        })
+      ).status;
+      expect(status).not.toBe(200);
+      expect(status).not.toBe(429);
+    }
+    for (let i = 0; i < 25; i++)
+      expect((await flood.signIn(new SoftAuthenticator())).status).not.toBe(
+        429,
+      );
+    expect((await new Browser(t.base).signIn(key)).status).toBe(200);
+  });
+
+  it("failures with a real passkey's id are counted and summarised once a minute; a correct sign-in still works", async () => {
+    const { key } = await enrolled();
+    const forger = new SoftAuthenticator();
+    forger.credentialId = key.credentialId;
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i++)
+      statuses.push((await new Browser(t.base).signIn(forger)).status);
+    expect(statuses.every((s) => s === 400 || s === 401)).toBe(true);
+    expect((await new Browser(t.base).signIn(key)).status).toBe(200);
+    t.clock.advance(60_000);
+    await t.sweep();
+    const mine = (await audit("auth.sign_in.failures")).filter(
+      (e) => e.payload.credential === ref(key.id),
+    );
+    expect(mine).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          method: "passkey",
+          count: 12,
+        }) as unknown,
+      }),
+    ]);
+  });
+
+  it("never reads X-Forwarded-For (anyone local could forge it)", async () => {
+    const { key } = await enrolled();
+    const browser = new Browser(t.base);
+    const options = await browser.fetch(
+      "GET",
+      "/auth/passkey/generate-authenticate-options",
+    );
+    const reply = await browser.fetch(
+      "POST",
+      "/auth/passkey/verify-authentication",
+      {
+        response: key.assert(
+          options.body as Parameters<SoftAuthenticator["assert"]>[0],
+          browser.origin,
+        ),
+      },
+      { headers: { "x-forwarded-for": "203.0.113.9" } },
+    );
+    expect(reply.status).toBe(200);
+    const { rows } = await t.sql.query<{ ip_address: string | null }>(
+      "select ip_address from auth_session",
+    );
+    expect(rows.map((r) => r.ip_address)).not.toContain("203.0.113.9");
   });
 });
 

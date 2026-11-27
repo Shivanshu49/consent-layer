@@ -79,7 +79,7 @@ Step-up: **A. per-action passkey (or TOTP) proof** chosen over B (5-minute unloc
 ### 5.3 Reachability
 
 - Desktop now: Next.js on `127.0.0.1:3000`, browsing at `http://localhost:3000`, forwarding `/api/*` to the API on `127.0.0.1:3001`. One origin: no CORS, first-party cookies, `connect-src 'self'`.
-- P2.1 groundwork for phones: `CONSENT_WEB_ORIGINS` drives the RP ID, the CSRF origin check, the Host allowlist and the CSP; nothing hardcodes localhost. The browser only calls relative `/api/...` paths. `X-Forwarded-*` is trusted only from loopback. The PWA manifest and service worker ship now (iOS push needs a home-screen install). Enrolment codes work on any configured origin.
+- P2.1 groundwork for phones: `CONSENT_WEB_ORIGINS` drives the RP ID, the CSRF origin check, the Host allowlist and the CSP; nothing hardcodes localhost. The browser only calls relative `/api/...` paths. `X-Forwarded-*` is never trusted: every caller, the agent included, comes from loopback, so the forwarder must authenticate itself (P2.1b) before a forwarded header means anything. The PWA manifest and service worker ship now (iOS push needs a home-screen install). Enrolment codes work on any configured origin.
 - Push already works without reachability (outbound from the API to the browser's push service).
 
 ### 5.4 Screens
@@ -108,7 +108,7 @@ Step-up: **A. per-action passkey (or TOTP) proof** chosen over B (5-minute unloc
 
 - **CSRF:** cookies `SameSite=Lax`; every non-GET request authenticated by cookie needs an `Origin` in `CONSENT_WEB_ORIGINS` (and `Sec-Fetch-Site`, when sent, of `same-origin`) plus the header `x-consent-csrf: 1`. Better Auth checks origins on its own routes.
 - **Cookies:** `__Secure-` prefix, `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain` (see 9.3).
-- **Auth rate limits:** passkey ceremonies are rate-limited but never locked out (they cannot be guessed, so a flood cannot lock the user out); step-up 10 a minute; enrolment-code redemption limited; the fallback's password/TOTP 5 per 15 minutes (P2.1a2).
+- **Auth rate limits:** no lock-outs. Only verified failures count (a known passkey, or a session's step-up, whose proof failed), per passkey or session, after cheap parsing; requests themselves are never counted and a correct proof is never refused. Failed step-ups past 10 a minute get 429 and one summary; failed sign-ins are summarised per passkey per minute. Better Auth's IP-keyed limiter is off (one shared bucket on loopback, or a forgeable `X-Forwarded-For`). The fallback's password/TOTP: 5 per 15 minutes (P2.1a2). (Changed after review, M1 and L1.)
 - **DNS rebinding:** the API and Next.js refuse requests whose `Host` is not a loopback name or a configured origin's host.
 - **CSP** (P2.1b): per-request nonce, `strict-dynamic`, `frame-ancestors 'none'`, `base-uri 'none'`, `object-src 'none'`, `worker-src 'self'`; plus `nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, COOP; HSTS only over HTTPS. `Cache-Control: no-store` on authenticated API responses.
 

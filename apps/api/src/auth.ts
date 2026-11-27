@@ -8,10 +8,11 @@ import {
   getSessionFromCtx,
 } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
-import type { AuditLog } from "./audit.js";
+import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, OWNER_ID, authSchema } from "./db.js";
-import { type Enrollments, credentialRef } from "./enrollments.js";
+import { type Enrollments, ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
+import { FailureTally } from "./failures.js";
 
 /** Sessions last a week: a session alone can read and stop things, never loosen them (step-up). */
 export const SESSION_TTL_SEC = 7 * 86_400;
@@ -107,6 +108,39 @@ export function authMiddleware(
 
 export type Auth = ReturnType<typeof createAuth>;
 
+/** A passkey that exists, answered with a proof that failed (not junk, not an unknown id). */
+const failedVerification = (returned: unknown) =>
+  typeof returned === "object" &&
+  returned !== null &&
+  "body" in returned &&
+  (returned as { body?: { code?: unknown } }).body?.code ===
+    "AUTHENTICATION_FAILED";
+
+/**
+ * Failed sign-ins, counted per passkey and recorded as one `auth.sign_in.failures` summary per
+ * passkey and minute (the minute sweep). Nothing is refused for it: a correct sign-in always
+ * works, so failing on purpose cannot lock the user out, and a failed one is a 401 anyway. (An
+ * after hook cannot change Better Auth's status code, and a before hook cannot tell a correct
+ * proof from a wrong one.)
+ */
+export class SignInFailures {
+  readonly tally = new FailureTally();
+  constructor(private readonly now: () => number = Date.now) {}
+
+  record(credentialId: string): void {
+    this.tally.record(ref(credentialId), this.now());
+  }
+
+  entries(all = false): AuditEntry[] {
+    return this.tally.drain(this.now(), all).map(({ key, ...f }) => ({
+      event_type: "auth.sign_in.failures",
+      actor: "user",
+      occurred_at: new Date(f.last_at),
+      payload: { method: "passkey", credential: key, ...f },
+    }));
+  }
+}
+
 /**
  * Better Auth with passkeys only, for the one owner user. A passkey is added only with an
  * enrolment code, even from a signed-in session; sign-in needs user verification (biometric or
@@ -117,6 +151,7 @@ export function createAuth(
   env: Pick<ApiEnv, "sessionSecret" | "webOrigins" | "rpId">,
   enrollments: Enrollments,
   audit: AuditLog,
+  signInFailures: SignInFailures = new SignInFailures(),
 ) {
   const refused = (message: string) =>
     new APIError("UNAUTHORIZED", { message });
@@ -130,17 +165,17 @@ export function createAuth(
     telemetry: { enabled: false },
     emailAndPassword: { enabled: false },
     session: { expiresIn: SESSION_TTL_SEC, updateAge: 86_400 },
-    rateLimit: {
-      enabled: true,
-      storage: "database",
-      window: 60,
-      max: 60,
-      customRules: {
-        "/passkey/verify-authentication": { window: 60, max: 20 },
-        "/passkey/verify-registration": { window: 60, max: 10 },
-      },
+    // Better Auth's limiter keys on the client IP: here every caller is 127.0.0.1, so it was one
+    // bucket anyone local could fill (a lock-out), or X-Forwarded-For, which anyone can forge.
+    // Failed proofs are counted per passkey and per session instead (SignInFailures, StepUps),
+    // and a correct one is never refused.
+    rateLimit: { enabled: false },
+    advanced: {
+      useSecureCookies: true,
+      cookiePrefix: "consent",
+      // Never read X-Forwarded-For: nothing trusted forwards to the API yet (see docs/api.md).
+      ipAddress: { disableIpTracking: true },
     },
-    advanced: { useSecureCookies: true, cookiePrefix: "consent" },
     hooks: {
       // Before, while the session still exists: sign-out works without one, and a stranger's
       // calls must not reach the audit log.
@@ -152,10 +187,15 @@ export function createAuth(
       }),
       // After, once the session exists. No record, no session: it is deleted again.
       after: createAuthMiddleware(async (ctx) => {
-        const created = ctx.context.newSession;
-        if (ctx.path !== "/passkey/verify-authentication" || !created) return;
+        if (ctx.path !== "/passkey/verify-authentication") return;
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;
+        if (failedVerification(ctx.context.returned)) {
+          if (typeof id === "string") signInFailures.record(id);
+          return;
+        }
+        const created = ctx.context.newSession;
+        if (!created) return;
         try {
           await audit.appendNow([
             {
@@ -163,7 +203,7 @@ export function createAuth(
               actor: "user",
               payload: {
                 method: "passkey",
-                credential: credentialRef(typeof id === "string" ? id : ""),
+                credential: ref(typeof id === "string" ? id : ""),
               },
             },
           ]);
@@ -196,7 +236,7 @@ export function createAuth(
           // Runs for every registration, with or without a session: no code, no passkey.
           afterVerification: async ({ context, verification }) => {
             const id = verification.registrationInfo?.credential.id;
-            if (!id || !(await enrollments.consume(context, credentialRef(id))))
+            if (!id || !(await enrollments.consume(context, ref(id))))
               throw refused(ENROLLMENT_REFUSED);
             return { userId: OWNER_ID };
           },

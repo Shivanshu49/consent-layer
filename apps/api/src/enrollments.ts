@@ -11,9 +11,8 @@ const CODE = /^[A-Za-z0-9_-]{43}$/;
 const hashOf = (code: string) =>
   createHash("sha256").update(code).digest("hex");
 
-/** A short, stable reference to a passkey for the audit log: never the credential id itself. */
-export const credentialRef = (credentialId: string) =>
-  hashOf(credentialId).slice(0, 16);
+/** A short, stable reference for the audit log (a passkey, a session): never the id itself. */
+export const ref = (id: string) => hashOf(id).slice(0, 16);
 
 /**
  * One-time enrolment codes. Only the approver key's holder can get one (POST /enrollments takes an
