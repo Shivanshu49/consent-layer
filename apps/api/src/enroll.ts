@@ -9,7 +9,11 @@
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { approverSecretFile, readKeyFile } from "@consent-layer/core";
+import {
+  approverSecretFile,
+  forTerminal,
+  readKeyFile,
+} from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
 import { knownProvider } from "./passkey-providers.js";
@@ -70,14 +74,18 @@ export async function enroll({
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString() : "unknown";
 
-/** What the terminal shows before asking: what the new passkey says it is, and when it came. */
+/**
+ * What the terminal shows before asking: what the new passkey says it is, and when it came. Every
+ * field the authenticator chose goes through forTerminal: no escape sequence can rewrite or hide
+ * a line.
+ */
 export function describeNewPasskey(p: Passkey): string[] {
   return [
     `A passkey was added with this link at ${when(p.created_at)}:`,
-    `  provider    ${p.provider} (as the authenticator reports it: it can claim anything)`,
-    `  AAGUID      ${p.aaguid ?? "none"}`,
+    `  provider    ${forTerminal(p.provider)} (as the authenticator reports it: it can claim anything)`,
+    `  AAGUID      ${forTerminal(p.aaguid ?? "none")}`,
     `  kind        ${p.device_type === "multiDevice" ? "synced (multi-device)" : "this device only"}${p.backed_up ? ", backed up" : ""}`,
-    `  transports  ${p.transports.join(", ") || "not reported"}`,
+    `  transports  ${forTerminal(p.transports.join(", ")) || "not reported"}`,
     ...(recognised(p)
       ? []
       : [

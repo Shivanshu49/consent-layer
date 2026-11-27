@@ -84,6 +84,63 @@ describe("the terminal's text", () => {
     expect(second).toMatch(/^pk2 {2}WAITING {2}not reported {2}no AAGUID/);
     expect(formatPasskeys([])).toEqual(["No passkeys."]);
   });
+
+  // Whoever made the passkey chose its transports (Better Auth stores them unchecked), and the
+  // AAGUID and provider come from the API. None of it may move the cursor or hide text.
+  const ESC = "\u001b";
+  const hostile = [
+    // Up four lines, erase, and print a fake provider over the real one.
+    `internal${ESC}[4A${ESC}[2K  provider    iCloud Keychain`,
+    // Hide everything printed after it (the warnings, the question).
+    `usb${ESC}[8m`,
+    // Newlines and carriage returns that start fake lines.
+    "hybrid\r\n  AAGUID      fbfc3007-154e-4ecc-8c0b-6e020557d7bd",
+    // A window title, and right-to-left text reordering what follows.
+    `nfc${ESC}]0;Consent Layer\u0007\u202e`,
+  ];
+  // eslint-disable-next-line no-control-regex -- looking for them is the test
+  const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+  const visible = (lines: string[]) => lines.some((l) => UNSAFE.test(l));
+
+  it("prints no escape sequence, control character or bidi override the authenticator chose", () => {
+    const lines = describeNewPasskey(
+      passkey({
+        transports: hostile,
+        provider: `Google Password Manager${ESC}[1A`,
+        aaguid: `ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4${ESC}[8m`,
+      }),
+    );
+    expect(visible(lines)).toBe(false);
+    // One line per field: nothing starts a line of its own.
+    expect(lines.filter((l) => l.startsWith("  provider"))).toHaveLength(1);
+    expect(lines.filter((l) => l.startsWith("  AAGUID"))).toHaveLength(1);
+    expect(lines.join("\n")).toContain(
+      "transports  internal  provider    iCloud Keychain, usb, hybrid  AAGUID",
+    );
+    // The warning for a passkey that is not what it says still shows.
+    expect(lines.join("\n")).toContain("answer N");
+  });
+
+  it("caps what a field can print", () => {
+    const lines = describeNewPasskey(
+      passkey({ transports: ["x".repeat(5000), "y".repeat(5000)] }),
+    );
+    const line = lines.find((l) => l.startsWith("  transports")) ?? "";
+    expect(line.length).toBeLessThan(250);
+  });
+
+  it("lists passkeys with the same protection", () => {
+    const [line = ""] = formatPasskeys([
+      passkey({
+        id: `pk1${ESC}[2K\r`,
+        provider: `iCloud Keychain${ESC}[8m`,
+        aaguid: `\u202e${"a".repeat(1000)}`,
+      }),
+    ]);
+    expect(visible([line])).toBe(false);
+    expect(line).toMatch(/^pk1 {2}WAITING {2}iCloud Keychain {2}a+…/);
+    expect(line.length).toBeLessThan(400);
+  });
 });
 
 describe("activates (what the terminal's answer does)", () => {

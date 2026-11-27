@@ -3,7 +3,11 @@
  * with the approver key. Revoking removes that passkey and ends every session.
  */
 import { pathToFileURL } from "node:url";
-import { approverSecretFile, readKeyFile } from "@consent-layer/core";
+import {
+  approverSecretFile,
+  forTerminal,
+  readKeyFile,
+} from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
 import { type Passkey, PasskeySchema } from "./enroll.js";
@@ -38,12 +42,12 @@ export async function revokePasskey(
   );
 }
 
-/** One line per passkey: id, state, provider, AAGUID, when it was added. */
+/** One line per passkey: id, state, provider, AAGUID, when it was added (fields made safe to print). */
 export function formatPasskeys(passkeys: Passkey[]): string[] {
   if (passkeys.length === 0) return ["No passkeys."];
   return passkeys.map(
     (p) =>
-      `${p.id}  ${p.activated_at ? "active " : "WAITING"}  ${p.provider}  ${p.aaguid ?? "no AAGUID"}  added ${p.created_at ? new Date(p.created_at).toLocaleString() : "unknown"}`,
+      `${forTerminal(p.id, 64)}  ${p.activated_at ? "active " : "WAITING"}  ${forTerminal(p.provider)}  ${forTerminal(p.aaguid ?? "no AAGUID")}  added ${p.created_at ? new Date(p.created_at).toLocaleString() : "unknown"}`,
   );
 }
 

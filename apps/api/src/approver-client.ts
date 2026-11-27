@@ -1,4 +1,4 @@
-import { signServiceToken } from "@consent-layer/core";
+import { forTerminal, signServiceToken } from "@consent-layer/core";
 import { z } from "zod";
 
 /**
@@ -22,7 +22,7 @@ export function approverClient(apiUrl: string, approverSecret: Buffer) {
     if (!res.ok) {
       const message = z.object({ message: z.string() }).safeParse(body);
       throw new Error(
-        `${path} failed (${res.status})${message.success ? `: ${message.data.message}` : ""}`,
+        `${path} failed (${res.status})${message.success ? `: ${forTerminal(message.data.message, 500)}` : ""}`,
       );
     }
     return body;

@@ -8,3 +8,4 @@ export * from "./redact.js";
 export * from "./api.js";
 export * from "./lifecycle.js";
 export * from "./secrets.js";
+export * from "./terminal.js";
