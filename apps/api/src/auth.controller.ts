@@ -8,7 +8,7 @@ import {
   Req,
 } from "@nestjs/common";
 import { Enrollments } from "./enrollments.js";
-import { BearerOnly, Scopes, type ScopedRequest } from "./http.js";
+import { BearerOnly, Effect, Scopes, type ScopedRequest } from "./http.js";
 import { StepUps } from "./step-up.js";
 
 export const WEB_ORIGIN = "consent-layer/web-origin";
@@ -32,6 +32,7 @@ export class AuthController {
   @Post("step-up")
   @HttpCode(200)
   @Scopes("approver")
+  @Effect("none")
   stepUp(@Req() req: ScopedRequest, @Body() body: unknown) {
     if (!req.consentSession)
       throw new BadRequestException("Approver tokens need no step-up");
@@ -43,8 +44,8 @@ export class AuthController {
   @HttpCode(200)
   @Scopes("approver")
   @BearerOnly()
-  async issue() {
-    const { code, expires_at } = await this.enrollments.issue();
+  async issue(@Req() req: ScopedRequest) {
+    const { code, expires_at } = await this.enrollments.issue(req.consentVia);
     return { url: `${this.webOrigin}/enroll#${code}`, expires_at };
   }
 
@@ -53,7 +54,7 @@ export class AuthController {
   @HttpCode(200)
   @Scopes("approver")
   @BearerOnly()
-  reset() {
-    return this.enrollments.reset();
+  reset(@Req() req: ScopedRequest) {
+    return this.enrollments.reset(req.consentVia);
   }
 }

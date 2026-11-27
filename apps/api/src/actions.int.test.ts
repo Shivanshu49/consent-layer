@@ -124,6 +124,30 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     );
   });
 
+  it("records why the gateway withdrew it: its own deny policies, or it could not record it", async () => {
+    for (const [reason, says] of [
+      ["local_deny", "its own deny policies refuse it"],
+      ["not_recorded", "could not record the action locally"],
+    ] as const) {
+      const held = await t.propose({
+        params: { to: "bob@example.com", subject: reason, body: "Hi" },
+      });
+      const res = await t.call("POST", `/actions/${held.id}/withdraw`, {
+        reason,
+      });
+      expect(res.status).toBe(200);
+      expect((await t.get(held.id)).status_reason).toContain(says);
+    }
+    const held = await t.propose();
+    expect(
+      (
+        await t.call("POST", `/actions/${held.id}/withdraw`, {
+          reason: "because",
+        })
+      ).status,
+    ).toBe(400);
+  });
+
   it("applies the built-in protected-path deny sent by the gateway", async () => {
     const res = await t.propose({
       ...READ_CALL,

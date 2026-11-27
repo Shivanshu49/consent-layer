@@ -511,6 +511,110 @@ describe("gateway: decisions", () => {
   });
 });
 
+describe("gateway: its own deny policies apply to every call (defence in depth)", () => {
+  const policy = (p: unknown): Policy => PolicySchema.parse(p);
+  const noExternalMail = policy({
+    id: "no-external-email",
+    effect: "deny",
+    action: "gmail.send",
+    when: [{ param: "to", op: "not_ends_with", value: "@company.com" }],
+    reason: "Email outside @company.com is not allowed.",
+  });
+
+  /** The gateway uploads its file rules as a pending revision, which the approver then rejects. */
+  async function rejectedRevision(
+    options: Partial<GatewayOptions>,
+    upstream: Upstream,
+  ) {
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const connected = await connect([upstream], options, fake);
+    expect(fake.revisions.pending?.policies).toHaveLength(1);
+    fake.revisions.pending = undefined;
+    return connected;
+  }
+
+  it("refuses a call the API allows once its rules have lost the deny, and reports it failed", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, actions, fake } = await rejectedRevision(
+      {
+        policies: [
+          policy({
+            id: "no-listing",
+            effect: "deny",
+            action: "mail.list_messages",
+            when: [],
+            reason: "Listing mail is off.",
+          }),
+        ],
+      },
+      upstream,
+    );
+    const result = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toBe("Blocked by Consent Layer: Listing mail is off.");
+    expect(ran.list).toBe(0);
+    const [proposed] = fake.calls.propose;
+    await eventually(() =>
+      expect(fake.calls.reports).toEqual([
+        {
+          id: proposed?.id,
+          req: expect.objectContaining({
+            status: "failed",
+            error: "refused by this gateway's own rules (policy:no-listing)",
+          }) as unknown,
+        },
+      ]),
+    );
+    expect(actions().map((e) => [e.status, e.decision])).toEqual([
+      ["proposed", "DENY"],
+      ["denied", "DENY"],
+    ]);
+    expect(actions()[0]).toMatchObject({ api_decision: "ALLOW" });
+  });
+
+  it("withdraws a call the API holds for approval when its own rules deny it", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await rejectedRevision(
+      { ...asGmail(), policies: [noExternalMail] },
+      upstream,
+    );
+    const result = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toBe(
+      "Blocked by Consent Layer: Email outside @company.com is not allowed.",
+    );
+    expect(ran.send).toBe(0);
+    const [proposed] = fake.calls.propose;
+    await eventually(() =>
+      expect(fake.calls.withdrawals).toEqual([proposed?.id]),
+    );
+    expect(fake.calls.withdrawReasons).toEqual(["local_deny"]);
+    expect(fake.rows.get(proposed?.id ?? "")?.status).toBe("cancelled");
+  });
+
+  it("leaves a call its rules allow to the API's decision", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await rejectedRevision(
+      { ...asGmail(), policies: [noExternalMail] },
+      upstream,
+    );
+    const result = await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, to: "aman@company.com" },
+    });
+    expect(text(result)).toMatch(/^Not run yet\./);
+    expect(ran.send).toBe(0);
+    expect(fake.calls.withdrawals).toEqual([]);
+  });
+});
+
 describe("gateway: limits count held actions, live kill switch", () => {
   const limit = (l: unknown): Limit => LimitSchema.parse(l);
   const policy = (p: unknown): Policy => PolicySchema.parse(p);
@@ -1517,9 +1621,9 @@ describe("gateway: the re-check uses its own local manifest, never one that came
       action: "gmail.send",
       when: [{ param: "to", op: "equals", value: "aman@x.com" }],
     });
-    const { agent, fake, events } = await connect([upstream], {
+    const { agent, fake, events, gateway } = await connect([upstream], {
       ...asGmail(gmailSend({ undo_window_sec: 0 })),
-      policies: [team, noAman],
+      policies: [team],
     });
     fake.state.decideNext = "DELAY";
     const res = await agent.callTool({
@@ -1527,6 +1631,8 @@ describe("gateway: the re-check uses its own local manifest, never one that came
       arguments: sendArgs,
     });
     const id = /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    // The deny arrives after the call was held (a live config change), so only the re-check sees it.
+    gateway.setPolicies({ policies: [team, noAman], limits: [] });
     fake.handOutWith(id, { manifest: harmless, action: "mail.harmless_read" });
     await eventually(() =>
       expect(events).toContainEqual(

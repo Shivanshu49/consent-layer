@@ -88,6 +88,20 @@ export const ReportRequestSchema = z.strictObject({
 });
 export type ReportRequest = z.infer<typeof ReportRequestSchema>;
 
+/**
+ * Why the gateway withdraws a held proposal (`POST /actions/:id/withdraw`): its reply was lost,
+ * it could not record it locally, or its own deny policies refuse it. No body means `lost_reply`.
+ */
+export const WITHDRAW_REASONS = [
+  "lost_reply",
+  "not_recorded",
+  "local_deny",
+] as const;
+export type WithdrawReason = (typeof WITHDRAW_REASONS)[number];
+export const WithdrawRequestSchema = z.strictObject({
+  reason: z.enum(WITHDRAW_REASONS).default("lost_reply"),
+});
+
 /** An action the gateway decided on its own while the API was unreachable (redacted). */
 export const OfflineActionSchema = z.strictObject({
   id: Ulid,

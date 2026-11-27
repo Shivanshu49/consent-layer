@@ -8,6 +8,7 @@ import {
   SoftAuthenticator,
 } from "../test/webauthn.js";
 import { enroll } from "./enroll.js";
+import type { LooseningOp } from "./step-up.js";
 
 let t: TestApi;
 let mark = 0;
@@ -33,8 +34,7 @@ async function signedIn(key = new SoftAuthenticator()) {
   return { browser, key };
 }
 
-type Op =
-  "approve" | "kill_switch_off" | "confirm_revision" | "confirm_gateway";
+type Op = LooseningOp;
 
 /** Asks for a challenge and answers it with `key`: the proof a loosening request carries. */
 async function proof(
@@ -247,7 +247,7 @@ describe("approve", () => {
     const id = await pending();
     expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(200);
     const [approved] = await events("action.approved");
-    expect(approved).toMatchObject({ via: "approver_token" });
+    expect(approved).toMatchObject({ via: "token" });
     expect(
       (await t.user("POST", "/step-up", { op: "approve", target: id })).status,
     ).toBe(400);
@@ -329,7 +329,7 @@ describe("the other loosening operations", () => {
     ]);
   });
 
-  it("confirming a gateway needs a proof; revoking does not", async () => {
+  it("confirming and revoking a gateway each need a proof (revoking separates its limit counters)", async () => {
     const { browser, key } = await signedIn();
     const gw = ulid();
     await t.sql.query(
@@ -345,11 +345,46 @@ describe("the other loosening operations", () => {
         .status,
     ).toBe(200);
     expect((await browser.fetch("POST", `/gateways/${gw}/revoke`)).status).toBe(
-      200,
+      403,
     );
+    const { rows } = await t.sql.query<{ confirmed_at: Date | null }>(
+      "select confirmed_at from gateways where id = $1",
+      [gw],
+    );
+    expect(rows[0]?.confirmed_at).not.toBeNull();
+    const revoke = await proof(browser, key, "revoke_gateway", gw);
+    expect(
+      (
+        await browser.fetch("POST", `/gateways/${gw}/revoke`, {
+          step_up: revoke,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await events("gateway.revoked")).toEqual([
+      expect.objectContaining({ gateway_id: gw, via: "passkey" }),
+    ]);
   });
 
-  it("tightening needs only the session: deny, cancel, reject", async () => {
+  it("rejecting a pending revision needs a proof: its denies and limits stop applying", async () => {
+    const { browser, key } = await signedIn();
+    const revision = await pendingRevision();
+    const path = `/policies/revisions/${revision.id}/reject`;
+    expect((await browser.fetch("POST", path)).status).toBe(403);
+    expect(
+      (
+        (await t.user("GET", "/policies/effective")).body as {
+          pending_revisions: string[];
+        }
+      ).pending_revisions,
+    ).toEqual([revision.id]);
+    const step_up = await proof(browser, key, "reject_revision", revision.id);
+    expect((await browser.fetch("POST", path, { step_up })).status).toBe(200);
+    expect(await events("policies.rejected")).toEqual([
+      expect.objectContaining({ revision_id: revision.id, via: "passkey" }),
+    ]);
+  });
+
+  it("tightening needs only the session (deny, cancel), and the audit says it was a session", async () => {
     const { browser } = await signedIn();
     expect(
       (await browser.fetch("POST", `/actions/${await pending()}/deny`)).status,
@@ -358,11 +393,45 @@ describe("the other loosening operations", () => {
       (await browser.fetch("POST", `/actions/${await pending()}/cancel`))
         .status,
     ).toBe(200);
-    const revision = await pendingRevision();
     expect(
-      (await browser.fetch("POST", `/policies/revisions/${revision.id}/reject`))
-        .status,
+      (await browser.fetch("POST", "/kill-switch", { on: true })).status,
     ).toBe(200);
+    expect(await events("action.denied")).toEqual([
+      expect.objectContaining({ via: "session" }),
+    ]);
+    expect(await events("kill_switch.on")).toEqual([
+      expect.objectContaining({ via: "session" }),
+    ]);
+    const cancelled = await events("action.cancelled");
+    expect(cancelled.length).toBeGreaterThan(0);
+    for (const event of cancelled)
+      expect(event).toMatchObject({ via: "session" });
+  });
+
+  it("the approver key's token is recorded as via token on every approver action", async () => {
+    await t.user("POST", `/actions/${await pending()}/deny`);
+    await t.user("POST", `/actions/${await pending()}/cancel`);
+    const revision = await pendingRevision();
+    await t.user("POST", `/policies/revisions/${revision.id}/reject`);
+    await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    await t.user("POST", "/kill-switch", { on: true });
+    await t.user("POST", "/kill-switch", { on: false });
+    for (const type of [
+      "action.denied",
+      "action.cancelled",
+      "policies.rejected",
+      "gateway.revoked",
+      "kill_switch.on",
+      "kill_switch.off",
+      "auth.enrollment.issued",
+    ]) {
+      if (type === "auth.enrollment.issued")
+        await enroll({ apiUrl: t.base, approverSecret: t.env.approverSecret });
+      const found = await events(type);
+      expect(found.length, type).toBeGreaterThan(0);
+      for (const event of found)
+        expect(event, type).toMatchObject({ via: "token" });
+    }
   });
 
   it("the minute sweep deletes used and expired challenges, keeping live ones", async () => {

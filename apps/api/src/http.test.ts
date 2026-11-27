@@ -1,5 +1,15 @@
+import { ForbiddenException } from "@nestjs/common";
+import type { ExecutionContext } from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
 import { describe, expect, it } from "vitest";
-import { csrfOk } from "./http.js";
+import {
+  Effect,
+  type ScopedRequest,
+  Scopes,
+  StepUp,
+  TokenGuard,
+  csrfOk,
+} from "./http.js";
 
 const ORIGINS = ["http://localhost:3000"];
 const good: Record<string, string | string[]> = {
@@ -35,5 +45,57 @@ describe("csrfOk (requests authenticated by the session cookie)", () => {
       { ...good, origin: ["http://localhost:3000", "http://evil.com"] },
     ])
       expect(csrfOk("POST", headers, ORIGINS)).toBe(false);
+  });
+});
+
+class Routes {
+  @Scopes("approver")
+  unclassified() {}
+
+  @Scopes("approver")
+  @Effect("tightens")
+  tightens() {}
+
+  @Scopes("approver")
+  @StepUp({ op: "approve", target: () => "x" })
+  loosens() {}
+}
+
+describe("TokenGuard: which approver routes a browser session may call", () => {
+  const session = { sessionId: "s1", userId: "owner" };
+  const guard = new TokenGuard(
+    { gateway: Buffer.alloc(32, 1), approver: Buffer.alloc(32, 2) },
+    new Reflector(),
+    () => Promise.resolve(session),
+    ORIGINS,
+  );
+  const run = (name: keyof Routes, req: Partial<ScopedRequest> = {}) => {
+    const request: ScopedRequest = { method: "POST", headers: good, ...req };
+    const context = {
+      // Only its metadata is read; it is never called.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      getHandler: () => Routes.prototype[name],
+      getClass: () => Routes,
+      switchToHttp: () => ({ getRequest: () => request }),
+    } as unknown as ExecutionContext;
+    return { request, result: guard.canActivate(context) };
+  };
+
+  it("refuses an approver route nobody classified (fail closed)", async () => {
+    await expect(run("unclassified").result).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it("lets a classified one through and records the session as how", async () => {
+    const { request, result } = run("tightens");
+    await expect(result).resolves.toBe(true);
+    expect(request.consentVia).toEqual({ via: "session" });
+  });
+
+  it("asks a @StepUp route for a proof (none configured here: refused)", async () => {
+    await expect(run("loosens").result).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 });

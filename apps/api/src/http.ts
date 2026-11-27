@@ -28,13 +28,23 @@ import {
 
 const PUBLIC = "consent-layer/public";
 const SCOPES = "consent-layer/scopes";
+const BEARER_ONLY = "consent-layer/bearer-only";
+const STEP_UP = "consent-layer/step-up";
+const EFFECT = "consent-layer/effect";
+/** The route metadata TokenGuard reads (tests walk every route with it). */
+export const ROUTE_METADATA = {
+  PUBLIC,
+  SCOPES,
+  BEARER_ONLY,
+  STEP_UP,
+  EFFECT,
+} as const;
 const ALL_SCOPES: readonly TokenScope[] = ["gateway", "approver"];
 
 /** Marks a route as reachable without a token (health checks). */
 export const Public = () => SetMetadata(PUBLIC, true);
 /** Which token scopes may call a route. A route without @Scopes or @Public is refused. */
 export const Scopes = (...scopes: TokenScope[]) => SetMetadata(SCOPES, scopes);
-const BEARER_ONLY = "consent-layer/bearer-only";
 /**
  * An approver route a browser session may not call, only the approver key's holder (issuing
  * enrolment codes): a signed-in browser an agent drives must not add credentials.
@@ -50,11 +60,10 @@ export interface ScopedRequest {
   consentScope?: TokenScope;
   /** Set by TokenGuard when the approver is a signed-in browser rather than a Bearer token. */
   consentSession?: SessionInfo;
-  /** Set by TokenGuard on approver requests: how a loosening operation was authorised. */
+  /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
   consentVia?: Via;
 }
 
-const STEP_UP = "consent-layer/step-up";
 export interface StepUpSpec {
   op: LooseningOp;
   /** What the proof must name, e.g. the action id from the route. */
@@ -65,10 +74,22 @@ export interface StepUpSpec {
   when?: (req: ScopedRequest) => boolean;
 }
 /**
- * A loosening operation: a browser session must send `step_up`, a fresh passkey proof for exactly
- * this operation and target (POST /step-up). The approver key's Bearer token needs none.
+ * A route that can loosen anything (held actions, the rules in force, the kill switch, how limits
+ * are counted): a browser session must send `step_up`, a fresh passkey proof for exactly this
+ * operation and target (POST /step-up). The approver key's Bearer token needs none.
  */
 export const StepUp = (spec: StepUpSpec) => SetMetadata(STEP_UP, spec);
+
+/** What a route a session may call without step-up does: nothing, or only make things stricter. */
+export type SessionEffect = "none" | "tightens";
+/**
+ * Classifies an approver route a browser session may call with no passkey proof: "none" (reads,
+ * step-up challenges) or "tightens" (deny, cancel, kill switch on). Anything that can loosen takes
+ * @StepUp instead. A session can call only a classified route: an approver route added without
+ * either is refused to sessions (fail closed). `session-routes.int.test.ts` runs every one of them
+ * and checks that the rules in force never loosen.
+ */
+export const Effect = (effect: SessionEffect) => SetMetadata(EFFECT, effect);
 
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -112,7 +133,8 @@ interface HttpResponse {
  * Every route needs `Authorization: Bearer <token>` of one of its @Scopes, each verified with its
  * own secret. A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
- * approver on approver routes (not @BearerOnly ones), with CSRF checks; never as the gateway.
+ * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
+ * CSRF checks; never as the gateway.
  */
 export class TokenGuard implements CanActivate {
   constructor(
@@ -140,9 +162,21 @@ export class TokenGuard implements CanActivate {
           throw new ForbiddenException("A browser session cannot do this");
         if (!csrfOk(req.method, req.headers, this.webOrigins))
           throw new ForbiddenException("Missing CSRF protection");
+        const spec = this.reflector.get<StepUpSpec | undefined>(
+          STEP_UP,
+          context.getHandler(),
+        );
+        const effect = this.reflector.get<SessionEffect | undefined>(
+          EFFECT,
+          context.getHandler(),
+        );
+        // Unclassified: nobody has said it cannot loosen, so a session may not call it.
+        if (!spec && !effect)
+          throw new ForbiddenException("A browser session cannot do this");
         req.consentScope = "approver";
         req.consentSession = session;
-        await this.stepUp(context, req, session);
+        req.consentVia = { via: "session" };
+        await this.stepUp(spec, req, session);
         return true;
       }
     }
@@ -155,7 +189,7 @@ export class TokenGuard implements CanActivate {
     const scope = allowed.find(verifies);
     if (scope) {
       req.consentScope = scope;
-      if (scope === "approver") req.consentVia = { via: "approver_token" };
+      if (scope === "approver") req.consentVia = { via: "token" };
       return true;
     }
     const other = ALL_SCOPES.find((s) => !allowed.includes(s) && verifies(s));
@@ -171,7 +205,7 @@ export class TokenGuard implements CanActivate {
    * is taken out of the body either way, so the route's strict schema never sees it.
    */
   private async stepUp(
-    context: ExecutionContext,
+    spec: StepUpSpec | undefined,
     req: ScopedRequest,
     session: SessionInfo,
   ): Promise<void> {
@@ -181,10 +215,6 @@ export class TokenGuard implements CanActivate {
       proof = step_up;
       req.body = rest;
     }
-    const spec = this.reflector.get<StepUpSpec | undefined>(
-      STEP_UP,
-      context.getHandler(),
-    );
     if (!spec || (spec.when && !spec.when(req))) return;
     if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
     const hash = spec.hash

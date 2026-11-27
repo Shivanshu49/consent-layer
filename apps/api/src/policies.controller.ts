@@ -13,7 +13,14 @@ import {
   Req,
 } from "@nestjs/common";
 import { ActionsService } from "./actions.service.js";
-import { Scopes, type ScopedRequest, StepUp, parse, routeId } from "./http.js";
+import {
+  Effect,
+  Scopes,
+  type ScopedRequest,
+  StepUp,
+  parse,
+  routeId,
+} from "./http.js";
 import { PoliciesService } from "./policies.service.js";
 
 /**
@@ -36,18 +43,21 @@ export class PoliciesController {
 
   @Get("policies/effective")
   @Scopes("gateway", "approver")
+  @Effect("none")
   effective() {
     return this.policies.effective();
   }
 
   @Get("policies/revisions")
   @Scopes("approver")
+  @Effect("none")
   list() {
     return this.policies.list();
   }
 
   @Get("policies/revisions/:id")
   @Scopes("approver")
+  @Effect("none")
   get(@Param("id") id: string) {
     return this.policies.get(parse(Ulid, id));
   }
@@ -64,15 +74,21 @@ export class PoliciesController {
     );
   }
 
+  /**
+   * Loosens: a pending revision's denies and limits apply at once, so dismissing it drops them
+   * (and brings back delays it removed). A session needs a passkey proof.
+   */
   @Post("policies/revisions/:id/reject")
   @HttpCode(200)
   @Scopes("approver")
-  reject(@Param("id") id: string) {
-    return this.policies.reject(parse(Ulid, id));
+  @StepUp({ op: "reject_revision", target: routeId })
+  reject(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.policies.reject(parse(Ulid, id), req.consentVia);
   }
 
   @Get("gateways")
   @Scopes("approver")
+  @Effect("none")
   listGateways() {
     return this.policies.listGateways();
   }
@@ -85,11 +101,15 @@ export class PoliciesController {
     return this.policies.confirmGateway(parse(Ulid, id), req.consentVia);
   }
 
-  /** Un-confirms a gateway and cancels what it has held. */
+  /**
+   * Un-confirms a gateway and cancels what it has held. Loosens too: from then on it is counted
+   * on its own, no longer against the limits it shared, so a session needs a passkey proof.
+   */
   @Post("gateways/:id/revoke")
   @HttpCode(200)
   @Scopes("approver")
-  revokeGateway(@Param("id") id: string) {
-    return this.actions.revokeGateway(parse(Ulid, id));
+  @StepUp({ op: "revoke_gateway", target: routeId })
+  revokeGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.revokeGateway(parse(Ulid, id), req.consentVia);
   }
 }

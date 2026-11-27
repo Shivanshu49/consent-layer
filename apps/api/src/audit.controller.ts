@@ -1,7 +1,7 @@
 import { Controller, Get, Query } from "@nestjs/common";
 import { z } from "zod";
 import { AuditLog } from "./audit.js";
-import { Scopes, parse } from "./http.js";
+import { Effect, Scopes, parse } from "./http.js";
 
 const AuditQuery = z.strictObject({
   agent: z.string().min(1).max(200).optional(),
@@ -19,6 +19,7 @@ export class AuditController {
 
   @Get()
   @Scopes("approver")
+  @Effect("none")
   list(@Query() query: unknown) {
     const q = parse(AuditQuery, query);
     return this.audit.list({
@@ -33,6 +34,7 @@ export class AuditController {
   /** Recomputes the chain and checks the signed checkpoints. */
   @Get("verify")
   @Scopes("approver")
+  @Effect("none")
   verify() {
     return this.audit.verify();
   }

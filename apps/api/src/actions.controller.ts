@@ -6,6 +6,7 @@ import {
   ReplayRequestSchema,
   ReportRequestSchema,
   Ulid,
+  WithdrawRequestSchema,
 } from "@consent-layer/core";
 import {
   Body,
@@ -22,6 +23,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
+  Effect,
   Scopes,
   type ScopedRequest,
   StepUp,
@@ -75,12 +77,16 @@ export class ActionsController {
     return this.actions.replay(gateway_id, actions);
   }
 
-  /** A proposal whose reply the gateway lost (the agent was told it did not run): cancel if held. */
+  /**
+   * A held proposal the gateway will not run (the agent was told so): its reply was lost, it could
+   * not record it, or its own deny policies refuse it. Cancelled if still held.
+   */
   @Post("actions/:id/withdraw")
   @HttpCode(200)
   @Scopes("gateway")
-  withdraw(@Param("id") id: string) {
-    return this.actions.withdraw(parse(Ulid, id));
+  withdraw(@Param("id") id: string, @Body() body: unknown) {
+    const { reason } = parse(WithdrawRequestSchema, body ?? {});
+    return this.actions.withdraw(parse(Ulid, id), reason);
   }
 
   /** How an action the gateway ran ended. */
@@ -111,6 +117,7 @@ export class ActionsController {
 
   @Get("actions")
   @Scopes("approver")
+  @Effect("none")
   list(@Query() query: unknown) {
     const { status, limit } = parse(ListQuery, query);
     return this.actions.list(status, limit);
@@ -118,6 +125,7 @@ export class ActionsController {
 
   @Get("actions/:id")
   @Scopes("approver")
+  @Effect("none")
   get(@Param("id") id: string) {
     return this.actions.get(parse(Ulid, id));
   }
@@ -125,8 +133,9 @@ export class ActionsController {
   @Post("actions/:id/cancel")
   @HttpCode(200)
   @Scopes("approver")
-  cancel(@Param("id") id: string) {
-    return this.actions.cancel(parse(Ulid, id));
+  @Effect("tightens")
+  cancel(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.cancel(parse(Ulid, id), req.consentVia);
   }
 
   @Post("actions/:id/approve")
@@ -140,14 +149,16 @@ export class ActionsController {
   @Post("actions/:id/deny")
   @HttpCode(200)
   @Scopes("approver")
-  deny(@Param("id") id: string) {
-    return this.actions.deny(parse(Ulid, id));
+  @Effect("tightens")
+  deny(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.deny(parse(Ulid, id), req.consentVia);
   }
 
   // --- kill switch: anyone may stop, only the approver may resume ----------------------------
 
   @Get("kill-switch")
   @Scopes("gateway", "approver")
+  @Effect("none")
   async getKillSwitch() {
     return { kill_switch: await this.actions.getKillSwitch() };
   }
@@ -170,7 +181,7 @@ export class ActionsController {
     return this.actions.setKillSwitch(
       on,
       req.consentScope === "approver" ? "user" : "agent",
-      on ? undefined : req.consentVia,
+      req.consentVia,
     );
   }
 }

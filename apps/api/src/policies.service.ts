@@ -192,8 +192,11 @@ export class PoliciesService {
       );
   }
 
-  /** Approver scope: dismisses a pending revision (say, a forged one that denies everything). */
-  async reject(id: string): Promise<RevisionView> {
+  /**
+   * Approver scope: dismisses a pending revision (say, a forged one that denies everything). This
+   * loosens (its denies and limits stop applying), so a session needs a passkey proof for it.
+   */
+  async reject(id: string, via?: Via): Promise<RevisionView> {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
@@ -210,6 +213,7 @@ export class PoliciesService {
         await this.record(tx, "policies.rejected", "user", {
           revision_id: row.id,
           content_hash: row.contentHash,
+          ...via,
         });
         return viewOf(row);
       }

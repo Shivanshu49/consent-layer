@@ -14,12 +14,18 @@ import { credentialRef } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
 
-/** What a browser session may do only with a fresh passkey proof: the operations that loosen. */
+/**
+ * What a browser session may do only with a fresh passkey proof: every operation whose result
+ * can loosen anything. Rejecting a pending revision drops the denies and limits it added (and
+ * brings back delays it removed); revoking a gateway gives it limit counters of its own.
+ */
 export const LOOSENING_OPS = [
   "approve",
   "kill_switch_off",
   "confirm_revision",
   "confirm_gateway",
+  "reject_revision",
+  "revoke_gateway",
 ] as const;
 export type LooseningOp = (typeof LOOSENING_OPS)[number];
 
@@ -41,9 +47,14 @@ const ProofSchema = z.strictObject({
   response: z.object({ id: z.string().min(1).max(1024) }).loose(),
 });
 
-/** How a loosening operation was authorised, for its audit event. */
+/**
+ * How an approver action was authorised, for its audit event: the approver key's Bearer token, a
+ * browser session alone (reads and tightening), or a session with a passkey proof (loosening).
+ */
 export type Via =
-  { via: "approver_token" } | { via: "passkey"; credential: string };
+  | { via: "token" }
+  | { via: "session" }
+  | { via: "passkey"; credential: string };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";
 

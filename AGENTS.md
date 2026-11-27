@@ -97,3 +97,11 @@ Design: `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 | `better-auth`            | 1.7.28 | MIT     | Active: company-backed team, frequent releases (1.7.28 on 2026-11-24), first published 2024-04. Upgrade with `@better-auth/passkey` in lockstep; re-run `auth.int.test.ts` and `step-up.int.test.ts`.                                            |
 | `@better-auth/passkey`   | 1.7.28 | MIT     | Same team and release train as `better-auth`.                                                                                                                                                                                                    |
 | `@simplewebauthn/server` | 13.3.3 | MIT     | Active, widely used, mostly one maintainer. 14.x exists (14.1.0, 2026-11-06), but `@better-auth/passkey` 1.7.28 depends on `^13.3.2`: pinned to 13.3.3 so the plugin and our step-up verify with one copy. Move to 14 only when the plugin does. |
+
+## Agreed decisions (2026-11-27, P2.1a review fixes)
+
+An independent review of P2.1a found 3 high, 1 medium and 5 low issues. Fixes, one commit per group:
+
+- **Routes are classified by effect (H1).** Anything whose result can loosen (fewer denies, higher or removed limits, added delays, separated limit counters, a held action released, kill switch off) needs step-up with a session: approve, kill switch off, confirm revision, confirm gateway, reject revision, revoke gateway. Session-only routes are marked `@Effect("none")` or `@Effect("tightens")`; an approver route marked neither is refused to sessions. `session-routes.int.test.ts` runs every session-only route and checks nothing loosens; a new route must be added there.
+- **The gateway applies its file deny policies to every call** (with protected paths and the file kill switch), after the API's answer: allowed → reported failed, held → withdrawn with `reason: local_deny`.
+- **Audit `via` on every approver action (L3):** `"token"`, `"session"` or `"passkey"`.

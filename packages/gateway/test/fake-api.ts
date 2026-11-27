@@ -9,6 +9,7 @@ import {
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
+  type WithdrawReason,
   canonicalJson,
   decide,
   effectivePolicySet,
@@ -49,6 +50,7 @@ export function fakeApi() {
     propose: [] as ProposeRequest[],
     reports: [] as { id: string; req: ReportRequest }[],
     withdrawals: [] as string[],
+    withdrawReasons: [] as (WithdrawReason | undefined)[],
     cancelHeld: 0,
     replayed: [] as OfflineAction[],
     uploads: [] as RevisionUpload[],
@@ -194,9 +196,10 @@ export function fakeApi() {
       if (row) row.status = req.status;
       return Promise.resolve();
     },
-    withdraw(id) {
+    withdraw(id, reason) {
       check();
       calls.withdrawals.push(id);
+      calls.withdrawReasons.push(reason);
       const row = rows.get(id);
       if (!row) throw new ApiRejectedError(404, "not found");
       if (!HELD.includes(row.status))

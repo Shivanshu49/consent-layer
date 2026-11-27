@@ -13,6 +13,7 @@ import {
   type ReportRequest,
   type RevisionUpload,
   type RevisionView,
+  type WithdrawReason,
   RevisionViewSchema,
   signServiceToken,
 } from "@consent-layer/core";
@@ -39,8 +40,8 @@ export interface ConsentApi {
   propose(req: ProposeRequest): Promise<ProposeResponse>;
   claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse>;
   report(id: string, req: ReportRequest): Promise<void>;
-  /** Cancels a held proposal whose reply was lost (gateway scope). */
-  withdraw(id: string): Promise<void>;
+  /** Cancels a held proposal this gateway will not run (gateway scope); default: reply lost. */
+  withdraw(id: string, reason?: WithdrawReason): Promise<void>;
   cancelHeld(): Promise<KillSwitchResponse>;
   replay(gatewayId: string, actions: OfflineAction[]): Promise<void>;
   /** The config file's policies and limits, as a revision for the approver to confirm. */
@@ -136,7 +137,10 @@ export function httpConsentApi({
         ...(signal ? { signal } : {}),
       }),
     report: (id, req) => call("POST", `/actions/${id}/result`, { body: req }),
-    withdraw: (id) => call("POST", `/actions/${id}/withdraw`),
+    withdraw: (id, reason) =>
+      call("POST", `/actions/${id}/withdraw`, {
+        ...(reason ? { body: { reason } } : {}),
+      }),
     cancelHeld: () =>
       call("POST", "/actions/cancel-held", {
         schema: KillSwitchResponseSchema,

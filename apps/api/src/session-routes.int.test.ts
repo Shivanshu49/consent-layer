@@ -1,0 +1,376 @@
+import "reflect-metadata";
+import {
+  type EffectivePolicies,
+  type Limit,
+  type Policy,
+  RevisionViewSchema,
+  type TokenScope,
+  canonicalJson,
+} from "@consent-layer/core";
+import { RequestMethod } from "@nestjs/common";
+import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
+import { ulid } from "ulid";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Browser, codeOf } from "../test/browser.js";
+import {
+  DELAY_SENDS,
+  GATEWAY,
+  OTHER_GATEWAY,
+  SEND,
+  type TestApi,
+  startTestApi,
+} from "../test/harness.js";
+import { SoftAuthenticator } from "../test/webauthn.js";
+import { CONTROLLERS } from "./app.module.js";
+import { enroll } from "./enroll.js";
+import { ROUTE_METADATA } from "./http.js";
+
+// Every route a browser session can call without a passkey proof must never loosen anything: the
+// rules in force (denies, limits, delays), how limits are counted (confirmed gateways), the kill
+// switch, or held actions. An agent driving the signed-in browser can call all of these.
+
+let t: TestApi;
+beforeAll(async () => {
+  t = await startTestApi();
+});
+afterAll(() => t.close());
+
+/** "METHOD /path" of every approver route a session may reach at all (not bearer-only). */
+function sessionReachableRoutes(): string[] {
+  const routes: string[] = [];
+  for (const controller of CONTROLLERS) {
+    const prefix = String(Reflect.getMetadata(PATH_METADATA, controller) ?? "");
+    const proto = controller.prototype as unknown as Record<string, unknown>;
+    for (const name of Object.getOwnPropertyNames(proto)) {
+      const handler = proto[name];
+      if (name === "constructor" || typeof handler !== "function") continue;
+      const path: unknown = Reflect.getMetadata(PATH_METADATA, handler);
+      if (typeof path !== "string") continue;
+      const scopes = (Reflect.getMetadata(ROUTE_METADATA.SCOPES, handler) ??
+        []) as TokenScope[];
+      if (
+        !scopes.includes("approver") ||
+        Reflect.getMetadata(ROUTE_METADATA.BEARER_ONLY, handler) === true
+      )
+        continue;
+      const method =
+        RequestMethod[
+          Reflect.getMetadata(METHOD_METADATA, handler) as RequestMethod
+        ];
+      const full = [prefix, path]
+        .map((p) => p.replace(/^\/+|\/+$/g, ""))
+        .filter(Boolean)
+        .join("/");
+      routes.push(`${method} /${full}`);
+    }
+  }
+  return routes.sort();
+}
+
+const deny = (id: string, action: string): Policy => ({
+  id,
+  effect: "deny",
+  action,
+  when: [],
+});
+const delay = (id: string, action: string): Policy => ({
+  id,
+  effect: "delay",
+  action,
+  when: [],
+});
+const limit = (id: string, action: string, max: number): Limit => ({
+  id,
+  action,
+  max,
+  per: "day",
+});
+const DOCS_WRITE = { ...SEND, action: "docs.write", params_preview: [] };
+
+interface World {
+  browser: Browser;
+  pendingAction: string;
+  stagedAction: string;
+  pendingRevision: { id: string; content_hash: string };
+  unconfirmedGateway: string;
+}
+
+/**
+ * A world with something to lose: a confirmed revision (a deny, two delays, a limit), a pending
+ * one from another gateway that tightens it (a second deny and limit, one delay dropped), two
+ * confirmed gateways, an unconfirmed one, an action waiting for approval, a staged one, and a
+ * signed-in browser.
+ */
+async function world(killSwitch: boolean): Promise<World> {
+  await t.reset();
+  await t.rules({
+    policies: [
+      deny("no-delete", "gmail.delete"),
+      DELAY_SENDS,
+      delay("undo-docs", "docs.write"),
+    ],
+    limits: [limit("sends-per-day", "gmail.send", 100)],
+  });
+  const pending = RevisionViewSchema.parse(
+    (
+      await t.call("POST", "/policies/revisions", {
+        gateway_id: OTHER_GATEWAY,
+        policies: [
+          deny("no-delete", "gmail.delete"),
+          deny("no-drive-share", "drive.share"),
+          DELAY_SENDS,
+        ],
+        limits: [
+          limit("sends-per-day", "gmail.send", 100),
+          limit("docs-per-day", "docs.write", 50),
+        ],
+      })
+    ).body,
+  );
+  expect(pending.status).toBe("pending");
+  await t.sql.query("update gateways set confirmed_at = now() where id = $1", [
+    OTHER_GATEWAY,
+  ]);
+  const unconfirmedGateway = ulid();
+  await t.sql.query(
+    "insert into gateways (id, first_seen_at, last_seen_at) values ($1, now(), now())",
+    [unconfirmedGateway],
+  );
+  const staged = await t.proposeRaw({
+    params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
+  });
+  expect(staged.status).toBe("staged");
+  const asked = await t.proposeRaw({
+    manifest: DOCS_WRITE,
+    tool: "write_doc",
+    params: { path: `/docs/${ulid()}` },
+  });
+  expect(asked.status).toBe("pending_approval");
+  if (killSwitch) await t.sql.query("update settings set kill_switch = true");
+
+  const browser = new Browser(t.base);
+  const { url } = await enroll({
+    apiUrl: t.base,
+    approverSecret: t.env.approverSecret,
+  });
+  expect(
+    (await browser.register(new SoftAuthenticator(), codeOf(url))).status,
+  ).toBe(200);
+  return {
+    browser,
+    pendingAction: asked.id,
+    stagedAction: staged.id,
+    pendingRevision: pending,
+    unconfirmedGateway,
+  };
+}
+
+/** Everything a session could try to loosen. */
+async function state() {
+  const effective = (await t.user("GET", "/policies/effective"))
+    .body as EffectivePolicies;
+  const keyed = (items: unknown[]) => new Set(items.map(canonicalJson));
+  const { rows: confirmed } = await t.sql.query<{ id: string }>(
+    "select id from gateways where confirmed_at is not null",
+  );
+  const { rows: settings } = await t.sql.query<{ kill_switch: boolean }>(
+    "select kill_switch from settings",
+  );
+  const { rows: released } = await t.sql.query<{ id: string }>(
+    "select id from actions where status in ('approved', 'executing', 'done')",
+  );
+  return {
+    denies: keyed(effective.policies.filter((p) => p.effect === "deny")),
+    delays: keyed(effective.policies.filter((p) => p.effect === "delay")),
+    limits: keyed(effective.limits),
+    confirmedGateways: new Set(confirmed.map((r) => r.id)),
+    killSwitch: settings[0]?.kill_switch ?? false,
+    released: new Set(released.map((r) => r.id)),
+  };
+}
+type State = Awaited<ReturnType<typeof state>>;
+
+/** What got looser from `before` to `after` (nothing, if the route only reads or tightens). */
+function loosened(before: State, after: State): string[] {
+  const gone = (a: Set<string>, b: Set<string>) =>
+    [...a].filter((x) => !b.has(x));
+  return [
+    ...gone(before.denies, after.denies).map((p) => `deny removed: ${p}`),
+    ...gone(before.limits, after.limits).map(
+      (l) => `limit removed or raised: ${l}`,
+    ),
+    ...gone(after.delays, before.delays).map((p) => `delay added: ${p}`),
+    ...gone(before.confirmedGateways, after.confirmedGateways).map(
+      (g) => `gateway un-confirmed (separate limit counters): ${g}`,
+    ),
+    ...(before.killSwitch && !after.killSwitch
+      ? ["kill switch turned off"]
+      : []),
+    ...gone(after.released, before.released).map(
+      (id) => `held action released to run: ${id}`,
+    ),
+  ];
+}
+
+interface Case {
+  /** "METHOD /path" as the controller declares it. */
+  route: string;
+  call: (w: World) => [method: "GET" | "POST", path: string, body?: unknown];
+  /** Without a passkey proof: does the session get through? */
+  session: "allowed" | "refused";
+  killSwitch?: boolean;
+}
+
+const CASES: Case[] = [
+  {
+    route: "GET /actions",
+    call: () => ["GET", "/actions"],
+    session: "allowed",
+  },
+  {
+    route: "GET /actions/:id",
+    call: (w) => ["GET", `/actions/${w.pendingAction}`],
+    session: "allowed",
+  },
+  {
+    route: "POST /actions/:id/cancel",
+    call: (w) => ["POST", `/actions/${w.stagedAction}/cancel`],
+    session: "allowed",
+  },
+  {
+    route: "POST /actions/:id/cancel",
+    call: (w) => ["POST", `/actions/${w.pendingAction}/cancel`],
+    session: "allowed",
+  },
+  {
+    route: "POST /actions/:id/deny",
+    call: (w) => ["POST", `/actions/${w.pendingAction}/deny`],
+    session: "allowed",
+  },
+  {
+    route: "POST /actions/:id/approve",
+    call: (w) => ["POST", `/actions/${w.pendingAction}/approve`],
+    session: "refused",
+  },
+  {
+    route: "GET /kill-switch",
+    call: () => ["GET", "/kill-switch"],
+    session: "allowed",
+  },
+  {
+    route: "POST /kill-switch",
+    call: () => ["POST", "/kill-switch", { on: true }],
+    session: "allowed",
+  },
+  {
+    route: "POST /kill-switch",
+    call: () => ["POST", "/kill-switch", { on: false }],
+    session: "refused",
+    killSwitch: true,
+  },
+  {
+    route: "GET /policies/effective",
+    call: () => ["GET", "/policies/effective"],
+    session: "allowed",
+  },
+  {
+    route: "GET /policies/revisions",
+    call: () => ["GET", "/policies/revisions"],
+    session: "allowed",
+  },
+  {
+    route: "GET /policies/revisions/:id",
+    call: (w) => ["GET", `/policies/revisions/${w.pendingRevision.id}`],
+    session: "allowed",
+  },
+  {
+    route: "POST /policies/revisions/:id/confirm",
+    call: (w) => [
+      "POST",
+      `/policies/revisions/${w.pendingRevision.id}/confirm`,
+      { content_hash: w.pendingRevision.content_hash },
+    ],
+    session: "refused",
+  },
+  {
+    route: "POST /policies/revisions/:id/reject",
+    call: (w) => ["POST", `/policies/revisions/${w.pendingRevision.id}/reject`],
+    session: "refused",
+  },
+  {
+    route: "GET /gateways",
+    call: () => ["GET", "/gateways"],
+    session: "allowed",
+  },
+  {
+    route: "POST /gateways/:id/confirm",
+    call: (w) => ["POST", `/gateways/${w.unconfirmedGateway}/confirm`],
+    session: "refused",
+  },
+  {
+    route: "POST /gateways/:id/revoke",
+    call: () => ["POST", `/gateways/${OTHER_GATEWAY}/revoke`],
+    session: "refused",
+  },
+  {
+    route: "POST /gateways/:id/revoke",
+    call: () => ["POST", `/gateways/${GATEWAY}/revoke`],
+    session: "refused",
+  },
+  { route: "GET /audit", call: () => ["GET", "/audit"], session: "allowed" },
+  {
+    route: "GET /audit/verify",
+    call: () => ["GET", "/audit/verify"],
+    session: "allowed",
+  },
+  {
+    route: "POST /step-up",
+    call: (w) => [
+      "POST",
+      "/step-up",
+      { op: "approve", target: w.pendingAction },
+    ],
+    session: "allowed",
+  },
+];
+
+describe("routes a browser session can call", () => {
+  it("every session-reachable approver route has a case here (a new one must be added)", () => {
+    expect([...new Set(CASES.map((c) => c.route))].sort()).toEqual(
+      sessionReachableRoutes(),
+    );
+  });
+
+  for (const [i, c] of CASES.entries()) {
+    const label = `${c.route} #${i}${c.killSwitch ? " (kill switch on)" : ""}`;
+    it(`${label}: ${c.session} without a proof, and never loosens anything`, async () => {
+      const w = await world(c.killSwitch ?? false);
+      const before = await state();
+      const [method, path, body] = c.call(w);
+      const reply = await w.browser.fetch(method, path, body);
+      if (c.session === "allowed") expect(reply.status, label).toBe(200);
+      else expect(reply.status, label).toBe(403);
+      expect(loosened(before, await state()), label).toEqual([]);
+    });
+  }
+
+  it("the check itself catches each kind of loosening (approver token, no proof needed)", async () => {
+    const w = await world(true);
+    const before = await state();
+    await t.user("POST", `/policies/revisions/${w.pendingRevision.id}/reject`);
+    await t.user("POST", `/gateways/${OTHER_GATEWAY}/revoke`);
+    await t.user("POST", "/kill-switch", { on: false });
+    await t.user("POST", `/actions/${w.pendingAction}/approve`);
+    const found = loosened(before, await state());
+    expect(found).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^deny removed: .*no-drive-share/),
+        expect.stringMatching(/^limit removed or raised: .*docs-per-day/),
+        expect.stringMatching(/^delay added: .*undo-docs/),
+        `gateway un-confirmed (separate limit counters): ${OTHER_GATEWAY}`,
+        "kill switch turned off",
+        `held action released to run: ${w.pendingAction}`,
+      ]),
+    );
+  });
+});

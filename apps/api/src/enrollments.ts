@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import type { AuditLog } from "./audit.js";
 import { type Db, authPasskey, authSession, enrollmentCodes } from "./db.js";
+import type { Via } from "./step-up.js";
 
 /** How long an enrolment link works. */
 export const ENROLLMENT_TTL_MS = 10 * 60_000;
@@ -27,7 +28,7 @@ export class Enrollments {
   ) {}
 
   /** A new code: 256 random bits, base64url. Only its sha256 is stored. */
-  async issue(): Promise<{ code: string; expires_at: string }> {
+  async issue(via?: Via): Promise<{ code: string; expires_at: string }> {
     const code = randomBytes(32).toString("base64url");
     const createdAt = new Date(this.now());
     const expiresAt = new Date(this.now() + ENROLLMENT_TTL_MS);
@@ -39,7 +40,7 @@ export class Enrollments {
         {
           event_type: "auth.enrollment.issued",
           actor: "user",
-          payload: { expires_at: expiresAt.toISOString() },
+          payload: { expires_at: expiresAt.toISOString(), ...via },
         },
       ]);
     });
@@ -81,7 +82,7 @@ export class Enrollments {
   }
 
   /** Recovery: removes every passkey and session and voids unused codes. */
-  async reset(): Promise<{ sessions: number; passkeys: number }> {
+  async reset(via?: Via): Promise<{ sessions: number; passkeys: number }> {
     return this.db.transaction(async (tx) => {
       const sessions = await tx
         .delete(authSession)
@@ -95,7 +96,11 @@ export class Enrollments {
         .where(isNull(enrollmentCodes.consumedAt));
       const counts = { sessions: sessions.length, passkeys: passkeys.length };
       await this.audit.append(tx, [
-        { event_type: "auth.reset", actor: "user", payload: counts },
+        {
+          event_type: "auth.reset",
+          actor: "user",
+          payload: { ...counts, ...via },
+        },
       ]);
       return counts;
     });

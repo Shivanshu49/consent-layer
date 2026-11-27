@@ -749,7 +749,7 @@ export async function startGateway({
           .catch(() => false);
         if (!recorded) {
           log({ event: "proposal_not_recorded", level: "error", id: res.id });
-          void api.withdraw(res.id).catch(() => undefined);
+          void api.withdraw(res.id, "not_recorded").catch(() => undefined);
           outcome("failed", { error: "could not record it locally" });
           return textResult(
             "Not run: Consent Layer could not record this action locally, so it was withdrawn.",
@@ -775,6 +775,54 @@ export async function startGateway({
         });
         return Promise.resolve();
       });
+    };
+
+    /**
+     * Defence in depth: this gateway's own deny policies, protected paths and file kill switch
+     * apply to every call, whatever the API answered. The API decides with its effective rules,
+     * which an approver can change (a rejected revision drops its denies); the file can't be.
+     */
+    const localDeny = () => {
+      const local = decide(
+        {
+          manifest,
+          manifest_source: source,
+          params,
+          provenance: origin.provenance,
+          ...(origin.detail ? { provenance_detail: origin.detail } : {}),
+        },
+        {
+          kill_switch: killSwitch,
+          protected_paths: protectedPaths,
+          policies: denyOnly(policies),
+          limits: [],
+        },
+      );
+      return local.decision === "DENY" ? local : undefined;
+    };
+
+    /** The API let it through (or held it) but this gateway's rules deny it: it never runs. */
+    const refuseLocally = (
+      res: ProposeResponse,
+      local: Pick<Decision, "decision" | "rule_id" | "reason">,
+    ): CallToolResult => {
+      const outcome = logDecision(res.id, local, {
+        api_decision: res.decision,
+      });
+      if (res.status === "executing")
+        void report(res.id, {
+          gateway_id: gatewayId,
+          status: "failed",
+          error: `refused by this gateway's own rules (${local.rule_id})`.slice(
+            0,
+            300,
+          ),
+        });
+      // Held: withdrawn now. If that fails, the re-check before running refuses it anyway.
+      else if (res.status === "pending_approval" || res.status === "staged")
+        void api.withdraw(res.id, "local_deny").catch(() => undefined);
+      outcome("denied");
+      return blocked(local.reason);
     };
 
     /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
@@ -928,7 +976,8 @@ export async function startGateway({
     }
     apiKillSwitch = res.kill_switch;
     try {
-      return await onDecision(res);
+      const local = res.decision === "DENY" ? undefined : localDeny();
+      return await (local ? refuseLocally(res, local) : onDecision(res));
     } finally {
       inflight.delete(proposal.id);
       settled();

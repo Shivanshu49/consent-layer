@@ -15,6 +15,7 @@ import {
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
+  type WithdrawReason,
   WINDOW_MS,
   assertTransition,
   canTransition,
@@ -197,6 +198,15 @@ export function view(row: ActionRow) {
 }
 export type ActionView = ReturnType<typeof view>;
 
+const WITHDRAWN: Record<WithdrawReason, string> = {
+  lost_reply:
+    "withdrawn by the gateway: its reply was lost and the agent was told it did not run",
+  not_recorded:
+    "withdrawn by the gateway: it could not record the action locally and the agent was told it did not run",
+  local_deny:
+    "withdrawn by the gateway: its own deny policies refuse it and the agent was told it did not run",
+};
+
 /**
  * The action lifecycle (PLAN.md section 4). Every status change goes through `move`, inside a
  * transaction holding the action's row lock; kill switch, approve, fire, claim and propose also
@@ -277,6 +287,7 @@ export class ActionsService {
     where: SQL | undefined,
     set: ActionUpdate,
     actor: Actor,
+    via?: Via,
   ): Promise<number> {
     for (const status of from) assertTransition(status, to);
     const at = new Date(this.now());
@@ -294,7 +305,7 @@ export class ActionsService {
     await this.audit.append(
       tx,
       moved.map((row) =>
-        transition(row, from.length === 1 ? from[0] : null, actor),
+        transition(row, from.length === 1 ? from[0] : null, actor, via),
       ),
     );
     return moved.length;
@@ -525,7 +536,7 @@ export class ActionsService {
   }
 
   /** Undo a staged action (or withdraw a pending one) before it runs. */
-  async cancel(id: string): Promise<ActionView> {
+  async cancel(id: string, via?: Via): Promise<ActionView> {
     const row = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (!canTransition(row.status, "cancelled"))
@@ -539,6 +550,7 @@ export class ActionsService {
         "cancelled",
         { statusReason: "cancelled by the user" },
         "user",
+        via,
       );
     });
     return view(row);
@@ -549,7 +561,10 @@ export class ActionsService {
    * run, so it must not run later. Only a held action moves; the gateway can already cancel every
    * held action (kill switch on), so this grants it nothing new.
    */
-  async withdraw(id: string): Promise<ActionView> {
+  async withdraw(
+    id: string,
+    reason: WithdrawReason = "lost_reply",
+  ): Promise<ActionView> {
     const row = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (!HELD.includes(row.status))
@@ -561,10 +576,7 @@ export class ActionsService {
         tx,
         row,
         "cancelled",
-        {
-          statusReason:
-            "withdrawn by the gateway: its reply was lost and the agent was told it did not run",
-        },
+        { statusReason: WITHDRAWN[reason] },
         "agent",
       );
     });
@@ -610,7 +622,7 @@ export class ActionsService {
     return view(row);
   }
 
-  async deny(id: string): Promise<ActionView> {
+  async deny(id: string, via?: Via): Promise<ActionView> {
     const { row, conflict } = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
@@ -627,6 +639,7 @@ export class ActionsService {
           "denied",
           { statusReason: "denied by the user" },
           "user",
+          via,
         ),
         conflict: undefined,
       };
@@ -924,6 +937,7 @@ export class ActionsService {
   private async cancelHeldIn(
     tx: Tx,
     actor: Actor,
+    via?: Via,
   ): Promise<Omit<KillSwitchResponse, "kill_switch">> {
     const cancelled = await this.moveAll(
       tx,
@@ -932,6 +946,7 @@ export class ActionsService {
       undefined,
       { statusReason: "kill switch" },
       actor,
+      via,
     );
     // Undo window over or approved, but no gateway has started it: it must not start now.
     const failed = await this.moveAll(
@@ -941,6 +956,7 @@ export class ActionsService {
       isNull(actions.gatewayId),
       { statusReason: "kill switch: stopped before it started" },
       actor,
+      via,
     );
     return { cancelled, failed };
   }
@@ -949,7 +965,10 @@ export class ActionsService {
    * Approver scope: un-confirms a gateway. Its held actions are cancelled and its due-but-unstarted
    * ones stopped; from now on it gets unconfirmed rate limits and its own separate counters.
    */
-  async revokeGateway(id: string): Promise<{
+  async revokeGateway(
+    id: string,
+    via?: Via,
+  ): Promise<{
     id: string;
     confirmed: false;
     cancelled: number;
@@ -971,6 +990,7 @@ export class ActionsService {
         eq(actions.proposedBy, id),
         { statusReason: "gateway revoked" },
         "user",
+        via,
       );
       const failed = await this.moveAll(
         tx,
@@ -979,12 +999,13 @@ export class ActionsService {
         and(isNull(actions.gatewayId), eq(actions.proposedBy, id)),
         { statusReason: "gateway revoked: stopped before it started" },
         "user",
+        via,
       );
       await this.audit.append(tx, [
         {
           event_type: "gateway.revoked",
           actor: "user",
-          payload: { gateway_id: id, cancelled, failed },
+          payload: { gateway_id: id, cancelled, failed, ...via },
         },
       ]);
       return { id, confirmed: false, cancelled, failed };
@@ -1003,7 +1024,7 @@ export class ActionsService {
         .set({ killSwitch: on, updatedAt: new Date(this.now()) })
         .where(eq(settings.id, 1));
       const counts = on
-        ? await this.cancelHeldIn(tx, actor)
+        ? await this.cancelHeldIn(tx, actor, via)
         : { cancelled: 0, failed: 0 };
       await this.audit.append(tx, [
         {

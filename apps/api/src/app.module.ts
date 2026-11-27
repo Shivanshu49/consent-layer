@@ -31,6 +31,15 @@ import { BullTimers, startTimerWorker } from "./timers.js";
 
 const SWEEP_MS = 60_000;
 
+/** Every controller the API serves (tests walk their routes). */
+export const CONTROLLERS = [
+  HealthController,
+  ActionsController,
+  PoliciesController,
+  AuditController,
+  AuthController,
+];
+
 @Module({})
 export class AppModule {
   static register(
@@ -47,13 +56,7 @@ export class AppModule {
   ): DynamicModule {
     return {
       module: AppModule,
-      controllers: [
-        HealthController,
-        ActionsController,
-        PoliciesController,
-        AuditController,
-        AuthController,
-      ],
+      controllers: CONTROLLERS,
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
