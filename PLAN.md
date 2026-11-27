@@ -109,9 +109,9 @@ consent-layer/
 - [x] Monorepo, CI (lint, typecheck, test), docker-compose (Postgres + Redis)
 - **Done when:** spec published, repo builds green
 
-### Phase 1: MVP gateway (Weeks 2–4)
+### Phase 1: MVP gateway (Weeks 2–4): done 2026-11-27
 - [x] MCP proxy intercepting every `tools/call`
-- [ ] Risk tiers + default manifests (Gmail, Slack, GitHub, filesystem)
+- [x] Risk tiers + name inference
 - [x] Provenance tagging (tool-result content = untrusted)
 - [x] Policy engine + blast-radius limits
 - [x] Delay queue with 2-min undo window
@@ -119,6 +119,7 @@ consent-layer/
 - [x] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
 - [x] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
+- **Met:** the undo window is covered by the delay-queue integration tests, and the injected send is held in `examples/injection-demo` (P1.6). Default manifests moved to the backlog.
 
 ### Phase 2: Approvals app + dev launch (Weeks 5–8)
 - [ ] PWA: web push, exact previews, "why am I asked?"
@@ -160,6 +161,7 @@ consent-layer/
 - **Done when:** first 10 paying teams
 
 ### Backlog (unscheduled; do not build yet)
+- [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today, risk comes from name inference, plus user-local manifests such as the demo's Gmail ones.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
 - [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
