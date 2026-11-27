@@ -248,6 +248,11 @@ export const authPasskey = pgTable(
     transports: text(),
     createdAt: instant(),
     aaguid: text(),
+    /**
+     * Null until the approver key's holder activates it in the terminal (`pnpm consent:enroll`):
+     * an inactive passkey cannot sign in or confirm anything, and is deleted after ten minutes.
+     */
+    activatedAt: instant(),
   },
   (t) => [index("auth_passkey_user_idx").on(t.userId)],
 );
@@ -263,16 +268,22 @@ export const authRateLimit = pgTable("auth_rate_limit", {
 /**
  * One-time enrolment codes, issued only to the approver key's holder. The enrolment page trades
  * the code for a short-lived handle (`redeemedAt`), and the handle is what the passkey ceremony
- * carries; adding the passkey uses the handle up (`consumedAt`). Only sha256 hashes are kept.
+ * carries; adding the passkey uses the handle up (`consumedAt`) and records which passkey it
+ * added (`credentialId`) and until when the terminal may activate it (`activateBy`). Only sha256
+ * hashes of codes and handles are kept.
  */
 export const enrollmentCodes = pgTable("auth_enrollment_codes", {
   codeHash: text().primaryKey(),
+  /** What `pnpm consent:enroll` asks about while it waits. */
+  id: text().unique(),
   createdAt: instant().notNull(),
   expiresAt: instant().notNull(),
   redeemedAt: instant(),
   handleHash: text().unique(),
   handleExpiresAt: instant(),
   consumedAt: instant(),
+  credentialId: text(),
+  activateBy: instant(),
 });
 
 /** Step-up challenges: each bound to one session, operation and target, used at most once. */

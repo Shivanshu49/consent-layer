@@ -1,9 +1,12 @@
+import { Ulid } from "@consent-layer/core";
 import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   HttpCode,
   Inject,
+  Param,
   Post,
   Req,
   UnauthorizedException,
@@ -23,6 +26,8 @@ import { StepUps } from "./step-up.js";
 export const WEB_ORIGIN = "consent-layer/web-origin";
 
 const RedeemSchema = z.strictObject({ code: z.string().max(200) });
+/** Better Auth's own ids: short random strings. */
+const PasskeyId = z.string().regex(/^[\w-]{1,100}$/);
 
 /**
  * Enrolment and recovery for the approvals app. Bearer-only: a code adds a credential, so only the
@@ -56,8 +61,53 @@ export class AuthController {
   @Scopes("approver")
   @BearerOnly()
   async issue(@Req() req: ScopedRequest) {
-    const { code, expires_at } = await this.enrollments.issue(req.consentVia);
-    return { url: `${this.webOrigin}/enroll#${code}`, expires_at };
+    const { id, code, expires_at } = await this.enrollments.issue(
+      req.consentVia,
+    );
+    return { id, url: `${this.webOrigin}/enroll#${code}`, expires_at };
+  }
+
+  /** What `pnpm consent:enroll` polls: has the link added a passkey, and what does it say it is? */
+  @Get("enrollments/:id")
+  @Scopes("approver")
+  @BearerOnly()
+  status(@Param("id") id: string) {
+    return this.enrollments.status(parse(Ulid, id));
+  }
+
+  /** The terminal's yes: the link's new passkey may sign in and confirm from now on. */
+  @Post("enrollments/:id/activate")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  activate(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.enrollments.activate(parse(Ulid, id), req.consentVia);
+  }
+
+  /** The terminal's no: the link's new passkey is deleted. */
+  @Post("enrollments/:id/discard")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  discard(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.enrollments.discard(parse(Ulid, id), req.consentVia);
+  }
+
+  /** `pnpm consent:passkeys list`: every passkey, active or waiting. */
+  @Get("passkeys")
+  @Scopes("approver")
+  @BearerOnly()
+  passkeys() {
+    return this.enrollments.list();
+  }
+
+  /** `pnpm consent:passkeys revoke <id>`: removes one passkey and ends every session. */
+  @Post("passkeys/:id/revoke")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  revoke(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.enrollments.revoke(parse(PasskeyId, id), req.consentVia);
   }
 
   /**

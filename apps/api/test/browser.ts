@@ -73,7 +73,10 @@ export class Browser {
   async register(
     authenticator: SoftAuthenticator,
     code?: string,
-    { raw = false }: { raw?: boolean } = {},
+    {
+      raw = false,
+      createSession = false,
+    }: { raw?: boolean; createSession?: boolean } = {},
   ) {
     let context = code;
     if (code !== undefined && !raw) {
@@ -91,7 +94,7 @@ export class Browser {
         options.body as RegistrationOptions,
         this.origin,
       ),
-      createSession: true,
+      ...(createSession ? { createSession } : {}),
     });
   }
 

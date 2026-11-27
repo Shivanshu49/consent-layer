@@ -11,7 +11,8 @@ import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Browser, codeOf } from "../test/browser.js";
+import type { Browser } from "../test/browser.js";
+import { signedInBrowser } from "../test/enrol.js";
 import {
   DELAY_SENDS,
   GATEWAY,
@@ -20,9 +21,7 @@ import {
   type TestApi,
   startTestApi,
 } from "../test/harness.js";
-import { SoftAuthenticator } from "../test/webauthn.js";
 import { CONTROLLERS } from "./app.module.js";
-import { enroll } from "./enroll.js";
 import { ROUTE_METADATA } from "./http.js";
 
 // Every route a browser session can call without a passkey proof must never loosen anything: the
@@ -148,14 +147,7 @@ async function world(killSwitch: boolean): Promise<World> {
   expect(asked.status).toBe("pending_approval");
   if (killSwitch) await t.sql.query("update settings set kill_switch = true");
 
-  const browser = new Browser(t.base);
-  const { url } = await enroll({
-    apiUrl: t.base,
-    approverSecret: t.env.approverSecret,
-  });
-  expect(
-    (await browser.register(new SoftAuthenticator(), codeOf(url))).status,
-  ).toBe(200);
+  const { browser } = await signedInBrowser(t);
   return {
     browser,
     pendingAction: asked.id,

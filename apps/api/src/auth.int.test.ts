@@ -2,7 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Browser, codeOf, withHost } from "../test/browser.js";
 import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
-import { enroll } from "./enroll.js";
+import { signedInBrowser } from "../test/enrol.js";
+import { confirmPasskey, enroll } from "./enroll.js";
+import { formatPasskeys, listPasskeys, revokePasskey } from "./passkeys.js";
 import { ref } from "./enrollments.js";
 
 let t: TestApi;
@@ -23,14 +25,10 @@ beforeEach(async () => {
 const issue = async (reset = false) =>
   enroll({ apiUrl: t.base, approverSecret: t.env.approverSecret, reset });
 
-/** A browser with a passkey enrolled through the CLI's link, signed in. */
-async function enrolled() {
-  const browser = new Browser(t.base);
-  const key = new SoftAuthenticator();
-  const { url } = await issue();
+/** A browser with a passkey enrolled through the CLI's link, activated in the terminal, signed in. */
+async function enrolled(key = new SoftAuthenticator()) {
+  const { browser, url } = await signedInBrowser(t, key);
   expect(url).toMatch(/^http:\/\/localhost:3000\/enroll#[\w-]{43}$/);
-  const reply = await browser.register(key, codeOf(url));
-  expect(reply.status).toBe(200);
   return { browser, key };
 }
 
@@ -56,9 +54,7 @@ async function events() {
 }
 const audit = async (type: string) =>
   (await events()).filter((e) => e.event_type === type);
-/** Sign-ins with a passkey, not the session an enrolment opens. */
-const signIns = async () =>
-  (await audit("auth.sign_in")).filter((e) => e.payload.via !== "enrollment");
+const signIns = () => audit("auth.sign_in");
 
 describe("enrolment", () => {
   it("a code from the approver key adds a passkey whose session acts as the approver", async () => {
@@ -123,12 +119,194 @@ describe("enrolment", () => {
     expect(await audit("auth.enrollment.issued")).toHaveLength(1);
     const [redeemed] = await audit("auth.enrollment.redeemed");
     expect(Object.keys(redeemed?.payload ?? {}).sort()).toEqual([
+      "aaguid",
       "credential",
       "method",
+      "provider",
     ]);
     expect(redeemed?.payload.method).toBe("passkey");
     expect(redeemed?.payload.credential).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.stringify(await events())).not.toContain(codeOf(url));
+  });
+});
+
+describe("a new passkey waits for the terminal (consent:enroll)", () => {
+  const ICLOUD = "fbfc3007-154e-4ecc-8c0b-6e020557d7bd";
+  const connection = () => ({
+    apiUrl: t.base,
+    approverSecret: t.env.approverSecret,
+  });
+
+  /** The CLI waiting and answering `answer`, while the browser adds `key` with the link. */
+  async function terminal(answer: string, key = new SoftAuthenticator()) {
+    const { id, url } = await issue();
+    const printed: string[] = [];
+    const asked: string[] = [];
+    const outcome = confirmPasskey({
+      ...connection(),
+      id,
+      pollMs: 20,
+      ask: (q) => {
+        asked.push(q);
+        return Promise.resolve(answer);
+      },
+      print: (line) => printed.push(line),
+    });
+    expect((await new Browser(t.base).register(key, codeOf(url))).status).toBe(
+      200,
+    );
+    return { outcome: await outcome, printed, asked, id };
+  }
+
+  it("shows what the passkey says it is and activates it only on yes", async () => {
+    const key = new SoftAuthenticator();
+    key.aaguid = Buffer.from(ICLOUD.replaceAll("-", ""), "hex");
+    // Before the terminal answers, the new passkey can do nothing.
+    const { id, url } = await issue();
+    expect((await new Browser(t.base).register(key, codeOf(url))).status).toBe(
+      200,
+    );
+    expect((await new Browser(t.base).signIn(key)).status).toBe(401);
+    const printed: string[] = [];
+    const outcome = await confirmPasskey({
+      ...connection(),
+      id,
+      pollMs: 20,
+      ask: () => Promise.resolve("y"),
+      print: (line) => printed.push(line),
+    });
+    expect(outcome).toBe("activated");
+    expect(printed.join("\n")).toContain(`AAGUID      ${ICLOUD}`);
+    expect(printed.join("\n")).toContain("provider    iCloud Keychain");
+    expect((await new Browser(t.base).signIn(key)).status).toBe(200);
+    expect(await audit("auth.passkey.activated")).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          aaguid: ICLOUD,
+          provider: "iCloud Keychain",
+          via: "token",
+        }) as unknown,
+      }),
+    ]);
+    expect(await audit("auth.enrollment.redeemed")).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({ aaguid: ICLOUD }) as unknown,
+      }),
+    ]);
+  });
+
+  it("waits until the browser adds it, and anything but yes deletes it", async () => {
+    for (const answer of ["", "n", "no", "sure"]) {
+      const key = new SoftAuthenticator();
+      const { outcome, asked } = await terminal(answer, key);
+      expect(outcome, answer).toBe("discarded");
+      expect(asked).toEqual(["Activate this passkey? [y/N] "]);
+      expect((await new Browser(t.base).signIn(key)).status).not.toBe(200);
+    }
+    expect(await passkeys()).toBe(0);
+    expect(await audit("auth.passkey.discarded")).toHaveLength(4);
+  });
+
+  it("an inactive passkey cannot confirm a step-up, and is deleted after ten minutes", async () => {
+    const { browser, key } = await enrolled();
+    const second = new SoftAuthenticator();
+    const { id, url } = await issue();
+    expect((await browser.register(second, codeOf(url))).status).toBe(200);
+    const begun = await browser.fetch("POST", "/step-up", {
+      op: "kill_switch_off",
+      target: "kill-switch",
+    });
+    const { options } = begun.body as {
+      options: { allowCredentials: { id: string }[]; challenge: string };
+    };
+    expect(options.allowCredentials.map((c) => c.id)).toEqual([key.id]);
+    const proof = {
+      id: (begun.body as { id: string }).id,
+      response: second.assert(options, browser.origin),
+    };
+    expect(
+      (
+        await browser.fetch("POST", "/kill-switch", {
+          on: false,
+          step_up: proof,
+        })
+      ).status,
+    ).toBe(403);
+    t.clock.advance(10 * 60_000 + 1);
+    // Too late to activate, even before the sweep has deleted it.
+    expect((await t.user("POST", `/enrollments/${id}/activate`)).status).toBe(
+      409,
+    );
+    expect(await passkeys()).toBe(2);
+    await t.sweep();
+    expect(await passkeys()).toBe(1);
+    expect(await audit("auth.passkey.expired")).toHaveLength(1);
+  });
+
+  it("reports the moment before Better Auth stores the passkey as waiting, and a discard as removed", async () => {
+    const { id } = await issue();
+    // The handle is spent (afterVerification) a moment before the passkey row exists.
+    await t.sql.query(
+      "update auth_enrollment_codes set consumed_at = now(), credential_id = 'not-stored-yet', activate_by = $2 where id = $1",
+      [id, new Date(t.clock.now() + 10 * 60_000)],
+    );
+    expect((await t.user("GET", `/enrollments/${id}`)).body).toMatchObject({
+      status: "waiting",
+    });
+    await t.sql.query(
+      "update auth_enrollment_codes set activate_by = null where id = $1",
+      [id],
+    );
+    expect((await t.user("GET", `/enrollments/${id}`)).body).toEqual({
+      status: "removed",
+    });
+  });
+
+  it("the sweep removes an inactive passkey no enrolment is waiting for", async () => {
+    const { url } = await issue();
+    await new Browser(t.base).register(new SoftAuthenticator(), codeOf(url));
+    // As if added before activation existed: no enrolment row points at it.
+    await t.sql.query(
+      "update auth_enrollment_codes set credential_id = null, activate_by = null",
+    );
+    await t.sweep();
+    expect(await passkeys()).toBe(0);
+  });
+
+  it("only the approver key sees or answers an enrolment, never a session", async () => {
+    const { browser, enrollment } = await signedInBrowser(t);
+    for (const [method, path] of [
+      ["GET", `/enrollments/${enrollment}`],
+      ["POST", `/enrollments/${enrollment}/activate`],
+      ["POST", `/enrollments/${enrollment}/discard`],
+      ["GET", "/passkeys"],
+      ["POST", "/passkeys/x/revoke"],
+    ] as const)
+      expect((await browser.fetch(method, path)).status, path).toBe(403);
+  });
+
+  it("consent:passkeys lists every passkey and revokes one, ending every session", async () => {
+    const { browser } = await enrolled();
+    const { url } = await issue();
+    await new Browser(t.base).register(new SoftAuthenticator(), codeOf(url));
+    const listed = await listPasskeys(connection());
+    expect(listed.map((p) => Boolean(p.activated_at)).sort()).toEqual([
+      false,
+      true,
+    ]);
+    expect(formatPasskeys(listed).join("\n")).toMatch(/WAITING/);
+    const active = listed.find((p) => p.activated_at);
+    const revoked = await revokePasskey(connection(), active?.id ?? "");
+    expect(revoked.sessions).toBe(1);
+    expect((await browser.fetch("GET", "/actions")).status).toBe(401);
+    expect(await audit("auth.passkey.revoked")).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          sessions: 1,
+          via: "token",
+        }) as unknown,
+      }),
+    ]);
   });
 });
 
@@ -256,9 +434,10 @@ describe("signing in and out", () => {
     const { key } = await enrolled();
     const laptop = new Browser(t.base);
     expect((await laptop.fetch("GET", "/actions")).status).toBe(401);
+    const before = (await signIns()).length;
     expect((await laptop.signIn(key)).status).toBe(200);
     expect((await laptop.fetch("GET", "/actions")).status).toBe(200);
-    expect(await signIns()).toHaveLength(1);
+    expect(await signIns()).toHaveLength(before + 1);
     const cookie = laptop.cookies.get("__Secure-consent.session_token");
     expect((await laptop.fetch("POST", "/auth/sign-out", {})).status).toBe(200);
     laptop.cookies.set("__Secure-consent.session_token", cookie ?? "");
@@ -275,6 +454,7 @@ describe("signing in and out", () => {
 
   it("sign-in is recorded only once its session exists", async () => {
     const { key } = await enrolled();
+    const before = (await signIns()).length;
     const role = t.runtimeRole;
     await t.sql.query(`revoke insert on auth_session from ${role}`);
     try {
@@ -283,7 +463,7 @@ describe("signing in and out", () => {
     } finally {
       await t.sql.query(`grant insert on auth_session to ${role}`);
     }
-    expect(await signIns()).toHaveLength(0);
+    expect(await signIns()).toHaveLength(before);
   });
 
   it("no session survives a sign-in whose audit record failed", async () => {
@@ -321,16 +501,17 @@ describe("signing in and out", () => {
     expect(after.rows).toEqual(before.rows);
   });
 
-  it("a registration that signs in records the sign-in too", async () => {
-    await enrolled();
-    expect(await audit("auth.sign_in")).toEqual([
-      expect.objectContaining({
-        payload: expect.objectContaining({
-          method: "passkey",
-          via: "enrollment",
-        }) as unknown,
-      }),
-    ]);
+  it("a registration opens no session: the new passkey is not active yet", async () => {
+    const { url } = await issue();
+    const browser = new Browser(t.base);
+    const reply = await browser.register(new SoftAuthenticator(), codeOf(url), {
+      createSession: true,
+    });
+    expect(reply.status).toBe(400);
+    expect([...browser.cookies.keys()]).not.toContain(
+      "__Secure-consent.session_token",
+    );
+    expect(await passkeys()).toBe(0);
   });
 
   it("sign-out still works when its audit record cannot be written", async () => {

@@ -1,86 +1,183 @@
 /**
  * `pnpm consent:enroll [--reset]`: prints a one-time link that adds a passkey to the approvals
- * app. It signs with the approver key, so run it from your own shell, never one an agent controls.
- * `--reset` first removes every passkey and session (a lost or stolen device).
+ * app, waits for the passkey, shows what it says it is and asks whether to activate it. A new
+ * passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It signs
+ * with the approver key, so run it from your own shell, never one an agent controls, and open the
+ * link in a browser profile no agent controls. `--reset` first removes every passkey and session
+ * (a lost or stolen device).
  */
+import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import {
-  approverSecretFile,
-  readKeyFile,
-  signServiceToken,
-} from "@consent-layer/core";
+import { approverSecretFile, readKeyFile } from "@consent-layer/core";
 import { z } from "zod";
+import { approverClient } from "./approver-client.js";
 
-const Issued = z.object({ url: z.url(), expires_at: z.iso.datetime() });
+const Issued = z.object({
+  id: z.string(),
+  url: z.url(),
+  expires_at: z.iso.datetime(),
+});
 const Removed = z.object({ sessions: z.int(), passkeys: z.int() });
+export const PasskeySchema = z.object({
+  id: z.string(),
+  credential: z.string(),
+  name: z.string().nullable(),
+  aaguid: z.string().nullable(),
+  provider: z.string(),
+  device_type: z.string(),
+  backed_up: z.boolean(),
+  transports: z.array(z.string()),
+  created_at: z.string().nullable(),
+  activated_at: z.string().nullable(),
+});
+export type Passkey = z.infer<typeof PasskeySchema>;
+const Status = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("waiting"), expires_at: z.string() }),
+  z.object({
+    status: z.literal("registered"),
+    activate_by: z.string(),
+    passkey: PasskeySchema,
+  }),
+  z.object({ status: z.literal("active"), passkey: PasskeySchema }),
+  z.object({ status: z.enum(["removed", "expired", "void"]) }),
+]);
 
+interface Connection {
+  apiUrl: string;
+  approverSecret: Buffer;
+}
+
+/** Issues the one-time link (after removing every passkey and session, with `reset`). */
 export async function enroll({
   apiUrl,
   approverSecret,
   reset = false,
-}: {
-  apiUrl: string;
-  approverSecret: Buffer;
-  reset?: boolean;
-}): Promise<{
-  url: string;
-  expires_at: string;
-  removed?: z.infer<typeof Removed>;
-}> {
-  const post = async (path: string) => {
-    const url = `${apiUrl.replace(/\/+$/, "")}${path}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${signServiceToken(approverSecret, "approver")}`,
-      },
-    }).catch(() => {
-      throw new Error(
-        `Cannot reach the Consent Layer API at ${apiUrl}: is it running? (CONSENT_API_URL sets where)`,
-      );
-    });
-    const body: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      const message = z.object({ message: z.string() }).safeParse(body);
-      throw new Error(
-        `${path} failed (${res.status})${message.success ? `: ${message.data.message}` : ""}`,
-      );
-    }
-    return body;
-  };
+}: Connection & { reset?: boolean }): Promise<
+  z.infer<typeof Issued> & { removed?: z.infer<typeof Removed> }
+> {
+  const call = approverClient(apiUrl, approverSecret);
   const removed = reset
-    ? Removed.parse(await post("/enrollments/reset"))
+    ? Removed.parse(await call("POST", "/enrollments/reset"))
     : undefined;
   return {
-    ...Issued.parse(await post("/enrollments")),
+    ...Issued.parse(await call("POST", "/enrollments")),
     ...(removed ? { removed } : {}),
   };
 }
+
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString() : "unknown";
+
+/** What the terminal shows before asking: what the new passkey says it is, and when it came. */
+export function describeNewPasskey(p: Passkey): string[] {
+  return [
+    `A passkey was added with this link at ${when(p.created_at)}:`,
+    `  provider    ${p.provider} (as the authenticator reports it: it can claim anything)`,
+    `  AAGUID      ${p.aaguid ?? "none"}`,
+    `  kind        ${p.device_type === "multiDevice" ? "synced (multi-device)" : "this device only"}${p.backed_up ? ", backed up" : ""}`,
+    `  transports  ${p.transports.join(", ") || "not reported"}`,
+    "Activate it only if you just created it yourself, in a browser profile no agent controls.",
+    "If your browser said the link was used or had expired, someone else used it: answer N.",
+  ];
+}
+
+export type Outcome =
+  "activated" | "discarded" | "removed" | "expired" | "void";
+
+/**
+ * Waits for the link's passkey, shows it and asks. Only "y" or "yes" activates it; anything else
+ * (an empty answer, no terminal) deletes it.
+ */
+export async function confirmPasskey({
+  apiUrl,
+  approverSecret,
+  id,
+  ask,
+  print,
+  pollMs = 1000,
+}: Connection & {
+  id: string;
+  ask: (question: string) => Promise<string>;
+  print: (line: string) => void;
+  pollMs?: number;
+}): Promise<Outcome> {
+  const call = approverClient(apiUrl, approverSecret);
+  for (;;) {
+    const status = Status.parse(await call("GET", `/enrollments/${id}`));
+    if (status.status === "waiting") {
+      await sleep(pollMs);
+      continue;
+    }
+    if (status.status === "active") return "activated";
+    if (status.status !== "registered") return status.status;
+    for (const line of describeNewPasskey(status.passkey)) print(line);
+    const answer = (await ask("Activate this passkey? [y/N] "))
+      .trim()
+      .toLowerCase();
+    if (answer === "y" || answer === "yes") {
+      await call("POST", `/enrollments/${id}/activate`);
+      return "activated";
+    }
+    await call("POST", `/enrollments/${id}/discard`);
+    return "discarded";
+  }
+}
+
+const SAID: Record<Outcome, string> = {
+  activated: "Activated. Sign in to the approvals app with this passkey.",
+  discarded: "Discarded: the passkey was deleted and can never be used.",
+  removed:
+    "That passkey is gone (discarded, expired or reset). Nothing was added.",
+  expired:
+    "The link or the ten minutes to activate expired. Nothing was added. Run pnpm consent:enroll again.",
+  void: "This link was cancelled by a reset. Run pnpm consent:enroll again.",
+};
 
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  enroll({
+  const connection = {
     apiUrl: process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
     approverSecret: readKeyFile(
       "CONSENT_APPROVER_SECRET_FILE",
       approverSecretFile(),
     ),
-    reset: process.argv.includes("--reset"),
-  }).then(
-    ({ url, expires_at, removed }) => {
-      if (removed)
-        console.log(
-          `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
-        );
+  };
+  const run = async () => {
+    const { id, url, expires_at, removed } = await enroll({
+      ...connection,
+      reset: process.argv.includes("--reset"),
+    });
+    if (removed)
       console.log(
-        `Open this link in your browser to add a passkey. It works once, until ${expires_at}:\n\n  ${url}\n`,
+        `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
       );
-    },
-    (err: unknown) => {
-      console.error(err instanceof Error ? err.message : "Enrolment failed");
-      process.exitCode = 1;
-    },
-  );
+    console.log(
+      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${expires_at}:\n\n  ${url}\n\nWaiting for the passkey (Ctrl-C stops waiting; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
+    );
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    try {
+      const outcome = await confirmPasskey({
+        ...connection,
+        id,
+        // No terminal, no yes: the passkey is discarded.
+        ask: (q) =>
+          process.stdin.isTTY ? rl.question(q) : Promise.resolve(""),
+        print: (line) => console.log(line),
+      });
+      console.log(SAID[outcome]);
+      if (outcome !== "activated") process.exitCode = 1;
+    } finally {
+      rl.close();
+    }
+  };
+  run().catch((err: unknown) => {
+    console.error(err instanceof Error ? err.message : "Enrolment failed");
+    process.exitCode = 1;
+  });
 }

@@ -145,7 +145,7 @@ export async function createApi(
   };
   /**
    * Once a minute: overdue held actions, audit checkpoints, used and expired step-ups and
-   * Better Auth challenges, failure summaries.
+   * Better Auth challenges, passkeys left inactive, failure summaries.
    */
   const sweepOnce = async () => {
     await Promise.all([
@@ -154,6 +154,8 @@ export async function createApi(
         .then(() => audit.checkpointIfDue())
         .catch(warn),
       stepUps.sweep().catch(warn),
+      // New passkeys the terminal did not activate within ten minutes.
+      enrollments.sweep().catch(warn),
       // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
       db
         .delete(authVerification)

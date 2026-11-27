@@ -130,6 +130,9 @@ export function authMiddleware(
 
 export type Auth = ReturnType<typeof createAuth>;
 
+const NOT_ACTIVE_YET =
+  "This passkey is not active yet: answer the question in the terminal where you ran pnpm consent:enroll, then sign in.";
+
 /** A passkey that exists, answered with a proof that failed (not junk, not an unknown id). */
 const failedVerification = (returned: unknown) =>
   typeof returned === "object" &&
@@ -213,6 +216,13 @@ export function createAuth(
       // calls must not reach the audit log. Signing out only takes rights away, so it goes ahead
       // even if its record cannot be written (logged instead).
       before: createAuthMiddleware(async (ctx) => {
+        // A new passkey is inactive until the terminal activates it, so it opens no session.
+        if (
+          ctx.path === "/passkey/verify-registration" &&
+          (ctx.body as { createSession?: unknown } | undefined)
+            ?.createSession === true
+        )
+          throw new APIError("BAD_REQUEST", { message: NOT_ACTIVE_YET });
         if (ctx.path !== "/sign-out" || !(await getSessionFromCtx(ctx))) return;
         try {
           await audit.appendNow([
@@ -224,14 +234,12 @@ export function createAuth(
           );
         }
       }),
-      // After, once the session exists (a sign-in, or a registration that asked for a session).
-      // No record, no session: it is deleted again.
+      // After, once the session exists. No record, no session: it is deleted again.
       after: createAuthMiddleware(async (ctx) => {
-        const signIn = ctx.path === "/passkey/verify-authentication";
-        if (!signIn && ctx.path !== "/passkey/verify-registration") return;
+        if (ctx.path !== "/passkey/verify-authentication") return;
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;
-        if (signIn && failedVerification(ctx.context.returned)) {
+        if (failedVerification(ctx.context.returned)) {
           if (typeof id === "string") signInFailures.record(id);
           return;
         }
@@ -245,7 +253,6 @@ export function createAuth(
               payload: {
                 method: "passkey",
                 credential: ref(typeof id === "string" ? id : ""),
-                ...(signIn ? {} : { via: "enrollment" }),
               },
             },
           ]);
@@ -275,12 +282,21 @@ export function createAuth(
               throw refused(ENROLLMENT_REFUSED);
             return { id: OWNER_ID, name: "owner", displayName: "Owner" };
           },
-          // Runs for every registration, with or without a session: no code, no passkey.
+          // Runs for every registration, with or without a session: no code, no passkey. The
+          // passkey is stored inactive; only the terminal that issued the code can activate it.
           afterVerification: async ({ context, verification }) => {
-            const id = verification.registrationInfo?.credential.id;
-            if (!id || !(await enrollments.consume(context, ref(id))))
+            const info = verification.registrationInfo;
+            const id = info?.credential.id;
+            if (!id || !(await enrollments.consume(context, id, info.aaguid)))
               throw refused(ENROLLMENT_REFUSED);
             return { userId: OWNER_ID };
+          },
+        },
+        authentication: {
+          // Signature checked, no session yet: an inactive passkey stops here.
+          afterVerification: async ({ clientData }) => {
+            if (!(await enrollments.isActive(clientData.id)))
+              throw refused(NOT_ACTIVE_YET);
           },
         },
       }),

@@ -57,6 +57,9 @@ export class SoftAuthenticator {
   /** The signature counter it reports next; synced passkeys always report 0. */
   counter = 0;
 
+  /** The AAGUID it reports when registering (all zeros: none, like many security keys). */
+  aaguid = Buffer.alloc(16);
+
   constructor(
     private readonly rpId = "localhost",
     /** User verification (biometric or PIN); a security key without a PIN skips it. */
@@ -91,7 +94,7 @@ export class SoftAuthenticator {
     if (attested) {
       const len = Buffer.alloc(2);
       len.writeUInt16BE(this.credentialId.length);
-      parts.push(Buffer.alloc(16), len, this.credentialId, this.cose);
+      parts.push(this.aaguid, len, this.credentialId, this.cose);
     }
     return Buffer.concat(parts);
   }

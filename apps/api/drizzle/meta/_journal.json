@@ -50,6 +50,13 @@
       "when": 1795775025480,
       "tag": "0006_enrollment_handles",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795775707006,
+      "tag": "0007_passkey_activation",
+      "breakpoints": true
     }
   ]
 }

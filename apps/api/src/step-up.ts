@@ -87,10 +87,16 @@ export class StepUps {
     if (!parsed.success)
       throw new BadRequestException(z.prettifyError(parsed.error));
     const { op, target, content_hash } = parsed.data;
+    // Active passkeys only: a new one waits for the terminal (pnpm consent:enroll).
     const keys = await this.db
       .select()
       .from(authPasskey)
-      .where(eq(authPasskey.userId, session.userId));
+      .where(
+        and(
+          eq(authPasskey.userId, session.userId),
+          isNotNull(authPasskey.activatedAt),
+        ),
+      );
     if (keys.length === 0)
       throw new ForbiddenException("No passkey to confirm with");
     const options = await generateAuthenticationOptions({
@@ -179,6 +185,7 @@ export class StepUps {
         and(
           eq(authPasskey.userId, session.userId),
           eq(authPasskey.credentialID, parsed.data.response.id),
+          isNotNull(authPasskey.activatedAt),
         ),
       );
     if (!key) return fail("unknown passkey");

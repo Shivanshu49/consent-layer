@@ -1,7 +1,8 @@
 import { RevisionViewSchema } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { Browser, codeOf } from "../test/browser.js";
+import type { Browser } from "../test/browser.js";
+import { signedInBrowser } from "../test/enrol.js";
 import { GATEWAY, type TestApi, startTestApi } from "../test/harness.js";
 import {
   type AuthenticationOptions,
@@ -24,15 +25,7 @@ beforeEach(async () => {
   mark = Number(rows[0]?.seq ?? 0);
 });
 
-async function signedIn(key = new SoftAuthenticator()) {
-  const browser = new Browser(t.base);
-  const { url } = await enroll({
-    apiUrl: t.base,
-    approverSecret: t.env.approverSecret,
-  });
-  expect((await browser.register(key, codeOf(url))).status).toBe(200);
-  return { browser, key };
-}
+const signedIn = (key = new SoftAuthenticator()) => signedInBrowser(t, key);
 
 type Op = LooseningOp;
 

@@ -67,14 +67,18 @@ One `actions` row per tool call: who asked, the action, the decision and its rea
 
 The approvals app signs you in with a **passkey** (Touch ID, Windows Hello, a phone, a security key or a password manager), through [Better Auth](https://better-auth.com) running inside the API. There is one user, you, and no sign-up.
 
-**Adding a passkey takes the approver key.** From your own shell (never one an agent controls):
+**Adding a passkey takes the approver key, and your yes in the terminal.** From your own shell (never one an agent controls), and open the link in a browser profile no agent controls (not one Claude in Chrome, Playwright or another automation tool drives):
 
 ```bash
-pnpm consent:enroll            # prints http://localhost:3000/enroll#<code>: works once, for 10 minutes
+pnpm consent:enroll            # prints http://localhost:3000/enroll#<code> (once, 10 minutes), then waits
 pnpm consent:enroll --reset    # a lost or stolen device: removes every passkey and session first
+pnpm consent:passkeys list     # every passkey: active or WAITING, provider, AAGUID, when it was added
+pnpm consent:passkeys revoke <id>   # removes one passkey and ends every session
 ```
 
-The CLI signs an approver token and calls `POST /enrollments`. The enrolment page trades the link's code for a handle valid five minutes (`POST /enrollments/redeem {"code"}`, which spends the code) and the passkey ceremony carries only the handle: Better Auth sends its `context` in a query string and keeps it in plain text until the ceremony ends, so the code never goes there. Codes, handles and tokens are redacted from the API's logs, Better Auth's included (its errors are logged by the API, first line only). Every new passkey needs such a code, even from a browser that is already signed in, so neither an agent on `localhost` nor one driving your signed-in browser can add its own. `CONSENT_API_URL` tells the CLI where the API is (default `http://127.0.0.1:3001`).
+A new passkey is **inactive**: it cannot sign in or confirm anything. `consent:enroll` waits until the browser has added it, prints when it was added and what it says it is (its AAGUID and, for a few well-known providers, a name), and asks `Activate this passkey? [y/N]`. Only `y` activates it; anything else deletes it, and so does the minute sweep if nobody answers within ten minutes. Whoever controls the browser you open the link in could make that passkey instead of you (a CDP virtual authenticator answers silently), and an authenticator reports its own AAGUID, so it can claim to be anything: say yes only if you just made exactly this passkey yourself, and no if your browser said the link was used or had expired. Registration never opens a session; sign in once it is active.
+
+The CLI signs an approver token and calls `POST /enrollments`. The enrolment page trades the link's code for a handle valid five minutes (`POST /enrollments/redeem {"code"}`, which spends the code) and the passkey ceremony carries only the handle: Better Auth sends its `context` in a query string and keeps it in plain text until the ceremony ends, so the code never goes there. Codes, handles and tokens are redacted from the API's logs, Better Auth's included (its errors are logged by the API, first line only). Every new passkey needs such a code, even from a browser that is already signed in, and your yes in the terminal before it counts. `CONSENT_API_URL` tells the CLI where the API is (default `http://127.0.0.1:3001`).
 
 **A session is the approver, with limits.** The session cookie (`__Secure-consent.session_token`: `HttpOnly`, `Secure`, `SameSite=Lax`, no `Domain`, 7 days from sign-in and never extended by use) is accepted on approver routes only, never on the gateway's, and never on `POST /enrollments`. A request that changes something also needs an `Origin` from `CONSENT_WEB_ORIGINS`, `Sec-Fetch-Site: same-origin` when the browser sends it, and the header `x-consent-csrf: 1`. Cookies are not separated by port: the browser sends this one to every `localhost` server you visit (`localhost:5173`, `localhost:8080`, ...), not only to the app and the API. Don't open pages from local servers you don't trust in the browser profile you approve in; a cookie taken that way still cannot loosen anything.
 
@@ -124,6 +128,9 @@ curl -s -X POST -H "authorization: Bearer $TOKEN" http://127.0.0.1:3001/actions/
 | `GET /audit/verify`                                          | approver            | Recompute the hash chain and check the signed checkpoints                                                                                           |
 | `POST /enrollments`, `POST /enrollments/reset`               | approver token only | A one-time passkey enrolment link; reset removes every passkey and session                                                                          |
 | `POST /enrollments/redeem {"code"}`                          | none                | Trades an enrolment code (once) for a handle valid five minutes, which the passkey ceremony carries                                                 |
+| `GET /enrollments/:id`                                       | approver token only | What `consent:enroll` polls: `waiting`, `registered` (with the new passkey), `active`, `removed`, `expired` or `void`                               |
+| `POST /enrollments/:id/activate`, `.../discard`              | approver token only | The terminal's answer: activate the link's new passkey (within ten minutes) or delete it                                                            |
+| `GET /passkeys`, `POST /passkeys/:id/revoke`                 | approver token only | List passkeys; revoke one (and end every session)                                                                                                   |
 | `POST /step-up {op, target, content_hash?}`                  | session only        | A passkey challenge for one loosening operation                                                                                                     |
 | `/auth/passkey/*`, `/auth/get-session`, `/auth/sign-out`     | none / session      | Better Auth: passkey registration (with an enrolment code) and sign-in, the current session, sign-out                                               |
 
