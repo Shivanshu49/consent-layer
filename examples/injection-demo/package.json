@@ -1,0 +1,28 @@
+{
+  "name": "@consent-layer/injection-demo",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "demo": "node dist/run.js"
+  },
+  "dependencies": {
+    "@consent-layer/core": "workspace:^",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@testcontainers/postgresql": "^12",
+    "@testcontainers/redis": "^12",
+    "testcontainers": "^12",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@consent-layer/api": "workspace:^",
+    "@consent-layer/gateway": "workspace:^"
+  }
+}

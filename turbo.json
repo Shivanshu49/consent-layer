@@ -9,7 +9,7 @@
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"] },
     "test:integration": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^build", "build"],
       "cache": false,
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     }

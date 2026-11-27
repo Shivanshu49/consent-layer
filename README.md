@@ -67,6 +67,8 @@ npx consent-layer init
 
 Then point your agent's MCP config at the Consent Layer gateway instead of the tool directly.
 
+**See it now:** the [injection demo](./examples/injection-demo) runs an agent against a poisoned email twice, once straight to the tool (the email goes out) and once through Consent Layer (held, nothing sent): `pnpm install && pnpm build && pnpm demo`.
+
 ## Action Manifest
 
 Every tool declares its risk, so policies don't have to guess:
