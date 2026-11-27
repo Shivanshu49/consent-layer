@@ -87,7 +87,7 @@ Design: `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **Keys:** `session.key` (`CONSENT_SESSION_SECRET_FILE`) like the others: `chmod 600`, distinct, protected path, never from the environment. `vapid.key` the same way in P2.1f.
 - **Origins:** `CONSENT_WEB_ORIGINS` (default `http://localhost:3000`) drives RP ID, CSRF, Host allowlist and CSP. One hostname for all origins (Better Auth takes one RP ID), never an IP; http only for localhost.
 - **Phone access later** via a private tunnel (Tailscale Serve); relay for Phase 4; never a public tunnel.
-- **Milestones:** P2.1a passkey auth (API), P2.1a2 password + TOTP fallback, P2.1b web shell, P2.1b2 trusted display (added after review; web push, formerly P2.1f, moves into it), P2.1c inbox, P2.1d timeline, P2.1e revisions and gateways.
+- **Milestones:** P2.1a passkey auth (API), P2.1a2 password + TOTP fallback, P2.1b web shell, P2.1b2 trusted display for approvals and enrolment (added after review; web push, formerly P2.1f, moves into it), P2.1c inbox, P2.1d timeline, P2.1e revisions and gateways.
 - **Dependencies are pinned to exact versions**, each listed below with its maintenance status when added.
 
 ### Dependencies (P2.1)
@@ -118,3 +118,4 @@ An independent review of P2.1a found 3 high, 1 medium and 5 low issues. Fixes, o
 The second review confirmed H1, M1 and L1-L5 fixed, found H2 bypassable and H3 still open. One commit per group:
 
 - **Browser approvals are off by default** (`CONSENT_BROWSER_APPROVALS=off`, fail closed): every session, however it was opened, is refused every step-up operation and `POST /step-up`, proof or not. `on` is opt-in, logged as a loud warning and audited (`settings.browser_approvals`) at every start.
+- **Enrolment swap is not defended yet (H2 bypass):** an agent controlling the enrolment browser can rewrite `verify-registration` with its own key and the user's AAGUID, flags and transports; the terminal cannot tell. Listed under "not defended yet" in the threat model. P2.1b2 moves enrolment to a trusted display too: QR code to the phone (private tunnel), or a libfido2 ceremony in the terminal for security keys.
