@@ -44,6 +44,8 @@ export type LooseningOp = (typeof LOOSENING_OPS)[number];
 export const STEP_UP_TTL_MS = 2 * 60_000;
 /** Unanswered challenges kept per session: asking for another drops the oldest. */
 export const MAX_OUTSTANDING = 5;
+/** Challenges a session may ask for per minute; past that, 429 and nothing is created or dropped. */
+export const CHALLENGES_PER_MIN = 10;
 /** Ids that sort by creation, even within one millisecond: "oldest" is well defined. */
 const nextId = monotonicFactory();
 
@@ -78,14 +80,18 @@ const REFUSED = "Step-up failed: confirm with your passkey again";
  * by the first attempt, right or wrong. An agent driving the signed-in browser cannot produce the
  * proof: it takes the user's authenticator with user verification.
  *
- * Asking for challenges is never refused (a session keeps its MAX_OUTSTANDING newest unanswered
- * ones; the oldest are dropped), and a correct proof is never refused. Only failed proofs are
- * counted, per session: the first FAILURES_PER_MIN a minute are recorded one by one,
- * the rest get 429 and one summary (by the minute sweep). So an agent sharing the session cannot
- * stop the user from confirming by asking or failing on purpose.
+ * A session may ask for CHALLENGES_PER_MIN challenges a minute; past that it gets 429, and nothing
+ * is created or dropped. Within that budget it keeps its MAX_OUTSTANDING newest unanswered ones
+ * (the oldest are dropped). A correct proof is never refused. Failed proofs are counted per
+ * session: the first FAILURES_PER_MIN a minute are recorded one by one, the rest get 429 and one
+ * summary (by the minute sweep). The budget bounds what asking costs, not who asks: whoever holds
+ * the session cookie (an agent in the same browser, one that took the cookie) can use it up and
+ * keep the user from confirming in that session for the minute, but cannot confirm anything
+ * without the user's passkey. A new sign-in has a budget of its own; the approver key has none.
  */
 export class StepUps {
   private readonly failures = new FailureTally();
+  private readonly asked = new FailureTally();
 
   constructor(
     private readonly db: Db,
@@ -102,6 +108,13 @@ export class StepUps {
   ): Promise<{ id: string; options: unknown }> {
     if (this.env.browserApprovals === false)
       throw new ForbiddenException(BROWSER_APPROVALS_OFF);
+    // Counted before anything else, junk included: past the budget nothing is created or evicted.
+    if (
+      this.asked.record(ref(session.sessionId), this.now()) > CHALLENGES_PER_MIN
+    )
+      throw new TooManyRequestsError(
+        "Too many confirmation requests from this session; wait a minute and try again",
+      );
     const parsed = StepUpRequestSchema.safeParse(request);
     if (!parsed.success)
       throw new BadRequestException(z.prettifyError(parsed.error));
@@ -268,6 +281,8 @@ export class StepUps {
    * and minute that went past FAILURES_PER_MIN, for the failures not recorded one by one.
    */
   async flush(all = false): Promise<void> {
+    // Challenge requests need no record (the challenges are in the database): just the memory.
+    this.asked.drain(this.now(), all);
     const entries: AuditEntry[] = this.failures
       .drain(this.now(), all)
       .filter((f) => f.count > FAILURES_PER_MIN)

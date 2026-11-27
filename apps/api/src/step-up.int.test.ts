@@ -445,17 +445,70 @@ describe("the other loosening operations", () => {
     expect(rows.map((r) => r.id)).toEqual([(live.body as { id: string }).id]);
   });
 
-  it("asking for challenges is never limited: an agent in the same session cannot use up the user's", async () => {
-    const { browser } = await signedIn();
-    for (let i = 0; i < 25; i++)
-      expect(
-        (
-          await browser.fetch("POST", "/step-up", {
-            op: "approve",
-            target: ulid(),
-          })
-        ).status,
-      ).toBe(200);
+  it("a session may ask for ten challenges a minute: past that 429, and nothing is created or dropped", async () => {
+    const { browser, key } = await signedIn();
+    const id = await pending();
+    const ask = () =>
+      browser.fetch("POST", "/step-up", { op: "approve", target: id });
+    const asked: { id: string; options: AuthenticationOptions }[] = [];
+    for (let i = 0; i < 10; i++) {
+      const begun = await ask();
+      expect(begun.status).toBe(200);
+      asked.push(begun.body as { id: string; options: AuthenticationOptions });
+    }
+    const open = async () =>
+      (
+        await t.sql.query<{ id: string }>(
+          "select id from auth_step_ups where consumed_at is null order by id",
+        )
+      ).rows.map((r) => r.id);
+    const kept = await open();
+    expect(kept).toEqual(asked.slice(5).map((a) => a.id));
+    // A flood past the budget: refused, and it evicts nothing.
+    for (let i = 0; i < 20; i++) {
+      const refused = await ask();
+      expect(refused.status).toBe(429);
+      expect(JSON.stringify(refused.body)).toContain("wait a minute");
+    }
+    // Junk counts too.
+    expect((await browser.fetch("POST", "/step-up", { op: "x" })).status).toBe(
+      429,
+    );
+    expect(await open()).toEqual(kept);
+    // The newest challenge from within the budget still works.
+    const last = asked[9];
+    expect(
+      (
+        await browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: {
+            id: last?.id,
+            response: key.assert(
+              last?.options ?? { challenge: "" },
+              browser.origin,
+            ),
+          },
+        })
+      ).status,
+    ).toBe(200);
+    // A new sign-in has a budget of its own, and the next minute this one has a new one.
+    const other = await signedIn();
+    expect(
+      (
+        await other.browser.fetch("POST", "/step-up", {
+          op: "approve",
+          target: ulid(),
+        })
+      ).status,
+    ).toBe(200);
+    t.clock.advance(60_000);
+    expect(
+      (
+        await browser.fetch("POST", "/step-up", {
+          op: "approve",
+          target: ulid(),
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("keeps a session's five newest unanswered challenges; asking for more drops the oldest", async () => {
@@ -502,12 +555,17 @@ describe("the other loosening operations", () => {
     const id = await pending();
     const statuses: number[] = [];
     for (let i = 0; i < 12; i++) {
-      const forged = await proof(
-        browser,
-        new SoftAuthenticator(),
-        "approve",
-        id,
-      );
+      // Within the challenge budget: real challenges, some for a proof that answers none.
+      const forged =
+        i < 6
+          ? await proof(browser, new SoftAuthenticator(), "approve", id)
+          : {
+              id: ulid(),
+              response: new SoftAuthenticator().assert(
+                { challenge: "bm9uZQ" },
+                browser.origin,
+              ),
+            };
       // The user's passkey id, someone else's signature.
       forged.response.id = key.id;
       forged.response.rawId = key.id;

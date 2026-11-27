@@ -11,12 +11,11 @@ export interface FailureSummary {
 }
 
 /**
- * Failed passkey proofs, counted per key (a session, a passkey) per minute. Only failures count:
- * a correct proof is never counted or refused, so failing on purpose (an agent driving the
- * same browser, or anyone who knows a passkey's id) cannot lock the user out. The count bounds
- * what failures cost: past FAILURES_PER_MIN a minute they get 429 and one summary instead of a
- * record each. Keys are real sessions and existing passkeys only (junk is refused before it is
- * counted), so the map stays small.
+ * Events counted per key per minute: failed passkey proofs (per passkey, per session) and step-up
+ * challenge requests (per session). A correct proof is never counted or refused, so failing on
+ * purpose (an agent driving the same browser, or anyone who knows a passkey's id) cannot lock the
+ * user out; the count bounds what failures and requests cost. Keys are real sessions and existing
+ * passkeys only (junk is refused before it is counted), so the map stays small.
  */
 export class FailureTally {
   private readonly windows = new Map<
