@@ -43,6 +43,13 @@
       "when": 1795760644846,
       "tag": "0005_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795775025480,
+      "tag": "0006_enrollment_handles",
+      "breakpoints": true
     }
   ]
 }

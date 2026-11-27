@@ -28,7 +28,8 @@ Scope: Phase 1 and P2.1 (the approvals app's sign-in). One user, one machine: th
 - **DNS rebinding:** the API serves only loopback names and the app's own hostname.
 - **Phishing:** passkeys are bound to the app's hostname; a look-alike site gets nothing it can use.
 - **Lock-out floods:** nothing counts requests. Only failed proofs are counted, per passkey or per session, and a correct proof always works, so a local flood (from any process, with any `X-Forwarded-For`) cannot stop you signing in or confirming. Failed step-ups past ten a minute get 429 and a summary instead of a record each.
-- **Session theft:** a stolen cookie can read and stop, not loosen (step-up). `pnpm consent:enroll --reset` ends every session and removes every passkey.
+- **Session theft:** a stolen cookie can read and stop, not loosen (step-up), and it dies seven days after its sign-in however much it is used. `pnpm consent:enroll --reset` ends every session and removes every passkey. Cookies are not separated by port, so the browser also sends the session cookie to any other server on `localhost` (`localhost:8080`, a dev server, one an agent started): that is one way to steal it.
+- **Enrolment codes in logs:** the code is traded for a five-minute handle before the passkey ceremony, so it never appears in Better Auth's query strings or tables, and codes, handles and tokens are redacted from the API's logs.
 
 **Rules loosened in the API.** The API decides with its effective rules, which an approver can change. The gateway therefore also applies its own file deny policies (with protected paths and the file kill switch) to every call, whatever the API answered: a call the file denies never runs, an allowed one is reported failed and a held one is withdrawn (`reason: local_deny`).
 

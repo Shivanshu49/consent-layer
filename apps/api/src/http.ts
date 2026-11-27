@@ -241,13 +241,23 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
-/** First line only: a DrizzleQueryError's message goes on to list the query's parameter values. */
-function safeMessage(err: unknown): string {
+/**
+ * Anything shaped like an enrolment code, a handle or a session token (32 random bytes,
+ * base64url, or longer base64url runs) becomes `[redacted]` before it reaches a log.
+ */
+export const redactSecrets = (text: string) =>
+  text.replace(/[A-Za-z0-9_-]{32,}/g, "[redacted]");
+
+/**
+ * First line only (a DrizzleQueryError's message goes on to list the query's parameter values),
+ * with secrets redacted.
+ */
+export function safeMessage(err: unknown): string {
   if (!(err instanceof Error)) return "non-error thrown";
   const first = (text: string) => text.split("\n", 1)[0]?.slice(0, 300) ?? "";
   const cause =
     err.cause instanceof Error ? ` (${first(err.cause.message)})` : "";
-  return `${err.name}: ${first(err.message)}${cause}`;
+  return redactSecrets(`${err.name}: ${first(err.message)}${cause}`);
 }
 
 @Catch()

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
 import {
   AUTH_BODY_LIMIT,
+  authLogLine,
   authMiddleware,
   authPathAllowed,
   hostAllowed,
@@ -150,5 +151,20 @@ describe("authMiddleware (in front of every route)", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(r.res.statusCode).toBe(503);
     expect(r.res.body).toContain("could not process");
+  });
+});
+
+describe("authLogLine (Better Auth's logs)", () => {
+  const code = "Zm9vYmFyYmF6cXV4cXV1eGZvb2JhcmJhenF1eHF1dXg";
+  it("redacts codes, handles and tokens and keeps errors to their first line", () => {
+    const line = authLogLine(`Failed to verify registration ${code}`, [
+      new Error(`insert failed\nparams: ${code},owner`),
+      { context: code },
+    ]);
+    expect(line).not.toContain(code);
+    expect(line).not.toContain("params");
+    expect(line).toBe(
+      "Failed to verify registration [redacted] Error: insert failed [object]",
+    );
   });
 });

@@ -65,11 +65,25 @@ export class Browser {
     return { status: res.status, body: parsed };
   }
 
-  /** Adds a passkey with an enrolment code (or without one, to test refusals). */
-  async register(authenticator: SoftAuthenticator, code?: string) {
+  /**
+   * Adds a passkey with an enrolment code, as the enrolment page does: the code is traded for a
+   * handle, and the ceremony carries the handle. `raw` puts `code` in the ceremony as it is (to
+   * test refusals, or to pass a handle already traded for). No code: no context at all.
+   */
+  async register(
+    authenticator: SoftAuthenticator,
+    code?: string,
+    { raw = false }: { raw?: boolean } = {},
+  ) {
+    let context = code;
+    if (code !== undefined && !raw) {
+      const opened = await this.fetch("POST", "/enrollments/redeem", { code });
+      if (opened.status !== 200) return opened;
+      context = (opened.body as { handle: string }).handle;
+    }
     const options = await this.fetch(
       "GET",
-      `/auth/passkey/generate-register-options${code === undefined ? "" : `?context=${encodeURIComponent(code)}`}`,
+      `/auth/passkey/generate-register-options${context === undefined ? "" : `?context=${encodeURIComponent(context)}`}`,
     );
     if (options.status !== 200) return options;
     return this.fetch("POST", "/auth/passkey/verify-registration", {

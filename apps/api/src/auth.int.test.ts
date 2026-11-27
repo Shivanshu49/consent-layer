@@ -56,6 +56,9 @@ async function events() {
 }
 const audit = async (type: string) =>
   (await events()).filter((e) => e.event_type === type);
+/** Sign-ins with a passkey, not the session an enrolment opens. */
+const signIns = async () =>
+  (await audit("auth.sign_in")).filter((e) => e.payload.via !== "enrollment");
 
 describe("enrolment", () => {
   it("a code from the approver key adds a passkey whose session acts as the approver", async () => {
@@ -129,6 +132,68 @@ describe("enrolment", () => {
   });
 });
 
+describe("enrolment codes never reach Better Auth", () => {
+  it("the code is traded once for a handle; the ceremony carries only the handle", async () => {
+    const { url } = await issue();
+    const code = codeOf(url);
+    // The code itself as the ceremony's context: refused.
+    expect(
+      (
+        await new Browser(t.base).register(new SoftAuthenticator(), code, {
+          raw: true,
+        })
+      ).status,
+    ).toBe(401);
+    const browser = new Browser(t.base);
+    const opened = await browser.fetch("POST", "/enrollments/redeem", {
+      code,
+    });
+    expect(opened.status).toBe(200);
+    const { handle } = opened.body as { handle: string };
+    expect(handle).toMatch(/^[\w-]{43}$/);
+    expect(
+      (await browser.fetch("POST", "/enrollments/redeem", { code })).status,
+    ).toBe(401);
+    await browser.fetch(
+      "GET",
+      `/auth/passkey/generate-register-options?context=${handle}`,
+    );
+    const { rows } = await t.sql.query<{ value: string }>(
+      "select value from auth_verification",
+    );
+    expect(rows.map((r) => r.value).join()).toContain(handle);
+    expect(rows.map((r) => r.value).join()).not.toContain(code);
+    expect(
+      (
+        await new Browser(t.base).register(new SoftAuthenticator(), handle, {
+          raw: true,
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.stringify(await events())).not.toContain(handle);
+    expect(await audit("auth.enrollment.opened")).toHaveLength(1);
+  });
+
+  it("a handle works for five minutes", async () => {
+    const { url } = await issue();
+    const opened = await new Browser(t.base).fetch(
+      "POST",
+      "/enrollments/redeem",
+      { code: codeOf(url) },
+    );
+    const { handle } = opened.body as { handle: string };
+    t.clock.advance(5 * 60_000 + 1);
+    expect(
+      (
+        await new Browser(t.base).register(new SoftAuthenticator(), handle, {
+          raw: true,
+        })
+      ).status,
+    ).toBe(401);
+    expect(await passkeys()).toBe(0);
+  });
+});
+
 describe("what a browser session may do", () => {
   it("never issue enrolment codes or reset", async () => {
     const { browser } = await enrolled();
@@ -193,7 +258,7 @@ describe("signing in and out", () => {
     expect((await laptop.fetch("GET", "/actions")).status).toBe(401);
     expect((await laptop.signIn(key)).status).toBe(200);
     expect((await laptop.fetch("GET", "/actions")).status).toBe(200);
-    expect(await audit("auth.sign_in")).toHaveLength(1);
+    expect(await signIns()).toHaveLength(1);
     const cookie = laptop.cookies.get("__Secure-consent.session_token");
     expect((await laptop.fetch("POST", "/auth/sign-out", {})).status).toBe(200);
     laptop.cookies.set("__Secure-consent.session_token", cookie ?? "");
@@ -218,7 +283,7 @@ describe("signing in and out", () => {
     } finally {
       await t.sql.query(`grant insert on auth_session to ${role}`);
     }
-    expect(await audit("auth.sign_in")).toHaveLength(0);
+    expect(await signIns()).toHaveLength(0);
   });
 
   it("no session survives a sign-in whose audit record failed", async () => {
@@ -237,6 +302,50 @@ describe("signing in and out", () => {
     );
     // Only the enrolling browser's session.
     expect(Number(rows[0]?.n)).toBe(1);
+  });
+
+  it("sessions end a week after sign-in, however much they are used (no sliding expiry)", async () => {
+    const { browser } = await enrolled();
+    // As if signed in two days ago: Better Auth would extend it on the next use if it could.
+    await t.sql.query(
+      "update auth_session set expires_at = now() + interval '5 days', updated_at = now() - interval '2 days'",
+    );
+    const before = await t.sql.query<{ expires_at: Date }>(
+      "select expires_at from auth_session",
+    );
+    expect((await browser.fetch("GET", "/auth/get-session")).status).toBe(200);
+    expect((await browser.fetch("GET", "/actions")).status).toBe(200);
+    const after = await t.sql.query<{ expires_at: Date }>(
+      "select expires_at from auth_session",
+    );
+    expect(after.rows).toEqual(before.rows);
+  });
+
+  it("a registration that signs in records the sign-in too", async () => {
+    await enrolled();
+    expect(await audit("auth.sign_in")).toEqual([
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          method: "passkey",
+          via: "enrollment",
+        }) as unknown,
+      }),
+    ]);
+  });
+
+  it("sign-out still works when its audit record cannot be written", async () => {
+    const { browser } = await enrolled();
+    const role = t.runtimeRole;
+    await t.sql.query(`revoke insert on audit_events from ${role}`);
+    try {
+      expect((await browser.fetch("POST", "/auth/sign-out", {})).status).toBe(
+        200,
+      );
+    } finally {
+      await t.sql.query(`grant insert on audit_events to ${role}`);
+    }
+    const { rows } = await t.sql.query("select id from auth_session");
+    expect(rows).toEqual([]);
   });
 
   it("session cookies are host-only: no Domain, Path=/, HttpOnly, Secure, SameSite=Lax", async () => {

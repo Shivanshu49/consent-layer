@@ -6,12 +6,23 @@ import {
   Inject,
   Post,
   Req,
+  UnauthorizedException,
 } from "@nestjs/common";
-import { Enrollments } from "./enrollments.js";
-import { BearerOnly, Effect, Scopes, type ScopedRequest } from "./http.js";
+import { z } from "zod";
+import { ENROLLMENT_REFUSED, Enrollments } from "./enrollments.js";
+import {
+  BearerOnly,
+  Effect,
+  Public,
+  Scopes,
+  type ScopedRequest,
+  parse,
+} from "./http.js";
 import { StepUps } from "./step-up.js";
 
 export const WEB_ORIGIN = "consent-layer/web-origin";
+
+const RedeemSchema = z.strictObject({ code: z.string().max(200) });
 
 /**
  * Enrolment and recovery for the approvals app. Bearer-only: a code adds a credential, so only the
@@ -47,6 +58,22 @@ export class AuthController {
   async issue(@Req() req: ScopedRequest) {
     const { code, expires_at } = await this.enrollments.issue(req.consentVia);
     return { url: `${this.webOrigin}/enroll#${code}`, expires_at };
+  }
+
+  /**
+   * The enrolment page trades the link's code for a handle valid five minutes, which the passkey
+   * ceremony then carries (Better Auth puts it in a query string and keeps it in plain text, so
+   * the code itself never goes there). Public: the code is the credential. Spends the code.
+   */
+  @Post("enrollments/redeem")
+  @HttpCode(200)
+  @Public()
+  async redeem(@Body() body: unknown) {
+    const opened = await this.enrollments.exchange(
+      parse(RedeemSchema, body).code,
+    );
+    if (!opened) throw new UnauthorizedException(ENROLLMENT_REFUSED);
+    return opened;
   }
 
   /** A lost or stolen device: removes every passkey and session, voids unused codes. */

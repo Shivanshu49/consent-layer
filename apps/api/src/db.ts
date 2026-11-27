@@ -260,11 +260,18 @@ export const authRateLimit = pgTable("auth_rate_limit", {
   lastRequest: bigint({ mode: "number" }).notNull(),
 });
 
-/** One-time enrolment codes, issued only to the approver key's holder. Only their sha256 is kept. */
+/**
+ * One-time enrolment codes, issued only to the approver key's holder. The enrolment page trades
+ * the code for a short-lived handle (`redeemedAt`), and the handle is what the passkey ceremony
+ * carries; adding the passkey uses the handle up (`consumedAt`). Only sha256 hashes are kept.
+ */
 export const enrollmentCodes = pgTable("auth_enrollment_codes", {
   codeHash: text().primaryKey(),
   createdAt: instant().notNull(),
   expiresAt: instant().notNull(),
+  redeemedAt: instant(),
+  handleHash: text().unique(),
+  handleExpiresAt: instant(),
   consumedAt: instant(),
 });
 

@@ -6,7 +6,14 @@ import type { Via } from "./step-up.js";
 
 /** How long an enrolment link works. */
 export const ENROLLMENT_TTL_MS = 10 * 60_000;
-const CODE = /^[A-Za-z0-9_-]{43}$/;
+/** How long the enrolment page has to finish the passkey ceremony once it opened the link. */
+export const HANDLE_TTL_MS = 5 * 60_000;
+/** Codes and handles: 256 random bits, base64url. */
+const SECRET = /^[A-Za-z0-9_-]{43}$/;
+const secret = () => randomBytes(32).toString("base64url");
+
+export const ENROLLMENT_REFUSED =
+  "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.";
 
 const hashOf = (code: string) =>
   createHash("sha256").update(code).digest("hex");
@@ -18,6 +25,10 @@ export const ref = (id: string) => hashOf(id).slice(0, 16);
  * One-time enrolment codes. Only the approver key's holder can get one (POST /enrollments takes an
  * approver Bearer token, never a session), and every new credential needs one, so neither an agent
  * on localhost nor one driving a signed-in browser can add its own passkey.
+ *
+ * The code never reaches Better Auth: the enrolment page trades it (POST /enrollments/redeem) for a
+ * handle valid five minutes, and the passkey ceremony carries the handle as its `context`, which
+ * Better Auth sends in a query string and keeps in plain text until the ceremony ends.
  */
 export class Enrollments {
   constructor(
@@ -28,7 +39,7 @@ export class Enrollments {
 
   /** A new code: 256 random bits, base64url. Only its sha256 is stored. */
   async issue(via?: Via): Promise<{ code: string; expires_at: string }> {
-    const code = randomBytes(32).toString("base64url");
+    const code = secret();
     const createdAt = new Date(this.now());
     const expiresAt = new Date(this.now() + ENROLLMENT_TTL_MS);
     await this.db.transaction(async (tx) => {
@@ -46,27 +57,67 @@ export class Enrollments {
     return { code, expires_at: expiresAt.toISOString() };
   }
 
-  /** Unused and unexpired. Does not use the code up. */
-  async isValid(code: unknown): Promise<boolean> {
-    if (typeof code !== "string" || !CODE.test(code)) return false;
+  /**
+   * Trades an unused, unexpired code for a handle (once: the code is spent). Null if the code is
+   * unknown, already traded, used or expired.
+   */
+  async exchange(
+    code: string,
+  ): Promise<{ handle: string; expires_at: string } | null> {
+    if (!SECRET.test(code)) return null;
+    const at = new Date(this.now());
+    const handle = secret();
+    const handleExpiresAt = new Date(this.now() + HANDLE_TTL_MS);
+    return this.db.transaction(async (tx) => {
+      const opened = await tx
+        .update(enrollmentCodes)
+        .set({
+          redeemedAt: at,
+          handleHash: hashOf(handle),
+          handleExpiresAt,
+        })
+        .where(
+          and(
+            eq(enrollmentCodes.codeHash, hashOf(code)),
+            isNull(enrollmentCodes.redeemedAt),
+            isNull(enrollmentCodes.consumedAt),
+            gt(enrollmentCodes.expiresAt, at),
+          ),
+        )
+        .returning({ codeHash: enrollmentCodes.codeHash });
+      if (opened.length === 0) return null;
+      await this.audit.append(tx, [
+        {
+          event_type: "auth.enrollment.opened",
+          actor: "user",
+          payload: { handle_expires_at: handleExpiresAt.toISOString() },
+        },
+      ]);
+      return { handle, expires_at: handleExpiresAt.toISOString() };
+    });
+  }
+
+  /** An unused, unexpired handle. Does not use it up. */
+  async isValid(handle: unknown): Promise<boolean> {
+    if (typeof handle !== "string" || !SECRET.test(handle)) return false;
     const [row] = await this.db
       .select({ codeHash: enrollmentCodes.codeHash })
       .from(enrollmentCodes)
-      .where(this.usable(code));
+      .where(this.usable(handle));
     return row !== undefined;
   }
 
   /**
-   * Uses the code up, at most once, recording which credential it added. False if it is
-   * unknown, used or expired: two ceremonies racing with one code get one credential.
+   * Uses the handle up, at most once, recording which credential it added. False if it is
+   * unknown, used or expired: two ceremonies racing with one handle get one credential.
    */
-  async consume(code: unknown, credential: string): Promise<boolean> {
-    if (typeof code !== "string" || !CODE.test(code)) return false;
+  async consume(handle: unknown, credential: string): Promise<boolean> {
+    if (typeof handle !== "string" || !SECRET.test(handle)) return false;
     return this.db.transaction(async (tx) => {
       const used = await tx
         .update(enrollmentCodes)
         .set({ consumedAt: new Date(this.now()) })
-        .where(this.usable(code))
+        .where(this.usable(handle))
         .returning({ codeHash: enrollmentCodes.codeHash });
       if (used.length === 0) return false;
       await this.audit.append(tx, [
@@ -105,11 +156,11 @@ export class Enrollments {
     });
   }
 
-  private usable(code: string) {
+  private usable(handle: string) {
     return and(
-      eq(enrollmentCodes.codeHash, hashOf(code)),
+      eq(enrollmentCodes.handleHash, hashOf(handle)),
       isNull(enrollmentCodes.consumedAt),
-      gt(enrollmentCodes.expiresAt, new Date(this.now())),
+      gt(enrollmentCodes.handleExpiresAt, new Date(this.now())),
     );
   }
 }

@@ -8,14 +8,36 @@ import {
   getSessionFromCtx,
 } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
+import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, OWNER_ID, authSchema } from "./db.js";
-import { type Enrollments, ref } from "./enrollments.js";
+import { ENROLLMENT_REFUSED, type Enrollments, ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { FailureTally } from "./failures.js";
+import { redactSecrets, safeMessage } from "./http.js";
 
-/** Sessions last a week: a session alone can read and stop things, never loosen them (step-up). */
+/**
+ * Sessions last a week from sign-in, never longer: using one does not extend it (no sliding
+ * expiry), so a stolen cookie dies on time. A session alone can read and stop things, never
+ * loosen them (step-up).
+ */
 export const SESSION_TTL_SEC = 7 * 86_400;
+
+const authLogger = new Logger("Auth");
+
+/** Better Auth's log line, with errors cut to their first line and secrets redacted. */
+export function authLogLine(message: string, args: unknown[]): string {
+  const detail = args
+    .map((arg) =>
+      arg instanceof Error
+        ? safeMessage(arg)
+        : typeof arg === "string"
+          ? arg.slice(0, 300)
+          : `[${typeof arg}]`,
+    )
+    .join(" ");
+  return redactSecrets(detail ? `${message} ${detail}` : message);
+}
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -164,7 +186,17 @@ export function createAuth(
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema }),
     telemetry: { enabled: false },
     emailAndPassword: { enabled: false },
-    session: { expiresIn: SESSION_TTL_SEC, updateAge: 86_400 },
+    session: { expiresIn: SESSION_TTL_SEC, disableSessionRefresh: true },
+    // Never the plugin's own console output: what it logs (a failed ceremony, a database error
+    // quoting a handle) goes through the API's logger, first lines only, secrets redacted.
+    logger: {
+      level: "warn",
+      log: (level, message, ...args) => {
+        const line = authLogLine(message, args);
+        if (level === "error") authLogger.error(line);
+        else authLogger.warn(line);
+      },
+    },
     // Better Auth's limiter keys on the client IP: here every caller is 127.0.0.1, so it was one
     // bucket anyone local could fill (a lock-out), or X-Forwarded-For, which anyone can forge.
     // Failed proofs are counted per passkey and per session instead (SignInFailures, StepUps),
@@ -178,19 +210,28 @@ export function createAuth(
     },
     hooks: {
       // Before, while the session still exists: sign-out works without one, and a stranger's
-      // calls must not reach the audit log.
+      // calls must not reach the audit log. Signing out only takes rights away, so it goes ahead
+      // even if its record cannot be written (logged instead).
       before: createAuthMiddleware(async (ctx) => {
-        if (ctx.path === "/sign-out" && (await getSessionFromCtx(ctx)))
+        if (ctx.path !== "/sign-out" || !(await getSessionFromCtx(ctx))) return;
+        try {
           await audit.appendNow([
             { event_type: "auth.sign_out", actor: "user", payload: {} },
           ]);
+        } catch (err) {
+          authLogger.error(
+            `sign-out not recorded in the audit log: ${safeMessage(err)}`,
+          );
+        }
       }),
-      // After, once the session exists. No record, no session: it is deleted again.
+      // After, once the session exists (a sign-in, or a registration that asked for a session).
+      // No record, no session: it is deleted again.
       after: createAuthMiddleware(async (ctx) => {
-        if (ctx.path !== "/passkey/verify-authentication") return;
+        const signIn = ctx.path === "/passkey/verify-authentication";
+        if (!signIn && ctx.path !== "/passkey/verify-registration") return;
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;
-        if (failedVerification(ctx.context.returned)) {
+        if (signIn && failedVerification(ctx.context.returned)) {
           if (typeof id === "string") signInFailures.record(id);
           return;
         }
@@ -204,6 +245,7 @@ export function createAuth(
               payload: {
                 method: "passkey",
                 credential: ref(typeof id === "string" ? id : ""),
+                ...(signIn ? {} : { via: "enrollment" }),
               },
             },
           ]);
@@ -245,9 +287,6 @@ export function createAuth(
     ],
   });
 }
-
-const ENROLLMENT_REFUSED =
-  "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.";
 
 export interface SessionInfo {
   sessionId: string;
