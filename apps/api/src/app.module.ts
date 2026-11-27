@@ -59,6 +59,7 @@ export class AppModule {
       webOrigins: readonly string[];
       enrollments: Enrollments;
       stepUps: StepUps;
+      browserApprovals: boolean;
     },
   ): DynamicModule {
     return {
@@ -80,6 +81,7 @@ export class AppModule {
               browser?.sessions,
               browser?.webOrigins,
               browser?.stepUps,
+              browser?.browserApprovals,
             ),
           inject: [Reflector],
         },
@@ -178,6 +180,7 @@ export async function createApi(
         webOrigins: env.webOrigins,
         enrollments,
         stepUps,
+        browserApprovals: env.browserApprovals,
       },
     ),
     { logger: logLevels },

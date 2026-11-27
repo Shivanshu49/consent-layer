@@ -147,6 +147,16 @@ describe("loadEnv", () => {
     ).toThrow("five different keys");
   });
 
+  it("allows browser approvals unless CONSENT_BROWSER_APPROVALS=off, and refuses anything else", () => {
+    expect(loadEnv(base()).browserApprovals).toBe(true);
+    expect(
+      loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: "off" }).browserApprovals,
+    ).toBe(false);
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: "no" }),
+    ).toThrow("CONSENT_BROWSER_APPROVALS");
+  });
+
   it("serves the approvals app on localhost by default; the passkey RP ID is its hostname", () => {
     const env = loadEnv(base());
     expect(env.webOrigins).toEqual(["http://localhost:3000"]);

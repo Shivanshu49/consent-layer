@@ -31,6 +31,11 @@ const EnvSchema = z.object({
   PROPOSALS_PER_MIN: Seconds(1, 100_000, 600),
   UNCONFIRMED_PROPOSALS_PER_MIN: Seconds(1, 100_000, 20),
   UNCONFIRMED_PROPOSALS_GLOBAL_PER_MIN: Seconds(1, 100_000, 60),
+  /**
+   * `off`: a browser session may not approve or loosen anything, even with a passkey proof (the
+   * approver key's token still can). For users who run agents that drive a browser.
+   */
+  CONSENT_BROWSER_APPROVALS: z.enum(["on", "off"]).default("on"),
 });
 
 /**
@@ -102,6 +107,8 @@ export interface ApiEnv {
   webOrigins: string[];
   /** The passkey relying party: the web origins' shared hostname. */
   rpId: string;
+  /** False with CONSENT_BROWSER_APPROVALS=off: step-up operations are refused to sessions. */
+  browserApprovals: boolean;
   migrationDatabaseUrl?: string;
   askExpiryMs: number;
   leaseMs: number;
@@ -180,6 +187,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     sessionSecret,
     webOrigins,
     rpId,
+    browserApprovals: result.data.CONSENT_BROWSER_APPROVALS === "on",
     ...(result.data.MIGRATION_DATABASE_URL
       ? { migrationDatabaseUrl: result.data.MIGRATION_DATABASE_URL }
       : {}),

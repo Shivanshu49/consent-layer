@@ -27,7 +27,7 @@ The app must not become the weak point. An agent (possibly prompt-injected) can 
 
 **Anti-goals** (failures even if everything "works")
 
-- An agent approving its own action by any route: HTTP to the API, a stolen-looking request, or clicking in the user's browser.
+- An agent approving its own action by any route: HTTP to the API, a stolen-looking request, or clicking in the user's browser. **Not met yet** (found in review, H3): an agent controlling the same browser can redirect the user's step-up to another action (section 6). The trusted-display milestone (P2.1b2) closes it; `CONSENT_BROWSER_APPROVALS=off` is the stopgap.
 - An approval prompt the user cannot read (no preview, no reason): it trains rubber-stamping.
 - The UI showing "Approved" before the API has actually approved.
 
@@ -76,6 +76,7 @@ Step-up: **A. per-action passkey (or TOTP) proof** chosen over B (5-minute unloc
 - **Flow:** `POST /auth/step-up {op, target, content_hash?}` with the session returns WebAuthn request options (the owner's passkeys, `userVerification: "required"`) and a step-up id. The challenge is stored server-side, bound to the session, operation, target id and (for revisions) content hash. It expires in 2 minutes and is consumed once. The browser runs the ceremony and sends the assertion with the operation, e.g. `POST /actions/:id/approve {"step_up": {"id", "response"}}`.
 - **Verification:** SimpleWebAuthn `verifyAuthenticationResponse` against the owner's stored passkeys, the configured origins and RP ID, user verification required; the signature counter is updated. The challenge row is consumed with a single `UPDATE ... WHERE consumed_at IS NULL`, so a proof can never be used twice or for anything else.
 - **Fallback:** a TOTP code in place of the assertion (P2.1a2), single-use per time step.
+- **Limit:** a step-up proves user presence, not intent. The WebAuthn prompt shows no operation; the binding to operation, target and hash is enforced by the API but only the browser shows it to the user. Whatever controls the browser can therefore get a valid proof for a different target (section 6). `CONSENT_BROWSER_APPROVALS=off` refuses every step-up operation to sessions (they keep reads and tightening); the approver key's token still works.
 
 ### 5.3 Reachability
 
@@ -115,11 +116,13 @@ Step-up: **A. per-action passkey (or TOTP) proof** chosen over B (5-minute unloc
 
 ### 5.8 Audit
 
-Enrolment code issued, credential added, sign-in, sign-out, failed sign-ins (summarised per minute like rate-limited proposals), step-up success and failure, reset. An approval made with a session records `via: "passkey"` and a hash of the credential id; one made with a Bearer token records `via: "approver_token"`. No codes, challenges, assertions or cookies in payloads.
+Enrolment code issued, credential added, sign-in, sign-out, failed sign-ins (summarised per minute like rate-limited proposals), step-up success and failure, reset. Every approver action records how it was authorised: `via: "passkey"` (with a hash of the credential id), `"session"` (no proof: reads and tightening) or `"token"` (the approver key). (Changed after review, L3.) No codes, challenges, assertions or cookies in payloads.
 
 ## 6. Threat model additions
 
-Session theft, an agent driving the user's browser (step-up; code-gated credentials), CSRF, XSS (CSP), DNS rebinding, phishing (passkeys are origin-bound). **Same-OS-user shell access:** an agent with a shell as the user can read `approver.key` and run `consent:enroll` to add its own passkey; the mitigation is Phase 5 OS-user isolation.
+Session theft, an agent driving the user's browser (step-up; code-gated credentials activated in the terminal), CSRF, XSS (CSP), DNS rebinding, phishing (passkeys are origin-bound).
+
+**An agent controlling the same browser can redirect a step-up to a different action.** The user clicks Approve on A; the agent (CDP, Playwright, an extension) requests the challenge for B, and the user's tap produces a valid proof for B. Or it shows a fake sign-in whose passkey prompt is a step-up. CSP does not apply to browser automation. Step-up binding is correct on the server and still does not tell the user what they are confirming. So the browser is not a trusted display for high-stakes approvals: see P2.1b2. **Same-OS-user shell access:** an agent with a shell as the user can read `approver.key` and run `consent:enroll` to add its own passkey; the mitigation is Phase 5 OS-user isolation.
 
 ## 7. Milestones
 
@@ -128,10 +131,10 @@ Each one: green checks, diff, approval, commit.
 1. **P2.1a, passkey auth in the API:** owner user and Better Auth tables (migration), enrolment codes and `consent:enroll`, endpoint allowlist, session-to-approver in `TokenGuard`, CSRF and Host checks, step-up on the four loosening routes, rate limits, audit events, `session.key`, docs and threat model.
 2. **P2.1a2, fallback:** password + TOTP sign-in and TOTP step-up, code-gated (see 9.4).
 3. **P2.1b, web shell:** forwarding, CSP and headers, login/enrol/step-up client, kill switch bar, tokens and motion, PWA manifest, Playwright (virtual authenticator) and axe.
-4. **P2.1c, inbox.**
-5. **P2.1d, timeline and audit verify,** with the `GET /actions` filter and cursor.
-6. **P2.1e, revisions and gateways.**
-7. **P2.1f, web push.**
+4. **P2.1b2, trusted display** (added after review, H3; before the inbox). Approvals of risk 3 or `untrusted_content` provenance must be confirmed outside the browser; the API refuses them from a session. Two ways, to be designed: `pnpm consent:approve <id>` (approver key; prints the full preview, reason, provenance detail and risk in the terminal, then asks), and web push to a phone with Approve/Deny action buttons (web push, formerly P2.1f, moves here). Open questions for the design: the phone has to reach the API to act (the private tunnel, so phone access moves ahead), and a notification that shows the preview conflicts with "no parameter values on lock screens" (5.5). `CONSENT_BROWSER_APPROVALS=off` (already shipped) turns browser approvals off entirely for users who run browser-driving agents.
+5. **P2.1c, inbox.**
+6. **P2.1d, timeline and audit verify,** with the `GET /actions` filter and cursor.
+7. **P2.1e, revisions and gateways.**
 
 ## 8. Dependencies
 

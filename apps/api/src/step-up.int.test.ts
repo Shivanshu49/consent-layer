@@ -498,3 +498,85 @@ describe("the other loosening operations", () => {
     ]);
   });
 });
+
+describe("CONSENT_BROWSER_APPROVALS=off (for users who run browser-driving agents)", () => {
+  let off: TestApi;
+  beforeAll(async () => {
+    off = await startTestApi({
+      env: { browserApprovals: false },
+      freshDatabase: true,
+    });
+  });
+  afterAll(() => off.close());
+
+  it("a session cannot approve or loosen anything, even with a passkey; the approver key still can", async () => {
+    await off.reset();
+    const { browser, key } = await signedInBrowser(off);
+    const id = (
+      await off.propose({
+        params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
+      })
+    ).id;
+    const begun = await browser.fetch("POST", "/step-up", {
+      op: "approve",
+      target: id,
+    });
+    expect(begun.status).toBe(403);
+    expect(JSON.stringify(begun.body)).toContain(
+      "CONSENT_BROWSER_APPROVALS=off",
+    );
+    expect(
+      (
+        await browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: { id: ulid(), response: { id: "x" } },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await browser.fetch("POST", "/kill-switch", { on: false })).status,
+    ).toBe(403);
+    // Reading and tightening still work from the browser.
+    expect((await browser.fetch("GET", `/actions/${id}`)).status).toBe(200);
+    expect((await browser.fetch("POST", `/actions/${id}/deny`)).status).toBe(
+      200,
+    );
+    const again = (
+      await off.propose({
+        params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
+      })
+    ).id;
+    // A challenge made before the switch went off (say, before a restart): a correct proof for
+    // it is refused too.
+    const { rows } = await off.sql.query<{ id: string }>(
+      "select id from auth_session",
+    );
+    const challenge = Buffer.from(ulid()).toString("base64url");
+    const stepUpId = ulid();
+    await off.sql.query(
+      "insert into auth_step_ups (id, session_id, op, target, challenge, created_at, expires_at) values ($1, $2, 'approve', $3, $4, $5, $6)",
+      [
+        stepUpId,
+        rows[0]?.id,
+        again,
+        challenge,
+        new Date(off.clock.now()),
+        new Date(off.clock.now() + 60_000),
+      ],
+    );
+    const valid = {
+      id: stepUpId,
+      response: key.assert({ challenge }, browser.origin),
+    };
+    expect(
+      (
+        await browser.fetch("POST", `/actions/${again}/approve`, {
+          step_up: valid,
+        })
+      ).status,
+    ).toBe(403);
+    expect((await off.get(again)).status).toBe("pending_approval");
+    expect((await off.user("POST", `/actions/${again}/approve`)).status).toBe(
+      200,
+    );
+  });
+});

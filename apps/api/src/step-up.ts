@@ -13,6 +13,7 @@ import { type Db, authPasskey, stepUps } from "./db.js";
 import { ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
+import { BROWSER_APPROVALS_OFF } from "./http.js";
 import { FAILURES_PER_MIN, FailureTally } from "./failures.js";
 
 /**
@@ -74,7 +75,8 @@ export class StepUps {
   constructor(
     private readonly db: Db,
     private readonly audit: AuditLog,
-    private readonly env: Pick<ApiEnv, "webOrigins" | "rpId">,
+    private readonly env: Pick<ApiEnv, "webOrigins" | "rpId"> &
+      Partial<Pick<ApiEnv, "browserApprovals">>,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -83,6 +85,8 @@ export class StepUps {
     session: SessionInfo,
     request: unknown,
   ): Promise<{ id: string; options: unknown }> {
+    if (this.env.browserApprovals === false)
+      throw new ForbiddenException(BROWSER_APPROVALS_OFF);
     const parsed = StepUpRequestSchema.safeParse(request);
     if (!parsed.success)
       throw new BadRequestException(z.prettifyError(parsed.error));

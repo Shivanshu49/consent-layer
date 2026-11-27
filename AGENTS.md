@@ -87,7 +87,7 @@ Design: `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **Keys:** `session.key` (`CONSENT_SESSION_SECRET_FILE`) like the others: `chmod 600`, distinct, protected path, never from the environment. `vapid.key` the same way in P2.1f.
 - **Origins:** `CONSENT_WEB_ORIGINS` (default `http://localhost:3000`) drives RP ID, CSRF, Host allowlist and CSP. One hostname for all origins (Better Auth takes one RP ID), never an IP; http only for localhost.
 - **Phone access later** via a private tunnel (Tailscale Serve); relay for Phase 4; never a public tunnel.
-- **Milestones:** P2.1a passkey auth (API), P2.1a2 password + TOTP fallback, P2.1b web shell, P2.1c inbox, P2.1d timeline, P2.1e revisions and gateways, P2.1f web push.
+- **Milestones:** P2.1a passkey auth (API), P2.1a2 password + TOTP fallback, P2.1b web shell, P2.1b2 trusted display (added after review; web push, formerly P2.1f, moves into it), P2.1c inbox, P2.1d timeline, P2.1e revisions and gateways.
 - **Dependencies are pinned to exact versions**, each listed below with its maintenance status when added.
 
 ### Dependencies (P2.1)
@@ -110,3 +110,4 @@ An independent review of P2.1a found 3 high, 1 medium and 5 low issues. Fixes, o
 - **Enrolment codes never reach Better Auth (L4):** the page trades the code (once) for a five-minute handle at `POST /enrollments/redeem`; the ceremony's `context` is the handle. Codes, handles and tokens are redacted from logs; Better Auth logs through the API's logger.
 - **Audit failures never block sign-out (L5)** (logged at error); a registration that creates a session records `auth.sign_in` with `via: "enrollment"`.
 - **Enrolment finishes in the terminal (H2):** a new passkey is inactive (no sign-in, no step-up, no session) until `consent:enroll` shows its creation time, AAGUID and provider and the user answers `y`; anything else deletes it; unanswered after ten minutes, the sweep deletes it. `pnpm consent:passkeys list | revoke <id>` (approver key; revoke ends every session). AAGUID audited. Provider names come from a small built-in table: the community AAGUID list has no licence and is being retired, FIDO MDS is the backlog item. Enrol and approve in a browser profile no agent controls.
+- **The browser is not a trusted display (H3).** A step-up proves presence, not intent: an agent controlling the same browser can redirect it to another action. Stated plainly in the threat model. P2.1b2 (before P2.1c): approvals of risk 3 or untrusted provenance confirmed outside the browser (`consent:approve <id>` with the full preview, or phone push with action buttons). Shipped now: `CONSENT_BROWSER_APPROVALS=off` (API env) refuses every step-up operation to sessions.

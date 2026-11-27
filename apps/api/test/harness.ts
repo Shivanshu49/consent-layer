@@ -143,6 +143,7 @@ export async function startTestApi({
     sessionSecret: randomBytes(32),
     webOrigins: [WEB_ORIGIN],
     rpId: "localhost",
+    browserApprovals: true,
     // An anchor file of its own per test API.
     auditAnchorFile: join(
       mkdtempSync(join(tmpdir(), "consent-anchor-")),

@@ -95,6 +95,9 @@ export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const routeId = (req: ScopedRequest) => req.params?.id ?? "";
 
+export const BROWSER_APPROVALS_OFF =
+  "Approving and loosening from the browser are off (CONSENT_BROWSER_APPROVALS=off): use the approver key from your own terminal";
+
 /** Looks up the session behind a request's cookie. */
 export type SessionLookup = (
   headers: ScopedRequest["headers"],
@@ -143,6 +146,8 @@ export class TokenGuard implements CanActivate {
     private readonly sessions: SessionLookup = () => Promise.resolve(null),
     private readonly webOrigins: readonly string[] = [],
     private readonly stepUps?: StepUps,
+    /** CONSENT_BROWSER_APPROVALS=off: no step-up operation from a session, proof or not. */
+    private readonly browserApprovals = true,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -216,6 +221,8 @@ export class TokenGuard implements CanActivate {
       req.body = rest;
     }
     if (!spec || (spec.when && !spec.when(req))) return;
+    if (!this.browserApprovals)
+      throw new ForbiddenException(BROWSER_APPROVALS_OFF);
     if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
     const hash = spec.hash
       ? isRecord(req.body) && typeof req.body.content_hash === "string"
