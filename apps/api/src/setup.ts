@@ -7,8 +7,12 @@
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -17,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -109,17 +113,28 @@ function read(path: string): string | undefined {
   }
 }
 
-/** Writes a secret, chmod 600: a new file never replaces one (`wx`); a rotation is atomic. */
-function write(path: string, value: string, replace: boolean) {
-  if (!replace)
-    return writeFileSync(path, `${value}\n`, { flag: "wx", mode: 0o600 });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${value}\n`, { flag: "wx", mode: 0o600 });
+/**
+ * Writes a secret, chmod 600, so that no reader ever sees it half-written: into a new temp file in
+ * the same directory (`wx`; hidden, so no config can name it), fsync'd, then linked to its name (a
+ * new file: fails if one is there, never replacing it) or renamed over it (`replace`, a rotation).
+ */
+export function writeSecret(path: string, value: string, replace: boolean) {
+  const tmp = join(
+    dirname(path),
+    `.${basename(path)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+  );
+  const fd = openSync(tmp, "wx", 0o600);
   try {
-    renameSync(tmp, path);
-  } catch (err) {
+    writeFileSync(fd, `${value}\n`);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    if (replace) renameSync(tmp, path);
+    else linkSync(tmp, path);
+  } finally {
     rmSync(tmp, { force: true });
-    throw err;
   }
 }
 
@@ -313,7 +328,7 @@ export async function setup(input: SetupInput): Promise<number> {
       }
 
       const old = rotating ? read(path) : undefined;
-      write(path, value, rotating);
+      writeSecret(path, value, rotating);
       if (spec.kind !== "url") values.set(spec.name, value);
       if (!rotating) {
         say("created", `${spec.name} ${path}${note}`);
@@ -325,7 +340,7 @@ export async function setup(input: SetupInput): Promise<number> {
       if (url && old && urlPassword(url.path(env, home)) === old) {
         const next = new URL(read(url.path(env, home))!);
         next.password = encodeURIComponent(value);
-        write(url.path(env, home), next.toString(), true);
+        writeSecret(url.path(env, home), next.toString(), true);
         updated.add(url.name);
         say("rotated", `${url.name} ${url.path(env, home)}: the new password`);
       }

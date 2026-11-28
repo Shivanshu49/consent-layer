@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -15,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parseKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "./env.js";
-import { FILES, type SetupInput, setup } from "./setup.js";
+import { FILES, type SetupInput, setup, writeSecret } from "./setup.js";
 
 const KEYS = FILES.filter((f) => f.kind === "key").map((f) => f.name);
 const PASSWORDS = FILES.filter((f) => f.kind === "password").map((f) => f.name);
@@ -68,6 +69,7 @@ describe("consent:setup", () => {
       expect(text).not.toContain(read(t, f.name).trim());
     }
     for (const name of KEYS) parseKey(name, read(t, name));
+    expect(readdirSync(t.dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     for (const name of PASSWORDS)
       expect(read(t, name)).toMatch(/^[0-9a-f]{64}\n$/);
     const values = [...KEYS, ...PASSWORDS].map((n) => read(t, n));
@@ -296,6 +298,21 @@ describe("consent:setup", () => {
       expect(text).toContain("not empty");
       expect(existsSync(join(path, "something"))).toBe(true);
     });
+  });
+
+  it("writes atomically: a new file never replaces one, a rotation does, no temp file is left", () => {
+    const t = sandbox();
+    mkdirSync(t.dir, { recursive: true });
+    const path = join(t.dir, "x.key");
+    writeSecret(path, "one", false);
+    expect(readFileSync(path, "utf8")).toBe("one\n");
+    expect(mode(path)).toBe(0o600);
+    expect(() => writeSecret(path, "two", false)).toThrow(/EEXIST/);
+    expect(readFileSync(path, "utf8")).toBe("one\n");
+    writeSecret(path, "three", true);
+    expect(readFileSync(path, "utf8")).toBe("three\n");
+    expect(mode(path)).toBe(0o600);
+    expect(readdirSync(t.dir)).toEqual(["x.key"]);
   });
 
   it("tightens an existing key directory to 700", async () => {
