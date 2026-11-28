@@ -247,6 +247,9 @@ export function shellSegments(text: string): string[][] {
   const close = () => {
     endSegment();
     f = stack.pop() ?? frame("");
+    // The word the substitution was part of: `$(printf rev) x` runs a name built at run time.
+    f.word += "$(…)";
+    f.inWord = true;
   };
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
@@ -318,6 +321,8 @@ function obfuscationOf(words: string[]): string | undefined {
   if (!c) return undefined;
   const { cmd, raw, args } = c;
   if (raw.startsWith("${!")) return "${!var}";
+  if (raw.startsWith("$") && !/^\$\{?HOME\}?(?:\/|$)/.test(raw))
+    return "a command name built at run time";
   switch (cmd) {
     case "base64":
       return args.some((a) => a === "--decode" || /^-[a-z]*d/i.test(a))
@@ -342,6 +347,61 @@ function obfuscationOf(words: string[]): string | undefined {
     default:
       return undefined;
   }
+}
+
+const SHELLS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "mksh",
+  "ash",
+  "fish",
+  "busybox",
+]);
+/** ssh options that take a value: the host is the first word after them. */
+const SSH_OPTS = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]); // prettier-ignore
+
+/**
+ * Scripts a segment hands to something that runs them: `sh -c '...'` (also inside `sudo`,
+ * `docker exec`, `find -exec`), `script -qc`, `su -c`, `eval ...`, `ssh host '...'`.
+ */
+function scriptsOf(words: string[]): string[] {
+  const out: string[] = [];
+  words.forEach((w, i) => {
+    const name = basename(w);
+    if (SHELLS.has(name) || name === "script" || name === "su") {
+      for (let j = i + 1; j < words.length && words[j]!.startsWith("-"); j++) {
+        const opt = words[j]!;
+        if (opt === "--command" || /^-[a-z]*c[a-z]*$/i.test(opt)) {
+          if (words[j + 1] !== undefined) out.push(words[j + 1]!);
+          break;
+        }
+      }
+    } else if (name === "eval") {
+      out.push(words.slice(i + 1).join(" "));
+    } else if (name === "ssh") {
+      let j = i + 1;
+      while (j < words.length && words[j]!.startsWith("-"))
+        j += SSH_OPTS.has(words[j]!) ? 2 : 1;
+      if (j + 1 < words.length) out.push(words.slice(j + 1).join(" "));
+    }
+  });
+  return out;
+}
+
+/** Every obfuscation tool a text runs, including in the scripts it hands on (three levels). */
+function obfuscationsIn(text: string, depth = 0): string[] {
+  const found: string[] = [];
+  for (const words of shellSegments(text)) {
+    const tool = obfuscationOf(words);
+    if (tool) found.push(tool);
+    if (depth < 3)
+      for (const script of scriptsOf(words))
+        found.push(...obfuscationsIn(script, depth + 1));
+  }
+  return found;
 }
 
 interface Context {
@@ -458,6 +518,39 @@ function runsLater(raw: string, spec?: ProtectedPaths): string | undefined {
   return undefined;
 }
 
+/** Most directories a command is followed into; past it, the call is asked about. */
+const MAX_DIRS = 16;
+
+/**
+ * Every directory a command's relative paths may be resolved from: the workspace, and each `cd` or
+ * `pushd` target taken from every directory so far (a cd may fail, run in a subshell or not run
+ * at all, so none replaces another). Capped at MAX_DIRS, with a note.
+ */
+function directoriesOf(
+  form: string,
+  spec: ProtectedPaths,
+  note: (what: string) => void,
+): string[] {
+  const dirs = new Set([resolve(spec.base_dir)]);
+  for (const segment of form.split(/[;&|()`\n]+/)) {
+    const words = segment
+      .trim()
+      .split(/\s+/)
+      .map((w) => w.replace(/['"]/g, ""));
+    if (words[0] !== "cd" && words[0] !== "pushd") continue;
+    const to = expandTilde(words[1] ?? "~", spec.home_dir);
+    if (to === "-") continue;
+    for (const dir of [...dirs]) {
+      dirs.add(resolve(dir, to));
+      if (dirs.size > MAX_DIRS) {
+        note("couldn't follow every cd");
+        return [...dirs].slice(0, MAX_DIRS);
+      }
+    }
+  }
+  return [...dirs];
+}
+
 /** Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`. */
 const IMPORTS =
   /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+)\s*['"`]?([^'"`)\s;,]+)/g;
@@ -495,14 +588,11 @@ function judgeCommand(
     note("couldn't check every value (too much text)");
     return undefined;
   }
-  for (const words of shellSegments(kept)) {
-    const tool = obfuscationOf(words);
-    if (tool) note(`uses ${tool}, so Consent Layer can't read what it runs`);
-  }
+  for (const tool of obfuscationsIn(kept))
+    note(`uses ${tool}, so Consent Layer can't read what it runs`);
   for (const form of forms) {
     const lower = form.toLowerCase();
-    let cwd = spec ? resolve(spec.base_dir) : "/";
-    const cwds = new Set([cwd]);
+    const dirs = spec ? directoriesOf(form, spec, note) : ["/"];
     for (const segment of form.split(/[;&|()`\n]+/)) {
       const seg = segment.toLowerCase();
       const words = seg.trim().split(/\s+/).filter(Boolean);
@@ -533,66 +623,69 @@ function judgeCommand(
         .split(/\s+/)
         .filter(Boolean)
         .map((w) => w.replace(/['"]/g, ""));
-      if (plainWords[0] === "cd" || plainWords[0] === "pushd") {
-        const to = plainWords[1];
-        if (to !== "-") {
-          cwd = resolve(cwd, expandTilde(to ?? "~", spec.home_dir));
-          cwds.add(cwd);
-        }
-      }
-      const here: ProtectedPaths = { ...spec, base_dir: cwd };
       // A bare name, once the command is in its directory: `cd ~/.config/consent-layer && cat
       // service.key`, `cd apps/api/dist && cp approve.js /tmp`.
       for (const word of plainWords) {
         if (isPathLike(word) || !ctx.bareNames.has(word.toLowerCase()))
           continue;
-        const absolute = resolve(cwd, word).toLowerCase();
-        const file = ctx.protectedAbsolute.find((p) => p.path === absolute);
-        if (file) return `uses ${file.label}`;
-        if (ctx.cliAbsolute.includes(absolute)) {
-          if (!mention) return RUNS_CLI;
-          note("mentions a Consent Layer command");
+        for (const dir of dirs) {
+          const absolute = resolve(dir, word).toLowerCase();
+          const file = ctx.protectedAbsolute.find((p) => p.path === absolute);
+          if (file) return `uses ${file.label}`;
+          if (ctx.cliAbsolute.includes(absolute)) {
+            if (!mention) return RUNS_CLI;
+            note("mentions a Consent Layer command");
+          }
         }
       }
       for (const token of segment.split(/[\s=,<>]+/)) {
         if (!isPathLike(token)) continue;
-        if (ctx.pathTokens >= MAX_PATH_TOKENS) {
+        if (ctx.pathTokens + dirs.length > MAX_PATH_TOKENS) {
           note("couldn't check every path (too many)");
           break;
         }
-        ctx.pathTokens++;
-        const hit = findProtectedPath({ path: token }, here, 0);
-        if (hit) return `uses ${hit.what}`;
-        if (
-          ctx.cli &&
-          findProtectedPath({ path: token }, { ...ctx.cli, base_dir: cwd }, 0)
-        ) {
-          if (!mention) return RUNS_CLI;
-          note("mentions a Consent Layer command");
-        }
-        if (ctx.keys) {
-          const holds = findProtectedPath(
+        ctx.pathTokens += dirs.length;
+        for (const dir of dirs) {
+          const hit = findProtectedPath(
             { path: token },
-            { ...ctx.keys, base_dir: cwd },
-            1,
+            { ...spec, base_dir: dir },
+            0,
           );
-          if (holds) note(`points at a directory that holds ${holds.what}`);
-        }
-        if (/[*?[]/.test(token)) {
-          const segments = resolve(cwd, token).toLowerCase().split("/");
-          const reached = ctx.protectedAbsolute.find((p) =>
-            globReaches(segments, p.path),
-          );
-          if (reached) return `uses ${reached.label}`;
-          if (ctx.cliAbsolute.some((f) => globReaches(segments, f)) && !mention)
-            return RUNS_CLI;
+          if (hit) return `uses ${hit.what}`;
+          if (
+            ctx.cli &&
+            findProtectedPath({ path: token }, { ...ctx.cli, base_dir: dir }, 0)
+          ) {
+            if (!mention) return RUNS_CLI;
+            note("mentions a Consent Layer command");
+          }
+          if (ctx.keys) {
+            const holds = findProtectedPath(
+              { path: token },
+              { ...ctx.keys, base_dir: dir },
+              1,
+            );
+            if (holds) note(`points at a directory that holds ${holds.what}`);
+          }
+          if (/[*?[]/.test(token)) {
+            const segments = resolve(dir, token).toLowerCase().split("/");
+            const reached = ctx.protectedAbsolute.find((p) =>
+              globReaches(segments, p.path),
+            );
+            if (reached) return `uses ${reached.label}`;
+            if (
+              ctx.cliAbsolute.some((f) => globReaches(segments, f)) &&
+              !mention
+            )
+              return RUNS_CLI;
+          }
         }
       }
     }
     // `node -e "import('./approve.js')"`, `node -p "require('./dist/enroll.js')"`.
     if (ctx.cli && wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
       for (const m of form.matchAll(IMPORTS))
-        for (const dir of cwds)
+        for (const dir of dirs)
           if (
             findProtectedPath({ path: m[1]! }, { ...ctx.cli, base_dir: dir }, 0)
           )

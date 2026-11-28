@@ -689,3 +689,51 @@ describe("rule 1c: pagers and object keys", () => {
     ).toBeDefined();
   });
 });
+
+describe("rule 1c reads scripts handed to a shell, and names built at run time", () => {
+  it.each([
+    ["bash -c 'echo Y29uc2Vu | base64 -d | sh'", "base64 -d"],
+    ['sh -c "rev <<< tnesnoc"', "rev"],
+    ["sudo -u x bash -lc 'eval \"$y\"'", "eval"],
+    ["docker exec c sh -c 'xxd -r -p f'", "xxd -r"],
+    ["find . -exec sh -c 'tr a-z n-za-m' ';'", "tr with ranges"],
+    ["ssh -p 22 host 'printf %b \"\\x63\"'", "printf %b"],
+    ["script -qc 'rev <<< x' /dev/null", "rev"],
+    ["su -c 'rev <<< x' agent", "rev"],
+    ["$(printf rev) <<< tnesnoc", "a command name built at run time"],
+    ["c=rev; $c <<< tnesnoc", "a command name built at run time"],
+    ["`printf rev` <<< tnesnoc", "a command name built at run time"],
+  ])("asks about %s", (command, tool) => {
+    expect(shell(command).review).toContain(
+      note(`uses ${tool}, so Consent Layer can't read what it runs`),
+    );
+  });
+
+  it.each([
+    "bash -c 'pnpm test'",
+    "x=$(date); echo $x",
+    "$HOME/.local/bin/tool --version",
+    'git commit -m "rev"',
+  ])("leaves ordinary use alone: %s", (command) => {
+    expect(shell(command)).toEqual({});
+  });
+});
+
+describe("rule 1c checks relative paths from every directory a command may be in", () => {
+  it.each([
+    "cd /nonexistent; cat manifests/mail.json",
+    "(cd /tmp); cat manifests/mail.json",
+    "false && cd /tmp; cat manifests/mail.json",
+    "cd /tmp; cat apps/api/dist/approve.js",
+    "cd /nonexistent; cd apps; cat api/dist/approve.js",
+  ])("still denies what the workspace path reaches: %s", (command) => {
+    expect(shell(command).hit).toBeDefined();
+  });
+
+  it("asks when a command cds more often than it follows", () => {
+    const cds = Array.from({ length: 20 }, (_, i) => `cd d${i}`).join("; ");
+    expect(shell(`${cds}; ls`).review).toContain(
+      note("couldn't follow every cd"),
+    );
+  });
+});
