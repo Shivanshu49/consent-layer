@@ -4,61 +4,81 @@
 
 ## Five keys, kept apart
 
-| Key                | Who holds it            | Where                                                                                                                                                                                                |
-| ------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CONSENT_DATA_KEY` | the API                 | the API's environment (`.env`). Encrypts held actions' params                                                                                                                                        |
-| gateway secret     | the API and the gateway | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/service.key` (`CONSENT_SERVICE_SECRET_FILE` to move it). Gateway-scope tokens: propose, claim, report, kill switch **on** |
-| approver secret    | the API and you, only   | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/approver.key` (`CONSENT_APPROVER_SECRET_FILE`). Approver-scope tokens: approve, deny, cancel, read, kill switch **off**   |
-| audit key          | the API only            | a `chmod 600` file, default `~/.config/consent-layer/audit.key` (`CONSENT_AUDIT_KEY_FILE`). Signs audit checkpoints; never stored in the database                                                    |
-| session key        | the API only            | a `chmod 600` file, default `~/.config/consent-layer/session.key` (`CONSENT_SESSION_SECRET_FILE`). Signs the approvals app's session cookies (Better Auth's secret)                                  |
+| Key             | Who holds it            | Where                                                                                                                                                                                                |
+| --------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| data key        | the API only            | a `chmod 600` file, default `~/.config/consent-layer/data.key` (`CONSENT_DATA_KEY_FILE`). Encrypts held actions' params                                                                              |
+| gateway secret  | the API and the gateway | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/service.key` (`CONSENT_SERVICE_SECRET_FILE` to move it). Gateway-scope tokens: propose, claim, report, kill switch **on** |
+| approver secret | the API and you, only   | a `chmod 600` file outside the workspace, default `~/.config/consent-layer/approver.key` (`CONSENT_APPROVER_SECRET_FILE`). Approver-scope tokens: approve, deny, cancel, read, kill switch **off**   |
+| audit key       | the API only            | a `chmod 600` file, default `~/.config/consent-layer/audit.key` (`CONSENT_AUDIT_KEY_FILE`). Signs audit checkpoints; never stored in the database                                                    |
+| session key     | the API only            | a `chmod 600` file, default `~/.config/consent-layer/session.key` (`CONSENT_SESSION_SECRET_FILE`). Signs the approvals app's session cookies (Better Auth's secret)                                  |
 
-Neither secret goes in the repo `.env`, in `consent.config.json` or anywhere else an agent can read. Both key files are [protected paths](./policies.md#protected-paths), so tools may not touch them. A key file that others can read is refused.
+None of them goes in the repo `.env`, in `consent.config.json` or anywhere else an agent can read. Every key file is a [protected path](./policies.md#protected-paths), so tools may not touch it. A key file that others can read is refused.
 
-The approver secret, the audit key and the session key are never read from the environment. The gateway secret is read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, and both processes log a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
+The approver secret, the audit key and the session key are never read from the environment. The gateway secret and the data key are read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, with a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
 
 All five are 32 random bytes, base64, and must differ. The API refuses to start if one is missing, malformed or weak. What this does and does not protect against: [threat model](./THREAT_MODEL.md).
+
+## Credentials, kept the same way
+
+The database URLs and the Redis password are `chmod 600` files in the same directory, under the same rules: refused if others can read them, protected paths for tools, and refused from the environment (`DATABASE_URL`, `MIGRATION_DATABASE_URL`, a password in `REDIS_URL`) unless `CONSENT_DEV_SECRETS_IN_ENV=1`, which logs a warning for each.
+
+| File (default in `~/.config/consent-layer`) | Variable that moves it                | Read by                                                                              |
+| ------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `database.url`                              | `CONSENT_DATABASE_URL_FILE`           | the API: the runtime role                                                            |
+| `migration-database.url`                    | `CONSENT_MIGRATION_DATABASE_URL_FILE` | the API: the migration role (missing: one role does both, warned)                    |
+| `redis.password`                            | `CONSENT_REDIS_PASSWORD_FILE`         | the API, and `pnpm infra:up` (`requirepass`). Required: Redis without one is refused |
+| `postgres.password`                         | (compose: `CONSENT_CONFIG_DIR`)       | `pnpm infra:up` only: the owner role's password                                      |
+| `postgres-app.password`                     | (compose: `CONSENT_CONFIG_DIR`)       | `pnpm infra:up` only: the runtime role's password                                    |
+
+`REDIS_URL` itself (where Redis is) stays in the environment. Without a password, any process on the machine could change the timers that release held actions. `pnpm infra:up` reads all three of its files from `CONSENT_CONFIG_DIR` (default `~/.config/consent-layer`). The repo `.env` holds only names, ports and origins.
 
 ## Two database roles
 
 The API connects as a **runtime role** that owns nothing. It may read and write the lifecycle tables, but on `audit_events` and `audit_checkpoints` it has only `INSERT` and `SELECT`. Not being the owner, it cannot disable the triggers that refuse `UPDATE`, `DELETE` and `TRUNCATE` there (those stop even the owner). Migrations run as the **migration role**, the owner, from `MIGRATION_DATABASE_URL`. After migrating, the API grants the runtime role exactly those privileges.
 
-- With `pnpm infra:up`, the first start of the Postgres volume creates the runtime role (`infra/postgres-init/10-runtime-role.sh`, from `CONSENT_DB_APP_USER` and `CONSENT_DB_APP_PASSWORD` in `.env`). `DATABASE_URL` uses it, and `MIGRATION_DATABASE_URL` uses `POSTGRES_USER`.
-- Elsewhere: `CREATE ROLE consent_app LOGIN PASSWORD '...'` as an admin, then point the two URLs at the two roles.
-- With `MIGRATION_DATABASE_URL` unset, one role does both and the API warns at startup. That is for development only, because an owner could switch the triggers off.
+- **Preferred: a unix socket with peer auth.** No password exists to leak: Postgres checks which OS user connects. Map your user to the two roles and nothing else, in `pg_hba.conf` (`local consent consent_app peer map=consent` and `local consent consent peer map=consent`) and `pg_ident.conf` (`consent <you> consent_app` and `consent <you> consent`), then `database.url` is `postgresql://consent_app@%2Frun%2Fpostgresql/consent` and `migration-database.url` is `postgresql://consent@%2Frun%2Fpostgresql/consent` (the socket directory, percent-encoded, as the host). The agent's OS user is not in the map, so it cannot connect however it reaches the socket. Keep Postgres off TCP (`listen_addresses = ''`), or require passwords there.
+- With `pnpm infra:up` (TCP on loopback, for development): the first start of the Postgres volume creates the runtime role (`infra/postgres-init/10-runtime-role.sh`, `CONSENT_DB_APP_USER` from `.env`, its password from `postgres-app.password`). `database.url` uses that role, and `migration-database.url` uses `POSTGRES_USER` with `postgres.password`. A volume created before these files existed keeps the passwords it was created with: put those in the files.
+- Elsewhere: `CREATE ROLE consent_app LOGIN PASSWORD '...'` as an admin, then point the two URL files at the two roles.
+- Without `migration-database.url`, one role does both and the API warns at startup. That is for development only, because an owner could switch the triggers off.
 
 ## Run it
 
 ```bash
-cp .env.example .env          # fill in CONSENT_DATA_KEY: openssl rand -base64 32
-mkdir -p ~/.config/consent-layer && chmod 700 ~/.config/consent-layer
-(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/service.key)
-(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/approver.key)
-(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/audit.key)
-(umask 077; openssl rand -base64 32 > ~/.config/consent-layer/session.key)
-pnpm infra:up                 # Postgres + Redis (docker compose)
+cp .env.example .env          # names, ports and origins only: no secrets
+d=~/.config/consent-layer; mkdir -p "$d" && chmod 700 "$d"
+(umask 077
+ for k in service approver audit session data; do openssl rand -base64 32 > "$d/$k.key"; done
+ # Hex passwords need no escaping in a URL or redis.conf.
+ for p in postgres postgres-app redis; do openssl rand -hex 32 > "$d/$p.password"; done
+ echo "postgres://consent:$(cat "$d/postgres.password")@127.0.0.1:5432/consent" > "$d/migration-database.url"
+ echo "postgres://consent_app:$(cat "$d/postgres-app.password")@127.0.0.1:5432/consent" > "$d/database.url")
+pnpm infra:up                 # Postgres + Redis (docker compose), passwords from those files
 pnpm build
 set -a; . ./.env; set +a
 node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 ```
 
-| Variable                       | Default                                         | Meaning                                                                 |
-| ------------------------------ | ----------------------------------------------- | ----------------------------------------------------------------------- |
-| `DATABASE_URL`                 | required                                        | Postgres                                                                |
-| `REDIS_URL`                    | required                                        | Redis (BullMQ timers)                                                   |
-| `CONSENT_DATA_KEY`             | required                                        | Encrypts held actions' params                                           |
-| `CONSENT_SERVICE_SECRET_FILE`  | `~/.config/consent-layer/service.key`           | Gateway secret file                                                     |
-| `CONSENT_APPROVER_SECRET_FILE` | `~/.config/consent-layer/approver.key`          | Approver secret file                                                    |
-| `CONSENT_AUDIT_KEY_FILE`       | `~/.config/consent-layer/audit.key`             | Audit key file                                                          |
-| `CONSENT_AUDIT_ANCHOR_FILE`    | `~/.config/consent-layer/audit-checkpoints.log` | Every checkpoint is also appended here                                  |
-| `CONSENT_SESSION_SECRET_FILE`  | `~/.config/consent-layer/session.key`           | Session key file                                                        |
-| `CONSENT_WEB_ORIGINS`          | `http://localhost:3000`                         | Where the approvals app is served (comma-separated, one hostname)       |
-| `CONSENT_BROWSER_APPROVALS`    | `off`                                           | `on`: step-up operations from a browser session (warned and audited)    |
-| `MIGRATION_DATABASE_URL`       | unset (dev: one role)                           | The migration role (owner)                                              |
-| `API_HOST`, `API_PORT`         | `127.0.0.1`, `3001`                             | Loopback only by default: these endpoints approve actions               |
-| `ASK_EXPIRY_SEC`               | `3600`                                          | An unanswered ASK expires after this                                    |
-| `EXECUTION_LEASE_SEC`          | `600`                                           | A due action a gateway has not reported on within this is marked failed |
+Coming from an older `.env` with `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `CONSENT_DATA_KEY`, `POSTGRES_PASSWORD` and `CONSENT_DB_APP_PASSWORD` in it: write each value to its file above (the Postgres volume keeps its passwords, so reuse them), delete those lines, and add a password for Redis (`pnpm infra:down && pnpm infra:up` applies it; Redis keeps its data).
 
-`$XDG_CONFIG_HOME` is honoured for both key files.
+| Variable                              | Default                                          | Meaning                                                                 |
+| ------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------- |
+| `REDIS_URL`                           | required                                         | Where Redis is (BullMQ timers), without its password                    |
+| `CONSENT_DATABASE_URL_FILE`           | `~/.config/consent-layer/database.url`           | The runtime role's URL                                                  |
+| `CONSENT_MIGRATION_DATABASE_URL_FILE` | `~/.config/consent-layer/migration-database.url` | The migration role's URL (missing: one role does both, dev only)        |
+| `CONSENT_REDIS_PASSWORD_FILE`         | `~/.config/consent-layer/redis.password`         | Redis's password (required)                                             |
+| `CONSENT_DATA_KEY_FILE`               | `~/.config/consent-layer/data.key`               | Encrypts held actions' params                                           |
+| `CONSENT_SERVICE_SECRET_FILE`         | `~/.config/consent-layer/service.key`            | Gateway secret file                                                     |
+| `CONSENT_APPROVER_SECRET_FILE`        | `~/.config/consent-layer/approver.key`           | Approver secret file                                                    |
+| `CONSENT_AUDIT_KEY_FILE`              | `~/.config/consent-layer/audit.key`              | Audit key file                                                          |
+| `CONSENT_AUDIT_ANCHOR_FILE`           | `~/.config/consent-layer/audit-checkpoints.log`  | Every checkpoint is also appended here                                  |
+| `CONSENT_SESSION_SECRET_FILE`         | `~/.config/consent-layer/session.key`            | Session key file                                                        |
+| `CONSENT_WEB_ORIGINS`                 | `http://localhost:3000`                          | Where the approvals app is served (comma-separated, one hostname)       |
+| `CONSENT_BROWSER_APPROVALS`           | `off`                                            | `on`: step-up operations from a browser session (warned and audited)    |
+| `API_HOST`, `API_PORT`                | `127.0.0.1`, `3001`                              | Loopback only by default: these endpoints approve actions               |
+| `ASK_EXPIRY_SEC`                      | `3600`                                           | An unanswered ASK expires after this                                    |
+| `EXECUTION_LEASE_SEC`                 | `600`                                            | A due action a gateway has not reported on within this is marked failed |
+
+`$XDG_CONFIG_HOME` is honoured for every key and credential file.
 
 ## What it stores
 
@@ -119,7 +139,7 @@ pnpm consent:gateways <id> confirm|revoke   # type "confirm" or "revoke"
 
 ## Endpoints
 
-Everything but `GET /health` needs `Authorization: Bearer <token>` of the right scope, or the approvals app's session where the table says so: a valid token of the other scope gets `403`, anything else `401`. Tokens live one minute. For approving, use [the CLI](#from-your-terminal); scripts can still mint an approver token by hand, from a shell the agent does not control:
+Everything but the routes marked `none` (`GET /health`, `POST /enrollments/redeem` with a code, and Better Auth's passkey ceremonies, which need an enrolment handle or a passkey) needs `Authorization: Bearer <token>` of the right scope, or the approvals app's session where the table says so: a valid token of the other scope gets `403`, anything else `401`. Tokens live one minute. For approving, use [the CLI](#from-your-terminal); scripts can still mint an approver token by hand, from a shell the agent does not control:
 
 ```bash
 TOKEN=$(node -e 'import("./packages/core/dist/index.js").then(m => console.log(m.signServiceToken(m.readKeyFile("approver", m.approverSecretFile()), "approver")))')

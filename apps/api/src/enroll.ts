@@ -17,6 +17,7 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
+import { parseWebOrigins } from "./env.js";
 import { knownProvider } from "./passkey-providers.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
@@ -73,6 +74,37 @@ export async function enroll({
     ...IssuedSchema.parse(await call("POST", "/enrollments")),
     ...(removed ? { removed } : {}),
   };
+}
+
+/**
+ * The link the API sent, if it is exactly `<an approvals app origin>/enroll#<code>`: something else
+ * answering on the API's port (started while the API was down) cannot send you to another site,
+ * or put escape sequences on your terminal.
+ */
+export function enrollmentLink(
+  url: string,
+  origins: readonly string[],
+): string {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // refused below
+  }
+  if (
+    !parsed ||
+    parsed.href !== url ||
+    !origins.includes(parsed.origin) ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/enroll" ||
+    parsed.search !== "" ||
+    !/^#[A-Za-z0-9_-]{43}$/.test(parsed.hash)
+  )
+    throw new Error(
+      `The API sent a link that is not ${origins.join(" or ")}/enroll#<code>, so it is not shown. If the API has CONSENT_WEB_ORIGINS set, set the same here; otherwise something else may be answering on the API's port.`,
+    );
+  return url;
 }
 
 const when = (iso: string | null) =>
@@ -190,12 +222,16 @@ if (
       ...connection,
       reset: process.argv.includes("--reset"),
     });
+    const link = enrollmentLink(
+      url,
+      parseWebOrigins(process.env.CONSENT_WEB_ORIGINS).webOrigins,
+    );
     if (removed)
       console.log(
         `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
       );
     console.log(
-      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${expires_at}:\n\n  ${url}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
+      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${forTerminal(expires_at)}:\n\n  ${forTerminal(link)}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
     );
     const rl = createInterface({
       input: process.stdin,

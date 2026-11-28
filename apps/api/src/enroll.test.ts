@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   IssuedSchema,
+  enrollmentLink,
   type Passkey,
   PasskeySchema,
   activates,
@@ -208,5 +209,35 @@ describe("ids from the API's replies", () => {
         expires_at: "2026-11-28T10:10:00.000Z",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("the enrolment link", () => {
+  const code = "A".repeat(42) + "_";
+  const origins = ["http://localhost:3000"];
+
+  it("is shown only as <an approvals app origin>/enroll#<code>", () => {
+    const link = `http://localhost:3000/enroll#${code}`;
+    expect(enrollmentLink(link, origins)).toBe(link);
+    expect(
+      enrollmentLink(`https://me.tail1.ts.net/enroll#${code}`, [
+        "https://me.tail1.ts.net",
+      ]),
+    ).toBe(`https://me.tail1.ts.net/enroll#${code}`);
+  });
+
+  it.each([
+    `https://evil.example/enroll#${code}`,
+    `http://localhost:3001/enroll#${code}`,
+    `http://user@localhost:3000/enroll#${code}`,
+    `http://localhost:3000/enroll/x#${code}`,
+    `http://localhost:3000/enroll?next=https://evil.example#${code}`,
+    `http://localhost:3000/enroll#${code}\u001b]0;pwn\u0007`,
+    `http://localhost:3000/enroll#short`,
+    `HTTP://localhost:3000/enroll#${code}`,
+    `javascript:alert(1)//localhost:3000/enroll#${code}`,
+    "not a url",
+  ])("refuses anything else: %j", (url) => {
+    expect(() => enrollmentLink(url, origins)).toThrow("is not shown");
   });
 });
