@@ -6,7 +6,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { decide } from "./decide.js";
@@ -87,7 +87,12 @@ describe("protected paths", () => {
     expect(hit({ path: "sub/cache/offline-events.jsonl" })).toBe(
       "Consent Layer's state directory",
     );
-    expect(hit({ path: "loop-a" })).toBeUndefined(); // a link loop is not a hang
+    // A link loop is not a hang, and not a pass either: a read that cannot be resolved is denied.
+    expect(findProtectedPath({ path: "loop-a" }, spec, 0)).toEqual({
+      param: "path",
+      what: "",
+      unchecked: "more than 40 symbolic links",
+    });
   });
 
   it("blocks the state directory, the approver key and the config file, inside and by case", () => {
@@ -114,9 +119,11 @@ describe("protected paths", () => {
   it("refuses writes to a directory holding a protected path, but allows reading it", () => {
     expect(hit({ path: "." }, 0)).toBeUndefined(); // list the workspace
     expect(hit({ source: ".", destination: "/tmp/x" }, 2)).toBe(
-      "Consent Layer's state directory",
+      "a directory that holds Consent Layer's state directory",
     );
-    expect(hit({ path: "~/.config" }, 3)).toBe("the approver secret file");
+    expect(hit({ path: "~/.config" }, 3)).toBe(
+      "a directory that holds the approver secret file",
+    );
   });
 
   it("looks at every path-like param, nested and in arrays, and at values that look like paths", () => {
@@ -298,5 +305,137 @@ describe("rule 1b: long and deep paths, many params (fourth review)", () => {
     expect(hit(params)).toBe("a .env file");
     // It took 1.7 s; a few ms now (the limit leaves room for a busy machine).
     expect(performance.now() - start).toBeLessThan(500);
+  });
+});
+
+// Fifth review. The same layout, with the key directory and the key marked secret as the gateway
+// does: reading a directory that holds them is refused at any risk.
+const secretSpec: ProtectedPaths = {
+  ...spec,
+  paths: [
+    { path: keyDir, label: "Consent Layer's key directory", secret: true },
+    ...spec.paths.map((p) => (p.path === key ? { ...p, secret: true } : p)),
+  ],
+};
+const secretHit = (params: unknown, risk = 0) =>
+  findProtectedPath(params, secretSpec, risk);
+
+describe("rule 1b: directories that hold a secret are refused at any risk (H1)", () => {
+  it.each([
+    [{ path: "~/.config/consent-layer" }, "Consent Layer's key directory"],
+    [
+      { path: "~/.config" },
+      "a directory that holds Consent Layer's key directory",
+    ],
+    [{ path: "~" }, "a directory that holds Consent Layer's key directory"],
+    [{ path: "/" }, "a directory that holds Consent Layer's key directory"],
+    [{ path: "keys" }, "Consent Layer's key directory"], // a link to it
+    [
+      { root: "..", pattern: "." },
+      "a directory that holds Consent Layer's key directory",
+    ],
+  ])("a read (search, list) of %j is denied", (params, what) => {
+    expect(secretHit(params, 0)?.what).toBe(what);
+  });
+
+  it("still lets you read your workspace, which holds only the config file and the state directory", () => {
+    expect(secretHit({ path: "." }, 0)).toBeUndefined();
+    expect(secretHit({ path: "sub" }, 0)).toBeUndefined();
+  });
+
+  it("a write through a param for the directory a tool works in is not a write to it (L5)", () => {
+    expect(secretHit({ repo_path: ".", message: "wip" }, 2)).toBeUndefined();
+    expect(secretHit({ cwd: "." }, 2)).toBeUndefined();
+    expect(secretHit({ working_directory: work }, 2)).toBeUndefined();
+    // ...but it is still a write to what it names, and never over a secret
+    expect(secretHit({ repo_path: ".", files: ["."] }, 2)?.what).toBe(
+      "a directory that holds Consent Layer's state directory",
+    );
+    expect(secretHit({ repo_path: "~" }, 2)?.what).toBe(
+      "a directory that holds Consent Layer's key directory",
+    );
+    expect(secretHit({ repo_path: ".consent-layer" }, 2)?.what).toBe(
+      "Consent Layer's state directory",
+    );
+  });
+});
+
+describe("rule 1b: file: URLs it cannot read are denied (H2)", () => {
+  it.each([
+    `file://x${key}`,
+    `file://localhost${key}`,
+    `file://${keyDir}%2Fapprover.key`,
+    `file://${keyDir}%2fapprover.key`,
+    `file://${work}%5C.env`,
+    "file:approver.key",
+    "file://",
+    "file:///%E0%A4%A",
+  ])("denies %s at any risk", (uri) => {
+    for (const risk of [0, 2]) {
+      const found = findProtectedPath({ uri }, spec, risk);
+      expect(found?.unchecked).toMatch(/file: URL/);
+      expect(found?.review).toBeUndefined();
+    }
+  });
+
+  it("still reads a plain file: URL, and resolves it", () => {
+    expect(
+      hit({ uri: pathToFileURL(join(work, "notes.txt")).href }),
+    ).toBeUndefined();
+    expect(hit({ uri: `file:${key}` })).toBe("the approver secret file");
+    expect(hit({ uri: pathToFileURL(key).href })).toBe(
+      "the approver secret file",
+    );
+  });
+});
+
+describe("rule 1b: paths resolved the way the kernel opens them (M1)", () => {
+  const gtk = join(home, ".config", "gtk-3.0");
+  mkdirSync(gtk, { recursive: true });
+  symlinkSync(gtk, join(work, "theme"));
+
+  it("follows a link before the .. after it: theme/.. is ~/.config, not the workspace", () => {
+    expect(hit({ path: "theme/../consent-layer/approver.key" })).toBe(
+      "the approver secret file",
+    );
+    expect(hit({ path: `${work}/theme/../../work/.env` })).toBe("a .env file");
+  });
+
+  it("still sees the path as Node's path.resolve() reads it", () => {
+    expect(hit({ path: "theme/../.env" })).toBe("a .env file"); // lexically work/.env
+  });
+
+  it("expands ~name to that user's home, as a shell or Python's expanduser() does", () => {
+    const me = basename(home);
+    expect(hit({ path: `~${me}/.config/consent-layer/approver.key` })).toBe(
+      "the approver secret file",
+    );
+    expect(hit({ uri: `~${me}/work/.env` })).toBe("a .env file");
+    expect(hit({ path: "~nobody-here/notes.txt" })).toBeUndefined();
+  });
+
+  it.each([
+    "/proc/self/cwd/../.config/consent-layer/approver.key",
+    "/proc/self/root/etc/hosts",
+    "/proc/thread-self/cwd/notes.txt",
+    "/proc/1/task/1/cwd",
+    "/dev/fd/3",
+    "/proc/self/fd/0",
+  ])(
+    "cannot say where %s leads: a read is denied, a write asked about",
+    (path) => {
+      expect(findProtectedPath({ path }, spec, 0)).toMatchObject({
+        unchecked: "a /proc path that depends on the process",
+      });
+      expect(findProtectedPath({ path }, spec, 2)).toMatchObject({
+        unchecked: "a /proc path that depends on the process",
+        review: true,
+      });
+    },
+  );
+
+  it("leaves other /proc paths alone", () => {
+    expect(hit({ path: "/proc/cpuinfo" })).toBeUndefined();
+    expect(hit({ path: "/proc/self/status" })).toBeUndefined();
   });
 });

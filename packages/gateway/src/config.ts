@@ -16,6 +16,7 @@ import {
   auditKeyFile,
   canonicalJson,
   credentialFile,
+  keyDirectory,
   serviceSecretFile,
   sessionSecretFile,
   loadManifests,
@@ -239,7 +240,10 @@ export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
     );
 }
 
-/** What no tool call may touch: the config file, the state and manifests directories, the keys and credentials. */
+/**
+ * What no tool call may touch: the key directory, the config file, the state and manifests
+ * directories, the keys and credentials (secret: not even a directory that holds them may be read).
+ */
 export function protectedPathsFor(
   config: Config,
   configFile: string,
@@ -250,30 +254,45 @@ export function protectedPathsFor(
     base_dir: config.dir,
     home_dir: home,
     paths: [
+      // Secret: reading a directory that holds one is refused too (a search over ~ would read it).
+      {
+        path: keyDirectory(env, home),
+        label: "Consent Layer's key directory",
+        secret: true,
+      },
       { path: resolve(configFile), label: "the Consent Layer config file" },
       { path: config.state_dir, label: "Consent Layer's state directory" },
       // Its path only: the gateway never reads it.
       {
         path: approverSecretFile(env, home),
         label: "the approver secret file",
+        secret: true,
       },
       {
         path: serviceSecretFile(env, home),
         label: "the gateway's secret file",
+        secret: true,
       },
-      { path: auditKeyFile(env, home), label: "the audit key file" },
+      {
+        path: auditKeyFile(env, home),
+        label: "the audit key file",
+        secret: true,
+      },
       {
         path: auditAnchorFile(env, home),
         label: "the audit checkpoint log",
+        secret: true,
       },
       {
         path: sessionSecretFile(env, home),
         label: "the browser session key file",
+        secret: true,
       },
       // The database URLs, the Redis and Postgres passwords, the data key.
       ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({
         path: credentialFile(kind as CredentialKind, env, home),
         label,
+        secret: true,
       })),
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]

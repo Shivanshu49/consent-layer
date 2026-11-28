@@ -6,8 +6,10 @@ import {
   MAX_PATH_BYTES,
   type ProtectedPaths,
   type TargetCache,
-  findProtectedPath,
+  expandHome,
   isPathName,
+  newTargetCache,
+  pathReach,
 } from "./protected-paths.js";
 
 export interface ProtectedCommandCheck {
@@ -476,7 +478,7 @@ function context(spec?: ProtectedPaths): Context {
       bareNames: new Set(),
       pathTokens: 0,
       scanned: 0,
-      targets: new WeakMap(),
+      targets: newTargetCache(),
     };
   const home = resolve(spec.home_dir).toLowerCase();
   const base = resolve(spec.base_dir);
@@ -522,7 +524,7 @@ function context(spec?: ProtectedPaths): Context {
     ),
     pathTokens: 0,
     scanned: 0,
-    targets: new WeakMap(),
+    targets: newTargetCache(),
   };
 }
 
@@ -706,46 +708,47 @@ function judgeCommand(
         }
         ctx.pathTokens += dirs.length;
         for (const dir of dirs) {
-          const hit = findProtectedPath(
-            { path: token },
+          const reach = pathReach(
+            token,
             { ...spec, base_dir: dir },
-            0,
             ctx.targets,
           );
-          if (hit) return `uses ${hit.what}`;
+          if (reach.inside) return `uses ${reach.inside}`;
+          if (reach.refuse || reach.unresolved)
+            note(
+              `has a path Consent Layer couldn't resolve (${reach.refuse ?? reach.unresolved})`,
+            );
           if (
             ctx.cli &&
-            findProtectedPath(
-              { path: token },
-              { ...ctx.cli, base_dir: dir },
-              0,
-              ctx.targets,
-            )
+            pathReach(token, { ...ctx.cli, base_dir: dir }, ctx.targets).inside
           ) {
             if (!mention) return RUNS_CLI;
             note("mentions a Consent Layer command");
           }
           if (ctx.keys) {
-            const holds = findProtectedPath(
-              { path: token },
+            const holds = pathReach(
+              token,
               { ...ctx.keys, base_dir: dir },
-              1,
               ctx.targets,
-            );
-            if (holds) note(`points at a directory that holds ${holds.what}`);
+            ).holds;
+            if (holds) note(`points at ${holds.what}`);
           }
           if (/[*?[]/.test(token)) {
-            const segments = resolve(dir, token).toLowerCase().split("/");
             let reached: { label: string } | undefined;
             let runsCli = false;
-            try {
-              reached = ctx.protectedAbsolute.find((p) =>
-                globReaches(segments, p.path),
-              );
-              runsCli = ctx.cliAbsolute.some((f) => globReaches(segments, f));
-            } catch {
-              // A pattern no regex can mirror (`[z-a]`): asked about; the other words still count.
-              note("has a pattern Consent Layer couldn't read");
+            for (const form of expandHome(token, spec)) {
+              const segments = resolve(dir, form).toLowerCase().split("/");
+              try {
+                reached ??= ctx.protectedAbsolute.find((p) =>
+                  globReaches(segments, p.path),
+                );
+                runsCli ||= ctx.cliAbsolute.some((f) =>
+                  globReaches(segments, f),
+                );
+              } catch {
+                // A pattern no regex can mirror (`[z-a]`): asked about; the other words still count.
+                note("has a pattern Consent Layer couldn't read");
+              }
             }
             if (reached) return `uses ${reached.label}`;
             if (runsCli && !mention) return RUNS_CLI;
@@ -764,12 +767,7 @@ function judgeCommand(
         }
         for (const dir of dirs)
           if (
-            findProtectedPath(
-              { path: m[1]! },
-              { ...ctx.cli, base_dir: dir },
-              0,
-              ctx.targets,
-            )
+            pathReach(m[1]!, { ...ctx.cli, base_dir: dir }, ctx.targets).inside
           )
             return RUNS_CLI;
       }

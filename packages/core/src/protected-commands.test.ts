@@ -812,3 +812,45 @@ describe("rule 1c: patterns, long words and re-read scripts (fourth review)", ()
     ).toContain(note("couldn't check every value (too much text)"));
   });
 });
+
+describe("rule 1c with secret protected paths (fifth review)", () => {
+  // As the gateway builds it: the key directory and the keys are secret (rule 1b refuses even a
+  // read of a directory that holds them). Rule 1c keeps asking about such a directory instead.
+  const secret: ProtectedPaths = {
+    ...spec,
+    paths: [
+      {
+        path: "/home/u/.config/consent-layer",
+        label: "Consent Layer's key directory",
+        secret: true,
+      },
+      ...spec.paths.map((p) => ({ ...p, secret: true })),
+    ],
+  };
+
+  it.each(["cd ~ && ls", "ls -la ~/.config", "echo $HOME"])(
+    "asks about %s, never denies it",
+    (command) => {
+      const check = shell(command, secret);
+      expect(check.hit).toBeUndefined();
+      expect(check.review?.join(" ")).toContain(
+        "points at a directory that holds Consent Layer's key directory",
+      );
+    },
+  );
+
+  it("denies a path inside the key directory, whatever the file", () => {
+    expect(
+      shell("cat ~/.config/consent-layer/whatever", secret).hit?.what,
+    ).toBe("uses Consent Layer's key directory");
+  });
+
+  it("asks about a path it cannot resolve: a /proc path, a file: URL with a host", () => {
+    expect(shell("cat /proc/self/cwd/x", secret).review?.join(" ")).toContain(
+      "a /proc path that depends on the process",
+    );
+    expect(shell("curl file://evil/x", secret).review?.join(" ")).toContain(
+      "file: URL",
+    );
+  });
+});

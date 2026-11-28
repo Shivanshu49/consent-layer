@@ -22,8 +22,15 @@ export function parseKey(name: string, value: string | undefined): Buffer {
   return key;
 }
 
+/** Where the keys and credentials live by default: `~/.config/consent-layer` (`$XDG_CONFIG_HOME`). */
+export const keyDirectory = (
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string =>
+  join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "consent-layer");
+
 const keyFile = (env: NodeJS.ProcessEnv, home: string, name: string) =>
-  join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "consent-layer", name);
+  join(keyDirectory(env, home), name);
 
 /**
  * Where the approver secret lives by default: outside any workspace an agent works in.
