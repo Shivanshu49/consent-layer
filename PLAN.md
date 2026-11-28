@@ -168,6 +168,7 @@ consent-layer/
 - [ ] P2.1a2, password + TOTP sign-in (moved out of P2.1 on 2026-11-28): it would only sign the desktop browser in for viewing and tightening, and a code typed there can be redirected like a passkey tap. Recovery today: `pnpm consent:enroll --reset`.
 - [ ] Revisions and gateways screens in the approvals app (read-only; confirming and rejecting stay in the terminal or on the phone). Moved out of P2.1 on 2026-11-28.
 - [ ] Security-key enrolment in the terminal through libfido2, so no browser touches the ceremony at all. Moved out of P2.1 on 2026-11-28.
+- [ ] Protected commands, the known gaps: a script written to a file (by a filesystem tool) and run later, and words split across shell variables. Checking file-write contents too would cover the first.
 - [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today, risk comes from name inference, plus user-local manifests such as the demo's Gmail ones.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.

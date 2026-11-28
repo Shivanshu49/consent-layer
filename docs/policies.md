@@ -6,18 +6,19 @@ The gateway decides every tool call before it runs: **ALLOW**, **DELAY**, **ASK*
 
 Rules run in this order; the first that applies wins.
 
-| #   | Rule                                                                                         | Result                                                | `rule_id`        |
-| --- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------- |
-| 1   | `kill_switch` is on                                                                          | DENY                                                  | `kill_switch`    |
-| 1b  | A path parameter points at a [protected path](#protected-paths)                              | DENY                                                  | `protected_path` |
-| 2   | A `deny` policy matches                                                                      | DENY                                                  | `policy:<id>`    |
-| 3   | A limit would be exceeded                                                                    | DENY                                                  | `limit:<id>`     |
-| 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3 | ASK (DENY at risk 3, or if a value could not be read) | `provenance`     |
-| 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                     | DELAY                                                 | `policy:<id>`    |
-| 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address)             | ASK                                                   | `needs_review`   |
-| 7   | Risk tier: 0 or 1                                                                            | ALLOW                                                 | `risk_tier`      |
-|     | Risk tier: 2 or 3                                                                            | ASK                                                   | `risk_tier`      |
-| –   | Anything goes wrong while deciding                                                           | ASK                                                   | `fail_closed`    |
+| #   | Rule                                                                                                                                     | Result                                                | `rule_id`           |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------- |
+| 1   | `kill_switch` is on                                                                                                                      | DENY                                                  | `kill_switch`       |
+| 1b  | A path parameter points at a [protected path](#protected-paths)                                                                          | DENY                                                  | `protected_path`    |
+| 1c  | A call that runs commands reaches Consent Layer's CLIs, key helpers or protected paths ([protected commands](#protected-commands))       | DENY                                                  | `protected_command` |
+| 2   | A `deny` policy matches                                                                                                                  | DENY                                                  | `policy:<id>`       |
+| 3   | A limit would be exceeded                                                                                                                | DENY                                                  | `limit:<id>`        |
+| 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3                                             | ASK (DENY at risk 3, or if a value could not be read) | `provenance`        |
+| 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                                                                 | DELAY                                                 | `policy:<id>`       |
+| 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address, an encoded blob or a bare `consent-layer` in a command) | ASK                                                   | `needs_review`      |
+| 7   | Risk tier: 0 or 1                                                                                                                        | ALLOW                                                 | `risk_tier`         |
+|     | Risk tier: 2 or 3                                                                                                                        | ASK                                                   | `risk_tier`         |
+| –   | Anything goes wrong while deciding                                                                                                       | ASK                                                   | `fail_closed`       |
 
 Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): your own manifests, the gateway's bundled ones, the server's own (which can only raise risk), or, failing those, the tool's name. A tool whose name (or server name, or embedded manifest action) says it runs commands or code, such as `exec`, `run_command`, `shell`, `bash`, `terminal` or `eval`, is risk 3 unless your own manifest says otherwise. Rule 4 relies on [provenance tracking](./provenance.md).
 
@@ -156,7 +157,21 @@ Built in, before every policy, and not configurable: a tool call is denied if an
 
 The path is resolved the way the OS would before comparing: relative to the folder that holds `consent.config.json`, `~` and `file://` expanded, `../` collapsed, symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded. Writes (risk 1 and up) are also refused on a directory that contains one of these paths, since moving or deleting it would reach them. A held action is checked again just before it runs, in case a path became a symlink meanwhile.
 
-This covers tools that take paths. It does not see inside shell commands, so tools that run commands or code are risk 3 by default (below) and asked about every time: read the command before you approve it, because an approved `cat .env` reads the file. See the [threat model](./THREAT_MODEL.md).
+This covers tools that take paths. Commands get a check of their own (next section), which is best-effort, so tools that run commands or code are still risk 3 by default and asked about every time: read the command before you approve it, because an approved `cat .env` that slipped past the check reads the file. See the [threat model](./THREAT_MODEL.md).
+
+## Protected commands
+
+Built in, right after protected paths, and not configurable: a call to a tool that runs commands is denied if any of its strings reaches Consent Layer's CLIs, key helpers or protected paths (and asked about if it only mentions `consent-layer`, below). A tool runs commands if its action name says so (`exec`, `shell`, `bash`, `terminal`, `run_command`, ...) or it has a parameter whose name ends in `command`, `cmd`, `script`, `args`, `argv`, `arguments`, `shell` or `exec` (`shell_command` and `run_args` count, `scriptId` does not). Every string value of such a call (nested ones too) is checked for:
+
+- the Consent Layer CLIs: `consent:<anything>` (`pnpm consent:approve`, `npm run consent:enroll`, ...) and their entry files (`apps/api/dist/approve.js`, `enroll.js`, `passkeys.js`);
+- core's key helpers (`signServiceToken`, `approverSecretFile`, `readKeyFile`);
+- any protected path: `.env*`, `consent.config.json`, the key files, the audit checkpoint log, `state_dir`, `manifests_dir`, by full path, by path from your home directory, by file name, or through a glob (`/secure/k/appr.k?y`).
+
+Before checking, each string is normalised: Unicode folded (NFKC), invisible characters removed, lowercased, backslash escapes decoded (`\x63`, `\143`, `\u0063`, `$'...'`), quotes dropped, and `$HOME`, `${HOME}` and `~` expanded; path-like words are resolved like protected paths (`../`, symlinks). So `script -qc 'pnpm consent:approve X'`, `expect -c 'spawn pnpm consent:approve ...'`, `bash -c "..."`, `pnpm "consent:"'approve'` and `cat "${HOME}"/.config/'consent-layer'/approver.key` are all denied. Base64-looking blobs are decoded and checked too, and a blob is always a value Consent Layer could not read: the call is asked about (`needs_review`), and denied when it came from content the agent read at risk 2 or more.
+
+A bare `consent-layer` (`npx consent-layer`, a `@consent-layer/*` package, the config directory with no key file named) is not denied but asked about, the same way (`needs_review`, the reason says `"command" mentions consent-layer (Consent Layer itself)`), so an agent working in a checkout of Consent Layer can still run its tests once you approve. A key file inside that directory is a protected path and still denied.
+
+This is **best-effort**. It stops an approval of `pnpm consent:approve` (run through `script` or `expect` to fake a terminal) slipping through among other commands, and the agent reading a key file by name. It does not stop an agent that can run code as you: it can split a word across shell variables, write a script to a file and run it later, or read the key in a program of its own. That is the same-user shell problem, fixed by Phase 5's OS-user isolation ([threat model](./THREAT_MODEL.md)).
 
 ## When the API is unreachable
 

@@ -3,6 +3,7 @@ import {
   type Manifest,
   type ResolvedManifest,
 } from "./manifest.js";
+import { checkProtectedCommand } from "./protected-commands.js";
 import { type ProtectedPaths, findProtectedPath } from "./protected-paths.js";
 import {
   type Limit,
@@ -100,6 +101,8 @@ const withNotes = (reason: string, notes: readonly string[]) =>
 /**
  * Decides ALLOW / DELAY / ASK / DENY for one proposed action. Rules, first match wins:
  * 1. kill switch -> DENY. 1b. a path param pointing at a protected path -> DENY.
+ * 1c. a command-running call that references the Consent Layer CLIs, keys or protected paths -> DENY
+ *     (a bare `consent-layer` mention: ASK, needs_review).
  * 2. deny policy -> DENY. 3. blast-radius limit -> DENY.
  * 4. untrusted provenance and risk >= 2 -> ASK (risk 3, or any unreadable value -> DENY).
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
@@ -159,13 +162,21 @@ function evaluate(
       };
     }
   }
+  const command = checkProtectedCommand(action, params, protected_paths);
+  if (command.hit) {
+    return {
+      decision: "DENY",
+      rule_id: "protected_command",
+      reason: `Blocked: "${command.hit.param.slice(0, 64)}" ${command.hit.what}; agents may not do that through a tool.`,
+    };
+  }
   const fromContent = provenance_detail
     ? `${READ_FROM}: ${provenance_detail}`
     : READ_FROM;
-  // Values a rule could not read ("1.5k", an object without an address). They never decide on
-  // their own: the call is asked about (never allowed, never silently denied), unless a later rule
-  // denies it for its own reason.
-  const review: string[] = [];
+  // Values a rule could not read ("1.5k", an object without an address, an encoded blob in a
+  // command), and a command that mentions consent-layer. They never decide on their own: the call is asked about (never allowed, never
+  // silently denied), unless a later rule denies it for its own reason.
+  const review: string[] = [...(command.review ?? [])];
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;
