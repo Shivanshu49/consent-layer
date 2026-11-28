@@ -204,6 +204,7 @@ describe("consent:doctor", () => {
             GITHUB_TOKEN: { file: "github.token" },
             SLACK_TOKEN: { file: "slack.token" },
             OPEN: { file: "open.token" },
+            OWN: { file: "approver.key" },
             MODE: "ro",
           },
         },
@@ -225,6 +226,13 @@ describe("consent:doctor", () => {
     expect(found).toContain(
       `server "github" SLACK_TOKEN ${join(keys, "slack.token")}: missing`,
     );
+    expect(
+      found.some((w) =>
+        w.startsWith(
+          `server "github" OWN: the gateway refuses this file name (one of Consent Layer's own`,
+        ),
+      ),
+    ).toBe(true);
     expect(
       found.some(
         (w) => w.startsWith('server "github" OPEN') && w.includes("chmod 600"),

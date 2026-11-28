@@ -124,15 +124,39 @@ export function credentialFile(
 }
 
 /**
+ * Consent Layer's own files in the key directory, by default name: the five keys, every credential
+ * file, the audit checkpoint log, and the keys still to come (the forwarder's, web push's). No
+ * tool server is ever handed one.
+ */
+export const RESERVED_FILE_NAMES: readonly string[] = [
+  "approver.key",
+  "service.key",
+  "audit.key",
+  "session.key",
+  "forwarder.key",
+  "vapid.key",
+  "audit-checkpoints.log",
+  ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
+];
+
+/**
  * A credential file named in `consent.config.json` (`"env": { "GITHUB_TOKEN": { "file":
- * "github.token" } }`): a plain name in the key directory, which tools may not touch.
+ * "github.token" } }`): a plain name in the key directory, which tools may not touch. Never one of
+ * Consent Layer's own files, in any case (macOS and Windows ignore it) or with anything after it
+ * (`approver.key.bak`, Windows' trailing `.`).
  */
 export const CredentialFileName = z
   .string()
   .regex(
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
     "a file name in the key directory (letters, digits, '.', '_', '-'; no '/')",
-  );
+  )
+  .refine((name) => {
+    const lower = name.toLowerCase();
+    return !RESERVED_FILE_NAMES.some(
+      (own) => lower === own || lower.startsWith(`${own}.`),
+    );
+  }, "one of Consent Layer's own keys or credentials, which no tool server gets: give the server's token a file of its own, e.g. github.token");
 
 const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/i;
 

@@ -293,12 +293,14 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
       continue;
     }
     for (const [name, value] of Object.entries(server.env ?? {})) {
-      const file = CredentialFileName.safeParse(
-        value && typeof value === "object" && "file" in value
-          ? value.file
-          : undefined,
-      );
-      if (file.success)
+      if (!value || typeof value !== "object" || !("file" in value)) continue;
+      const file = CredentialFileName.safeParse(value.file);
+      if (!file.success)
+        findings.push({
+          level: "warn",
+          text: `server "${server.name}" ${name}: the gateway refuses this file name (${file.error.issues[0]?.message ?? "not valid"})`,
+        });
+      else
         findings.push(
           checkPrivate(
             `server "${server.name}" ${name}`,

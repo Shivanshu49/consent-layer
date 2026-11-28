@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -254,6 +254,28 @@ describe("serverEnv: credential files from the key directory", () => {
     expect(() =>
       serverEnv(server({ T: { file: "open.token" } }), {}, home),
     ).toThrow(/readable by other users; run chmod 600/);
+  });
+
+  it("never hands a server one of Consent Layer's own files, by name, moved or linked", async () => {
+    await expect(
+      loadConfig(
+        await configFile({
+          servers: [
+            { name: "s", command: "x", env: { T: { file: "Approver.key" } } },
+          ],
+        }),
+      ),
+    ).rejects.toThrow(/one of Consent Layer's own keys or credentials/);
+    writeFileSync(join(keys, "moved.key"), "k\n", { mode: 0o600 });
+    symlinkSync(join(keys, "moved.key"), join(keys, "link.token"));
+    for (const file of ["moved.key", "link.token"])
+      expect(() =>
+        serverEnv(
+          server({ T: { file } }),
+          { CONSENT_APPROVER_SECRET_FILE: join(keys, "moved.key") },
+          home,
+        ),
+      ).toThrow(/one of Consent Layer's own keys or credentials/);
   });
 
   it("follows XDG_CONFIG_HOME, like the keys", () => {

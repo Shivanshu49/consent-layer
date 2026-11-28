@@ -43,7 +43,7 @@ Take the servers from Claude Desktop's `mcpServers` and list them in a `consent.
 ```
 
 - `name`: lowercase letters, digits and hyphens. It becomes the tool prefix and the action namespace (`github.merge_pull_request`).
-- `command` / `args` / `env`: how to start a local server. `env` is added to a minimal safe environment (`PATH`, `HOME`, …), not to your whole shell environment. A token is never written here: `{ "file": "github.token" }` names a `chmod 600` file in `~/.config/consent-layer` (below).
+- `command` / `args` / `env`: how to start a local server. `env` is added to a minimal safe environment (`PATH`, `HOME`, …), not to your whole shell environment. A token is never written here: `{ "file": "github.token" }` names a `chmod 600` file in `~/.config/consent-layer` (below). The name is a plain file name, never one of Consent Layer's own keys or credentials (`approver.key`, `data.key`, `database.url`, ..., in any letter case or with a suffix such as `.bak`), and the gateway refuses a file that is one of them under another name (a link, or a file a `CONSENT_*_FILE` variable moved there).
 - `url`: a Streamable HTTP server. Servers that need authentication are not supported yet.
 - `manifests_dir` (optional): your own [Action Manifests](../spec/action-manifest-v0.1.md). They decide which parameters may appear in logs; without one, every parameter is logged as `[redacted]`.
 - `aliases` (optional): apply a local manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.

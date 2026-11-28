@@ -8,6 +8,8 @@ import {
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
+  CredentialFileName,
+  RESERVED_FILE_NAMES,
   keyDirectory,
   loadServiceSecret,
   parseKey,
@@ -203,6 +205,40 @@ describe("approver secret file", () => {
     expect(() => readKeyFile("K", file)).toThrow("chmod 600");
     expect(() => readKeyFile("K", join(dir, "missing"))).toThrow("cannot read");
     expect(() => readKeyFile("K", dir)).toThrow("not a regular file");
+  });
+});
+
+describe("CredentialFileName", () => {
+  it("takes a plain file name of the server's own", () => {
+    for (const name of ["github.token", "slack-bot_2.token", "A.b"])
+      expect(CredentialFileName.safeParse(name).success).toBe(true);
+  });
+
+  it("refuses Consent Layer's own files, in any case or with a suffix, and anything not a plain name", () => {
+    expect(RESERVED_FILE_NAMES).toEqual(
+      expect.arrayContaining([
+        ...["approver.key", "service.key", "audit.key", "session.key"],
+        ...["data.key", "forwarder.key", "vapid.key", "audit-checkpoints.log"],
+        ...["database.url", "migration-database.url", "redis.password"],
+        ...["postgres.password", "postgres-app.password"],
+      ]),
+    );
+    for (const name of [
+      ...RESERVED_FILE_NAMES,
+      "Approver.KEY",
+      "approver.key.",
+      "approver.key.bak",
+      "data.key.1234.tmp",
+      "",
+      ".hidden",
+      "../x.token",
+      "a/b",
+      "a\\b",
+      "/etc/passwd",
+      "x:stream",
+      "x".repeat(129),
+    ])
+      expect(CredentialFileName.safeParse(name).success, name).toBe(false);
   });
 });
 

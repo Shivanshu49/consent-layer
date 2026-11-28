@@ -1,4 +1,4 @@
-import { unwatchFile, watchFile } from "node:fs";
+import { statSync, unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -270,17 +270,31 @@ export function serverEnv(
   home: string = homedir(),
 ): Record<string, string> | undefined {
   if ("url" in server || !server.env) return undefined;
+  const own = ownSecretFiles(env, home).map(({ path }) => fileId(path));
   return Object.fromEntries(
-    Object.entries(server.env).map(([name, value]) => [
-      name,
-      typeof value === "string"
-        ? value
-        : readSecretFile(
-            `server "${server.name}" env ${name}`,
-            join(keyDirectory(env, home), value.file),
-          ),
-    ]),
+    Object.entries(server.env).map(([name, value]) => {
+      if (typeof value === "string") return [name, value];
+      const what = `server "${server.name}" env ${name}`;
+      const path = join(keyDirectory(env, home), value.file);
+      // The schema refuses their default names; this catches one moved by its variable or linked.
+      const id = fileId(path);
+      if (id && own.includes(id))
+        throw new Error(
+          `${what}: ${path} is one of Consent Layer's own keys or credentials, which no tool server gets`,
+        );
+      return [name, readSecretFile(what, path)];
+    }),
   );
+}
+
+/** Device and inode: the same file under any name, link or letter case. */
+function fileId(path: string): string | undefined {
+  try {
+    const { dev, ino } = statSync(path);
+    return `${dev}:${ino}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -292,6 +306,26 @@ export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
     throw new Error(
       "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only the API reads the approver secret, from its own chmod 600 file.",
     );
+}
+
+/** Consent Layer's own keys and credentials, wherever their variables move them. */
+function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
+  return [
+    // Its path only: the gateway never reads it.
+    { path: approverSecretFile(env, home), label: "the approver secret file" },
+    { path: serviceSecretFile(env, home), label: "the gateway's secret file" },
+    { path: auditKeyFile(env, home), label: "the audit key file" },
+    { path: auditAnchorFile(env, home), label: "the audit checkpoint log" },
+    {
+      path: sessionSecretFile(env, home),
+      label: "the browser session key file",
+    },
+    // The database URLs, the Redis and Postgres passwords, the data key.
+    ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({
+      path: credentialFile(kind as CredentialKind, env, home),
+      label,
+    })),
+  ].map((file) => ({ ...file, secret: true }));
 }
 
 /**
@@ -316,38 +350,7 @@ export function protectedPathsFor(
       },
       { path: resolve(configFile), label: "the Consent Layer config file" },
       { path: config.state_dir, label: "Consent Layer's state directory" },
-      // Its path only: the gateway never reads it.
-      {
-        path: approverSecretFile(env, home),
-        label: "the approver secret file",
-        secret: true,
-      },
-      {
-        path: serviceSecretFile(env, home),
-        label: "the gateway's secret file",
-        secret: true,
-      },
-      {
-        path: auditKeyFile(env, home),
-        label: "the audit key file",
-        secret: true,
-      },
-      {
-        path: auditAnchorFile(env, home),
-        label: "the audit checkpoint log",
-        secret: true,
-      },
-      {
-        path: sessionSecretFile(env, home),
-        label: "the browser session key file",
-        secret: true,
-      },
-      // The database URLs, the Redis and Postgres passwords, the data key.
-      ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({
-        path: credentialFile(kind as CredentialKind, env, home),
-        label,
-        secret: true,
-      })),
+      ...ownSecretFiles(env, home),
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]
         : []),
