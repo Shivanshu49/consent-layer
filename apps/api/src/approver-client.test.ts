@@ -22,6 +22,7 @@ const server = createServer((req, res) => {
     );
     return;
   }
+  if (req.url === "/hang") return; // never answers
   if (req.url === "/conflict") {
     res.statusCode = 409;
     res.end(
@@ -78,5 +79,15 @@ describe("approverClient", () => {
       reason: "Cannot approve: the action is denied",
       message: "/conflict failed (409): Cannot approve: the action is denied",
     });
+  });
+
+  it("gives up on an API that does not answer, and says a POST may still have gone through", async () => {
+    const call = approverClient(base, randomBytes(32), { timeoutMs: 100 });
+    await expect(call("GET", "/hang")).rejects.toThrow(
+      "No answer from the Consent Layer API within 0.1 s (/hang).",
+    );
+    await expect(call("POST", "/hang")).rejects.toThrow(
+      "No answer from the Consent Layer API within 0.1 s (/hang): it may still have gone through, check its status.",
+    );
   });
 });

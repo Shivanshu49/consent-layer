@@ -17,13 +17,27 @@ export class ApiError extends Error {
  * `pnpm consent:passkeys`, `pnpm consent:approve` and friends). Each call signs a fresh
  * one-minute approver token.
  */
-export function approverClient(apiUrl: string, approverSecret: Buffer) {
+export function approverClient(
+  apiUrl: string,
+  approverSecret: Buffer,
+  { timeoutMs = 30_000 }: { timeoutMs?: number } = {},
+) {
   const base = apiUrl.replace(/\/+$/, "");
   return async (
     method: "GET" | "POST",
     path: string,
     body?: unknown,
   ): Promise<unknown> => {
+    const signal = AbortSignal.timeout(timeoutMs);
+    // A POST that timed out may have reached the API: never say it changed nothing.
+    const noAnswer = () =>
+      new Error(
+        `No answer from the Consent Layer API within ${timeoutMs / 1000} s (${path})${method === "POST" ? ": it may still have gone through, check its status" : ""}.`,
+      );
+    const unreachable = () =>
+      new Error(
+        `Cannot reach the Consent Layer API at ${apiUrl}: is it running? (CONSENT_API_URL sets where)`,
+      );
     const res = await fetch(`${base}${path}`, {
       method,
       headers: {
@@ -31,12 +45,14 @@ export function approverClient(apiUrl: string, approverSecret: Buffer) {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal,
     }).catch(() => {
-      throw new Error(
-        `Cannot reach the Consent Layer API at ${apiUrl}: is it running? (CONSENT_API_URL sets where)`,
-      );
+      throw signal.aborted ? noAnswer() : unreachable();
     });
-    const reply: unknown = await res.json().catch(() => null);
+    const reply: unknown = await res.json().catch(() => {
+      if (signal.aborted) throw noAnswer();
+      return null;
+    });
     if (!res.ok) {
       const message = z.object({ message: z.string() }).safeParse(reply);
       const reason = message.success

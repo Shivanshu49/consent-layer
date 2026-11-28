@@ -6,13 +6,14 @@ import {
   describeRevision,
   run,
 } from "./approve.js";
+import { policySetHash } from "@consent-layer/core";
 import { ApiError } from "./approver-client.js";
 import { PromptAborted } from "./prompt.js";
 
 const ID = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 const REV = "01JREV0000000000000000000A";
 const GW = "01JGW00000000000000000000B";
-const HASH = "a".repeat(64);
+const HASH = policySetHash({ policies: [], limits: [] });
 const ESC = "\u001b";
 
 const action = (over: Record<string, unknown> = {}) => ({
@@ -400,6 +401,22 @@ describe("confirming means typing the operation's word", () => {
     expect(t.lines.some((l) => l.includes(HASH))).toBe(true);
     expect(t.posts()).toEqual([
       ["POST", `/policies/revisions/${REV}/confirm`, { content_hash: HASH }],
+    ]);
+  });
+
+  it("shows and confirms nothing when a revision's content does not match its hash", async () => {
+    const t = fake(
+      {
+        [`GET /policies/revisions/${REV}`]: revision({
+          content_hash: "b".repeat(64),
+        }),
+      },
+      ["confirm"],
+    );
+    expect(await run(["revisions", REV, "confirm"], t.io)).toBe(1);
+    expect(t.posts()).toEqual([]);
+    expect(t.lines).toEqual([
+      "This revision's content does not match its hash: nothing shown, nothing sent.",
     ]);
   });
 

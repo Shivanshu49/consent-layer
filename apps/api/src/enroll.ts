@@ -17,7 +17,7 @@ import {
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
 import { knownProvider } from "./passkey-providers.js";
-import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
+import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 const Issued = z.object({
   id: z.string(),
@@ -192,11 +192,20 @@ if (
         `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
       );
     console.log(
-      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${expires_at}:\n\n  ${url}\n\nWaiting for the passkey (Ctrl-C stops waiting; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
+      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${expires_at}:\n\n  ${url}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
     );
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
+    });
+    // Ctrl-C works while waiting too, not only at the question (readline holds the terminal).
+    stopOnCtrlC(rl, {
+      posting: () => false,
+      print: () =>
+        console.log(
+          "\nStopped. A passkey added meanwhile stays inactive and is deleted within ten minutes.",
+        ),
+      exit: (code) => process.exit(code),
     });
     try {
       const outcome = await confirmPasskey({

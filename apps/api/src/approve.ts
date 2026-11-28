@@ -17,11 +17,12 @@ import {
   Ulid,
   approverSecretFile,
   forTerminal,
+  policySetHash,
   readKeyFile,
 } from "@consent-layer/core";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
-import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
+import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 export type Call = ReturnType<typeof approverClient>;
 export interface Io {
@@ -365,6 +366,15 @@ async function revisions(
   const r = RevisionShownSchema.parse(
     await io.call("GET", `/policies/revisions/${id}`),
   );
+  // The hash you confirm must be the content you are shown: check it before showing anything.
+  if (
+    policySetHash({ policies: r.policies, limits: r.limits }) !== r.content_hash
+  ) {
+    io.print(
+      "This revision's content does not match its hash: nothing shown, nothing sent.",
+    );
+    return 1;
+  }
   for (const line of describeRevision(r)) io.print(line);
   if (!op) return 0;
   if (r.status !== "pending") {
@@ -526,13 +536,28 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const main = async () => {
-    const call = approverClient(
+    const api = approverClient(
       process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
     );
+    // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.
+    let posting = 0;
+    const call: Call = async (method, path, body) => {
+      if (method === "POST") posting++;
+      try {
+        return await api(method, path, body);
+      } finally {
+        if (method === "POST") posting--;
+      }
+    };
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
+    });
+    stopOnCtrlC(rl, {
+      posting: () => posting > 0,
+      print: (line) => console.log(`\n${line}`),
+      exit: (code) => process.exit(code),
     });
     try {
       process.exitCode = await run(process.argv.slice(2), {
