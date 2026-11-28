@@ -634,7 +634,7 @@ export async function startGateway({
         ts: new Date().toISOString(),
         agent,
         tool: name.slice(0, 200),
-        params: redactParams(args),
+        params: redactParams(args, undefined, { denied: true }),
       });
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,
@@ -675,7 +675,9 @@ export async function startGateway({
         decision: decision.decision,
         rule_id: decision.rule_id,
         reason: decision.reason,
-        params: redactParams(params, manifest),
+        params: redactParams(params, manifest, {
+          denied: decision.decision === "DENY",
+        }),
         ...extra,
       });
       return (status: ActionStatus, more: Record<string, unknown> = {}) =>
@@ -896,7 +898,9 @@ export async function startGateway({
         rule_id: decision.rule_id,
         reason: decision.reason.slice(0, 2000),
         status,
-        params_preview: redactParams(params, manifest),
+        params_preview: redactParams(params, manifest, {
+          denied: decision.decision === "DENY",
+        }),
         finished_at: new Date().toISOString(),
         ...(error ? { error } : {}),
       });

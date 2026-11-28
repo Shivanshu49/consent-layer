@@ -68,7 +68,15 @@ const writeShows = (name: string, value: unknown) =>
   value === null ||
   (typeof value !== "string" && typeof value !== "object");
 
-function clip(value: unknown, depth: number, write: boolean): unknown {
+/** What stands in for written content: its summary, or nothing at all for a denied call. */
+type Summary = (value: unknown) => string;
+
+function clip(
+  value: unknown,
+  depth: number,
+  write: boolean,
+  summary: Summary,
+): unknown {
   if (typeof value === "string") {
     return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}…` : value;
   }
@@ -77,7 +85,7 @@ function clip(value: unknown, depth: number, write: boolean): unknown {
   if (Array.isArray(value)) {
     const items = value
       .slice(0, MAX_ITEMS)
-      .map((item) => clip(item, depth + 1, write));
+      .map((item) => clip(item, depth + 1, write, summary));
     const hidden = value.length - MAX_ITEMS;
     return hidden > 0 ? [...items, `…(+${hidden} more)`] : items;
   }
@@ -85,10 +93,10 @@ function clip(value: unknown, depth: number, write: boolean): unknown {
     Object.entries(value).map(([key, item]) => [
       key,
       isContentKey(key) || (write && !writeShows(key, item))
-        ? contentSummary(item)
+        ? summary(item)
         : looksSecret(key)
           ? REDACTED
-          : clip(item, depth + 1, write),
+          : clip(item, depth + 1, write, summary),
     ]),
   );
 }
@@ -131,12 +139,16 @@ export function secretsFilesIn(params: unknown): {
  * Written content (`content`, `edits`, `oldText`, ... at any depth) is always only its size and
  * sha256, whatever the manifest lists. On a write (risk >= 1 with a path param) so is every
  * other text but its paths and a little metadata (`message`, `branch`, `owner`, `repo`,
- * `encoding`, `mode`), and a write to a secrets file shows nothing at all.
+ * `encoding`, `mode`), and a write to a secrets file shows nothing at all. A denied call
+ * (`denied`) carries no summary either: its content is "[redacted]", since it never runs and
+ * nobody needs to compare it.
  */
 export function redactParams(
   params: unknown,
   manifest?: Pick<Manifest, "params_preview" | "risk">,
+  { denied = false }: { denied?: boolean } = {},
 ): Record<string, unknown> {
+  const summary: Summary = denied ? () => REDACTED : contentSummary;
   if (params === undefined) return {};
   if (params === null || typeof params !== "object" || Array.isArray(params)) {
     return { "(params)": REDACTED };
@@ -154,12 +166,12 @@ export function redactParams(
     entries.map(([name, value]) => [
       name,
       isContentKey(name)
-        ? contentSummary(value)
+        ? summary(value)
         : !shown.has(name) || looksSecret(name)
           ? REDACTED
           : write && !writeShows(name, value)
-            ? contentSummary(value)
-            : clip(value, 0, write),
+            ? summary(value)
+            : clip(value, 0, write, summary),
     ]),
   );
 }

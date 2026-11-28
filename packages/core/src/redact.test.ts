@@ -374,3 +374,28 @@ describe("a write's preview shows its paths and a little metadata, nothing it co
     ).toEqual({ to: "a@x.com", subject: "Hi" });
   });
 });
+
+describe("a denied call carries no summary of its content (fifth review, L3)", () => {
+  it("is [redacted] where a held one has size and sha256", () => {
+    const params = { path: "consent.config.json", content: "x", text: "y" };
+    const manifest = {
+      risk: 2 as const,
+      params_preview: ["path", "content", "text"],
+    };
+    expect(String(redactParams(params, manifest).content)).toMatch(
+      /^\[content: 1 bytes, sha256 /,
+    );
+    expect(redactParams(params, manifest, { denied: true })).toEqual({
+      path: "consent.config.json",
+      content: REDACTED,
+      text: REDACTED,
+    });
+    expect(
+      redactParams(
+        { files: [{ path: "a", content: "x" }] },
+        { risk: 2, params_preview: ["files"] },
+        { denied: true },
+      ),
+    ).toEqual({ files: [{ path: "a", content: REDACTED }] });
+  });
+});

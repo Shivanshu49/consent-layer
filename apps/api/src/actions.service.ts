@@ -486,7 +486,9 @@ export class ActionsService {
             ruleId: decision.rule_id,
             reason: decision.reason,
             status,
-            paramsPreview: redactParams(req.params, req.manifest),
+            paramsPreview: redactParams(req.params, req.manifest, {
+              denied: decision.decision === "DENY",
+            }),
             limitParams: limitParams(rules.limits, req.params),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,

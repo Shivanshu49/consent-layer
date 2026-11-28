@@ -68,6 +68,17 @@ describe("written content never reaches the actions table or the audit log", () 
     expect(row?.c).toBeNull();
   });
 
+  it("a denied write to a protected path that is not a secrets file carries no summary either", async () => {
+    const res = await write("consent.config.json", SECRET);
+    expect(res.decision).toBe("DENY");
+    const kept = await stored();
+    expect(kept).not.toContain("sk-live");
+    expect(kept).not.toMatch(/sha256/);
+    expect(kept).toContain(
+      '"params_preview":{"path":"consent.config.json","content":"[redacted]"}',
+    );
+  });
+
   it("a held write keeps its content only encrypted: the preview has its size and sha256", async () => {
     const res = await write("notes.txt", SECRET);
     expect(res.status).toBe("pending_approval");

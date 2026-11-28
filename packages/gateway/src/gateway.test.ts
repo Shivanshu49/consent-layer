@@ -1433,10 +1433,24 @@ describe("gateway: protected paths (built-in deny)", () => {
       arguments: { path: "notes.txt", content: secret },
     });
     expect(text(held)).toContain("Not run yet");
+    // Denied, and not a secrets file: still no summary of what it would have written (L3).
+    const config = await agent.callTool({
+      name: "files__write_file",
+      arguments: { path: "consent.config.json", content: secret },
+    });
+    expect(config.isError).toBe(true);
     const logged = JSON.stringify(events);
     expect(logged).not.toContain("sk-live");
-    expect(logged).toContain("sha256");
-    expect(fake.calls.propose).toHaveLength(2);
+    expect(logged).toContain("sha256"); // the held write's preview
+    const deniedLines = events.filter(
+      (e) =>
+        e.event === "action" &&
+        e.decision === "DENY" &&
+        (e.params as { path?: string } | undefined)?.path !== undefined,
+    );
+    expect(deniedLines.length).toBeGreaterThan(0);
+    expect(JSON.stringify(deniedLines)).not.toContain("sha256");
+    expect(fake.calls.propose).toHaveLength(3);
     expect(files.ran).toEqual([]);
   });
 
