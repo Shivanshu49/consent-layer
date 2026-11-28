@@ -177,12 +177,15 @@ consent-layer/
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
 - [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
-- [ ] Remote (`url`) server authentication
+- [ ] Remote (`url`) server authentication: credential files for headers and tokens, as stdio servers have `{ "file": "<name>" }` in `env`. Today a `url` server takes only `name` and `url`, and anything else is refused with "not supported for remote servers yet" (P2.1b2a sixth review).
 - [ ] Progress notification forwarding
 - [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
 - [ ] Move manifests into the API like policies: proposals still carry the manifest that sets an action's risk. The gateway's re-check uses its own local manifests, but the API should decide with approver-confirmed manifests, not ones sent per request.
 - [ ] Rate limits in Redis for a multi-instance API (today: in memory, per API process).
 - [ ] GDPR delete vs append-only: crypto-shredding with per-user keys (encrypt each user's audit payloads with their own key; erasure destroys the key, the chain stays verifiable).
+- [ ] Allow-list for upstream tool tokens (P2.1b2a sixth review): tool credential files may come only from a folder of their own (e.g. `~/.config/consent-layer/tools/`), so a copy of a key under an unrelated name (`backup1`) can never be handed to a tool server. Today `CredentialFileName` is a deny-list (Consent Layer's own names, any case, any suffix) plus a same-file check in `serverEnv`.
+- [ ] `pnpm consent:setup` run twice at once (P2.1b2a sixth review): each removes stale temp files at start, so one can delete the other's temp file mid-write. The loser reports a problem and nothing is half-written; a lock file in the key directory would end it.
+- [ ] Compose resolves a relative `XDG_CONFIG_HOME` against `infra/` (P2.1b2a sixth review): its interpolation cannot ignore one, as core and setup do. `infra/check-secrets.sh` reports the mismatch (the path it checked and where setup writes) before compose starts.
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 
 > Targets and prices are working estimates; revise after launch data.
