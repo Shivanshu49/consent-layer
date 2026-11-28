@@ -18,6 +18,7 @@ import {
   type ReportRequest,
   type ResolvedManifest,
   DEFAULT_UNDO_WINDOW_SEC,
+  checksFor,
   decide,
   matchesAction,
   redactParams,
@@ -120,6 +121,17 @@ export interface GatewayOptions {
    * rules only, relative to the current directory.
    */
   protectedPaths?: ProtectedPaths;
+  /**
+   * The re-check of a due action whose rules 1b and 1c did not finish: when to try again (1 s,
+   * doubling to 30 s, 22 tries: about nine minutes, inside the API's ten-minute lease). `checks`
+   * replaces core's checksFor (tests: checks that do not finish).
+   */
+  recheck?: {
+    firstMs?: number;
+    maxMs?: number;
+    attempts?: number;
+    checks?: typeof checksFor;
+  };
 }
 
 export interface Gateway {
@@ -218,6 +230,12 @@ export async function startGateway({
   claimWaitMs = 25_000,
   backoff = { initialMs: 1000, maxMs: 30_000 },
   protectedPaths = { base_dir: process.cwd(), home_dir: homedir(), paths: [] },
+  recheck: {
+    firstMs: recheckFirstMs = 1000,
+    maxMs: recheckMaxMs = 30_000,
+    attempts: recheckAttempts = 22,
+    checks: recheckChecks = checksFor,
+  } = {},
 }: GatewayOptions): Promise<Gateway> {
   // A typo here would silently drop a local manifest, which may have declared a higher risk.
   for (const [from, to] of Object.entries(aliases)) {
@@ -449,13 +467,51 @@ export async function startGateway({
   };
 
   /**
+   * A due action whose re-check did not finish: it stays as it is (nothing reported) and is
+   * checked again after 1 s, 2 s, 4 s, ... (at most 30 s apart) for about nine minutes, inside the
+   * API's ten-minute lease. Logged at warn, never as forged.
+   */
+  const recheckLater = (
+    claimed: ClaimedAction,
+    attempt: number,
+    why: string,
+  ) => {
+    const delayMs = Math.min(recheckFirstMs * 2 ** attempt, recheckMaxMs);
+    const last = attempt + 1 >= recheckAttempts;
+    log({
+      event: "recheck_unfinished",
+      level: "warn",
+      id: claimed.id,
+      server: claimed.server,
+      tool: claimed.tool,
+      reason: why,
+      attempt: attempt + 1,
+      ...(last
+        ? { detail: "giving up: the API marks it failed when its lease ends" }
+        : { retry_in_ms: delayMs }),
+    });
+    if (last) return;
+    setTimeout(() => {
+      if (closing.signal.aborted) return;
+      void executeClaimed(claimed, attempt + 1).catch((err: unknown) =>
+        log({
+          event: "recheck_failed",
+          level: "error",
+          id: claimed.id,
+          error: errorMessage(err),
+        }),
+      );
+    }, delayMs).unref();
+  };
+
+  /**
    * An action that came due (undo window over, or approved). It runs at most once, and only if
    * this gateway proposed it exactly so, its own rules still allow it, and it came due the way it
    * should: a staged action through one of this gateway's delay policies and a full undo window,
    * a held one through the approver. Anything else was proposed or released by someone holding
    * the gateway's secret, not by this gateway: refused.
    */
-  const executeClaimed = async (claimed: ClaimedAction) => {
+  const executeClaimed = async (claimed: ClaimedAction, attempt = 0) => {
     const key = claimed.idempotency_key;
     const refuse = async (reason: string, detail?: string) => {
       log({
@@ -509,23 +565,28 @@ export async function startGateway({
         () => effective,
       );
     if (!rules) return forged("the confirmed rules could not be read");
-    const local = await decide(
-      {
-        manifest: proxied.manifest,
-        manifest_source: proxied.source,
-        params: claimed.params,
-        provenance: record.provenance,
-        ...(record.provenance_detail
-          ? { provenance_detail: record.provenance_detail }
-          : {}),
-      },
-      {
-        kill_switch: killSwitch,
-        protected_paths: protectedPaths,
-        policies: [...rules.policies, ...denyOnly(policies)],
-        limits: [],
-      },
-    );
+    const proposed = {
+      manifest: proxied.manifest,
+      manifest_source: proxied.source,
+      params: claimed.params,
+      provenance: record.provenance,
+      ...(record.provenance_detail
+        ? { provenance_detail: record.provenance_detail }
+        : {}),
+    };
+    // Rules 1b and 1c that did not finish (out of time, busy) say nothing about the action:
+    // never run it on them, never call it forged. Try again later; the API's lease ends it if
+    // they never finish.
+    const checks = await recheckChecks(proposed, protectedPaths);
+    if (checks.unfinished)
+      return recheckLater(claimed, attempt, checks.unfinished);
+    const local = await decide(proposed, {
+      kill_switch: killSwitch,
+      protected_paths: protectedPaths,
+      policies: [...rules.policies, ...denyOnly(policies)],
+      limits: [],
+      checks,
+    });
     if (local.decision === "DENY")
       return forged(`this gateway's rules deny it now: ${local.reason}`);
     if (record.status === "staged") {

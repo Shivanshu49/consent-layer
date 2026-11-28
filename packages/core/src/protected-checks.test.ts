@@ -257,9 +257,11 @@ const writeInput: CheckInput = { ...readInput, action: "fs.write", risk: 2 };
 const denied = (why: string) => ({
   path: { param: "", what: "", unchecked: why },
   command: {},
+  unfinished: why,
 });
 const reviewed = (why: string) => ({
   command: { review: [`${why}, needs your review`] },
+  unfinished: why,
 });
 
 describe("a check that does not finish: a read whose rule 1b did not finish is denied, whatever the cause", () => {
@@ -289,6 +291,26 @@ describe("a check that does not finish: a read whose rule 1b did not finish is d
       expect(await pool.run(readInput, budget)).toEqual(reviewed(why));
     },
   );
+});
+
+describe("a replacement worker that will not start (fifth review, L6)", () => {
+  it("is no crash: the overrun's call fails closed, and so does the next", async () => {
+    let started = 0;
+    const pool = new CheckPool({
+      size: 1,
+      waitMs: 60_000,
+      spawn: () => {
+        if (started++ === 0) return HANGS();
+        throw new Error("no more threads");
+      },
+    });
+    // The overrun's timer starts the replacement, which throws: caught, not an uncaught error.
+    expect(await pool.run(writeInput, 30)).toEqual(
+      reviewed("check took too long"),
+    );
+    expect(await pool.run(readInput, 30)).toEqual(denied("check failed"));
+    expect(started).toBe(3);
+  });
 });
 
 describe("the pool is bounded: 3 workers, 32 waiting, 100 ms of waiting", () => {

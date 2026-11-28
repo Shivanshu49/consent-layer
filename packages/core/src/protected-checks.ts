@@ -40,6 +40,12 @@ export interface ProtectedChecks {
   path?: ProtectedPathHit;
   /** Rule 1c, plus what rule 1b leaves for review (a write's unchecked path). */
   command: ProtectedCommandCheck;
+  /**
+   * Why the checks did not finish (out of time, a crash, busy), if they did not. decide() fails
+   * closed on what is above; the gateway's re-check before running a due action tries again
+   * later instead of deciding on it.
+   */
+  unfinished?: string;
 }
 
 export interface CheckInput {
@@ -74,8 +80,12 @@ function unfinished(
   why: string,
 ): ProtectedChecks {
   return input.risk === 0 && !pathsDone
-    ? { path: { param: "", what: "", unchecked: why }, command: {} }
-    : { command: { review: [`${why}, needs your review`] } };
+    ? {
+        path: { param: "", what: "", unchecked: why },
+        command: {},
+        unfinished: why,
+      }
+    : { command: { review: [`${why}, needs your review`] }, unfinished: why };
 }
 
 interface Job {

@@ -16,6 +16,7 @@ import {
   type Manifest,
   type Policy,
   PolicySchema,
+  checksFor,
   decide,
 } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -1481,6 +1482,64 @@ describe("gateway: protected paths (built-in deny)", () => {
       }),
     );
     expect(files.ran).toEqual([]);
+  });
+
+  describe("a re-check that does not finish waits and tries again (fifth review, L4)", () => {
+    const held = async (recheck: GatewayOptions["recheck"]) => {
+      const files = await fakeFiles();
+      const connected = await connect([files.upstream], {
+        protectedPaths: files.protectedPaths,
+        recheck,
+      });
+      const reply = await connected.agent.callTool({
+        name: "files__write_file",
+        arguments: { path: "notes.txt", content: "x" },
+      });
+      const id = /action ([0-9A-Z]{26})/.exec(text(reply))?.[1] ?? "";
+      expect(id).not.toBe("");
+      return { ...connected, files, id };
+    };
+    const unfinished = { command: {}, unfinished: "check took too long" };
+    const warnings = (events: LogEvent[]) =>
+      events.filter((e) => e.event === "recheck_unfinished");
+
+    it("runs the approved action once its checks finish, and never calls it forged", async () => {
+      let calls = 0;
+      const { fake, events, files, id } = await held({
+        firstMs: 10,
+        checks: (action, paths) =>
+          calls++ === 0
+            ? Promise.resolve(unfinished)
+            : checksFor(action, paths),
+      });
+      fake.approve(id);
+      await eventually(() => expect(files.ran).toEqual(["write notes.txt"]));
+      expect(warnings(events)).toMatchObject([
+        { level: "warn", id, reason: "check took too long", attempt: 1 },
+      ]);
+      expect(JSON.stringify(fake.calls.reports)).not.toContain("forged");
+      expect(fake.calls.reports).toContainEqual({
+        id,
+        req: expect.objectContaining({ status: "done" }) as unknown,
+      });
+    });
+
+    it("never runs it on unfinished checks, and gives up without reporting it failed", async () => {
+      const { fake, events, files, id } = await held({
+        firstMs: 5,
+        attempts: 3,
+        checks: () => Promise.resolve(unfinished),
+      });
+      fake.approve(id);
+      await eventually(() => expect(warnings(events)).toHaveLength(3));
+      await sleep(50);
+      expect(files.ran).toEqual([]);
+      expect(fake.calls.reports.filter((r) => r.id === id)).toEqual([]);
+      expect(warnings(events).at(-1)).toMatchObject({
+        attempt: 3,
+        detail: "giving up: the API marks it failed when its lease ends",
+      });
+    });
   });
 });
 

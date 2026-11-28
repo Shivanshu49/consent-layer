@@ -40,7 +40,7 @@ Scope: Phase 1 and P2.1 (the approvals app's sign-in). One user, one machine: th
 
 - it proposed that action itself (recorded in `state_dir`, params hashed);
 - the claimed params are exactly the ones it recorded;
-- its own rules, evaluated again just before running, do not deny it (kill switch, protected paths, deny policies);
+- its own rules, evaluated again just before running, do not deny it (kill switch, protected paths, deny policies), and that check finished: one that ran out of time or found the workers busy runs nothing, and is tried again later (logged at `warn`, never as forged);
 - a staged action matches a confirmed delay policy, and the full undo window has passed by the gateway's own clock;
 - a held action was approved through the approver scope.
 
