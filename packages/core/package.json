@@ -23,6 +23,7 @@
     "zod": "^4"
   },
   "devDependencies": {
-    "ajv": "^8"
+    "ajv": "^8",
+    "tsx": "4.23.15"
   }
 }

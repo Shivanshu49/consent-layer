@@ -148,25 +148,28 @@ describe("decide: protected paths come right after the kill switch", () => {
     description: "Read a file.",
   };
 
-  it("denies a read of .env before any other rule, but after the kill switch", () => {
+  it("denies a read of .env before any other rule, but after the kill switch", async () => {
     const action = {
       manifest: readFile,
       params: { path: "../work/.env" },
       provenance: "user" as const,
     };
-    expect(decide(action, { protected_paths: spec })).toMatchObject({
+    expect(await decide(action, { protected_paths: spec })).toMatchObject({
       decision: "DENY",
       rule_id: "protected_path",
       reason:
         'Blocked: "path" points at a .env file, which agents may not read or change.',
     });
     expect(
-      decide(action, { protected_paths: spec, kill_switch: true }).rule_id,
+      (await decide(action, { protected_paths: spec, kill_switch: true }))
+        .rule_id,
     ).toBe("kill_switch");
     expect(
-      decide(
-        { ...action, params: { path: "notes.txt" } },
-        { protected_paths: spec },
+      (
+        await decide(
+          { ...action, params: { path: "notes.txt" } },
+          { protected_paths: spec },
+        )
       ).decision,
     ).toBe("ALLOW");
   });
@@ -187,17 +190,19 @@ describe("protected paths: every value is checked, or the call does not run", ()
       { protected_paths: spec },
     );
 
-  it("checks the 201st path of a read (it used to stop at 200)", () => {
+  it("checks the 201st path of a read (it used to stop at 200)", async () => {
     expect(
-      read({ paths: [...Array<string>(200).fill("notes.txt"), key] }),
+      await read({ paths: [...Array<string>(200).fill("notes.txt"), key] }),
     ).toMatchObject({
       decision: "DENY",
       rule_id: "protected_path",
     });
   });
 
-  it("denies a read with more paths than it checks", () => {
-    expect(read({ paths: Array<string>(1001).fill("notes.txt") })).toEqual({
+  it("denies a read with more paths than it checks", async () => {
+    expect(
+      await read({ paths: Array<string>(1001).fill("notes.txt") }),
+    ).toEqual({
       decision: "DENY",
       rule_id: "protected_path",
       reason:
@@ -205,10 +210,10 @@ describe("protected paths: every value is checked, or the call does not run", ()
     });
   });
 
-  it("denies a read nested deeper than it looks", () => {
+  it("denies a read nested deeper than it looks", async () => {
     let deep: unknown = "notes.txt";
     for (let i = 0; i < 34; i++) deep = [deep];
-    expect(read({ paths: deep }).reason).toContain(
+    expect((await read({ paths: deep })).reason).toContain(
       'couldn\'t check every path in "paths"',
     );
   });
@@ -257,14 +262,14 @@ describe("rule 1b: long and deep paths, many params (fourth review)", () => {
       { protected_paths: spec },
     );
 
-  it("never resolves a path over 4,096 bytes: denies the read, asks about the write", () => {
-    expect(decideAt(0, { path: long })).toEqual({
+  it("never resolves a path over 4,096 bytes: denies the read, asks about the write", async () => {
+    expect(await decideAt(0, { path: long })).toEqual({
       decision: "DENY",
       rule_id: "protected_path",
       reason:
         'Blocked: couldn\'t check every path in "path" (one is longer than 4,096 bytes), so it does not run.',
     });
-    expect(decideAt(2, { path: long })).toEqual({
+    expect(await decideAt(2, { path: long })).toEqual({
       decision: "ASK",
       rule_id: "needs_review",
       reason:
@@ -272,8 +277,8 @@ describe("rule 1b: long and deep paths, many params (fourth review)", () => {
     });
   });
 
-  it("still denies a readable protected path next to an over-long one", () => {
-    expect(decideAt(2, { paths: [long, ".env"] }).reason).toContain(
+  it("still denies a readable protected path next to an over-long one", async () => {
+    expect((await decideAt(2, { paths: [long, ".env"] })).reason).toContain(
       "points at a .env file",
     );
   });

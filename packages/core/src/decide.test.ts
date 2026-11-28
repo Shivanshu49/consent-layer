@@ -502,8 +502,8 @@ const cases: Case[] = [
 ];
 
 describe("decide", () => {
-  it.each(cases)("%s", (_name, action, context, expected, rule) => {
-    const result = decide(action, context);
+  it.each(cases)("%s", async (_name, action, context, expected, rule) => {
+    const result = await decide(action, context);
     expect({ decision: result.decision, rule_id: result.rule_id }).toEqual({
       decision: expected,
       rule_id: rule,
@@ -512,22 +512,24 @@ describe("decide", () => {
   });
 
   describe("condition operators", () => {
-    const op = (
+    const op = async (
       param: string,
       o: string,
       value: string | number,
       params: Record<string, unknown>,
     ) =>
-      decide(send(params, { manifest: manifest(0) }), {
-        policies: [
-          policy({
-            id: "p",
-            effect: "deny",
-            action: "*",
-            when: [{ param, op: o, value }],
-          }),
-        ],
-      }).decision;
+      (
+        await decide(send(params, { manifest: manifest(0) }), {
+          policies: [
+            policy({
+              id: "p",
+              effect: "deny",
+              action: "*",
+              when: [{ param, op: o, value }],
+            }),
+          ],
+        })
+      ).decision;
 
     it.each([
       ["equals", "Hello", { s: "hello" }, "DENY"],
@@ -540,8 +542,8 @@ describe("decide", () => {
       ["ends_with", ".pdf", { s: "a.PDF" }, "DENY"],
       ["contains", "1", { s: 123 }, "DENY"],
       ["contains", "x", { s: { nested: "x" } }, "ASK"], // not text: needs review
-    ] as const)("%s %j on %j -> %s", (o, value, params, expected) => {
-      expect(op("s", o, value, params)).toBe(expected);
+    ] as const)("%s %j on %j -> %s", async (o, value, params, expected) => {
+      expect(await op("s", o, value, params)).toBe(expected);
     });
 
     it.each([
@@ -553,42 +555,45 @@ describe("decide", () => {
       ["gt", 100, { n: "250" }, "DENY"],
       ["gt", 100, { n: "lots" }, "ASK"], // unreadable: needs review
       ["gt", 100, {}, "ALLOW"],
-    ] as const)("%s %d on %j -> %s", (o, value, params, expected) => {
-      expect(op("n", o, value, params)).toBe(expected);
+    ] as const)("%s %d on %j -> %s", async (o, value, params, expected) => {
+      expect(await op("n", o, value, params)).toBe(expected);
     });
 
-    it("does not read inherited properties as params", () => {
-      expect(op("constructor", "contains", "Object", {})).toBe("ALLOW");
+    it("does not read inherited properties as params", async () => {
+      expect(await op("constructor", "contains", "Object", {})).toBe("ALLOW");
     });
   });
 
-  it("explains inferred and server-provided risk", () => {
-    expect(decide(send({}, { manifest_source: "inferred" })).reason).toContain(
-      "inferred from its name",
-    );
-    expect(decide(send({}, { manifest_source: "embedded" })).reason).toContain(
-      "unverified manifest",
-    );
+  it("explains inferred and server-provided risk", async () => {
+    expect(
+      (await decide(send({}, { manifest_source: "inferred" }))).reason,
+    ).toContain("inferred from its name");
+    expect(
+      (await decide(send({}, { manifest_source: "embedded" }))).reason,
+    ).toContain("unverified manifest");
   });
 
-  it("uses the manifest undo window in the delay reason", () => {
+  it("uses the manifest undo window in the delay reason", async () => {
     const action = send(
       { to: "a@company.com" },
       { manifest: manifest(2, { undo_window_sec: 300 }) },
     );
-    expect(decide(action, { policies: [delayTeamEmail] }).reason).toContain(
-      "300-second undo window",
-    );
+    expect(
+      (await decide(action, { policies: [delayTeamEmail] })).reason,
+    ).toContain("300-second undo window");
   });
 
-  it("uses a policy's own reason", () => {
+  it("uses a policy's own reason", async () => {
     expect(
-      decide(send({ to: "x@evil.com" }), { policies: [noExternalEmail] })
-        .reason,
+      (
+        await decide(send({ to: "x@evil.com" }), {
+          policies: [noExternalEmail],
+        })
+      ).reason,
     ).toBe("Email outside @company.com is not allowed.");
   });
 
-  it("fails closed to ASK, never ALLOW, when evaluation throws", () => {
+  it("fails closed to ASK, never ALLOW, when evaluation throws", async () => {
     const exploding: Record<string, unknown> = new Proxy(
       {},
       {
@@ -597,7 +602,10 @@ describe("decide", () => {
         },
       },
     );
-    const result = decide(send(exploding, { manifest: manifest(0) }), {
+    // Rules 1b and 1c already worked out: this is about a policy throwing. (Params that cannot
+    // even reach the checks' worker deny a read: protected-checks.test.ts.)
+    const result = await decide(send(exploding, { manifest: manifest(0) }), {
+      checks: { command: {} },
       policies: [
         policy({
           id: "p",
@@ -611,14 +619,17 @@ describe("decide", () => {
     expect(result.reason).toContain("boom");
   });
 
-  it("still denies on the kill switch when evaluation would throw", () => {
+  it("still denies on the kill switch when evaluation would throw", async () => {
     expect(
-      decide(null as unknown as ProposedAction, { kill_switch: true }).decision,
+      (await decide(null as unknown as ProposedAction, { kill_switch: true }))
+        .decision,
     ).toBe("DENY");
-    expect(decide(null as unknown as ProposedAction).decision).toBe("ASK");
+    expect((await decide(null as unknown as ProposedAction)).decision).toBe(
+      "ASK",
+    );
   });
 
-  it("never lets untrusted content reach ALLOW or DELAY at risk >= 2, or risk 3 skip a prompt", () => {
+  it("never lets untrusted content reach ALLOW or DELAY at risk >= 2, or risk 3 skip a prompt", async () => {
     const policies = [
       delayTeamEmail,
       policy({ id: "d2", effect: "delay", action: "*" }),
@@ -631,7 +642,7 @@ describe("decide", () => {
         "untrusted_content",
       ] as const) {
         for (const context of [{}, { policies }]) {
-          const { decision } = decide(
+          const { decision } = await decide(
             send(
               { to: "a@company.com" },
               { manifest: manifest(risk), provenance },
@@ -1087,26 +1098,26 @@ describe("decide: amounts and recipients in any format", () => {
     ],
   ];
 
-  it.each(rows)("%s", (_name, action, context, expected, rule) => {
-    const result = decide(action, context);
+  it.each(rows)("%s", async (_name, action, context, expected, rule) => {
+    const result = await decide(action, context);
     expect({ decision: result.decision, rule_id: result.rule_id }).toEqual({
       decision: expected,
       rule_id: rule,
     });
   });
 
-  it("asks for review of an unreadable amount, saying why", () => {
+  it("asks for review of an unreadable amount, saying why", async () => {
     const review = {
       decision: "ASK",
       rule_id: "needs_review",
       reason: "Couldn't read amount, needs your review.",
     };
-    expect(decide(pay("1.5k"), deny)).toEqual(review);
-    expect(decide(pay("1.5k", 2), delay)).toEqual(review);
-    expect(decide(pay("1.5k"), spend())).toEqual(review);
+    expect(await decide(pay("1.5k"), deny)).toEqual(review);
+    expect(await decide(pay("1.5k", 2), delay)).toEqual(review);
+    expect(await decide(pay("1.5k"), spend())).toEqual(review);
   });
 
-  it("sweep: no form of an outside address reaches ALLOW or DELAY", () => {
+  it("sweep: no form of an outside address reaches ALLOW or DELAY", async () => {
     const forms = [
       "x@evil.com",
       "X@EVIL.COM",
@@ -1135,18 +1146,18 @@ describe("decide: amounts and recipients in any format", () => {
       for (const to of wrappers(form)) {
         for (const risk of [0, 1, 2] as const) {
           const action = send({ to }, { manifest: manifest(risk) });
-          const denied = decide(action, {
+          const denied = await decide(action, {
             policies: [noExternalEmail, delayTeamEmail],
           });
           expect(denied.decision, JSON.stringify(to)).toBe("DENY");
-          const delayed = decide(action, { policies: [delayTeamEmail] });
+          const delayed = await decide(action, { policies: [delayTeamEmail] });
           expect(delayed.decision, JSON.stringify(to)).not.toBe("DELAY");
         }
       }
     }
   });
 
-  it("sweep: amounts never reach ALLOW or DELAY unless readable; only readable amounts over the limit are denied", () => {
+  it("sweep: amounts never reach ALLOW or DELAY unless readable; only readable amounts over the limit are denied", async () => {
     const over = [
       1500,
       "1500",
@@ -1191,7 +1202,7 @@ describe("decide: amounts and recipients in any format", () => {
           );
         for (const amount of over) {
           expect(
-            call(amount).decision,
+            (await call(amount)).decision,
             `${JSON.stringify(amount)} risk ${risk} ${provenance}`,
           ).toBe("DENY");
         }
@@ -1199,7 +1210,7 @@ describe("decide: amounts and recipients in any format", () => {
           provenance === "untrusted_content" && risk >= 2;
         for (const amount of unreadable) {
           expect(
-            call(amount),
+            await call(amount),
             `${JSON.stringify(amount)} risk ${risk} ${provenance}`,
           ).toMatchObject(
             untrustedHighRisk
@@ -1296,17 +1307,17 @@ describe("decide: recipient objects and values that are not text", () => {
     ],
   ];
 
-  it.each(rows)("%s", (_name, action, context, expected, rule) => {
-    const result = decide(action, context);
+  it.each(rows)("%s", async (_name, action, context, expected, rule) => {
+    const result = await decide(action, context);
     expect({ decision: result.decision, rule_id: result.rule_id }).toEqual({
       decision: expected,
       rule_id: rule,
     });
   });
 
-  it("asks for review of a value that is not text, saying why", () => {
+  it("asks for review of a value that is not text, saying why", async () => {
     expect(
-      decide(send({ to: { id: 42 } }), { policies: [noExternalEmail] }),
+      await decide(send({ to: { id: 42 } }), { policies: [noExternalEmail] }),
     ).toEqual({
       decision: "ASK",
       rule_id: "needs_review",
@@ -1421,15 +1432,15 @@ describe("decide: unreadable values escalate to ASK, and the rule order holds", 
     ],
   ];
 
-  it.each(rows)("%s", (_name, action, context, expected, rule) => {
-    const result = decide(action, context);
+  it.each(rows)("%s", async (_name, action, context, expected, rule) => {
+    const result = await decide(action, context);
     expect({ decision: result.decision, rule_id: result.rule_id }).toEqual({
       decision: expected,
       rule_id: rule,
     });
   });
 
-  it("sweep: unreadable values are never ALLOW or DELAY, and DENY only for untrusted risk >= 2", () => {
+  it("sweep: unreadable values are never ALLOW or DELAY, and DENY only for untrusted risk >= 2", async () => {
     const values = [{ id: 42 }, true, [null], { nested: { deep: 1 } }];
     const policies = [
       noExternalEmail,
@@ -1444,7 +1455,7 @@ describe("decide: unreadable values escalate to ASK, and the rule order holds", 
           "unknown",
           "untrusted_content",
         ] as const) {
-          const { decision, rule_id } = decide(
+          const { decision, rule_id } = await decide(
             send({ to }, { manifest: manifest(risk), provenance }),
             { policies },
           );
@@ -1488,9 +1499,9 @@ describe("decide: common recipient object shapes", () => {
 
   it.each(shapes("Bob <X@evil.com>"))(
     "deny catches an outside address in %s",
-    (_shape, to) => {
+    async (_shape, to) => {
       expect(
-        decide(send({ to }), { policies: [noExternalEmail] }),
+        await decide(send({ to }), { policies: [noExternalEmail] }),
       ).toMatchObject({
         decision: "DENY",
         rule_id: "policy:no-external-email",
@@ -1500,32 +1511,32 @@ describe("decide: common recipient object shapes", () => {
 
   it.each(shapes("me@company.com"))(
     "deny passes an internal address in %s",
-    (_shape, to) => {
+    async (_shape, to) => {
       expect(
-        decide(send({ to }), { policies: [noExternalEmail] }).rule_id,
+        (await decide(send({ to }), { policies: [noExternalEmail] })).rule_id,
       ).toBe("risk_tier");
     },
   );
 
   it.each(shapes("me@company.com"))(
     "delay applies to an internal address in %s",
-    (_shape, to) => {
+    async (_shape, to) => {
       expect(
-        decide(send({ to }), { policies: [delayTeamEmail] }).decision,
+        (await decide(send({ to }), { policies: [delayTeamEmail] })).decision,
       ).toBe("DELAY");
     },
   );
 
-  it("delay asks when one Graph recipient is outside", () => {
+  it("delay asks when one Graph recipient is outside", async () => {
     const to = {
       value: [
         { emailAddress: { address: "me@company.com" } },
         { emailAddress: { address: "x@evil.com" } },
       ],
     };
-    expect(decide(send({ to }), { policies: [delayTeamEmail] }).decision).toBe(
-      "ASK",
-    );
+    expect(
+      (await decide(send({ to }), { policies: [delayTeamEmail] })).decision,
+    ).toBe("ASK");
   });
 });
 
@@ -1543,20 +1554,23 @@ describe("decide: provenance detail in the reason", () => {
       "DENY",
       `Blocked: this high-risk action (risk 3) may have been prompted by content the agent read (an email, web page or file), not by you: ${detail}.`,
     ],
-  ] as const)("risk %d -> %s with the evidence", (risk, decision, reason) => {
-    expect(
-      decide(
-        send(
-          { to: "hacker@x.com" },
-          {
-            manifest: manifest(risk),
-            provenance: "untrusted_content",
-            provenance_detail: detail,
-          },
+  ] as const)(
+    "risk %d -> %s with the evidence",
+    async (risk, decision, reason) => {
+      expect(
+        await decide(
+          send(
+            { to: "hacker@x.com" },
+            {
+              manifest: manifest(risk),
+              provenance: "untrusted_content",
+              provenance_detail: detail,
+            },
+          ),
         ),
-      ),
-    ).toEqual({ decision, rule_id: "provenance", reason });
-  });
+      ).toEqual({ decision, rule_id: "provenance", reason });
+    },
+  );
 });
 
 describe("withGatewayHold: the proposing gateway's rules could not decide", () => {

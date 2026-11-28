@@ -509,7 +509,7 @@ export async function startGateway({
         () => effective,
       );
     if (!rules) return forged("the confirmed rules could not be read");
-    const local = decide(
+    const local = await decide(
       {
         manifest: proxied.manifest,
         manifest_source: proxied.source,
@@ -566,7 +566,14 @@ export async function startGateway({
   const claimLoop = async () => {
     const stop = new AbortController();
     stopClaiming = stop;
-    while (online && !killSwitch && !closing.signal.aborted) {
+    // Also stops on its own signal: a kill switch turned on and off again while a claim was out
+    // left this loop running with an aborted signal, which the API answers at once (a busy loop).
+    while (
+      online &&
+      !killSwitch &&
+      !closing.signal.aborted &&
+      !stop.signal.aborted
+    ) {
       let res;
       try {
         res = await api.claim(
@@ -594,6 +601,8 @@ export async function startGateway({
     claiming = true;
     void claimLoop().finally(() => {
       claiming = false;
+      // Stopped by a kill switch that is off again by now: claim again, with a fresh signal.
+      startClaiming();
     });
   };
 
@@ -809,8 +818,8 @@ export async function startGateway({
      * What this gateway refuses whatever the API answered: anything its rules deny, and (fail
      * closed) a call they hold for review that the API let run anyway.
      */
-    const localRefusal = (res: ProposeResponse) => {
-      const local = localRules();
+    const localRefusal = async (res: ProposeResponse) => {
+      const local = await localRules();
       if (local.decision === "DENY") return local;
       if (holdsForReview(local) && res.status === "executing") return local;
       return undefined;
@@ -843,7 +852,7 @@ export async function startGateway({
     /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
     const decideOffline = async (): Promise<CallToolResult> => {
       const id = ulid();
-      const local = decide(
+      const local = await decide(
         {
           manifest,
           manifest_source: source,
@@ -934,7 +943,7 @@ export async function startGateway({
     };
 
     if (!online) return decideOffline();
-    const ownVerdict = localRules();
+    const ownVerdict = await localRules();
     const proposal: ProposeRequest = {
       id: ulid(),
       gateway_id: gatewayId,
@@ -995,7 +1004,8 @@ export async function startGateway({
     }
     apiKillSwitch = res.kill_switch;
     try {
-      const local = res.decision === "DENY" ? undefined : localRefusal(res);
+      const local =
+        res.decision === "DENY" ? undefined : await localRefusal(res);
       return await (local ? refuseLocally(res, local) : onDecision(res));
     } finally {
       inflight.delete(proposal.id);

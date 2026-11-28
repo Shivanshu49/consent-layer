@@ -9,12 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  CHECK_BUDGET_MS,
   IDEMPOTENCY_META_KEY,
   type Limit,
   LimitSchema,
   type Manifest,
   type Policy,
   PolicySchema,
+  decide,
 } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -23,6 +25,7 @@ import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { loadConfig, watchKillSwitch } from "./config.js";
 import { memoryBuffer } from "./offline-buffer.js";
 import {
   API_UNREACHABLE,
@@ -846,6 +849,28 @@ describe("gateway: limits count held actions, live kill switch", () => {
     await agent.callTool({ name: "mail__list_messages", arguments: {} });
     expect(ran.list).toBe(2);
     expect(ran.send).toBe(0);
+  });
+
+  it("keeps claiming after the kill switch goes on and off while a claim is out", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    // Like fetch: an aborted claim rejects. The loop used to stop for good (or, when the API
+    // answered an aborted claim at once, spin without yielding).
+    const claim = fake.api.claim.bind(fake.api);
+    fake.api.claim = async (req, signal) => {
+      const res = await claim(req, signal);
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      return res;
+    };
+    const { agent, gateway } = await connect([upstream], {}, fake);
+    await sleep(20); // a claim is out
+    gateway.setKillSwitch(true);
+    gateway.setKillSwitch(false);
+    const held = text(
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs }),
+    );
+    fake.approve(/action ([0-9A-Z]{26})/.exec(held)![1]!);
+    await eventually(() => expect(ran.send).toBe(1));
   });
 });
 
@@ -1808,5 +1833,108 @@ describe("gateway: the re-check uses its own local manifest, never one that came
       ),
     );
     expect(ran.send).toBe(0);
+  });
+});
+
+describe("gateway: stays responsive while hostile calls are checked", () => {
+  /** A shell-like upstream, and the gateway's config file watched live (5 ms poll). */
+  async function watchedShell() {
+    const ran: string[] = [];
+    const shell = new McpServer({ name: "fake-shell", version: "1.0.0" });
+    shell.registerTool(
+      "run_command",
+      {
+        description: "Run a command",
+        inputSchema: z.object({ command: z.array(z.string()) }),
+      },
+      () => {
+        ran.push("run");
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    );
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await shell.connect(serverSide);
+    const { agent, gateway } = await connect([
+      { name: "shell", transport: clientSide },
+    ]);
+    const dir = mkdtempSync(join(tmpdir(), "consent-gw-live-"));
+    cleanups.push(() =>
+      Promise.resolve(rmSync(dir, { recursive: true, force: true })),
+    );
+    const file = join(dir, "consent.config.json");
+    const base = { servers: [{ name: "shell", command: "x" }] };
+    writeFileSync(file, JSON.stringify(base));
+    const kill = { at: 0 };
+    const stop = watchKillSwitch(
+      file,
+      await loadConfig(file),
+      (on) => {
+        if (on) kill.at = performance.now();
+        gateway.setKillSwitch(on);
+      },
+      () => undefined,
+      5,
+    );
+    cleanups.push(() => Promise.resolve(stop()));
+    await sleep(20); // the poller's first look at the file
+    const killSwitchOn = () =>
+      writeFileSync(file, JSON.stringify({ ...base, kill_switch: true }));
+    const run = (command: string[]) =>
+      agent.callTool({ name: "shell__run_command", arguments: { command } });
+    return { ran, kill, killSwitchOn, run };
+  }
+
+  it("applies a kill-switch change from its config file before a hostile call is answered", async () => {
+    const { ran, kill, killSwitchOn, run } = await watchedShell();
+    // 2 MB of commands: more than rule 1c gets through in its 50 ms, at each of the checks.
+    const started = performance.now();
+    const call = run(Array.from({ length: 40 }, () => "x/ ".repeat(20_000)));
+    killSwitchOn();
+    const result = await call;
+    const answeredAt = performance.now();
+
+    expect(kill.at).toBeGreaterThan(started);
+    expect(kill.at).toBeLessThan(answeredAt);
+    expect(result.isError).toBe(true);
+    expect(ran).toEqual([]);
+  });
+
+  it("under a flood of hostile calls: the kill-switch poll runs, and a normal check is held up no more than its budget plus 100 ms", async () => {
+    const { ran, kill, killSwitchOn, run } = await watchedShell();
+    // 60 KB of `x;` each: more than rule 1c gets through in its budget.
+    const flood = Array.from({ length: 40 }, () => run(["x;".repeat(30_000)]));
+    let floodDoneAt = Number.POSITIVE_INFINITY;
+    void Promise.allSettled(flood).then(
+      () => (floodDoneAt = performance.now()),
+    );
+    await sleep(10);
+    const start = performance.now();
+    const normal = await decide({
+      manifest: {
+        action: "files.read_file",
+        risk: 0,
+        reversible: true,
+        external: false,
+        affects: ["data"],
+        description: "Read a file.",
+      },
+      params: { path: "notes.txt" },
+      provenance: "agent",
+    });
+    const ms = performance.now() - start;
+    killSwitchOn();
+    const results = await Promise.all(flood);
+
+    expect(ms).toBeLessThan(CHECK_BUDGET_MS + 100);
+    // A real answer, or turned away (fail closed): never held up.
+    expect(
+      normal.decision === "ALLOW" || normal.reason.includes("checks are busy"),
+    ).toBe(true);
+    expect(kill.at).toBeGreaterThan(0);
+    expect(kill.at).toBeLessThan(floodDoneAt);
+    expect(
+      results.every((r) => r.isError || text(r).startsWith("Not run yet")),
+    ).toBe(true);
+    expect(ran).toEqual([]);
   });
 });

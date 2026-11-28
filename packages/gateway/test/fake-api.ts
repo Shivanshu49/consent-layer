@@ -99,7 +99,7 @@ export function fakeApi() {
   };
 
   const api: ConsentApi = {
-    propose(req) {
+    async propose(req) {
       check();
       if (state.rejectNext) {
         const status = state.rejectNext;
@@ -128,7 +128,7 @@ export function fakeApi() {
           params: r.req.params,
         }));
       const decision = withGatewayHold(
-        decide(
+        await decide(
           {
             manifest: req.manifest,
             manifest_source: req.manifest_source,

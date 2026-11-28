@@ -3,8 +3,8 @@ import {
   type Manifest,
   type ResolvedManifest,
 } from "./manifest.js";
-import { checkProtectedCommand } from "./protected-commands.js";
-import { type ProtectedPaths, findProtectedPath } from "./protected-paths.js";
+import { type ProtectedChecks, protectedChecks } from "./protected-checks.js";
+import type { ProtectedPaths } from "./protected-paths.js";
 import {
   type Limit,
   type Policy,
@@ -74,6 +74,11 @@ export interface DecisionContext {
   history?: readonly CountedAction[];
   /** Epoch ms. */
   now?: number;
+  /**
+   * Rules 1b and 1c already worked out for exactly this action and `protected_paths` (by
+   * protectedChecks()), e.g. before taking a lock. Absent: decide() runs them itself.
+   */
+  checks?: ProtectedChecks;
 }
 
 const READ_FROM =
@@ -99,6 +104,21 @@ const withNotes = (reason: string, notes: readonly string[]) =>
     : `${reason} Note: ${[...new Set(notes)].join("; ")}.`;
 
 /**
+ * Rules 1b and 1c for an action, in a worker under CHECK_BUDGET_MS (fail closed past it). Pass
+ * the result to decide() as `checks` to run them outside a lock or transaction.
+ */
+export const checksFor = (
+  { manifest, params }: Pick<ProposedAction, "manifest" | "params">,
+  protected_paths?: ProtectedPaths,
+): Promise<ProtectedChecks> =>
+  protectedChecks({
+    action: manifest.action,
+    params,
+    protected_paths,
+    risk: manifest.risk,
+  });
+
+/**
  * Decides ALLOW / DELAY / ASK / DENY for one proposed action. Rules, first match wins:
  * 1. kill switch -> DENY. 1b. a path param pointing at a protected path -> DENY.
  * 1c. a command-running call that references the Consent Layer CLIs, keys or protected paths -> DENY
@@ -107,12 +127,14 @@ const withNotes = (reason: string, notes: readonly string[]) =>
  * 4. untrusted provenance and risk >= 2 -> ASK (risk 3, or any unreadable value -> DENY).
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
  * 4c. a value a rule could not read -> ASK (needs_review): never ALLOW, never a silent DENY.
- * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never throws.
+ * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never rejects.
+ * Rules 1b and 1c run in a worker under CHECK_BUDGET_MS: past it, a read still in rule 1b is
+ * denied and anything else asked about ("check took too long"). The event loop never waits on them.
  */
-export function decide(
+export async function decide(
   action: ProposedAction,
   context: DecisionContext = {},
-): Decision {
+): Promise<Decision> {
   if (context.kill_switch === true) {
     return {
       decision: "DENY",
@@ -121,7 +143,9 @@ export function decide(
     };
   }
   try {
-    return evaluate(action, context);
+    const checks =
+      context.checks ?? (await checksFor(action, context.protected_paths));
+    return evaluate(action, context, checks);
   } catch (err) {
     const detail = (err instanceof Error ? err.message : String(err)).slice(
       0,
@@ -144,28 +168,26 @@ function evaluate(
     provenance_detail,
   }: ProposedAction,
   {
-    protected_paths,
     policies = [],
     limits = [],
     history = [],
     now = Date.now(),
   }: DecisionContext,
+  { path: hit, command }: ProtectedChecks,
 ): Decision {
   const { action, risk } = manifest;
-  const hit = protected_paths
-    ? findProtectedPath(params, protected_paths, risk)
-    : undefined;
-  if (hit && !hit.review) {
+  if (hit) {
     const param = hit.param.slice(0, 64);
     return {
       decision: "DENY",
       rule_id: "protected_path",
-      reason: hit.unchecked
-        ? `Blocked: couldn't check every path in "${param}" (${hit.unchecked}), so it does not run.`
-        : `Blocked: "${param}" points at ${hit.what}, which agents may not read or change.`,
+      reason: !hit.unchecked
+        ? `Blocked: "${param}" points at ${hit.what}, which agents may not read or change.`
+        : param
+          ? `Blocked: couldn't check every path in "${param}" (${hit.unchecked}), so it does not run.`
+          : `Blocked: couldn't check every path (${hit.unchecked}), so it does not run.`,
     };
   }
-  const command = checkProtectedCommand(action, params, protected_paths, risk);
   if (command.hit) {
     return {
       decision: "DENY",
@@ -179,15 +201,7 @@ function evaluate(
   // Values a rule could not read ("1.5k", an object without an address, an encoded blob in a
   // command), and a command that mentions consent-layer. They never decide on their own: the call is asked about (never allowed, never
   // silently denied), unless a later rule denies it for its own reason.
-  const review: string[] = [
-    // A write's path too long to check: asked about (a read with one was denied above).
-    ...(hit
-      ? [
-          `couldn't check every path in "${hit.param.slice(0, 64)}" (${hit.unchecked}), needs your review`,
-        ]
-      : []),
-    ...(command.review ?? []),
-  ];
+  const review: string[] = [...(command.review ?? [])];
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;

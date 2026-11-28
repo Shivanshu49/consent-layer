@@ -251,25 +251,32 @@ describe("decide: protected commands come right after protected paths", () => {
   };
   const blob = { command: "echo SGVsbG8gV29ybGQgZnJvbSBiYXNlNjQ= > note.txt" };
 
-  it("denies a command that runs the Consent Layer CLI, with the reason", () => {
-    expect(decide(call(approve), { protected_paths: spec })).toEqual({
+  it("denies a command that runs the Consent Layer CLI, with the reason", async () => {
+    expect(await decide(call(approve), { protected_paths: spec })).toEqual({
       decision: "DENY",
       rule_id: "protected_command",
       reason:
         'Blocked: "command" runs a Consent Layer command; agents may not do that through a tool.',
     });
     // Without a protected-path spec (the API's view of a proposal without one) too.
-    expect(decide(call(approve)).rule_id).toBe("protected_command");
+    expect((await decide(call(approve))).rule_id).toBe("protected_command");
   });
 
-  it("keeps the order: kill switch, protected path, protected command, deny policies", () => {
+  it("keeps the order: kill switch, protected path, protected command, deny policies", async () => {
     expect(
-      decide(call(approve), { protected_paths: spec, kill_switch: true })
-        .rule_id,
+      (
+        await decide(call(approve), {
+          protected_paths: spec,
+          kill_switch: true,
+        })
+      ).rule_id,
     ).toBe("kill_switch");
     expect(
-      decide(call({ ...approve, path: ".env" }), { protected_paths: spec })
-        .rule_id,
+      (
+        await decide(call({ ...approve, path: ".env" }), {
+          protected_paths: spec,
+        })
+      ).rule_id,
     ).toBe("protected_path");
     const denyShell = PolicySchema.parse({
       id: "no-shell",
@@ -277,13 +284,17 @@ describe("decide: protected commands come right after protected paths", () => {
       action: "shell.*",
     });
     expect(
-      decide(call(approve), { protected_paths: spec, policies: [denyShell] })
-        .rule_id,
+      (
+        await decide(call(approve), {
+          protected_paths: spec,
+          policies: [denyShell],
+        })
+      ).rule_id,
     ).toBe("protected_command");
   });
 
-  it("asks about an encoded blob, even on a command tool trusted at risk 1", () => {
-    expect(decide(call(blob, 1), { protected_paths: spec })).toEqual({
+  it("asks about an encoded blob, even on a command tool trusted at risk 1", async () => {
+    expect(await decide(call(blob, 1), { protected_paths: spec })).toEqual({
       decision: "ASK",
       rule_id: "needs_review",
       reason:
@@ -291,18 +302,18 @@ describe("decide: protected commands come right after protected paths", () => {
     });
   });
 
-  it("denies an encoded blob that came from content the agent read, at risk 2", () => {
+  it("denies an encoded blob that came from content the agent read, at risk 2", async () => {
     expect(
-      decide(call(blob, 2, { provenance: "untrusted_content" }), {
+      await decide(call(blob, 2, { provenance: "untrusted_content" }), {
         protected_paths: spec,
       }),
     ).toMatchObject({ decision: "DENY", rule_id: "provenance" });
   });
 
-  it("asks about a bare consent-layer reference, at any risk, with the reason naming it", () => {
+  it("asks about a bare consent-layer reference, at any risk, with the reason naming it", async () => {
     for (const risk of [1, 3] as const)
       expect(
-        decide(call({ command: "npx consent-layer init" }, risk), {
+        await decide(call({ command: "npx consent-layer init" }, risk), {
           protected_paths: spec,
         }),
       ).toEqual({
@@ -313,9 +324,10 @@ describe("decide: protected commands come right after protected paths", () => {
       });
   });
 
-  it("leaves ordinary commands to the risk tier", () => {
+  it("leaves ordinary commands to the risk tier", async () => {
     expect(
-      decide(call({ command: "pnpm test" }), { protected_paths: spec }).rule_id,
+      (await decide(call({ command: "pnpm test" }), { protected_paths: spec }))
+        .rule_id,
     ).toBe("risk_tier");
   });
 });
@@ -587,9 +599,9 @@ describe("rule 1c: distinctive names, and a mention is not a run", () => {
 });
 
 describe("decide: written text is asked about, at the write's own risk", () => {
-  it("turns a risk-2 write into needs_review, not a DENY", () => {
+  it("turns a risk-2 write into needs_review, not a DENY", async () => {
     expect(
-      decide(
+      await decide(
         {
           manifest: {
             action: "filesystem.write_file",

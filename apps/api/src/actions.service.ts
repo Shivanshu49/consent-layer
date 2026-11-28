@@ -19,6 +19,7 @@ import {
   WINDOW_MS,
   assertTransition,
   canTransition,
+  checksFor,
   decide,
   withGatewayHold,
   isTerminal,
@@ -388,6 +389,9 @@ export class ActionsService {
         "Too many proposals from this gateway; try again in a minute",
       );
     }
+    // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
+    // transaction, so the global lock is never held while they run.
+    const checks = await checksFor(req, req.protected_paths);
     const now = this.now();
     const dedupe = dedupeKey(
       this.env.dataKey,
@@ -431,7 +435,7 @@ export class ActionsService {
         }
 
         const decision = withGatewayHold(
-          decide(
+          await decide(
             {
               manifest: req.manifest,
               manifest_source: req.manifest_source,
@@ -446,6 +450,7 @@ export class ActionsService {
               policies: rules.policies,
               limits: rules.limits,
               protected_paths: req.protected_paths,
+              checks,
               history:
                 rules.limits.length > 0
                   ? await this.history(
