@@ -23,7 +23,9 @@ import {
   withGatewayHold,
   isTerminal,
   redactParams,
+  showWrittenContent,
   statusesThatCanBecome,
+  type WrittenContentShown,
 } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
@@ -36,6 +38,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   notInArray,
   or,
@@ -1077,17 +1080,43 @@ export class ActionsService {
     return view(row);
   }
 
+  /** Newest first (by id); `after` is the last id of the previous page. */
   async list(
     status: ActionStatus | undefined,
     limit: number,
+    after?: string,
   ): Promise<ActionView[]> {
     const rows = await this.db
       .select()
       .from(actions)
-      .where(status ? eq(actions.status, status) : undefined)
-      .orderBy(desc(actions.createdAt))
+      .where(
+        and(
+          status ? eq(actions.status, status) : undefined,
+          after ? lt(actions.id, after) : undefined,
+        ),
+      )
+      .orderBy(desc(actions.id))
       .limit(limit);
     return rows.map(view);
+  }
+
+  /**
+   * What a held write puts on disk, decrypted from its params: redacted, never for a secrets file
+   * (core showWrittenContent). Nothing once the action has ended: its params are gone.
+   */
+  async content(
+    id: string,
+  ): Promise<{ held: boolean; items: WrittenContentShown[] }> {
+    const [row] = await this.db
+      .select()
+      .from(actions)
+      .where(eq(actions.id, id));
+    if (!row) throw new NotFoundError(`No action ${id}`);
+    if (!row.paramsCiphertext) return { held: false, items: [] };
+    return {
+      held: true,
+      items: showWrittenContent(openParams(this.env.dataKey, row.id, row)),
+    };
   }
 
   async ping(): Promise<void> {

@@ -78,7 +78,9 @@ if (
     }
   };
   run().catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : "Failed");
+    console.error(
+      forTerminal(err instanceof Error ? err.message : "Failed", 500),
+    );
     process.exitCode = 1;
   });
 }

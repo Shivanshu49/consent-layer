@@ -1,0 +1,141 @@
+import type { Manifest } from "@consent-layer/core";
+import { ulid } from "ulid";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type TestApi, startTestApi } from "../test/harness.js";
+
+let t: TestApi;
+let mark = 0;
+beforeAll(async () => {
+  t = await startTestApi();
+});
+afterAll(() => t.close());
+beforeEach(async () => {
+  await t.reset();
+  const { rows } = await t.sql.query<{ seq: string | null }>(
+    "select max(seq) as seq from audit_events",
+  );
+  mark = Number(rows[0]?.seq ?? 0);
+});
+
+// A local manifest that even lists content in its preview: content is still only size and sha256.
+const WRITE: Manifest = {
+  action: "files.write_file",
+  risk: 2,
+  reversible: false,
+  external: false,
+  affects: ["data"],
+  description: "Write a file.",
+  params_preview: ["path", "content"],
+};
+const SECRET = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
+
+const write = (path: string, content: string, id = ulid()) =>
+  t.proposeRaw({
+    id,
+    server: "files",
+    tool: "write_file",
+    manifest: WRITE,
+    params: { path, content },
+  });
+/** Everything the database keeps about actions and the audit log, as text. */
+const stored = async () => {
+  const rows = await t.sql.query(
+    "select params_preview, reason, params_ciphertext from actions",
+  );
+  const audit = await t.sql.query(
+    "select payload from audit_events where seq > $1",
+    [mark],
+  );
+  return JSON.stringify([rows.rows, audit.rows]);
+};
+
+describe("written content never reaches the actions table or the audit log", () => {
+  it("a denied .env write leaves no secret behind: only size and sha256", async () => {
+    const res = await write(".env", SECRET);
+    expect(res.decision).toBe("DENY");
+    const kept = await stored();
+    expect(kept).not.toContain("sk-live");
+    expect(kept).toMatch(/\[content: \d+ bytes, sha256 [0-9a-f]{64}\]/);
+    const [row] = (
+      await t.sql.query<{ c: Buffer | null }>(
+        "select params_ciphertext as c from actions where id = $1",
+        [res.id],
+      )
+    ).rows;
+    expect(row?.c).toBeNull();
+  });
+
+  it("a held write keeps its content only encrypted", async () => {
+    const res = await write("notes.txt", SECRET);
+    expect(res.status).toBe("pending_approval");
+    expect(await stored()).not.toContain("sk-live");
+  });
+});
+
+describe("GET /actions/:id/content: the approval view, for the approver key only", () => {
+  it("shows a held write decrypted, with secrets redacted", async () => {
+    const script =
+      "#!/bin/sh\nexport TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123\npnpm test\n";
+    const { id } = await write("run.sh", script);
+    const res = await t.user("GET", `/actions/${id}/content`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      held: true,
+      items: [
+        {
+          key: "content",
+          file: "run.sh",
+          bytes: Buffer.byteLength(script),
+          text: "#!/bin/sh\nexport TOKEN=[redacted]\npnpm test\n",
+        },
+      ],
+    });
+  });
+
+  it("never shows a secrets file's content", async () => {
+    const { id } = await write(".npmrc", "//registry/:_authToken=npm_SECRET");
+    const res = await t.user("GET", `/actions/${id}/content`);
+    expect(res.body).toMatchObject({
+      held: true,
+      items: [{ key: "content", file: ".npmrc", hidden: "secrets file" }],
+    });
+    expect(JSON.stringify(res.body)).not.toContain("npm_SECRET");
+  });
+
+  it("has nothing once the action has ended", async () => {
+    const { id } = await write("notes.txt", "x");
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
+    expect((await t.user("GET", `/actions/${id}/content`)).body).toEqual({
+      held: false,
+      items: [],
+    });
+  });
+
+  it("refuses the gateway's token", async () => {
+    const { id } = await write("notes.txt", "x");
+    expect((await t.call("GET", `/actions/${id}/content`)).status).toBe(403);
+  });
+});
+
+describe("GET /actions pages with after", () => {
+  it("lists newest first, and after=<id> gives the next page", async () => {
+    const ids: string[] = [];
+    const start = Date.now();
+    for (let i = 0; i < 3; i++)
+      ids.push((await write(`n${i}.txt`, "x", ulid(start + i * 1000))).id);
+    const first = (
+      await t.user("GET", "/actions?status=pending_approval&limit=2")
+    ).body as { id: string }[];
+    expect(first.map((a) => a.id)).toEqual([ids[2], ids[1]]);
+    const next = (
+      await t.user(
+        "GET",
+        `/actions?status=pending_approval&limit=2&after=${first[1]!.id}`,
+      )
+    ).body as { id: string }[];
+    expect(next.map((a) => a.id)).toEqual([ids[0]]);
+    expect(
+      (await t.user("GET", `/actions?after=${ulid().toLowerCase()}`)).status,
+    ).toBe(400);
+  });
+});

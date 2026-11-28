@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
+  BearerOnly,
   Effect,
   Scopes,
   type ScopedRequest,
@@ -35,6 +36,8 @@ import {
 const ListQuery = z.strictObject({
   status: z.enum(ACTION_STATUSES).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  /** Newest first; `after` is the last id of the previous page (the next page is older). */
+  after: Ulid.optional(),
 });
 
 interface ClosableResponse {
@@ -119,8 +122,8 @@ export class ActionsController {
   @Scopes("approver")
   @Effect("none")
   list(@Query() query: unknown) {
-    const { status, limit } = parse(ListQuery, query);
-    return this.actions.list(status, limit);
+    const { status, limit, after } = parse(ListQuery, query);
+    return this.actions.list(status, limit, after);
   }
 
   @Get("actions/:id")
@@ -128,6 +131,18 @@ export class ActionsController {
   @Effect("none")
   get(@Param("id") id: string) {
     return this.actions.get(parse(Ulid, id));
+  }
+
+  /**
+   * What a held write puts on disk, decrypted for the approver key's holder (the terminal now,
+   * the paired phone later): secrets redacted, a secrets file never shown. Never a session: the
+   * desktop browser is not a trusted display, and this is the one place content is readable.
+   */
+  @Get("actions/:id/content")
+  @Scopes("approver")
+  @BearerOnly()
+  content(@Param("id") id: string) {
+    return this.actions.content(parse(Ulid, id));
   }
 
   @Post("actions/:id/cancel")

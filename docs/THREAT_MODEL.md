@@ -46,9 +46,9 @@ Scope: Phase 1 and P2.1 (the approvals app's sign-in). One user, one machine: th
 
 Anything else is refused and logged at level `error` as `forged or unknown action`. The API hands an action only to the gateway that proposed it.
 
-**Path tricks.** Path parameters are resolved as the OS would (`../`, `~`, `file://`, symlinks including dangling ones, case, Unicode look-alikes, invisible characters, `\`, trailing dots) and denied when they reach `.env*`, `consent.config.json`, `state_dir`, `manifests_dir` or the key files. Writes to a directory holding one of those paths are denied too, and held actions are checked again just before they run ([protected paths](./policies.md#protected-paths)).
+**Path tricks.** Path parameters, and any value that looks like a path whatever its parameter is called (`/`, `~/`, `./`, `../`, `file:`, a protected file's name: `uri`, `url`, `name` count too), are resolved as the OS would (`../`, `~`, `file://`, symlinks including dangling ones, case, Unicode look-alikes, invisible characters, `\`, trailing dots) and denied when they reach `.env*`, `consent.config.json`, `state_dir`, `manifests_dir` or the key files. Writes to a directory holding one of those paths are denied too, a call with more values than it checks (1,000, or nesting deeper than 32) is denied rather than partly checked, and held actions are checked again just before they run ([protected paths](./policies.md#protected-paths)).
 
-**Commands and writes that name Consent Layer itself (a net for literal mentions).** Rule 1c ([protected commands](./policies.md#protected-commands)) denies a command-running call that runs a Consent Layer CLI (`consent:*`, an entry file by where it is installed, `node approve.js`), uses core's key helpers or names a protected path, after normalising (Unicode, invisible characters, case, escapes, quotes, `$HOME` and `~`, braces, globs). It asks about what it cannot read (tools that build text such as `base64 -d`, `rev`, `eval`; base64 blobs; more values than it checks), about a path that holds a key, about a search that only mentions a CLI name, and about writes whose text would reach Consent Layer or whose file runs later (git hooks, `package.json`, `Makefile`, shell start-up files, executable scripts). Write previews show the text written, clipped. It runs in `decide()`, so the API, the gateway on every call and the re-check before a held action runs all apply it. It is there so an approval of `script -qc 'pnpm consent:approve <id>'`, or `expect` typing `approve` for the agent, cannot slip through among ordinary commands. **It catches literal mentions only**: text built at run time, a script run later by a command that does not name it, and any code the agent runs as you get past it (below).
+**Commands and writes that name Consent Layer itself (a net for literal mentions).** Rule 1c ([protected commands](./policies.md#protected-commands)) denies a command-running call that runs a Consent Layer CLI (`consent:*`, an entry file by where it is installed, `node approve.js`), uses core's key helpers or names a protected path, after normalising (Unicode, invisible characters, case, escapes, quotes, `$HOME` and `~`, braces, globs). It asks about what it cannot read (tools that build text such as `base64 -d`, `rev`, `eval`; base64 blobs; more values than it checks), about a path that holds a key, about a search that only mentions a CLI name, and about writes whose text would reach Consent Layer or whose file runs later (git hooks, `package.json`, `Makefile`, shell start-up files, executable scripts). Written content (`content`, `edits`, `oldText`, `files[].content`, ...) is never in a preview, a log, the actions table or the audit log, even when a manifest lists it, and a denied write carries none anywhere: they hold its size and sha256. The approval view (`pnpm consent:approve <id>`) shows it decrypted from the held params, with secrets redacted, and never shows a secrets file's content (`.env*`, keys, `.npmrc`, `~/.ssh`, ...). A sha256 of short, guessable content (a password) can be checked against guesses. It runs in `decide()`, so the API, the gateway on every call and the re-check before a held action runs all apply it. It is there so an approval of `script -qc 'pnpm consent:approve <id>'`, or `expect` typing `approve` for the agent, cannot slip through among ordinary commands. **It catches literal mentions only**: text built at run time, a script run later by a command that does not name it, and any code the agent runs as you get past it (below).
 
 **Secrets in reach of the agent.** The gateway secret and the approver secret live in `chmod 600` files outside the workspace, not in `.env`. Their paths are protected from tools. Environment use of the gateway secret needs `CONSENT_DEV_SECRETS_IN_ENV=1` and logs a warning. Tokens live one minute. Held params are encrypted at rest (AES-256-GCM, the action id as associated data) and deleted when the action ends. Logs carry redacted params only.
 
@@ -71,7 +71,40 @@ Shell tools are risk 3 and asked about every time, and [protected commands](./po
 
 ### Recommended setup
 
-Run agents, and the tools they start, as a separate OS user or in a container that cannot read `~/.config/consent-layer` (the keys, the audit anchor) or the gateway's `state_dir`, and keep your terminal (and, from P2.1b2b, your phone) for approving. Then the same-user gaps above do not apply: the agent's shell cannot read the approver key, fake your terminal, or run `consent:enroll`. For example: a dedicated `agent` user whose home holds the workspace, with the gateway started by the MCP client as that user and the API and keys under your own user; or the agent and its MCP servers in a container with only the workspace mounted. Phase 5's daemon will set this up for you.
+**You own** the MCP client, the gateway, the API, the keys (`~/.config/consent-layer`) and the gateway's `state_dir`: they run as your user. **Only the upstream tool servers**, the processes that actually touch files and run commands, run as another OS user or in a container, started by the gateway through their command in `consent.config.json`:
+
+```json
+{
+  "servers": [
+    {
+      "name": "shell",
+      "command": "sudo",
+      "args": ["-n", "-u", "agent", "--", "/usr/local/bin/shell-mcp-server"]
+    },
+    {
+      "name": "filesystem",
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--user",
+        "1001:1001",
+        "-v",
+        "/home/agent/work:/work",
+        "mcp/filesystem",
+        "/work"
+      ]
+    }
+  ]
+}
+```
+
+Give the `agent` user its own home and workspace and a sudoers rule for exactly that command (`you ALL=(agent) NOPASSWD: /usr/local/bin/shell-mcp-server`), and nothing of yours: it must not be able to read `~/.config/consent-layer`, the gateway's `state_dir` or `consent.config.json`. A container gets only the workspace mounted. Never run the gateway itself as the agent's user: it holds the gateway key and `state_dir`, and whoever can read those can act as the gateway (the powers listed above).
+
+What this changes: the tools can no longer read the keys, fake your terminal with the approver key or run `consent:enroll`; rules 1b and 1c become a second line rather than the only one. What it does not change: what you approve runs with the agent user's rights in its workspace; a tool server can still reach the API on loopback, but without a key it gets only `401`s and `/health`; and a malicious upstream server is still a malicious server (below).
 
 **A malicious upstream MCP server.** It runs the tool, so it sees the params and can lie about the result. It can name a destructive tool like a read (`get_item` inferred risk 0) unless a user-local manifest pins it. It can change its tools or put instructions in their descriptions (tool poisoning, rug pulls; see the PLAN.md backlog), and it can ignore the idempotency key. Its output is untrusted content, which helps against injection, not against the server itself.
 

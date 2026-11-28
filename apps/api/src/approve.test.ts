@@ -90,6 +90,8 @@ function fake(
   const call: Call = (method, path, body) => {
     calls.push([method, path, body]);
     const key = `${method} ${path}`;
+    if (!(key in routes) && method === "GET" && path.endsWith("/content"))
+      return Promise.resolve({ held: true, items: [] });
     if (!(key in routes)) return Promise.reject(new Error(`unexpected ${key}`));
     const reply = routes[key];
     return reply instanceof ApiError
@@ -470,5 +472,107 @@ describe("when the API says no", () => {
       expect(await run(argv, t.io), argv.join(" ")).toBe(2);
       expect(t.calls).toEqual([]);
     }
+  });
+});
+
+describe("consent:approve shows what a write puts on disk, decrypted and redacted by the API", () => {
+  const content = (items: unknown[]) => ({
+    [`GET /actions/${ID}`]: action(),
+    [`GET /actions/${ID}/content`]: { held: true, items },
+  });
+
+  it("prints the text line by line, every line made safe", async () => {
+    const t = fake(
+      content([
+        {
+          key: "content",
+          file: "run.sh",
+          bytes: 42,
+          sha256: "a".repeat(64),
+          text: `line1\n${ESC}[2K${ESC}[1Aline2\n‮line3`,
+        },
+      ]),
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    assertSafe(t.lines);
+    expect(t.lines).toContain(
+      "What it writes (decrypted for you; secrets redacted):",
+    );
+    expect(t.lines).toContain(
+      "  content → run.sh (42 bytes, sha256 aaaaaaaaaaaaaaaa…)",
+    );
+    expect(t.lines).toContain("    | line1");
+    expect(t.lines).toContain("    | line2");
+    expect(t.lines).toContain("    | line3");
+  });
+
+  it("says a secrets file is not shown, and when text was cut", async () => {
+    const t = fake(
+      content([
+        {
+          key: "content",
+          file: ".npmrc",
+          bytes: 9,
+          sha256: "b".repeat(64),
+          hidden: "secrets file",
+        },
+        {
+          key: "content",
+          file: "big.txt",
+          bytes: 9_000,
+          sha256: "c".repeat(64),
+          text: "x",
+          truncated: true,
+        },
+      ]),
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    expect(t.lines).toContain(
+      "    (not shown: .npmrc looks like a secrets file)",
+    );
+    expect(t.lines).toContain("    …(cut at 8,000 characters)");
+  });
+
+  it("caps how many lines it prints", async () => {
+    const text = Array.from({ length: 250 }, (_, i) => `l${i}`).join("\n");
+    const t = fake(
+      content([
+        {
+          key: "content",
+          file: "a.txt",
+          bytes: 1,
+          sha256: "d".repeat(64),
+          text,
+        },
+      ]),
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    expect(t.lines.filter((l) => l.startsWith("    | "))).toHaveLength(200);
+    expect(t.lines).toContain("    …(50 more lines)");
+  });
+});
+
+describe("consent:approve pages a long list", () => {
+  it("says when there may be more than 200, and how to see them", async () => {
+    const many = Array.from({ length: 200 }, (_, i) =>
+      action({ id: `01J${String(i).padStart(23, "0")}` }),
+    );
+    const t = fake({ "GET /actions?status=pending_approval&limit=200": many });
+    expect(await run(["approve"], t.io)).toBe(0);
+    expect(t.lines).toContain(
+      `Showing 200; there may be more: pnpm consent:approve --after ${many[199]!.id}`,
+    );
+  });
+
+  it("asks for the page after an id", async () => {
+    const t = fake({
+      [`GET /actions?status=pending_approval&limit=200&after=${ID}`]: [],
+    });
+    expect(await run(["approve", "--after", ID], t.io)).toBe(0);
+    expect(t.lines).toContain("Nothing is waiting for approval.");
+    expect(await run(["deny", "--after", "nope"], fake({}).io)).toBe(2);
   });
 });

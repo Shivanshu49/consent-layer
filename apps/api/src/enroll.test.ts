@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  IssuedSchema,
   type Passkey,
+  PasskeySchema,
   activates,
   activationQuestion,
   describeNewPasskey,
@@ -188,5 +190,23 @@ describe("activates (what the terminal's answer does)", () => {
         expect(activates(p, answer), answer).toBe(false);
       expect(activationQuestion(p)).toContain('Type "activate"');
     }
+  });
+});
+
+describe("ids from the API's replies", () => {
+  it("are what they should be, so a fake API cannot put escape sequences in a path", () => {
+    expect(
+      PasskeySchema.safeParse(passkey({ id: "\u001b]0;pwn\u0007" })).success,
+    ).toBe(false);
+    expect(PasskeySchema.safeParse(passkey({ id: "pk_AbC-123" })).success).toBe(
+      true,
+    );
+    expect(
+      IssuedSchema.safeParse({
+        id: "\u001b[2Kx",
+        url: "http://localhost:3000/enroll#c",
+        expires_at: "2026-11-28T10:10:00.000Z",
+      }).success,
+    ).toBe(false);
   });
 });

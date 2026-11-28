@@ -69,6 +69,24 @@ const RevisionShownSchema = RevisionViewSchema.extend({
 });
 type RevisionShown = z.infer<typeof RevisionShownSchema>;
 
+/** What a held write puts on disk, as the API decrypted and redacted it (core showWrittenContent). */
+const ContentSchema = z.object({
+  held: z.boolean(),
+  items: z.array(
+    z.object({
+      key: z.string(),
+      file: z.string().optional(),
+      bytes: z.int().nonnegative(),
+      sha256: z.string(),
+      text: z.string().optional(),
+      truncated: z.literal(true).optional(),
+      hidden: z.literal("secrets file").optional(),
+    }),
+  ),
+});
+type ContentShown = z.infer<typeof ContentSchema>["items"];
+const MAX_CONTENT_LINES = 200;
+
 const GatewayShownSchema = z.object({
   id: z.string(),
   confirmed: z.boolean(),
@@ -211,6 +229,33 @@ export function describeAction(a: ActionShown): string[] {
   ];
 }
 
+/** The written content, one safe line at a time, after the preview. */
+export function describeContent(items: ContentShown): string[] {
+  if (items.length === 0) return [];
+  const lines = ["What it writes (decrypted for you; secrets redacted):"];
+  let budget = MAX_CONTENT_LINES;
+  for (const item of items) {
+    lines.push(
+      `  ${safe(item.key)} → ${item.file ? safe(item.file) : "(no file named)"} (${item.bytes} bytes, sha256 ${safe(item.sha256.slice(0, 16))}…)`,
+    );
+    if (item.hidden) {
+      lines.push(
+        `    (not shown: ${item.file ? safe(item.file) : "it"} looks like a secrets file)`,
+      );
+      continue;
+    }
+    const text = (item.text ?? "").split(/\r?\n/);
+    if (text.at(-1) === "") text.pop();
+    const shown = text.slice(0, Math.max(0, budget));
+    for (const line of shown) lines.push(`    | ${safe(line, 400)}`);
+    budget -= shown.length;
+    if (text.length > shown.length)
+      lines.push(`    …(${text.length - shown.length} more lines)`);
+    if (item.truncated) lines.push("    …(cut at 8,000 characters)");
+  }
+  return lines;
+}
+
 const applies = (a: "now" | "on_confirm") =>
   a === "now" ? "applies now" : "applies on confirm";
 
@@ -268,10 +313,21 @@ export const describeGateway = (g: GatewayShown): string[] => [
 
 // --- commands -----------------------------------------------------------------------------------
 
-async function listPending(io: Io, op: "approve" | "deny"): Promise<Exit> {
+const PAGE = 200;
+
+async function listPending(
+  io: Io,
+  op: "approve" | "deny",
+  after?: string,
+): Promise<Exit> {
   const actions = z
     .array(ActionShownSchema)
-    .parse(await io.call("GET", "/actions?status=pending_approval&limit=200"));
+    .parse(
+      await io.call(
+        "GET",
+        `/actions?status=pending_approval&limit=${PAGE}${after ? `&after=${after}` : ""}`,
+      ),
+    );
   if (actions.length === 0) {
     io.print("Nothing is waiting for approval.");
     return 0;
@@ -281,6 +337,11 @@ async function listPending(io: Io, op: "approve" | "deny"): Promise<Exit> {
       `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY, a.provenance)}  expires ${when(a.expires_at)}`,
     );
   io.print(`Review one with: pnpm consent:${op} <id>`);
+  const last = actions.at(-1);
+  if (actions.length === PAGE && last && isId(last.id))
+    io.print(
+      `Showing ${PAGE}; there may be more: pnpm consent:${op} --after ${last.id}`,
+    );
   return 0;
 }
 
@@ -295,6 +356,10 @@ async function decideAction(
     io.print(`Nothing to ${op}: it is ${words(STATUS, a.status)}.`);
     return 1;
   }
+  const { items } = ContentSchema.parse(
+    await io.call("GET", `/actions/${id}/content`),
+  );
+  for (const line of describeContent(items)) io.print(line);
   const ok = await typed(
     io,
     op,
@@ -458,8 +523,8 @@ async function gateways(
 
 const USAGE = [
   "Usage:",
-  "  pnpm consent:approve [<action id>]",
-  "  pnpm consent:deny [<action id>]",
+  "  pnpm consent:approve [<action id> | --after <action id>]",
+  "  pnpm consent:deny [<action id> | --after <action id>]",
   "  pnpm consent:kill-switch [status|on|off]",
   "  pnpm consent:revisions [<revision id> [confirm|reject]]",
   "  pnpm consent:gateways [<gateway id> confirm|revoke]",
@@ -473,6 +538,8 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   switch (name) {
     case "approve":
     case "deny":
+      if (a === "--after")
+        return isId(b) ? (io) => listPending(io, name, b) : undefined;
       if (b !== undefined) return undefined;
       if (a === undefined) return (io) => listPending(io, name);
       return isId(a) ? (io) => decideAction(io, name, a) : undefined;

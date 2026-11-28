@@ -10,6 +10,7 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
+  Ulid,
   approverSecretFile,
   forTerminal,
   readKeyFile,
@@ -19,14 +20,16 @@ import { approverClient } from "./approver-client.js";
 import { knownProvider } from "./passkey-providers.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
-const Issued = z.object({
-  id: z.string(),
+export const IssuedSchema = z.object({
+  id: Ulid,
   url: z.url(),
   expires_at: z.iso.datetime(),
 });
 const Removed = z.object({ sessions: z.int(), passkeys: z.int() });
 export const PasskeySchema = z.object({
-  id: z.string(),
+  // Better Auth's ids: a fake API (a process on the port while the API is down) cannot put escape
+  // sequences into a path or a line.
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   credential: z.string(),
   name: z.string().nullable(),
   aaguid: z.string().nullable(),
@@ -60,14 +63,14 @@ export async function enroll({
   approverSecret,
   reset = false,
 }: Connection & { reset?: boolean }): Promise<
-  z.infer<typeof Issued> & { removed?: z.infer<typeof Removed> }
+  z.infer<typeof IssuedSchema> & { removed?: z.infer<typeof Removed> }
 > {
   const call = approverClient(apiUrl, approverSecret);
   const removed = reset
     ? Removed.parse(await call("POST", "/enrollments/reset"))
     : undefined;
   return {
-    ...Issued.parse(await call("POST", "/enrollments")),
+    ...IssuedSchema.parse(await call("POST", "/enrollments")),
     ...(removed ? { removed } : {}),
   };
 }
@@ -231,7 +234,9 @@ if (
       process.exitCode = ABORTED_EXIT;
       return;
     }
-    console.error(err instanceof Error ? err.message : "Enrolment failed");
+    console.error(
+      forTerminal(err instanceof Error ? err.message : "Enrolment failed", 500),
+    );
     process.exitCode = 1;
   });
 }

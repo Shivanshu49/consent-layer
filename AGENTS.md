@@ -146,3 +146,11 @@ Design: section 11 of `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **Docs are honest:** literal mentions only; a fake pty plus the typed word is not a barrier against code running as you; P2.1b2a closes the step-up redirect only with browser approvals off. Recommended setup: agents as another OS user or in a container.
 - **P2.1b2b adds:** once a phone is paired, approve, kill switch off and confirm need the phone by default; the approver key is kept for enrolment and recovery only.
 - **Backlog:** H1b (check the files a command names), L3 (manifest `runs_commands`), L6 (async, time-boxed path resolution), rule 1b's caps failing open.
+
+## Agreed decisions (2026-11-28, P2.1b2a third review)
+
+- **Written content is never stored or logged:** content keys (`content`, `edits`, `oldText`/`newText`, `patch`, `files[].content`, any depth) are `[content: N bytes, sha256 …]` in every preview, log, actions row and audit event, whatever a manifest lists; denied writes carry none. Only held params (encrypted) have it. `GET /actions/:id/content` (approver token only) decrypts it for the approval view, secrets redacted, secrets files never shown.
+- **Rule 1b fails closed:** more than 1,000 values or nesting deeper than 32 is DENY. Any value that looks like a path counts whatever its param (`/`, `~/`, `./`, `../`, `file:`, drive letter, `.env*`, `consent.config.json`, a protected name); written content never does. A bare distinctive name names its file.
+- **Rule 1c is linear:** obfuscation tools by tokenised words in command position (quote-aware reader); strings over 64 KB `needs_review` unread; braces only up to 8 KB; 2 MB per call. `cd` is tracked across segments; `node -e/--eval/-p` imports of entry files are DENY; `--pager` like `--pre`; object keys checked.
+- **CLIs:** errors through `forTerminal()`; ids in API replies validated; the list pages with `--after` (`GET /actions?after=`).
+- **Recommended setup:** you own the MCP client, gateway, API, keys and `state_dir`; only upstream tool servers run as another user or in a container.
