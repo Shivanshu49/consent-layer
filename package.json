@@ -18,7 +18,12 @@
     "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down",
     "demo": "pnpm --filter @consent-layer/injection-demo demo",
     "consent:enroll": "node apps/api/dist/enroll.js",
-    "consent:passkeys": "node apps/api/dist/passkeys.js"
+    "consent:passkeys": "node apps/api/dist/passkeys.js",
+    "consent:approve": "node apps/api/dist/approve.js approve",
+    "consent:deny": "node apps/api/dist/approve.js deny",
+    "consent:kill-switch": "node apps/api/dist/approve.js kill-switch",
+    "consent:revisions": "node apps/api/dist/approve.js revisions",
+    "consent:gateways": "node apps/api/dist/approve.js gateways"
   },
   "devDependencies": {
     "@eslint/js": "^10",

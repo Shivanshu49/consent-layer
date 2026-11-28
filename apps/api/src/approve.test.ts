@@ -1,0 +1,457 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Call,
+  type Io,
+  confirms,
+  describeRevision,
+  run,
+} from "./approve.js";
+import { ApiError } from "./approver-client.js";
+import { PromptAborted } from "./prompt.js";
+
+const ID = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+const REV = "01JREV0000000000000000000A";
+const GW = "01JGW00000000000000000000B";
+const HASH = "a".repeat(64);
+const ESC = "\u001b";
+
+const action = (over: Record<string, unknown> = {}) => ({
+  id: ID,
+  agent: "claude-desktop",
+  server: "mail",
+  tool: "send_email",
+  action: "mail.send_email",
+  risk: 2,
+  provenance: "untrusted_content",
+  provenance_detail:
+    '"hacker@x.com" in "to" appeared in the result of mail.read_inbox',
+  decision: "ASK",
+  rule_id: "provenance",
+  reason: "This action may have been prompted by content the agent read.",
+  status: "pending_approval",
+  status_reason: null,
+  params_preview: { to: "boss@company.com", subject: "Invoices" },
+  error: null,
+  created_at: "2026-11-28T10:00:00.000Z",
+  execute_at: null,
+  expires_at: "2026-11-28T11:00:00.000Z",
+  approved_at: null,
+  finished_at: null,
+  ...over,
+});
+
+const revision = (over: Record<string, unknown> = {}) => ({
+  id: REV,
+  status: "pending",
+  content_hash: HASH,
+  proposed_by: GW,
+  created_at: "2026-11-28T10:00:00.000Z",
+  confirmed_at: null,
+  policies: [],
+  limits: [],
+  diff: {
+    added_policies: [
+      {
+        item: {
+          id: "no-external",
+          effect: "deny",
+          action: "mail.*",
+          when: [{ param: "to", op: "not_ends_with", value: "@company.com" }],
+          reason: "No email outside the company.",
+        },
+        applies: "now",
+      },
+    ],
+    removed_policies: [],
+    added_limits: [],
+    removed_limits: [],
+  },
+  ...over,
+});
+
+const gateway = (over: Record<string, unknown> = {}) => ({
+  id: GW,
+  confirmed: true,
+  confirmed_at: "2026-11-28T09:00:00.000Z",
+  first_seen_at: "2026-11-28T08:00:00.000Z",
+  last_seen_at: "2026-11-28T10:00:00.000Z",
+  ...over,
+});
+
+/** A fake API (`"METHOD /path"` -> reply, or an ApiError to throw) and a scripted terminal. */
+function fake(
+  routes: Record<string, unknown>,
+  answers: string[] = [],
+  interactive = true,
+) {
+  const calls: [string, string, unknown][] = [];
+  const lines: string[] = [];
+  const call: Call = (method, path, body) => {
+    calls.push([method, path, body]);
+    const key = `${method} ${path}`;
+    if (!(key in routes)) return Promise.reject(new Error(`unexpected ${key}`));
+    const reply = routes[key];
+    return reply instanceof ApiError
+      ? Promise.reject(reply)
+      : Promise.resolve(reply);
+  };
+  const io: Io = {
+    call,
+    ask: (question) => {
+      lines.push(question);
+      return Promise.resolve(answers.shift() ?? "");
+    },
+    print: (line) => lines.push(line),
+    interactive,
+  };
+  return { io, calls, lines, posts: () => calls.filter(([m]) => m === "POST") };
+}
+
+const UNSAFE = /[\p{Cc}\p{Bidi_Control}]/u;
+const HOSTILE = [
+  `${ESC}[2K${ESC}[1A x`,
+  `${ESC}]0;title\u0007`,
+  "\u009b31m",
+  "\u202eevil",
+  "\u0000\u007f",
+  "x".repeat(10_000),
+];
+const assertSafe = (lines: string[]) => {
+  for (const line of lines) {
+    expect(line).not.toMatch(UNSAFE);
+    expect(line.length).toBeLessThanOrEqual(1_000);
+  }
+};
+
+describe("consent:approve prints nothing an action can use against the terminal", () => {
+  const placements: ((h: string) => Record<string, unknown>)[] = [
+    (h) => ({ agent: h }),
+    (h) => ({ server: h }),
+    (h) => ({ tool: h }),
+    (h) => ({ action: h }),
+    (h) => ({ provenance: h }),
+    (h) => ({ provenance_detail: h }),
+    (h) => ({ rule_id: h }),
+    (h) => ({ reason: h }),
+    (h) => ({ decision: h }),
+    (h) => ({ status_reason: h }),
+    (h) => ({ params_preview: { [h]: "value" } }),
+    (h) => ({ params_preview: { nested: { deep: h } } }),
+    (h) => ({ params_preview: { list: ["ok", h] } }),
+  ];
+
+  it.each(HOSTILE.map((h, i) => [i, h]))(
+    "hostile string %i in every field of an action, its list and its preview",
+    async (_, hostile) => {
+      for (const place of placements) {
+        const shown = action(place(hostile));
+        const one = fake({ [`GET /actions/${ID}`]: shown }, ["no"]);
+        await run(["approve", ID], one.io);
+        assertSafe(one.lines);
+        const list = fake({
+          "GET /actions?status=pending_approval&limit=200": [shown],
+        });
+        await run(["approve"], list.io);
+        assertSafe(list.lines);
+      }
+    },
+  );
+
+  it.each(HOSTILE.map((h, i) => [i, h]))(
+    "hostile string %i in a revision and a gateway list",
+    async (_, hostile) => {
+      const bad = revision({
+        proposed_by: hostile,
+        diff: {
+          ...revision().diff,
+          added_policies: [
+            {
+              item: {
+                id: "p1",
+                effect: "deny",
+                action: "mail.*",
+                when: [
+                  { param: "to", op: "equals", value: hostile.slice(0, 256) },
+                ],
+                reason: hostile.slice(0, 200),
+              },
+              applies: "now",
+            },
+          ],
+        },
+      });
+      const one = fake({ [`GET /policies/revisions/${REV}`]: bad });
+      await run(["revisions", REV], one.io);
+      assertSafe(one.lines);
+      const list = fake({
+        "GET /policies/revisions": [
+          Object.fromEntries(Object.entries(bad).filter(([k]) => k !== "diff")),
+        ],
+      });
+      await run(["revisions"], list.io);
+      assertSafe(list.lines);
+      const gws = fake({ "GET /gateways": [gateway({ id: hostile })] });
+      await run(["gateways"], gws.io);
+      assertSafe(gws.lines);
+    },
+  );
+
+  it.each(HOSTILE.map((h, i) => [i, h]))(
+    "hostile string %i in revision fields the schemas restrict (id, action, op, window), printed directly",
+    (_, hostile) => {
+      const policy = {
+        id: hostile,
+        effect: hostile,
+        action: hostile,
+        when: [{ param: "to", op: hostile, value: "x" }],
+      };
+      const limits = [
+        { id: hostile, action: hostile, max: 1, per: hostile },
+        { id: hostile, action: hostile, max: 1, per: hostile, sum: "amount" },
+        { id: hostile, action: hostile, max: 1, items: ["to"] },
+      ];
+      const lines = describeRevision({
+        ...revision(),
+        status: hostile,
+        diff: {
+          added_policies: [{ item: policy, applies: "now" }],
+          removed_policies: [],
+          added_limits: limits.map((item) => ({ item, applies: "now" })),
+          removed_limits: [],
+        },
+      } as unknown as Parameters<typeof describeRevision>[0]);
+      assertSafe(lines);
+    },
+  );
+
+  it("shows non-ASCII characters as code points too, and line breaks as ⏎", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action({
+          params_preview: { to: "p\u0430ypal.com", body: "a\nb" },
+        }),
+      },
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    expect(t.lines).toContain("  to: p\u0430ypal.com");
+    expect(t.lines.some((l) => l.includes("p<U+0430>ypal.com"))).toBe(true);
+    expect(t.lines).toContain("  body: a ⏎ b");
+  });
+
+  it("calls out cut and hidden values", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action({
+          params_preview: {
+            body: `${"x".repeat(200)}…`,
+            cc: ["a@x.com", "…(+5 more)"],
+            token: "[redacted]",
+            attachment: "[redacted]",
+          },
+        }),
+      },
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    expect(t.lines).toContain("2 value(s) were cut (…).");
+    expect(t.lines).toContain("2 field(s) are hidden ([redacted]).");
+  });
+
+  it("bounds a preview of hundreds of fields", async () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 300 }, (_, i) => [`k${i}`, "v"]),
+    );
+    const t = fake(
+      { [`GET /actions/${ID}`]: action({ params_preview: many }) },
+      ["no"],
+    );
+    await run(["approve", ID], t.io);
+    expect(t.lines.filter((l) => /^ {2}k\d+: v$/.test(l))).toHaveLength(200);
+    expect(t.lines).toContain("  …(100 more lines)");
+  });
+
+  it("says when there is nothing it may show", async () => {
+    const t = fake({ [`GET /actions/${ID}`]: action({ params_preview: {} }) }, [
+      "no",
+    ]);
+    await run(["approve", ID], t.io);
+    expect(t.lines).toContain(
+      "Consent Layer can't show this action's details.",
+    );
+  });
+});
+
+describe("confirming means typing the operation's word", () => {
+  it.each([
+    ["approve", true],
+    [" Approve \n", true],
+    ["approve it", false],
+    ["y", false],
+    ["yes", false],
+    ["", false],
+    ["approved", false],
+  ])("confirms(approve, %j) is %s", (answer, expected) => {
+    expect(confirms("approve", answer)).toBe(expected);
+  });
+
+  it("approves on the word, and sends nothing on anything else", async () => {
+    const routes = {
+      [`GET /actions/${ID}`]: action(),
+      [`POST /actions/${ID}/approve`]: action({ status: "executing" }),
+    };
+    const yes = fake(routes, ["approve"]);
+    expect(await run(["approve", ID], yes.io)).toBe(0);
+    expect(yes.posts()).toEqual([
+      ["POST", `/actions/${ID}/approve`, undefined],
+    ]);
+    expect(yes.lines).toContain("Approved: it runs now.");
+
+    const no = fake(routes, ["yes"]);
+    expect(await run(["approve", ID], no.io)).toBe(1);
+    expect(no.posts()).toEqual([]);
+    expect(no.lines).toContain("Not approved. Nothing was sent.");
+  });
+
+  it("sends nothing and exits 130 on Ctrl-C or EOF at any prompt", async () => {
+    const prompts: [string[], Record<string, unknown>][] = [
+      [["approve", ID], { [`GET /actions/${ID}`]: action() }],
+      [["deny", ID], { [`GET /actions/${ID}`]: action() }],
+      [["kill-switch", "off"], { "GET /kill-switch": { kill_switch: true } }],
+      [
+        ["revisions", REV, "confirm"],
+        { [`GET /policies/revisions/${REV}`]: revision() },
+      ],
+      [
+        ["revisions", REV, "reject"],
+        { [`GET /policies/revisions/${REV}`]: revision() },
+      ],
+      [
+        ["gateways", GW, "confirm"],
+        { "GET /gateways": [gateway({ confirmed: false })] },
+      ],
+      [["gateways", GW, "revoke"], { "GET /gateways": [gateway()] }],
+    ];
+    for (const [argv, routes] of prompts) {
+      const t = fake(routes);
+      t.io.ask = () => Promise.reject(new PromptAborted());
+      expect(await run(argv, t.io), argv.join(" ")).toBe(130);
+      expect(t.posts(), argv.join(" ")).toEqual([]);
+      expect(t.lines).toContain("Stopped: nothing was sent.");
+    }
+  });
+
+  it("asks nothing and sends nothing without a terminal", async () => {
+    const t = fake({ [`GET /actions/${ID}`]: action() }, ["approve"], false);
+    expect(await run(["approve", ID], t.io)).toBe(1);
+    expect(t.posts()).toEqual([]);
+    expect(t.lines).toContain(
+      "No terminal: nothing was sent. Run this in your own terminal.",
+    );
+  });
+
+  it("denies on the word", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action(),
+        [`POST /actions/${ID}/deny`]: action({ status: "denied" }),
+      },
+      ["deny"],
+    );
+    expect(await run(["deny", ID], t.io)).toBe(0);
+    expect(t.lines).toContain("Denied: it will not run.");
+  });
+
+  it("turns the kill switch off only on the word, and on without asking", async () => {
+    const off = fake(
+      {
+        "GET /kill-switch": { kill_switch: true },
+        "POST /kill-switch": { kill_switch: false, cancelled: 0, failed: 0 },
+      },
+      ["off"],
+    );
+    expect(await run(["kill-switch", "off"], off.io)).toBe(0);
+    expect(off.posts()).toEqual([["POST", "/kill-switch", { on: false }]]);
+
+    const stay = fake({ "GET /kill-switch": { kill_switch: true } }, ["of"]);
+    expect(await run(["kill-switch", "off"], stay.io)).toBe(1);
+    expect(stay.posts()).toEqual([]);
+
+    const on = fake(
+      { "POST /kill-switch": { kill_switch: true, cancelled: 3, failed: 1 } },
+      [],
+      false,
+    );
+    expect(await run(["kill-switch", "on"], on.io)).toBe(0);
+    expect(on.lines).toContain(
+      "Kill switch on: 3 held action(s) cancelled, 1 due action(s) stopped.",
+    );
+  });
+
+  it("confirms a revision with exactly the content hash it showed", async () => {
+    const t = fake(
+      {
+        [`GET /policies/revisions/${REV}`]: revision(),
+        [`POST /policies/revisions/${REV}/confirm`]: { status: "confirmed" },
+      },
+      ["confirm"],
+    );
+    expect(await run(["revisions", REV, "confirm"], t.io)).toBe(0);
+    expect(t.lines.some((l) => l.includes(HASH))).toBe(true);
+    expect(t.posts()).toEqual([
+      ["POST", `/policies/revisions/${REV}/confirm`, { content_hash: HASH }],
+    ]);
+  });
+
+  it("revokes a gateway only on the word", async () => {
+    const routes = {
+      "GET /gateways": [gateway()],
+      [`POST /gateways/${GW}/revoke`]: {
+        id: GW,
+        confirmed: false,
+        cancelled: 2,
+        failed: 0,
+      },
+    };
+    const t = fake(routes, ["revoke"]);
+    expect(await run(["gateways", GW, "revoke"], t.io)).toBe(0);
+    expect(t.posts()).toEqual([["POST", `/gateways/${GW}/revoke`, undefined]]);
+    const no = fake(routes, ["confirm"]);
+    expect(await run(["gateways", GW, "revoke"], no.io)).toBe(1);
+    expect(no.posts()).toEqual([]);
+  });
+});
+
+describe("when the API says no", () => {
+  it("prints its reason and changes nothing", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action(),
+        [`POST /actions/${ID}/approve`]: new ApiError(
+          `/actions/${ID}/approve failed (409): Cannot approve: the action is denied`,
+          409,
+          "Cannot approve: the action is denied",
+        ),
+      },
+      ["approve"],
+    );
+    expect(await run(["approve", ID], t.io)).toBe(1);
+    expect(t.lines).toContain(
+      "Nothing changed: Cannot approve: the action is denied",
+    );
+  });
+
+  it("refuses ids that are not ULIDs and unknown commands, without calling the API", async () => {
+    for (const argv of [
+      ["approve", "not-an-id"],
+      ["deny", `${ID}/../../kill-switch`],
+      ["revisions", "x", "confirm"],
+      ["gateways", GW, "frobnicate"],
+      ["frobnicate"],
+    ]) {
+      const t = fake({});
+      expect(await run(argv, t.io), argv.join(" ")).toBe(2);
+      expect(t.calls).toEqual([]);
+    }
+  });
+});

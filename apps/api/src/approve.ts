@@ -1,0 +1,554 @@
+/**
+ * The trusted display, in the terminal: `pnpm consent:approve | deny | kill-switch | revisions |
+ * gateways`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
+ * approver key, so run it from your own shell, never one an agent controls.
+ */
+import { createInterface } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
+import {
+  KillSwitchResponseSchema,
+  type Limit,
+  LimitSchema,
+  type Policy,
+  PolicySchema,
+  REDACTED,
+  RevisionViewSchema,
+  Ulid,
+  approverSecretFile,
+  forTerminal,
+  readKeyFile,
+} from "@consent-layer/core";
+import { z } from "zod";
+import { ApiError, approverClient } from "./approver-client.js";
+import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
+
+export type Call = ReturnType<typeof approverClient>;
+export interface Io {
+  call: Call;
+  ask(question: string): Promise<string>;
+  print(line: string): void;
+  /** stdin is a terminal. Without one nothing is ever confirmed. */
+  interactive: boolean;
+}
+type Exit = 0 | 1 | 2 | typeof ABORTED_EXIT;
+
+const ActionShownSchema = z
+  .object({
+    id: z.string(),
+    agent: z.string(),
+    server: z.string(),
+    tool: z.string(),
+    action: z.string(),
+    risk: z.int().min(0).max(3),
+    provenance: z.string(),
+    provenance_detail: z.string().nullable(),
+    decision: z.string(),
+    rule_id: z.string(),
+    reason: z.string(),
+    status: z.string(),
+    status_reason: z.string().nullable(),
+    params_preview: z.unknown(),
+    created_at: z.string().nullable(),
+    execute_at: z.string().nullable(),
+    expires_at: z.string().nullable(),
+  })
+  .loose();
+type ActionShown = z.infer<typeof ActionShownSchema>;
+
+const changes = <T extends z.ZodType>(item: T) =>
+  z.array(z.object({ item, applies: z.enum(["now", "on_confirm"]) }));
+const RevisionShownSchema = RevisionViewSchema.extend({
+  diff: z.object({
+    added_policies: changes(PolicySchema),
+    removed_policies: changes(PolicySchema),
+    added_limits: changes(LimitSchema),
+    removed_limits: changes(LimitSchema),
+  }),
+});
+type RevisionShown = z.infer<typeof RevisionShownSchema>;
+
+const GatewayShownSchema = z.object({
+  id: z.string(),
+  confirmed: z.boolean(),
+  confirmed_at: z.string().nullable(),
+  first_seen_at: z.string(),
+  last_seen_at: z.string(),
+});
+type GatewayShown = z.infer<typeof GatewayShownSchema>;
+
+// Maps, never plain objects: a stored value such as "constructor" must not find a word.
+const RISK = new Map([
+  [0, "read-only"],
+  [1, "draft or local only"],
+  [2, "writes, sends or posts"],
+  [3, "deletes, pays, shares, changes access or runs commands"],
+]);
+const ASKED_BY = new Map([
+  ["user", "you"],
+  ["agent", "the agent"],
+  ["untrusted_content", "content the agent read (an email, page or file), not you"],
+  ["unknown", "unknown (no provenance tracking)"],
+]); // prettier-ignore
+const STATUS = new Map([
+  ["proposed", "proposed"],
+  ["pending_approval", "waiting for approval"],
+  ["approved", "approved"],
+  ["staged", "scheduled"],
+  ["executing", "running"],
+  ["done", "done"],
+  ["failed", "failed"],
+  ["cancelled", "cancelled"],
+  ["denied", "denied"],
+  ["expired", "expired"],
+]);
+const MAX_PARAM_LINES = 200;
+/** Longest line or question printed, after each field's own cap. */
+const LINE_MAX = 2_000;
+const NO_TERMINAL =
+  "No terminal: nothing was sent. Run this in your own terminal.";
+
+// U+2028 and U+2029 are built with fromCharCode: written raw (or as escapes SWC writes out raw)
+// inside a regex literal, they end it.
+const LINE_BREAK = new RegExp(
+  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
+  "g",
+);
+/** Line breaks shown as ⏎ (forTerminal would drop them and run the words together), then made safe. */
+const safe = (text: string, max?: number) =>
+  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
+const words = <K>(map: Map<K, string>, key: K) =>
+  map.get(key) ?? safe(String(key));
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString() : "unknown";
+const row = (label: string, value: string) => `${label.padEnd(12)}${value}`;
+/** Every character outside printable ASCII as <U+XXXX>: look-alike letters stand out. */
+const codePoints = (text: string) =>
+  Array.from(text, (c) =>
+    /[\x20-\x7e]/.test(c)
+      ? c
+      : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`,
+  ).join("");
+
+export const confirms = (word: string, answer: string) =>
+  answer.trim().toLowerCase() === word;
+
+/** Asks for the word. Without a terminal, or with any other answer, says so and returns false. */
+async function typed(
+  io: Io,
+  word: string,
+  question: string,
+  declined: string,
+): Promise<boolean> {
+  if (!io.interactive) {
+    io.print(NO_TERMINAL);
+    return false;
+  }
+  if (confirms(word, await io.ask(question))) return true;
+  io.print(declined);
+  return false;
+}
+
+function flatten(value: unknown, path: string, out: [string, unknown][]) {
+  if (out.length > 10_000) return;
+  if (Array.isArray(value))
+    value.forEach((item, i) => flatten(item, `${path}[${i}]`, out));
+  else if (value !== null && typeof value === "object")
+    for (const [key, item] of Object.entries(value))
+      flatten(item, path ? `${path}.${key}` : key, out);
+  else out.push([path, value]);
+}
+
+function describePreview(preview: unknown): string[] {
+  const entries: [string, unknown][] = [];
+  flatten(preview, "", entries);
+  if (entries.length === 0)
+    return ["Consent Layer can't show this action's details."];
+  const lines = [
+    "Parameters (only what the tool's manifest lets Consent Layer show):",
+  ];
+  let cut = 0;
+  let hidden = 0;
+  entries.forEach(([path, value], i) => {
+    const text = typeof value === "string" ? value : String(value);
+    const shown = safe(text, 400);
+    if (text === REDACTED) hidden++;
+    if (shown.endsWith("…") || /^…\(\+\d+ more\)$/.test(text)) cut++;
+    if (i >= MAX_PARAM_LINES) return;
+    lines.push(`  ${safe(path)}: ${shown}`);
+    if (/[^\x20-\x7e…⏎]/.test(shown))
+      lines.push(`    as code points: ${forTerminal(codePoints(shown), 900)}`);
+  });
+  if (entries.length > MAX_PARAM_LINES)
+    lines.push(`  …(${entries.length - MAX_PARAM_LINES} more lines)`);
+  if (cut) lines.push(`${cut} value(s) were cut (…).`);
+  if (hidden) lines.push(`${hidden} field(s) are hidden ([redacted]).`);
+  return lines;
+}
+
+export function describeAction(a: ActionShown): string[] {
+  let status = words(STATUS, a.status);
+  if (a.status === "pending_approval" && a.expires_at)
+    status += `, expires ${when(a.expires_at)}`;
+  if (a.status === "staged" && a.execute_at)
+    status += `, runs ${when(a.execute_at)}`;
+  if (a.status_reason) status += ` (${safe(a.status_reason)})`;
+  return [
+    row(
+      "Action",
+      `${safe(a.action)} (server "${safe(a.server)}", tool "${safe(a.tool)}")`,
+    ),
+    row("Agent", safe(a.agent)),
+    row("Status", status),
+    row("Risk", `${a.risk} · ${words(RISK, a.risk)}`),
+    row("Asked by", words(ASKED_BY, a.provenance)),
+    ...(a.provenance_detail ? [row("", safe(a.provenance_detail, 600))] : []),
+    row("Why", safe(a.reason, 600)),
+    row("Rule", safe(a.rule_id)),
+    row("Decision", safe(a.decision)),
+    ...describePreview(a.params_preview),
+  ];
+}
+
+const applies = (a: "now" | "on_confirm") =>
+  a === "now" ? "applies now" : "applies on confirm";
+
+function describePolicy(sign: string, p: Policy, when: string): string[] {
+  return [
+    `  ${sign} ${safe(p.effect)} policy "${safe(p.id, 64)}" on ${safe(p.action)}  (${when})`,
+    ...p.when.map(
+      (c) =>
+        `      when ${safe(c.param, 64)} ${safe(c.op, 64)} ${typeof c.value === "number" ? c.value : `"${safe(c.value, 400)}"`}`,
+    ),
+    ...(p.reason ? [`      reason: ${safe(p.reason)}`] : []),
+  ];
+}
+
+function describeLimit(sign: string, l: Limit, when: string): string {
+  const what =
+    "items" in l
+      ? `at most ${l.max} values across ${safe(l.items.join(", "), 700)}`
+      : "sum" in l
+        ? `"${safe(l.sum, 64)}" totals at most ${l.max} per ${safe(l.per, 64)}`
+        : `at most ${l.max} per ${safe(l.per, 64)}`;
+  return `  ${sign} limit "${safe(l.id, 64)}" on ${safe(l.action)}: ${what}  (${when})`;
+}
+
+export function describeRevision(r: RevisionShown): string[] {
+  const { diff } = r;
+  const items = [
+    ...diff.added_policies.flatMap((c) =>
+      describePolicy("+", c.item, applies(c.applies)),
+    ),
+    ...diff.removed_policies.flatMap((c) =>
+      describePolicy("-", c.item, applies(c.applies)),
+    ),
+    ...diff.added_limits.map((c) =>
+      describeLimit("+", c.item, applies(c.applies)),
+    ),
+    ...diff.removed_limits.map((c) =>
+      describeLimit("-", c.item, applies(c.applies)),
+    ),
+  ];
+  return [
+    row("Revision", safe(r.id)),
+    row("Status", safe(r.status)),
+    row("From", `gateway ${safe(r.proposed_by, 64)}`),
+    row("Created", when(r.created_at)),
+    row("Hash", safe(r.content_hash)),
+    "Changes against the confirmed rules (applies now: already in force while pending; applies on confirm: waits for you):",
+    ...(items.length ? items : ["  None."]),
+  ];
+}
+
+export const describeGateway = (g: GatewayShown): string[] => [
+  `${safe(g.id, 64)}  ${g.confirmed ? "confirmed" : "not confirmed"}  first seen ${when(g.first_seen_at)}  last seen ${when(g.last_seen_at)}`,
+];
+
+// --- commands -----------------------------------------------------------------------------------
+
+async function listPending(io: Io, op: "approve" | "deny"): Promise<Exit> {
+  const actions = z
+    .array(ActionShownSchema)
+    .parse(await io.call("GET", "/actions?status=pending_approval&limit=200"));
+  if (actions.length === 0) {
+    io.print("Nothing is waiting for approval.");
+    return 0;
+  }
+  for (const a of actions)
+    io.print(
+      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY, a.provenance)}  expires ${when(a.expires_at)}`,
+    );
+  io.print(`Review one with: pnpm consent:${op} <id>`);
+  return 0;
+}
+
+async function decideAction(
+  io: Io,
+  op: "approve" | "deny",
+  id: string,
+): Promise<Exit> {
+  const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
+  for (const line of describeAction(a)) io.print(line);
+  if (a.status !== "pending_approval") {
+    io.print(`Nothing to ${op}: it is ${words(STATUS, a.status)}.`);
+    return 1;
+  }
+  const ok = await typed(
+    io,
+    op,
+    `Type "${op}" to ${op} it; anything else leaves it waiting: `,
+    op === "approve"
+      ? "Not approved. Nothing was sent."
+      : "Not denied. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", `/actions/${id}/${op}`);
+  io.print(
+    op === "approve" ? "Approved: it runs now." : "Denied: it will not run.",
+  );
+  return 0;
+}
+
+async function killSwitch(
+  io: Io,
+  want: "status" | "on" | "off",
+): Promise<Exit> {
+  if (want === "on") {
+    const r = KillSwitchResponseSchema.parse(
+      await io.call("POST", "/kill-switch", { on: true }),
+    );
+    io.print(
+      `Kill switch on: ${r.cancelled} held action(s) cancelled, ${r.failed} due action(s) stopped.`,
+    );
+    return 0;
+  }
+  const { kill_switch: on } = z
+    .object({ kill_switch: z.boolean() })
+    .parse(await io.call("GET", "/kill-switch"));
+  if (want === "status" || !on) {
+    io.print(
+      want === "status"
+        ? `Kill switch: ${on ? "on" : "off"}`
+        : "The kill switch is already off.",
+    );
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "off",
+    'Type "off" to turn the kill switch off (nothing it cancelled comes back): ',
+    "Still on. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", "/kill-switch", { on: false });
+  io.print("Kill switch off: agents can act again.");
+  return 0;
+}
+
+async function revisions(
+  io: Io,
+  id?: string,
+  op?: "confirm" | "reject",
+): Promise<Exit> {
+  if (!id) {
+    const rows = z
+      .array(RevisionViewSchema)
+      .parse(await io.call("GET", "/policies/revisions"));
+    if (rows.length === 0) io.print("No policy revisions.");
+    for (const r of rows)
+      io.print(
+        `${safe(r.id)}  ${safe(r.status)}  from gateway ${safe(r.proposed_by, 64)}  ${when(r.created_at)}`,
+      );
+    return 0;
+  }
+  const r = RevisionShownSchema.parse(
+    await io.call("GET", `/policies/revisions/${id}`),
+  );
+  for (const line of describeRevision(r)) io.print(line);
+  if (!op) return 0;
+  if (r.status !== "pending") {
+    io.print(`Nothing to ${op}: it is ${safe(r.status)}.`);
+    return 1;
+  }
+  const ok =
+    op === "confirm"
+      ? await typed(
+          io,
+          "confirm",
+          'Type "confirm" to confirm exactly this revision; anything else changes nothing: ',
+          "Not confirmed. Nothing was sent.",
+        )
+      : await typed(
+          io,
+          "reject",
+          'Type "reject" to dismiss it (its denies and limits stop applying): ',
+          "Not rejected. Nothing was sent.",
+        );
+  if (!ok) return 1;
+  if (op === "confirm") {
+    await io.call("POST", `/policies/revisions/${id}/confirm`, {
+      content_hash: r.content_hash,
+    });
+    io.print("Confirmed: these rules are in force now.");
+  } else {
+    await io.call("POST", `/policies/revisions/${id}/reject`);
+    io.print("Rejected: its rules no longer apply.");
+  }
+  return 0;
+}
+
+async function gateways(
+  io: Io,
+  id?: string,
+  op?: "confirm" | "revoke",
+): Promise<Exit> {
+  const all = z
+    .array(GatewayShownSchema)
+    .parse(await io.call("GET", "/gateways"));
+  if (!id || !op) {
+    if (all.length === 0) io.print("No gateways yet.");
+    for (const g of all) for (const line of describeGateway(g)) io.print(line);
+    return 0;
+  }
+  const g = all.find((x) => x.id === id);
+  if (!g) {
+    io.print(`No gateway ${id}.`);
+    return 1;
+  }
+  for (const line of describeGateway(g)) io.print(line);
+  if (op === "confirm") {
+    const ok = await typed(
+      io,
+      "confirm",
+      `Type "confirm" to let gateway ${id} share your limits: `,
+      "Not confirmed. Nothing was sent.",
+    );
+    if (!ok) return 1;
+    await io.call("POST", `/gateways/${id}/confirm`);
+    io.print(`Confirmed: gateway ${id} shares your limits.`);
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "revoke",
+    `Type "revoke" to revoke gateway ${id} (its held actions are cancelled): `,
+    "Not revoked. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  const r = z
+    .object({ cancelled: z.int(), failed: z.int() })
+    .loose()
+    .parse(await io.call("POST", `/gateways/${id}/revoke`));
+  io.print(
+    `Revoked: ${r.cancelled} held action(s) cancelled, ${r.failed} due action(s) stopped.`,
+  );
+  return 0;
+}
+
+const USAGE = [
+  "Usage:",
+  "  pnpm consent:approve [<action id>]",
+  "  pnpm consent:deny [<action id>]",
+  "  pnpm consent:kill-switch [status|on|off]",
+  "  pnpm consent:revisions [<revision id> [confirm|reject]]",
+  "  pnpm consent:gateways [<gateway id> confirm|revoke]",
+];
+const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
+
+/** The command `argv` names, or undefined for a usage error. Ids are checked before any call. */
+function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
+  const [name, a, b, ...extra] = argv;
+  if (extra.length) return undefined;
+  switch (name) {
+    case "approve":
+    case "deny":
+      if (b !== undefined) return undefined;
+      if (a === undefined) return (io) => listPending(io, name);
+      return isId(a) ? (io) => decideAction(io, name, a) : undefined;
+    case "kill-switch":
+      if (b !== undefined) return undefined;
+      if (a === undefined || a === "status" || a === "on" || a === "off")
+        return (io) => killSwitch(io, a ?? "status");
+      return undefined;
+    case "revisions":
+      if (a === undefined) return (io) => revisions(io);
+      if (!isId(a)) return undefined;
+      if (b === undefined) return (io) => revisions(io, a);
+      return b === "confirm" || b === "reject"
+        ? (io) => revisions(io, a, b)
+        : undefined;
+    case "gateways":
+      if (a === undefined) return (io) => gateways(io);
+      return isId(a) && (b === "confirm" || b === "revoke")
+        ? (io) => gateways(io, a, b)
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Runs one CLI command (argv after `approve.js`). 0 done, 1 refused or not confirmed, 2 usage,
+ * 130 stopped at a prompt (Ctrl-C or EOF): nothing sent.
+ */
+export async function run(argv: string[], io: Io): Promise<Exit> {
+  // The last guard: every line and every question goes through forTerminal once more, so no
+  // print path can skip it (each field was already made safe, with its own length cap).
+  const guarded: Io = {
+    ...io,
+    print: (line) => io.print(forTerminal(line, LINE_MAX)),
+    ask: (question) => io.ask(forTerminal(question, LINE_MAX)),
+  };
+  const chosen = command(argv);
+  if (!chosen) {
+    for (const line of USAGE) guarded.print(line);
+    return 2;
+  }
+  try {
+    return await chosen(guarded);
+  } catch (err) {
+    if (err instanceof PromptAborted) {
+      guarded.print("Stopped: nothing was sent.");
+      return ABORTED_EXIT;
+    }
+    guarded.print(
+      err instanceof ApiError
+        ? `Nothing changed: ${err.reason ?? err.message}`
+        : forTerminal(err instanceof Error ? err.message : "Failed", 500),
+    );
+    return 1;
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const main = async () => {
+    const call = approverClient(
+      process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+      readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
+    );
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    try {
+      process.exitCode = await run(process.argv.slice(2), {
+        call,
+        ask: (q) => askLine(rl, q),
+        print: (line) => console.log(line),
+        interactive: Boolean(process.stdin.isTTY),
+      });
+    } finally {
+      rl.close();
+    }
+  };
+  main().catch((err: unknown) => {
+    console.error(
+      forTerminal(err instanceof Error ? err.message : "Failed", 500),
+    );
+    process.exitCode = 1;
+  });
+}

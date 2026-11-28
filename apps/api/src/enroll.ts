@@ -17,6 +17,7 @@ import {
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
 import { knownProvider } from "./passkey-providers.js";
+import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
 
 const Issued = z.object({
   id: z.string(),
@@ -203,7 +204,7 @@ if (
         id,
         // No terminal, no yes: the passkey is discarded.
         ask: (q) =>
-          process.stdin.isTTY ? rl.question(q) : Promise.resolve(""),
+          process.stdin.isTTY ? askLine(rl, q) : Promise.resolve(""),
         print: (line) => console.log(line),
       });
       console.log(SAID[outcome]);
@@ -213,6 +214,14 @@ if (
     }
   };
   run().catch((err: unknown) => {
+    if (err instanceof PromptAborted) {
+      // Nothing sent: the passkey stays inactive and the sweep deletes it after ten minutes.
+      console.log(
+        "Stopped: nothing was sent. The passkey stays inactive and is deleted within ten minutes.",
+      );
+      process.exitCode = ABORTED_EXIT;
+      return;
+    }
     console.error(err instanceof Error ? err.message : "Enrolment failed");
     process.exitCode = 1;
   });

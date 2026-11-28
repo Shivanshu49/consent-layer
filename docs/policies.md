@@ -181,4 +181,4 @@ A read runs offline only if its record fits. When the log is full, reads stop to
 
 ## Limits right now
 
-- An approval comes in through the API (`POST /actions/<id>/approve`, with a service token); the approvals app arrives in P2.1.
+- You approve in your own terminal (`pnpm consent:approve <id>`, see [the API](./api.md#from-your-terminal)); the approvals app (P2.1b and on) views and tightens, and a paired phone approves in P2.1b2b.
