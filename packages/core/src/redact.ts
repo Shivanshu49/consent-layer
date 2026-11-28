@@ -94,23 +94,35 @@ function clip(value: unknown, depth: number, write: boolean): unknown {
 }
 
 /**
- * Whether a write names a secrets file (`.env`, keys, `.npmrc`, `~/.ssh`, ...) anywhere under a
- * path param. Past 1,000 values or 32 levels it says yes (fail closed: nothing is previewed).
+ * The secrets files a call names (`.env`, keys, `.npmrc`, `~/.ssh/...`): every string under a
+ * path-named key (`isPathName`, the one test of path-ness everywhere), at any depth. Past 1,000
+ * values or 32 levels it stops with `capped` (fail closed: the preview shows nothing).
  */
-function writesSecretsFile(params: Record<string, unknown>): boolean {
+export function secretsFilesIn(params: unknown): {
+  files: string[];
+  capped: boolean;
+} {
+  const files: string[] = [];
   let left = 1000;
-  const visit = (value: unknown, path: boolean, depth: number): boolean => {
-    if (--left < 0 || depth > 32) return true;
-    if (typeof value === "string") return path && isSecretPath(value);
-    if (Array.isArray(value))
-      return value.some((item) => visit(item, path, depth + 1));
-    if (!value || typeof value !== "object") return false;
-    // A path is a string under a path-named key, or in a list there (`files: [...]`).
-    return Object.entries(value).some(([key, item]) =>
-      visit(item, isPathName(key), depth + 1),
-    );
+  let capped = false;
+  const visit = (value: unknown, path: boolean, depth: number) => {
+    if (capped) return;
+    if (--left < 0 || depth > 32) {
+      capped = true;
+      return;
+    }
+    if (typeof value === "string") {
+      if (path && isSecretPath(value)) files.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) visit(item, path, depth + 1);
+    } else if (value && typeof value === "object") {
+      // A path is a string under a path-named key, or in a list there (`files: [...]`).
+      for (const [key, item] of Object.entries(value))
+        visit(item, isPathName(key), depth + 1);
+    }
   };
-  return visit(params, false, 0);
+  visit(params, false, 0);
+  return { files, capped };
 }
 
 /**
@@ -132,8 +144,11 @@ export function redactParams(
   const entries = Object.entries(params);
   const write =
     (manifest?.risk ?? 0) >= 1 && entries.some(([name]) => isPathName(name));
-  if (write && writesSecretsFile(params as Record<string, unknown>))
-    return Object.fromEntries(entries.map(([name]) => [name, REDACTED]));
+  if (write) {
+    const secrets = secretsFilesIn(params);
+    if (secrets.capped || secrets.files.length > 0)
+      return Object.fromEntries(entries.map(([name]) => [name, REDACTED]));
+  }
   const shown = new Set(manifest?.params_preview ?? []);
   return Object.fromEntries(
     entries.map(([name, value]) => [
@@ -149,43 +164,42 @@ export function redactParams(
   );
 }
 
-/** Secret-looking text in written content, replaced before the approval view shows it. */
-const SECRET_PATTERNS: [RegExp, string][] = [
-  [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g, "[redacted PEM block]"],
-  [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g, "[redacted JWT]"],
-  [/\bsk-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
-  [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "[redacted]"],
-  [/\bxox[a-z]-[A-Za-z0-9-]{8,}/g, "[redacted]"],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[redacted]"],
-  [/(_authToken\s*=\s*)\S+/gi, "$1[redacted]"],
-  [/(password\s*[=:]\s*)\S+/gi, "$1[redacted]"],
-  // KEY=value lines, as in .env files and shell exports: the name stays, the value goes.
-  [/^([ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*[ \t]*=[ \t]*)(?!\[redacted).+$/gm, "$1[redacted]"],
+/**
+ * Credentials in a known format, masked in the approval view: GitHub (`ghp_`, `gho_`, `ghu_`,
+ * `ghs_`, `ghr_`, `github_pat_`), `sk-` API keys, AWS access key ids (`AKIA`, `ASIA`), Slack
+ * (`xoxb-` and friends) and PEM private keys. Nothing else is: the approver sees the rest as is.
+ */
+const CREDENTIALS: [RegExp, (match: string) => string][] = [
+  [/-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----[\s\S]*?(?:-----END \1PRIVATE KEY-----|$)/g, (m) => `-----BEGIN ${/^-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY/.exec(m)![1]!}PRIVATE KEY-----`],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, () => "github_pat_"],
+  [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, (m) => m.slice(0, 4)],
+  [/\bsk-[A-Za-z0-9_-]{8,}/g, () => "sk-"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, (m) => m.slice(0, 4)],
+  [/\bxox[abposr]-[A-Za-z0-9-]{8,}/g, (m) => m.slice(0, 5)],
 ]; // prettier-ignore
 
-/** Shannon entropy in bits per character. */
-function entropy(text: string): number {
-  const counts = new Map<string, number>();
-  for (const c of text) counts.set(c, (counts.get(c) ?? 0) + 1);
-  let bits = 0;
-  for (const n of counts.values())
-    bits -= (n / text.length) * Math.log2(n / text.length);
-  return bits;
+/** A string with every known credential as `[secret: ghp_… 40 chars]`. */
+export function maskCredentialText(text: string): string {
+  let out = text;
+  for (const [pattern, kind] of CREDENTIALS)
+    out = out.replace(
+      pattern,
+      (m) => `[secret: ${kind(m)}… ${Array.from(m).length} chars]`,
+    );
+  return out;
 }
 
-/**
- * Written content as the approval view may show it: API keys (`sk-`, `ghp_`, `xox?-`, AKIA),
- * PEM blocks, JWTs, `_authToken=` and `password=` values, the values of `KEY=value` lines and
- * high-entropy tokens (24+ characters, letters and digits) become "[redacted]".
- */
-export function redactSecretText(text: string): string {
-  let out = text;
-  for (const [pattern, replacement] of SECRET_PATTERNS)
-    out = out.replace(pattern, replacement);
-  return out.replace(/[A-Za-z0-9+/_=-]{24,}/g, (token) =>
-    /[0-9]/.test(token) && /[A-Za-z]/.test(token) && entropy(token) >= 3.5
-      ? "[redacted]"
-      : token,
+/** A copy of params with every known credential masked (maskCredentialText), keys kept. */
+export function maskCredentials(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return maskCredentialText(value);
+  if (!value || typeof value !== "object" || depth > 64) return value;
+  if (Array.isArray(value))
+    return value.map((item) => maskCredentials(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      maskCredentials(item, depth + 1),
+    ]),
   );
 }
 
@@ -203,7 +217,10 @@ const SECRET_DIRS = [
   "/.config/gcloud/",
 ];
 
-/** A file whose written content the approval view never shows, even redacted. */
+/**
+ * A secrets file: a write to one previews nothing (logs, the actions table, the audit log), and
+ * the approval view shows its content under a warning.
+ */
 export function isSecretPath(path: string): boolean {
   const folded = `/${path.replace(/\\/g, "/").toLowerCase()}`;
   const name = basename(folded);
@@ -211,93 +228,4 @@ export function isSecretPath(path: string): boolean {
     SECRET_NAMES.some((pattern) => pattern.test(name)) ||
     SECRET_DIRS.some((dir) => folded.includes(dir))
   );
-}
-
-export interface WrittenContent {
-  /** Where in the params, e.g. `content`, `edits[0].newText`, `files[2].content`. */
-  key: string;
-  /** The file it is written to: the nearest path-like param. */
-  file?: string;
-  text: string;
-}
-
-const PATH_KEY =
-  /^(?:path|file|filename|filepath|file_path|target|destination|dest)$/i;
-
-/** Every piece of written content in a call's params, with the file it goes to. */
-export function writeContents(
-  params: Record<string, unknown>,
-): WrittenContent[] {
-  const out: WrittenContent[] = [];
-  const nearestPath = (scope: Record<string, unknown>, outer?: string) => {
-    const own = Object.entries(scope).find(
-      ([k, v]) => PATH_KEY.test(k) && typeof v === "string",
-    );
-    return own ? (own[1] as string) : outer;
-  };
-  const strings = (value: unknown, key: string, file: string | undefined, found: WrittenContent[]) => {
-    if (typeof value === "string") found.push({ key, ...(file ? { file } : {}), text: value });
-    else if (Array.isArray(value)) value.forEach((v, i) => strings(v, `${key}[${i}]`, file, found));
-    else if (value && typeof value === "object")
-      for (const [k, v] of Object.entries(value)) if (isContentKey(k)) strings(v, `${key}.${k}`, file, found);
-  }; // prettier-ignore
-  const visit = (value: unknown, key: string, file: string | undefined, depth: number) => {
-    if (depth > 32 || !value || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      value.forEach((v, i) => visit(v, `${key}[${i}]`, file, depth + 1));
-      return;
-    }
-    const scope = value as Record<string, unknown>;
-    const here = nearestPath(scope, file);
-    for (const [k, v] of Object.entries(scope)) {
-      const at = key ? `${key}.${k}` : k;
-      if (!isContentKey(k)) {
-        visit(v, at, here, depth + 1);
-        continue;
-      }
-      const found: WrittenContent[] = [];
-      strings(v, at, here, found);
-      if (found.length === 0 || typeof v === "string") out.push({ key: at, ...(here ? { file: here } : {}), text: textOf(v) });
-      else out.push(...found);
-    }
-  }; // prettier-ignore
-  visit(params, "", undefined, 0);
-  return out;
-}
-
-/** Most characters of one piece of written content the approval view shows. */
-const MAX_SHOWN = 8_000;
-
-export interface WrittenContentShown {
-  key: string;
-  file?: string;
-  bytes: number;
-  sha256: string;
-  /** Redacted (redactSecretText) and clipped to MAX_SHOWN; absent for a secrets file. */
-  text?: string;
-  truncated?: true;
-  hidden?: "secrets file";
-}
-
-/**
- * What the approval view shows of a held write's content, decrypted from its params: redacted,
- * clipped, never for a secrets file (`.env`, keys, `.npmrc`, ...), always with size and sha256
- * (the same as the preview and the audit log carry).
- */
-export function showWrittenContent(
-  params: Record<string, unknown>,
-): WrittenContentShown[] {
-  return writeContents(params).map(({ key, file, text }) => {
-    const base = {
-      key,
-      ...(file ? { file } : {}),
-      bytes: Buffer.byteLength(text),
-      sha256: createHash("sha256").update(text).digest("hex"),
-    };
-    if (file && isSecretPath(file)) return { ...base, hidden: "secrets file" };
-    const redacted = redactSecretText(text);
-    return redacted.length > MAX_SHOWN
-      ? { ...base, text: redacted.slice(0, MAX_SHOWN), truncated: true }
-      : { ...base, text: redacted };
-  });
 }

@@ -69,23 +69,12 @@ const RevisionShownSchema = RevisionViewSchema.extend({
 });
 type RevisionShown = z.infer<typeof RevisionShownSchema>;
 
-/** What a held write puts on disk, as the API decrypted and redacted it (core showWrittenContent). */
-const ContentSchema = z.object({
+/** A held action's params, decrypted by the API, known credential formats masked. */
+const ParamsSchema = z.object({
   held: z.boolean(),
-  items: z.array(
-    z.object({
-      key: z.string(),
-      file: z.string().optional(),
-      bytes: z.int().nonnegative(),
-      sha256: z.string(),
-      text: z.string().optional(),
-      truncated: z.literal(true).optional(),
-      hidden: z.literal("secrets file").optional(),
-    }),
-  ),
+  params: z.unknown().optional(),
+  secrets_files: z.array(z.string()).optional(),
 });
-type ContentShown = z.infer<typeof ContentSchema>["items"];
-const MAX_CONTENT_LINES = 200;
 
 const GatewayShownSchema = z.object({
   id: z.string(),
@@ -122,6 +111,8 @@ const STATUS = new Map([
   ["expired", "expired"],
 ]);
 const MAX_PARAM_LINES = 200;
+/** Without --full: longest value or line shown, in characters. */
+const VALUE_CLIP = 400;
 /** Longest line or question printed, after each field's own cap. */
 const LINE_MAX = 2_000;
 const NO_TERMINAL =
@@ -141,7 +132,10 @@ const words = <K>(map: Map<K, string>, key: K) =>
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString() : "unknown";
 const row = (label: string, value: string) => `${label.padEnd(12)}${value}`;
-/** Every character outside printable ASCII as <U+XXXX>: look-alike letters stand out. */
+/**
+ * Every character outside printable ASCII as <U+XXXX>: look-alike letters stand out, and so do a
+ * real line break (`<U+000A>`) and a `⏎` or `…` typed into the value to look like one.
+ */
 const codePoints = (text: string) =>
   Array.from(text, (c) =>
     /[\x20-\x7e]/.test(c)
@@ -170,12 +164,15 @@ async function typed(
 
 function flatten(value: unknown, path: string, out: [string, unknown][]) {
   if (out.length > 10_000) return;
-  if (Array.isArray(value))
+  if (Array.isArray(value)) {
+    if (value.length === 0 && path) out.push([path, value]);
     value.forEach((item, i) => flatten(item, `${path}[${i}]`, out));
-  else if (value !== null && typeof value === "object")
-    for (const [key, item] of Object.entries(value))
+  } else if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value);
+    if (entries.length === 0 && path) out.push([path, value]);
+    for (const [key, item] of entries)
       flatten(item, path ? `${path}.${key}` : key, out);
-  else out.push([path, value]);
+  } else out.push([path, value]);
 }
 
 function describePreview(preview: unknown): string[] {
@@ -195,8 +192,10 @@ function describePreview(preview: unknown): string[] {
     if (shown.endsWith("…") || /^…\(\+\d+ more\)$/.test(text)) cut++;
     if (i >= MAX_PARAM_LINES) return;
     lines.push(`  ${safe(path)}: ${shown}`);
-    if (/[^\x20-\x7e…⏎]/.test(shown))
-      lines.push(`    as code points: ${forTerminal(codePoints(shown), 900)}`);
+    if (/[^\x20-\x7e]/.test(text))
+      lines.push(
+        `    as code points: ${forTerminal(codePoints(text.slice(0, 400)), 900)}`,
+      );
   });
   if (entries.length > MAX_PARAM_LINES)
     lines.push(`  …(${entries.length - MAX_PARAM_LINES} more lines)`);
@@ -205,7 +204,8 @@ function describePreview(preview: unknown): string[] {
   return lines;
 }
 
-export function describeAction(a: ActionShown): string[] {
+/** Who asked, why, and what was decided: everything but the params. */
+function describeHeader(a: ActionShown): string[] {
   let status = words(STATUS, a.status);
   if (a.status === "pending_approval" && a.expires_at)
     status += `, expires ${when(a.expires_at)}`;
@@ -225,34 +225,80 @@ export function describeAction(a: ActionShown): string[] {
     row("Why", safe(a.reason, 600)),
     row("Rule", safe(a.rule_id)),
     row("Decision", safe(a.decision)),
-    ...describePreview(a.params_preview),
   ];
 }
 
-/** The written content, one safe line at a time, after the preview. */
-export function describeContent(items: ContentShown): string[] {
-  if (items.length === 0) return [];
-  const lines = ["What it writes (decrypted for you; secrets redacted):"];
-  let budget = MAX_CONTENT_LINES;
-  for (const item of items) {
-    lines.push(
-      `  ${safe(item.key)} → ${item.file ? safe(item.file) : "(no file named)"} (${item.bytes} bytes, sha256 ${safe(item.sha256.slice(0, 16))}…)`,
-    );
-    if (item.hidden) {
+/** The action as the API keeps it once it has ended: the redacted preview only. */
+export function describeAction(a: ActionShown): string[] {
+  return [...describeHeader(a), ...describePreview(a.params_preview)];
+}
+
+/** The warning above a write to a secrets file, whose content is shown in full below it. */
+const secretsBanner = (file: string): string[] => [
+  `!!! WARNING: this writes a secrets file: ${safe(file)}`,
+  "!!! Its content is shown in full below (credentials masked). Check every line: an ssh config",
+  "!!! can run commands, authorized_keys lets someone log in, .npmrc changes what npm runs.",
+  "!!! Make sure no one else can see your screen.",
+];
+
+/**
+ * Every param of a held action, decrypted: the trusted display shows what you approve. A value
+ * with line breaks is shown line by line. Without `full`, values and lines are cut at VALUE_CLIP
+ * characters and MAX_PARAM_LINES lines in all, and it says so; with it, nothing is cut. Every
+ * piece goes through forTerminal, and anything outside printable ASCII is spelled out as well.
+ */
+export function describeParams(
+  params: unknown,
+  secretsFiles: readonly string[],
+  full = false,
+): string[] {
+  const clip = full ? Number.POSITIVE_INFINITY : VALUE_CLIP;
+  const lines = secretsFiles.flatMap(secretsBanner);
+  lines.push(
+    "Parameters (all of them, decrypted for you; credentials masked):",
+  );
+  const entries: [string, unknown][] = [];
+  flatten(params, "", entries);
+  if (entries.length === 0) lines.push("  (none)");
+  let budget = full ? Number.POSITIVE_INFINITY : MAX_PARAM_LINES;
+  let left = 0;
+  let cut = 0;
+  let masked = 0;
+  const show = (prefix: string, text: string, pointsPrefix: string) => {
+    if (budget <= 0) {
+      left++;
+      return;
+    }
+    budget--;
+    if (Array.from(text).length > clip) cut++;
+    lines.push(`${prefix}${safe(text, clip)}`);
+    if (/[^\x20-\x7e]/.test(text))
       lines.push(
-        `    (not shown: ${item.file ? safe(item.file) : "it"} looks like a secrets file)`,
+        `${pointsPrefix}as code points: ${forTerminal(codePoints(full ? text : text.slice(0, VALUE_CLIP)), full ? Number.POSITIVE_INFINITY : 900)}`,
       );
+  };
+  for (const [path, value] of entries) {
+    const text =
+      typeof value === "string"
+        ? value
+        : (JSON.stringify(value) ?? String(value));
+    masked += text.match(/\[secret: /g)?.length ?? 0;
+    const parts = text.split(LINE_BREAK);
+    if (parts.length === 1) {
+      show(`  ${safe(path)}: `, text, "    ");
       continue;
     }
-    const text = (item.text ?? "").split(/\r?\n/);
-    if (text.at(-1) === "") text.pop();
-    const shown = text.slice(0, Math.max(0, budget));
-    for (const line of shown) lines.push(`    | ${safe(line, 400)}`);
-    budget -= shown.length;
-    if (text.length > shown.length)
-      lines.push(`    …(${text.length - shown.length} more lines)`);
-    if (item.truncated) lines.push("    …(cut at 8,000 characters)");
+    if (parts.at(-1) === "") parts.pop();
+    show(`  ${safe(path)}: `, `(${parts.length} lines)`, "    ");
+    for (const part of parts) show("    | ", part, "      ");
   }
+  if (left) lines.push(`  …(${left} more lines)`);
+  if (cut) lines.push(`${cut} value(s) or line(s) were cut (…).`);
+  if (left || cut) lines.push("Run it again with --full to see everything.");
+  if (masked)
+    lines.push(
+      `${masked} credential(s) are masked ([secret: …]): only their kind and length are shown.`,
+    );
   return lines;
 }
 
@@ -349,17 +395,25 @@ async function decideAction(
   io: Io,
   op: "approve" | "deny",
   id: string,
+  full: boolean,
 ): Promise<Exit> {
   const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
-  for (const line of describeAction(a)) io.print(line);
   if (a.status !== "pending_approval") {
+    for (const line of describeAction(a)) io.print(line);
     io.print(`Nothing to ${op}: it is ${words(STATUS, a.status)}.`);
     return 1;
   }
-  const { items } = ContentSchema.parse(
-    await io.call("GET", `/actions/${id}/content`),
+  for (const line of describeHeader(a)) io.print(line);
+  const held = ParamsSchema.parse(
+    await io.call("GET", `/actions/${id}/params`),
   );
-  for (const line of describeContent(items)) io.print(line);
+  const shown = held.held
+    ? describeParams(held.params, held.secrets_files ?? [], full)
+    : [
+        "Its params are gone (it has just ended); the redacted preview:",
+        ...describePreview(a.params_preview),
+      ];
+  for (const line of shown) io.print(line);
   const ok = await typed(
     io,
     op,
@@ -523,8 +577,8 @@ async function gateways(
 
 const USAGE = [
   "Usage:",
-  "  pnpm consent:approve [<action id> | --after <action id>]",
-  "  pnpm consent:deny [<action id> | --after <action id>]",
+  "  pnpm consent:approve [<action id> [--full] | --after <action id>]",
+  "  pnpm consent:deny [<action id> [--full] | --after <action id>]",
   "  pnpm consent:kill-switch [status|on|off]",
   "  pnpm consent:revisions [<revision id> [confirm|reject]]",
   "  pnpm consent:gateways [<gateway id> confirm|revoke]",
@@ -533,8 +587,12 @@ const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
 
 /** The command `argv` names, or undefined for a usage error. Ids are checked before any call. */
 function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
-  const [name, a, b, ...extra] = argv;
+  // --full (approve and deny with an id only): nothing in the params is cut.
+  const full = argv.includes("--full");
+  const [name, a, b, ...extra] = argv.filter((arg) => arg !== "--full");
   if (extra.length) return undefined;
+  if (full && !((name === "approve" || name === "deny") && isId(a) && !b))
+    return undefined;
   switch (name) {
     case "approve":
     case "deny":
@@ -542,7 +600,7 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
         return isId(b) ? (io) => listPending(io, name, b) : undefined;
       if (b !== undefined) return undefined;
       if (a === undefined) return (io) => listPending(io, name);
-      return isId(a) ? (io) => decideAction(io, name, a) : undefined;
+      return isId(a) ? (io) => decideAction(io, name, a, full) : undefined;
     case "kill-switch":
       if (b !== undefined) return undefined;
       if (a === undefined || a === "status" || a === "on" || a === "off")
@@ -571,10 +629,12 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
  */
 export async function run(argv: string[], io: Io): Promise<Exit> {
   // The last guard: every line and every question goes through forTerminal once more, so no
-  // print path can skip it (each field was already made safe, with its own length cap).
+  // print path can skip it (each field was already made safe, with its own length cap). With
+  // --full no line is cut: the terminal wraps it.
+  const max = argv.includes("--full") ? Number.POSITIVE_INFINITY : LINE_MAX;
   const guarded: Io = {
     ...io,
-    print: (line) => io.print(forTerminal(line, LINE_MAX)),
+    print: (line) => io.print(forTerminal(line, max)),
     ask: (question) => io.ask(forTerminal(question, LINE_MAX)),
   };
   const chosen = command(argv);

@@ -134,15 +134,16 @@ export class ActionsController {
   }
 
   /**
-   * What a held write puts on disk, decrypted for the approver key's holder (the terminal now,
-   * the paired phone later): secrets redacted, a secrets file never shown. Never a session: the
-   * desktop browser is not a trusted display, and this is the one place content is readable.
+   * A held action's params, every one of them, decrypted for the approver key's holder (the
+   * terminal now, the paired phone later), only known credential formats masked: the trusted
+   * display shows what you approve. Never a session: the desktop browser is not a trusted
+   * display, and this is the one place params are readable.
    */
-  @Get("actions/:id/content")
+  @Get("actions/:id/params")
   @Scopes("approver")
   @BearerOnly()
-  content(@Param("id") id: string) {
-    return this.actions.content(parse(Ulid, id));
+  params(@Param("id") id: string) {
+    return this.actions.params(parse(Ulid, id));
   }
 
   @Post("actions/:id/cancel")
