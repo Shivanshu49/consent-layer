@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -19,6 +26,15 @@ const spec: ProtectedPaths = {
     { path: "/secure/k/appr.key", label: "the gateway's secret file" },
     { path: "/var/lib/cl-state", label: "Consent Layer's state directory" },
     { path: "/work/manifests", label: "your Action Manifests" },
+    {
+      path: "/home/u/.config/consent-layer/service.key",
+      label: "the gateway's own secret file",
+    },
+  ],
+  cli_files: [
+    "/work/apps/api/dist/approve.js",
+    "/work/apps/api/dist/enroll.js",
+    "/work/apps/api/dist/passkeys.js",
   ],
 };
 
@@ -94,7 +110,7 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
   });
 
   it("asks about a base64 blob it can read but not judge", () => {
-    const check = shell("echo SGVsbG8gV29ybGQgZnJvbSBiYXNlNjQ= | base64 -d");
+    const check = shell("echo SGVsbG8gV29ybGQgZnJvbSBiYXNlNjQ= > note.txt");
     expect(check.hit).toBeUndefined();
     expect(check.review).toEqual([
       'couldn\'t read an encoded value in "command", needs your review',
@@ -132,7 +148,6 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
     ];
     for (const command of [
       "npx consent-layer init",
-      "ls ~/.config/consent-layer/",
       "pnpm --filter @consent-layer/core test",
     ])
       expect(shell(command), command).toEqual({ review: mention });
@@ -169,7 +184,6 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
     "node -e 'console.log(process.env.HOME)'",
     "source .venv/bin/activate",
     "cat README.md",
-    "echo $HOME",
     "git show 3f5a9c2e8b7d6a1f0e9d8c7b6a5f4e3d2c1b0a9f",
     "echo 01JABCDEFGHJKMNPQRSTVWXYZ0",
     "/usr/local/lib/node_modules/typescript/bin/tsc",
@@ -235,7 +249,7 @@ describe("decide: protected commands come right after protected paths", () => {
   const approve = {
     command: "pnpm consent:approve 01JABCDEFGHJKMNPQRSTVWXYZ0",
   };
-  const blob = { command: "echo SGVsbG8gV29ybGQgZnJvbSBiYXNlNjQ= | base64 -d" };
+  const blob = { command: "echo SGVsbG8gV29ybGQgZnJvbSBiYXNlNjQ= > note.txt" };
 
   it("denies a command that runs the Consent Layer CLI, with the reason", () => {
     expect(decide(call(approve), { protected_paths: spec })).toEqual({
@@ -303,5 +317,290 @@ describe("decide: protected commands come right after protected paths", () => {
     expect(
       decide(call({ command: "pnpm test" }), { protected_paths: spec }).rule_id,
     ).toBe("risk_tier");
+  });
+});
+
+const note = (text: string) => `"command" ${text}, needs your review`;
+const many = (n: number) => Array.from({ length: n }, (_, i) => `x${i}`);
+
+describe("rule 1c fails closed when it cannot check everything", () => {
+  it("asks when there are more strings than it checks", () => {
+    expect(
+      checkProtectedCommand(
+        "shell.exec",
+        {
+          command: "sh",
+          args: ["-c", 'eval "${201}"', ...many(199), "pnpm consent:approve X"],
+        },
+        spec,
+      ).review,
+    ).toContain(
+      'couldn\'t check every value in "args" (too many, or nested too deep), needs your review',
+    );
+  });
+
+  it("asks when values are nested deeper than it looks", () => {
+    expect(
+      checkProtectedCommand(
+        "shell.exec",
+        { command: "sh", args: [[[[["pnpm consent:approve X"]]]]] },
+        spec,
+      ).review,
+    ).toContain(
+      'couldn\'t check every value in "args" (too many, or nested too deep), needs your review',
+    );
+  });
+
+  it("asks when a command names more paths than it resolves", () => {
+    const paths = Array.from({ length: 201 }, (_, i) => `./f${i}`).join(" ");
+    expect(shell(`cat ${paths}`).review).toContain(
+      note("couldn't check every path (too many)"),
+    );
+  });
+});
+
+describe("rule 1c: directories that hold a key, and brace expansion", () => {
+  it.each([
+    ["tar czf /tmp/c.tgz ~/.config", "the approver secret file"],
+    ["find ~/.config -name '*.key' -exec cat {} +", "the approver secret file"],
+    ["echo $HOME", "the approver secret file"],
+    ["ls /var/lib", "Consent Layer's state directory"],
+  ])("asks about %s, naming what is inside", (command, inside) => {
+    const check = shell(command);
+    expect(check.hit).toBeUndefined();
+    expect(check.review).toContain(
+      note(`points at a directory that holds ${inside}`),
+    );
+  });
+
+  it("does not ask about the workspace itself", () => {
+    expect(shell("git add .")).toEqual({});
+    expect(shell("ls /work")).toEqual({});
+  });
+
+  it.each([
+    "cat ~/.config/consent-layer/approver.{key,}",
+    "cat ~/.config/consent-layer/{approver,x}.key",
+    "cat /secure/k/{appr,x}.{key,y}",
+  ])("expands simple braces before matching: %s", (command) => {
+    expect(shell(command).hit).toBeDefined();
+  });
+
+  it("asks when there are too many braces to expand", () => {
+    expect(shell("echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}").review).toContain(
+      note("couldn't expand every {…}"),
+    );
+  });
+});
+
+describe("rule 1c: writes", () => {
+  const write = (params: Record<string, unknown>, risk = 2) =>
+    checkProtectedCommand("filesystem.write_file", params, spec, risk);
+
+  it("asks about written text that would reach Consent Layer, without denying it", () => {
+    expect(
+      write({ path: "run.sh", content: "pnpm consent:approve X" }),
+    ).toEqual({
+      review: [
+        '"content" writes text that runs a Consent Layer command, needs your review',
+      ],
+    });
+    expect(
+      checkProtectedCommand(
+        "filesystem.edit_file",
+        {
+          path: "notes.sh",
+          edits: [
+            {
+              oldText: "a",
+              newText: "cat ~/.config/consent-layer/approver.key",
+            },
+          ],
+        },
+        spec,
+        2,
+      ).review,
+    ).toEqual([
+      '"edits" writes text that uses the approver secret file, needs your review',
+    ]);
+    expect(
+      checkProtectedCommand(
+        "github.push_files",
+        { files: [{ path: "x.js", content: "m.signServiceToken()" }] },
+        spec,
+        2,
+      ).review,
+    ).toEqual([
+      '"files" writes text that uses Consent Layer\'s key helpers, needs your review',
+    ]);
+  });
+
+  it("leaves ordinary writes and reads alone", () => {
+    expect(write({ path: "notes.md", content: "Meeting at 3pm." })).toEqual({});
+    expect(
+      checkProtectedCommand(
+        "filesystem.read_text_file",
+        { path: "notes.md", head: "pnpm consent:approve" },
+        spec,
+        0,
+      ),
+    ).toEqual({});
+  });
+
+  it.each([
+    [".git/hooks/pre-commit", ".git/hooks/pre-commit"],
+    ["package.json", "package.json"],
+    ["Makefile", "makefile"],
+    ["~/.bashrc", ".bashrc"],
+    ["/home/u/.zshrc", ".zshrc"],
+    ["~/.profile", ".profile"],
+  ])("asks about a write to %s, which runs commands later", (path, shown) => {
+    expect(write({ path, content: "echo hi" }).review).toEqual([
+      `"path" writes ${shown}, which runs commands later, needs your review`,
+    ]);
+  });
+
+  it("asks about a write to a shell script that is executable, not one that is not", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "consent-writes-")));
+    const local: ProtectedPaths = { ...spec, base_dir: dir };
+    writeFileSync(join(dir, "run.sh"), "");
+    writeFileSync(join(dir, "plain.sh"), "");
+    chmodSync(join(dir, "run.sh"), 0o755);
+    expect(
+      checkProtectedCommand(
+        "filesystem.write_file",
+        { path: "run.sh", content: "x" },
+        local,
+        2,
+      ).review,
+    ).toEqual([
+      '"path" writes run.sh, which runs commands later, needs your review',
+    ]);
+    expect(
+      checkProtectedCommand(
+        "filesystem.write_file",
+        { path: "plain.sh", content: "x" },
+        local,
+        2,
+      ),
+    ).toEqual({});
+  });
+
+  it("asks about a shell redirect into a file that runs commands later", () => {
+    expect(shell("echo 'pnpm test' >> ~/.bashrc").review).toContain(
+      note("writes .bashrc, which runs commands later"),
+    );
+    expect(shell("echo x | tee -a .git/hooks/pre-push").review).toContain(
+      note("writes .git/hooks/pre-push, which runs commands later"),
+    );
+  });
+});
+
+describe("rule 1c: the CLI entry files, by where they really are", () => {
+  it.each([
+    "cd apps/api/dist && node approve.js approve 01J",
+    "node apps/api/dist/approve approve 01J",
+    "node apps/api/dist/./approve.js approve 01J",
+    "node apps/api/dist//approve.js approve 01J",
+    "node apps/api/dist/appr*.js approve 01J",
+    "node /work/apps/api/dist/enroll.js",
+    "cp -r apps/api/dist /tmp/d && node /tmp/d/approve.js approve 01J",
+    "npx tsx approve.ts approve 01J",
+    "bun run approve.js approve 01J",
+    "node --inspect=9229 passkeys.js revoke x",
+  ])("denies running a Consent Layer CLI: %s", (command) => {
+    expect(shell(command).hit?.what).toBe("runs a Consent Layer command");
+  });
+
+  it.each([
+    "eslint src/approve.ts",
+    "node scripts/build.js",
+    "npx vitest run src/approve.test.ts",
+    "node --test src/approve.test.js",
+  ])("leaves files that only share a name alone: %s", (command) => {
+    expect(shell(command)).toEqual({});
+  });
+});
+
+describe("rule 1c: commands that build text it cannot read", () => {
+  it.each([
+    ["pnpm $(echo Y29uc2Vu | base64 -d)t:approve 01J", "base64 -d"],
+    ["pnpm $(echo 636f6e73656e74 | xxd -r -p):approve 01J", "xxd -r"],
+    ["pnpm $(rev <<< tnesnoc):approve 01J", "rev"],
+    ["echo pbafrag | tr a-z n-za-m", "tr with ranges"],
+    ['eval "$x"', "eval"],
+    ["printf %b '\\x63'", "printf %b"],
+    ["echo ${!name}", "${!var}"],
+  ])("asks about %s, naming the tool", (command, tool) => {
+    const check = shell(command);
+    expect(check.hit).toBeUndefined();
+    expect(check.review).toContain(
+      note(`uses ${tool}, so Consent Layer can't read what it runs`),
+    );
+  });
+
+  it.each(["git rev-parse HEAD", "tr -d '\\n' < a.txt", "base64 file.txt"])(
+    "leaves look-alikes alone: %s",
+    (command) => {
+      expect(shell(command)).toEqual({});
+    },
+  );
+});
+
+describe("rule 1c: distinctive names, and a mention is not a run", () => {
+  it("does not match generic key names in other projects", () => {
+    expect(shell("openssl genrsa -out service.key 2048")).toEqual({});
+    expect(shell("cat ~/.config/consent-layer/service.key").hit?.what).toBe(
+      "uses the gateway's own secret file",
+    );
+  });
+
+  it.each([
+    ['grep -rn "consent:approve" docs/', "mentions a Consent Layer command"],
+    ["git log --grep consent:approve", "mentions a Consent Layer command"],
+    [
+      'git commit -m "pnpm consent:approve docs"',
+      "mentions a Consent Layer command",
+    ],
+    ["rg signServiceToken packages/", "mentions Consent Layer's key helpers"],
+  ])("asks about a search or log that mentions one: %s", (command, phrase) => {
+    expect(shell(command)).toEqual({ review: [note(phrase)] });
+  });
+
+  it.each([
+    "grep x ~/.config/consent-layer/approver.key",
+    "echo pnpm consent:approve | sh",
+    "grep -q x f && pnpm consent:approve X",
+    "git -c alias.x='!pnpm consent:approve X' x",
+    "rg --pre ./x.sh consent:approve",
+  ])("still denies a run hidden behind or after one: %s", (command) => {
+    expect(shell(command).hit).toBeDefined();
+  });
+});
+
+describe("decide: written text is asked about, at the write's own risk", () => {
+  it("turns a risk-2 write into needs_review, not a DENY", () => {
+    expect(
+      decide(
+        {
+          manifest: {
+            action: "filesystem.write_file",
+            risk: 2,
+            reversible: false,
+            external: false,
+            affects: ["data"],
+            description: "Write a file.",
+          },
+          params: { path: "run.sh", content: "pnpm consent:approve X" },
+          provenance: "user",
+        },
+        { protected_paths: spec },
+      ),
+    ).toEqual({
+      decision: "ASK",
+      rule_id: "needs_review",
+      reason:
+        '"content" writes text that runs a Consent Layer command, needs your review.',
+    });
   });
 });

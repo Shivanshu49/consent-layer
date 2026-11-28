@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,6 +183,13 @@ describe("loadAllManifests", () => {
     expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
     expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
     expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
+    // What a write puts in a file is shown (clipped), so a script is never approved unseen.
+    expect(manifests.get("filesystem.write_file")?.params_preview).toContain(
+      "content",
+    );
+    expect(manifests.get("filesystem.edit_file")?.params_preview).toContain(
+      "edits",
+    );
     expect(manifests.get("github.merge_pull_request")).toMatchObject({
       risk: 3,
       affects: ["data", "access"],
@@ -383,6 +391,12 @@ describe("approver secret and protected paths", () => {
       "/home/u/.config/consent-layer/session.key",
       join(dir, "manifests"),
     ]);
+    // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
+    expect(spec.cli_files).toEqual(
+      ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
+        fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
+      ),
+    );
     const custom = protectedPathsFor(config, file, {
       CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
     });

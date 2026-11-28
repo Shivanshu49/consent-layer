@@ -59,7 +59,7 @@
     "reversible": false,
     "external": true,
     "affects": ["data"],
-    "params_preview": ["owner", "repo", "branch", "path", "message"],
+    "params_preview": ["owner", "repo", "branch", "path", "message", "content"],
     "description": "Create or update a file on a branch."
   },
   {
@@ -68,7 +68,7 @@
     "reversible": false,
     "external": true,
     "affects": ["data"],
-    "params_preview": ["owner", "repo", "branch", "message"],
+    "params_preview": ["owner", "repo", "branch", "message", "files"],
     "description": "Push several files in one commit."
   },
   {

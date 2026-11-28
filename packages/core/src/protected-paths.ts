@@ -23,6 +23,11 @@ export const ProtectedPathsSchema = z.strictObject({
       }),
     )
     .max(50),
+  /**
+   * The Consent Layer CLIs' entry files, where they are installed (rule 1c, not 1b: reading them
+   * is fine, running them through a tool is not).
+   */
+  cli_files: z.array(z.string().min(1).max(4096)).max(20).optional(),
 });
 export type ProtectedPaths = z.infer<typeof ProtectedPathsSchema>;
 
@@ -65,7 +70,8 @@ const MAX_VALUES = 200;
 const MAX_LINK_HOPS = 40;
 const INVISIBLE = /[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g;
 
-const isPathName = (name: string) =>
+/** A param name that carries file paths (`path`, `files`, `target_dir`, ...). */
+export const isPathName = (name: string) =>
   tokenize(name).some((t) => PATH_WORDS.has(t));
 
 /** String values of path-like params, at any depth (`{ files: [{ path }] }`), as `param` -> value. */

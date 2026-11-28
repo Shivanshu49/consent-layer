@@ -104,7 +104,7 @@
     "reversible": false,
     "external": false,
     "affects": ["data"],
-    "params_preview": ["path"],
+    "params_preview": ["path", "content"],
     "description": "Create or overwrite a file. Overwriting loses the old content."
   },
   {
@@ -113,7 +113,7 @@
     "reversible": false,
     "external": false,
     "affects": ["data"],
-    "params_preview": ["path", "dryRun"],
+    "params_preview": ["path", "edits", "dryRun"],
     "description": "Edit parts of a file."
   },
   {

@@ -19,6 +19,11 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 
+/** The Consent Layer CLIs' entry files in this checkout (rule 1c: no tool may run them). */
+export const CLI_FILES = ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
+  fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
+);
+
 /** Manifests shipped with the gateway for servers named `filesystem` and `github`. */
 export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
   new URL("../manifests/", import.meta.url),
@@ -266,5 +271,6 @@ export function protectedPathsFor(
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]
         : []),
     ],
+    cli_files: CLI_FILES,
   };
 }

@@ -162,7 +162,7 @@ function evaluate(
       };
     }
   }
-  const command = checkProtectedCommand(action, params, protected_paths);
+  const command = checkProtectedCommand(action, params, protected_paths, risk);
   if (command.hit) {
     return {
       decision: "DENY",
