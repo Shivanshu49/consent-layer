@@ -5,7 +5,7 @@ import {
   activationQuestion,
   describeNewPasskey,
 } from "./enroll.js";
-import { providerName } from "./passkey-providers.js";
+import { knownProvider, providerName } from "./passkey-providers.js";
 import { formatPasskeys } from "./passkeys.js";
 
 const passkey = (over: Partial<Passkey> = {}): Passkey => ({
@@ -23,6 +23,20 @@ const passkey = (over: Partial<Passkey> = {}): Passkey => ({
 });
 
 describe("providerName (what the authenticator says it is)", () => {
+  it("never finds a name in Object.prototype", () => {
+    for (const key of [
+      "constructor",
+      "__proto__",
+      "toString",
+      "hasOwnProperty",
+      "valueOf",
+    ]) {
+      expect(knownProvider(key), key).toBeUndefined();
+      expect(providerName(key), key).toBe("not recognised");
+      expect(activates(passkey({ aaguid: key }), "y"), key).toBe(false);
+    }
+  });
+
   it("names a few well-known providers, in any case", () => {
     expect(providerName("fbfc3007-154e-4ecc-8c0b-6e020557d7bd")).toBe(
       "iCloud Keychain",
