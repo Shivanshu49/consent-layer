@@ -237,3 +237,61 @@ describe("protected paths: every value is checked, or the call does not run", ()
     expect(findProtectedPath(params, spec, 0)).toBeUndefined();
   });
 });
+
+describe("rule 1b: long and deep paths, many params (fourth review)", () => {
+  const long = `${work}/${"a".repeat(4100)}`;
+  const decideAt = (risk: 0 | 2, params: Record<string, unknown>) =>
+    decide(
+      {
+        manifest: {
+          action: risk === 0 ? "fs.read" : "fs.write",
+          risk,
+          reversible: risk === 0,
+          external: false,
+          affects: ["data"],
+          description: "Files.",
+        },
+        params,
+        provenance: "user",
+      },
+      { protected_paths: spec },
+    );
+
+  it("never resolves a path over 4,096 bytes: denies the read, asks about the write", () => {
+    expect(decideAt(0, { path: long })).toEqual({
+      decision: "DENY",
+      rule_id: "protected_path",
+      reason:
+        'Blocked: couldn\'t check every path in "path" (one is longer than 4,096 bytes), so it does not run.',
+    });
+    expect(decideAt(2, { path: long })).toEqual({
+      decision: "ASK",
+      rule_id: "needs_review",
+      reason:
+        'Couldn\'t check every path in "path" (one is longer than 4,096 bytes), needs your review.',
+    });
+  });
+
+  it("still denies a readable protected path next to an over-long one", () => {
+    expect(decideAt(2, { paths: [long, ".env"] }).reason).toContain(
+      "points at a .env file",
+    );
+  });
+
+  it("follows a link more than 40 directories up (the walk used to stop at 40 parents)", () => {
+    const deep = `sub/cache/${"x/".repeat(45)}f.json`;
+    expect(hit({ path: deep })).toBe("Consent Layer's state directory");
+  });
+
+  it("walks each param once, however many content keys there are", () => {
+    const params: Record<string, string> = { path: ".env" };
+    for (let i = 0; i < 1000; i++) {
+      params[`c${i}_content`] = "x";
+      params[`k${i}`] = "x";
+    }
+    const start = performance.now();
+    expect(hit(params)).toBe("a .env file");
+    // It took 1.7 s; a few ms now (the limit leaves room for a busy machine).
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+});

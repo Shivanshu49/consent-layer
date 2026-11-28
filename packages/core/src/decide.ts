@@ -152,17 +152,18 @@ function evaluate(
   }: DecisionContext,
 ): Decision {
   const { action, risk } = manifest;
-  if (protected_paths) {
-    const hit = findProtectedPath(params, protected_paths, risk);
-    if (hit) {
-      return {
-        decision: "DENY",
-        rule_id: "protected_path",
-        reason: hit.capped
-          ? `Blocked: couldn't check every path in "${hit.param.slice(0, 64)}" (more than 1,000, or nested deeper than 32), so it does not run.`
-          : `Blocked: "${hit.param.slice(0, 64)}" points at ${hit.what}, which agents may not read or change.`,
-      };
-    }
+  const hit = protected_paths
+    ? findProtectedPath(params, protected_paths, risk)
+    : undefined;
+  if (hit && !hit.review) {
+    const param = hit.param.slice(0, 64);
+    return {
+      decision: "DENY",
+      rule_id: "protected_path",
+      reason: hit.unchecked
+        ? `Blocked: couldn't check every path in "${param}" (${hit.unchecked}), so it does not run.`
+        : `Blocked: "${param}" points at ${hit.what}, which agents may not read or change.`,
+    };
   }
   const command = checkProtectedCommand(action, params, protected_paths, risk);
   if (command.hit) {
@@ -178,7 +179,15 @@ function evaluate(
   // Values a rule could not read ("1.5k", an object without an address, an encoded blob in a
   // command), and a command that mentions consent-layer. They never decide on their own: the call is asked about (never allowed, never
   // silently denied), unless a later rule denies it for its own reason.
-  const review: string[] = [...(command.review ?? [])];
+  const review: string[] = [
+    // A write's path too long to check: asked about (a read with one was denied above).
+    ...(hit
+      ? [
+          `couldn't check every path in "${hit.param.slice(0, 64)}" (${hit.unchecked}), needs your review`,
+        ]
+      : []),
+    ...(command.review ?? []),
+  ];
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;

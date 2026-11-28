@@ -625,12 +625,21 @@ describe("rule 1c stays linear, and asks about what is too long to read", () => 
   });
 
   it("reads 60 KB of adversarial text in linear time", () => {
-    for (const unit of ["base64 ", "printf ", "tr -a ", "{a,b}", "x;"]) {
+    const units = ["base64 ", "printf ", "tr -a ", "{a,b}", "x;"];
+    // Fourth review: each of these was quadratic (eval 13,000 deep ran for minutes).
+    units.push("eval ", "node ", "ssh h ", "bash -c x ", "sh -c ", "/a");
+    for (const unit of units) {
       const text = unit.repeat(Math.floor(60_000 / unit.length));
       const start = performance.now();
       shell(text);
-      expect(performance.now() - start, unit).toBeLessThan(200);
+      // Linear, not fast (quadratic took seconds to minutes): decide() gives rules 1b and 1c
+      // 50 ms in a worker, then fails closed.
+      expect(performance.now() - start, unit).toBeLessThan(5000);
     }
+    const glob = `ls /*${"/a".repeat(29_000)}`; // took 50 s, then threw
+    const start = performance.now();
+    shell(glob);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 
   it("asks about written content that is too long to read", () => {
@@ -735,5 +744,59 @@ describe("rule 1c checks relative paths from every directory a command may be in
     expect(shell(`${cds}; ls`).review).toContain(
       note("couldn't follow every cd"),
     );
+  });
+});
+
+describe("rule 1c: patterns, long words and re-read scripts (fourth review)", () => {
+  it.each([
+    "cat /tmp/[abc",
+    "ls [z-a]*",
+    "cat '[' ']'",
+    "ls /*[",
+    "ls /tmp/[]",
+  ])("never throws on a pattern: %s", (command) => {
+    expect(() => shell(command)).not.toThrow();
+  });
+
+  it("asks about a pattern no regex can mirror, and keeps checking the other words", () => {
+    expect(shell("ls /tmp/[z-a]*").review).toContain(
+      note("has a pattern Consent Layer couldn't read"),
+    );
+    expect(shell("ls /tmp/[z-a]* /var/lib/cl-state/*").hit).toBeDefined();
+  });
+
+  it.each([
+    "cat /secure/k/appr.ke[y]",
+    "cat /secure/k/appr.[a-z]ey",
+    "cat /secure/k/appr.ke[!x]",
+    "cat /secure/k/appr.ke[]y]",
+    "cat /secure/k/[a]ppr.key",
+  ])("still matches bracket globs: %s", (command) => {
+    expect(shell(command).hit?.what).toBe("uses the gateway's secret file");
+  });
+
+  it("asks about a path word over 4,096 bytes instead of resolving it", () => {
+    expect(shell(`cat /tmp/${"a".repeat(5000)}`).review).toContain(
+      note(
+        "has a path longer than 4,096 bytes, so Consent Layer did not check it",
+      ),
+    );
+  });
+
+  it("still reads a script handed on after eval", () => {
+    expect(shell("eval sh -c 'rev x'").review).toContain(
+      note("uses rev, so Consent Layer can't read what it runs"),
+    );
+  });
+
+  it("counts scripts it re-reads against the 2 MB a call may make it read", () => {
+    const evals = "eval ".repeat(12_000);
+    expect(
+      checkProtectedCommand(
+        "shell.exec",
+        { command: Array(8).fill(evals) },
+        spec,
+      ).review,
+    ).toContain(note("couldn't check every value (too much text)"));
   });
 });

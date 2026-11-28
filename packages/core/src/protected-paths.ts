@@ -1,5 +1,5 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { tokenize } from "./manifest.js";
@@ -35,8 +35,13 @@ export type ProtectedPaths = z.infer<typeof ProtectedPathsSchema>;
 export interface ProtectedPathHit {
   param: string;
   what: string;
-  /** More values, or deeper nesting, than it checks: the call does not run (fail closed). */
-  capped?: true;
+  /**
+   * Why it could not check every path (more values or deeper nesting than it reads, a path over
+   * MAX_PATH_BYTES, a check that took too long): the call does not run (fail closed).
+   */
+  unchecked?: string;
+  /** A write with an unchecked path: asked about (`needs_review`), not denied. */
+  review?: true;
 }
 
 /** Param names that carry file paths (whole tokens of the name). */
@@ -70,6 +75,8 @@ const PATH_WORDS = new Set([
 ]);
 const MAX_DEPTH = 32;
 const MAX_VALUES = 1000;
+/** A longer path-like value is never resolved: a read with one is denied, a write asked about. */
+export const MAX_PATH_BYTES = 4096;
 /** File names no other project is likely to use: a bare one names the protected file. */
 export const DISTINCTIVE_NAMES = new Set([
   "approver.key",
@@ -139,11 +146,11 @@ function pathValues(
           walk(item, depth + 1, isPathName(key) ? key : param, top);
     }
   };
-  if (holds(params) && typeof params === "object" && !Array.isArray(params))
+  if (holds(params) && typeof params === "object" && !Array.isArray(params)) {
     for (const [key, item] of Object.entries(params as object))
       if (!isContentKey(key))
         walk(item, 1, isPathName(key) ? key : undefined, key);
-      else walk(params, 0, undefined, "(params)");
+  } else walk(params, 0, undefined, "(params)");
   return { values, ...(capped !== undefined ? { capped } : {}) };
 }
 
@@ -164,26 +171,58 @@ function fold(path: string): string {
   );
 }
 
-/**
- * Follows symlinks like the OS would, including through missing files and dangling links (a
- * write through `notes -> .env` creates `.env`).
- */
-function followLinks(path: string, hops = 0): string {
+/** Whether a path resolves (links followed), without throwing for a missing one. */
+function exists(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false; // a loop, a file used as a directory, no permission
+  }
+}
+
+function realOr(path: string): string {
   try {
     return realpathSync.native(path);
   } catch {
-    // Missing, a loop, or a dangling link: resolve the parent, then this name.
+    return path; // gone since exists() looked
   }
-  const parent = dirname(path);
-  if (parent === path || hops > MAX_LINK_HOPS) return path;
-  const here = join(followLinks(parent, hops + 1), basename(path));
-  try {
-    if (lstatSync(here).isSymbolicLink())
-      return followLinks(resolve(dirname(here), readlinkSync(here)), hops + 1);
-  } catch {
-    // does not exist (yet)
+}
+
+/**
+ * Follows symlinks like the OS would, including through missing files and dangling links (a
+ * write through `notes -> .env` creates `.env`). The deepest part that exists is found by
+ * bisection (a path exists only if its parent does), so a long path costs a few lookups, not one
+ * per segment; MAX_LINK_HOPS counts links followed.
+ */
+function followLinks(path: string, hops = 0): string {
+  // Missing, a loop, or a dangling link: resolve the deepest part that exists, then the rest.
+  if (exists(path)) return realOr(path);
+  const parts = path.split(sep);
+  const prefix = (k: number) =>
+    k === 1 ? `${parts[0]}${sep}` : parts.slice(0, k).join(sep);
+  // The first `lo` parts exist (the root does); the first `hi` do not.
+  let lo = 1;
+  let hi = parts.length;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >>> 1;
+    if (exists(prefix(mid))) lo = mid;
+    else hi = mid;
   }
-  return here;
+  const real = realOr(prefix(lo));
+  const here = join(real, parts[lo]!);
+  const rest = parts.slice(lo + 1);
+  if (hops < MAX_LINK_HOPS) {
+    try {
+      if (lstatSync(here, { throwIfNoEntry: false })?.isSymbolicLink())
+        return followLinks(
+          resolve(real, readlinkSync(here), ...rest),
+          hops + 1,
+        );
+    } catch {
+      // does not exist (yet)
+    }
+  }
+  return join(here, ...rest);
 }
 
 /** Every absolute form a value may reach: as written, `~`/`file:` expanded, `\` as `/`, links followed. */
@@ -208,32 +247,67 @@ function candidates(value: string, spec: ProtectedPaths): string[] {
   return [...out];
 }
 
-const within = (path: string, dir: string) =>
-  path === dir || path.startsWith(`${dir}/`);
-
+type Targets = { path: string; label: string }[];
 /**
- * The first path param that points at something protected, or undefined. Writes (risk >= 1) are
- * also refused on a directory that contains a protected path: moving or deleting it would too.
+ * Protected paths as resolved for one check, by `paths` list and `base_dir`: rule 1c asks about
+ * many words against the same lists. Made per check, so a symlink changed later is seen.
  */
-export function findProtectedPath(
-  params: unknown,
-  spec: ProtectedPaths,
-  risk: number,
-): ProtectedPathHit | undefined {
-  const protectedPaths = spec.paths.flatMap(({ path, label }) => {
+export type TargetCache = WeakMap<
+  ProtectedPaths["paths"],
+  Map<string, Targets>
+>;
+
+function targetsOf(spec: ProtectedPaths, cache?: TargetCache): Targets {
+  const byBase = cache?.get(spec.paths) ?? new Map<string, Targets>();
+  const known = byBase.get(spec.base_dir);
+  if (known) return known;
+  const targets = spec.paths.flatMap(({ path, label }) => {
     const absolute = resolve(spec.base_dir, path);
     return [absolute, followLinks(absolute)].map((p) => ({
       path: fold(p),
       label,
     }));
   });
+  byBase.set(spec.base_dir, targets);
+  cache?.set(spec.paths, byBase);
+  return targets;
+}
+
+const within = (path: string, dir: string) =>
+  path === dir || path.startsWith(`${dir}/`);
+
+/**
+ * The first path param that points at something protected, or undefined. Writes (risk >= 1) are
+ * also refused on a directory that contains a protected path: moving or deleting it would too.
+ * More values or deeper nesting than it checks is denied at once (`unchecked`). An over-long path
+ * comes last, so a readable hit wins: denied for a read, `review` for a write.
+ */
+export function findProtectedPath(
+  params: unknown,
+  spec: ProtectedPaths,
+  risk: number,
+  cache?: TargetCache,
+): ProtectedPathHit | undefined {
+  const protectedPaths = targetsOf(spec, cache);
   const names = new Set(
     spec.paths
       .map(({ path }) => basename(path).toLowerCase())
       .filter((name) => extname(name) !== ""),
   );
   const { values, capped } = pathValues(params, names);
+  // More than it checks is denied whatever the rest says: no need to resolve any of it.
+  if (capped !== undefined)
+    return {
+      param: capped,
+      what: "",
+      unchecked: "more than 1,000, or nested deeper than 32",
+    };
+  let long: string | undefined;
   for (const { param, value } of values) {
+    if (Buffer.byteLength(value) > MAX_PATH_BYTES) {
+      long ??= param;
+      continue;
+    }
     // A bare distinctive name (`approver.key`) is that file, wherever the call means it to be.
     const bare = value.replace(INVISIBLE, "").trim().toLowerCase();
     if (DISTINCTIVE_NAMES.has(bare)) {
@@ -258,7 +332,11 @@ export function findProtectedPath(
       }
     }
   }
-  return capped !== undefined
-    ? { param: capped, what: "", capped: true }
-    : undefined;
+  if (long === undefined) return undefined;
+  return {
+    param: long,
+    what: "",
+    unchecked: "one is longer than 4,096 bytes",
+    ...(risk >= 1 ? { review: true as const } : {}),
+  };
 }

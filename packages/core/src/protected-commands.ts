@@ -3,7 +3,9 @@ import { basename, dirname, extname, resolve } from "node:path";
 import { runsCommands, tokenize } from "./manifest.js";
 import {
   DISTINCTIVE_NAMES,
+  MAX_PATH_BYTES,
   type ProtectedPaths,
+  type TargetCache,
   findProtectedPath,
   isPathName,
 } from "./protected-paths.js";
@@ -19,7 +21,7 @@ const MAX_DEPTH = 4;
 const MAX_STRINGS = 200;
 const MAX_PATH_TOKENS = 200;
 const MAX_BRACE_VARIANTS = 64;
-/** A string longer than this is asked about without being read (no scan of it can be slow). */
+/** A string longer than this is asked about without being read. */
 const MAX_SCAN = 64 * 1024;
 /** Braces are expanded only in strings up to this long (64 variants of each). */
 const MAX_BRACE_TEXT = 8 * 1024;
@@ -186,21 +188,44 @@ const blobs = (s: string) =>
 const isPathLike = (token: string) =>
   /[/\\]/.test(token) || /^[~.]/.test(token);
 
-/** A shell glob as an anchored regex: `*` and `?` never cross `/`. */
+/**
+ * A shell glob as an anchored regex: `*`, `?` and `[...]` never match `/`. An unclosed `[` is a
+ * literal. Can still throw (`[z-a]`): callers catch it.
+ */
 function globRegex(glob: string): RegExp {
-  const body = glob
-    .replace(/[.+^${}()|\\]/g, "\\$&")
-    .replace(/\[!/g, "[^")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]");
+  let body = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") body += "[^/]*";
+    else if (c === "?") body += "[^/]";
+    else if (c === "[") {
+      // `[!x]` and `[^x]` negate; a `]` right after the opening is part of the set.
+      let j = i + 1;
+      const negated = glob[j] === "!" || glob[j] === "^";
+      if (negated) j++;
+      const end = glob.indexOf("]", glob[j] === "]" ? j + 1 : j);
+      if (end < 0) {
+        body += "\\[";
+        continue;
+      }
+      const set = glob.slice(j, end).replace(/[\\[\]^]/g, "\\$&");
+      body += negated ? `[^/${set}]` : `[${set}]`;
+      i = end;
+    } else body += /[.+^${}()|\\\]]/.test(c) ? `\\${c}` : c;
+  }
   return new RegExp(`^${body}$`);
 }
 
-/** Whether a glob (resolved, lowercased) matches `target` or something inside it. */
+/**
+ * Whether a glob (resolved, lowercased) matches `target` or something inside it: its prefix of
+ * as many segments as `target` has (a segment never matches `/`) matches `target`.
+ */
 const globReaches = (segments: string[], target: string) => {
-  for (let k = 2; k <= segments.length; k++)
-    if (globRegex(segments.slice(0, k).join("/")).test(target)) return true;
-  return false;
+  const k = target.split("/").length;
+  return (
+    k <= segments.length &&
+    globRegex(segments.slice(0, k).join("/")).test(target)
+  );
 };
 
 /** `a.sh` -> `.sh`, but `.bashrc` has none. */
@@ -365,41 +390,60 @@ const SSH_OPTS = new Set(["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", 
 
 /**
  * Scripts a segment hands to something that runs them: `sh -c '...'` (also inside `sudo`,
- * `docker exec`, `find -exec`), `script -qc`, `su -c`, `eval ...`, `ssh host '...'`.
+ * `docker exec`, `find -exec`), `script -qc`, `su -c`, `eval ...`, `ssh host '...'`. Each word is
+ * in at most one script: `eval` and `ssh` hand on the rest of the segment, built once (runners
+ * after them are in it), so the scripts of a segment are never longer than the segment.
  */
 function scriptsOf(words: string[]): string[] {
   const out: string[] = [];
-  words.forEach((w, i) => {
-    const name = basename(w);
+  for (let i = 0; i < words.length; i++) {
+    const name = basename(words[i]!);
     if (SHELLS.has(name) || name === "script" || name === "su") {
       for (let j = i + 1; j < words.length && words[j]!.startsWith("-"); j++) {
         const opt = words[j]!;
         if (opt === "--command" || /^-[a-z]*c[a-z]*$/i.test(opt)) {
           if (words[j + 1] !== undefined) out.push(words[j + 1]!);
+          i = j + 1;
           break;
         }
       }
     } else if (name === "eval") {
       out.push(words.slice(i + 1).join(" "));
+      break;
     } else if (name === "ssh") {
       let j = i + 1;
       while (j < words.length && words[j]!.startsWith("-"))
         j += SSH_OPTS.has(words[j]!) ? 2 : 1;
       if (j + 1 < words.length) out.push(words.slice(j + 1).join(" "));
+      break;
     }
-  });
+  }
   return out;
 }
 
-/** Every obfuscation tool a text runs, including in the scripts it hands on (three levels). */
-function obfuscationsIn(text: string, depth = 0): string[] {
+/**
+ * Every obfuscation tool a text runs, including in the scripts it hands on (three levels). Each
+ * script re-read counts against the call's MAX_TOTAL_SCAN; past it, `note` says so and it stops.
+ */
+function obfuscationsIn(
+  text: string,
+  ctx: Context,
+  note: (what: string) => void,
+  depth = 0,
+): string[] {
   const found: string[] = [];
   for (const words of shellSegments(text)) {
     const tool = obfuscationOf(words);
     if (tool) found.push(tool);
-    if (depth < 3)
-      for (const script of scriptsOf(words))
-        found.push(...obfuscationsIn(script, depth + 1));
+    if (depth >= 3) continue;
+    for (const script of scriptsOf(words)) {
+      ctx.scanned += script.length;
+      if (ctx.scanned > MAX_TOTAL_SCAN) {
+        note("couldn't check every value (too much text)");
+        return found;
+      }
+      found.push(...obfuscationsIn(script, ctx, note, depth + 1));
+    }
   }
   return found;
 }
@@ -419,6 +463,8 @@ interface Context {
   pathTokens: number;
   /** Characters read so far in this call (MAX_TOTAL_SCAN). */
   scanned: number;
+  /** Protected paths resolved once for this call, per list and directory. */
+  targets: TargetCache;
 }
 
 function context(spec?: ProtectedPaths): Context {
@@ -430,6 +476,7 @@ function context(spec?: ProtectedPaths): Context {
       bareNames: new Set(),
       pathTokens: 0,
       scanned: 0,
+      targets: new WeakMap(),
     };
   const home = resolve(spec.home_dir).toLowerCase();
   const base = resolve(spec.base_dir);
@@ -475,6 +522,7 @@ function context(spec?: ProtectedPaths): Context {
     ),
     pathTokens: 0,
     scanned: 0,
+    targets: new WeakMap(),
   };
 }
 
@@ -489,13 +537,19 @@ function isMention(words: string[]): boolean {
 
 /** `node approve.js`, `tsx x/approve.ts`, `bun run approve`, flags between allowed. */
 function runsCliByName(words: string[]): boolean {
-  return words.some((w, i) => {
-    if (!RUNTIMES.has(basename(w))) return false;
-    const arg = words
-      .slice(i + 1)
-      .find((x) => !x.startsWith("-") && x !== "run");
-    return arg !== undefined && CLI_NAMES.has(withoutExt(basename(arg)));
-  });
+  for (let i = 0; i < words.length; i++) {
+    if (!RUNTIMES.has(basename(words[i]!))) continue;
+    // Its first argument; the scan stops at the next word that is one, so it stays linear.
+    let j = i + 1;
+    while (
+      j < words.length &&
+      (words[j]!.startsWith("-") || words[j] === "run")
+    )
+      j++;
+    if (j < words.length && CLI_NAMES.has(withoutExt(basename(words[j]!))))
+      return true;
+  }
+  return false;
 }
 
 /** What a file a write reaches runs later as, e.g. `.git/hooks/pre-commit`, or undefined. */
@@ -588,7 +642,7 @@ function judgeCommand(
     note("couldn't check every value (too much text)");
     return undefined;
   }
-  for (const tool of obfuscationsIn(kept))
+  for (const tool of obfuscationsIn(kept, ctx, note))
     note(`uses ${tool}, so Consent Layer can't read what it runs`);
   for (const form of forms) {
     const lower = form.toLowerCase();
@@ -640,6 +694,12 @@ function judgeCommand(
       }
       for (const token of segment.split(/[\s=,<>]+/)) {
         if (!isPathLike(token)) continue;
+        if (Buffer.byteLength(token) > MAX_PATH_BYTES) {
+          note(
+            "has a path longer than 4,096 bytes, so Consent Layer did not check it",
+          );
+          continue;
+        }
         if (ctx.pathTokens + dirs.length > MAX_PATH_TOKENS) {
           note("couldn't check every path (too many)");
           break;
@@ -650,11 +710,17 @@ function judgeCommand(
             { path: token },
             { ...spec, base_dir: dir },
             0,
+            ctx.targets,
           );
           if (hit) return `uses ${hit.what}`;
           if (
             ctx.cli &&
-            findProtectedPath({ path: token }, { ...ctx.cli, base_dir: dir }, 0)
+            findProtectedPath(
+              { path: token },
+              { ...ctx.cli, base_dir: dir },
+              0,
+              ctx.targets,
+            )
           ) {
             if (!mention) return RUNS_CLI;
             note("mentions a Consent Layer command");
@@ -664,32 +730,49 @@ function judgeCommand(
               { path: token },
               { ...ctx.keys, base_dir: dir },
               1,
+              ctx.targets,
             );
             if (holds) note(`points at a directory that holds ${holds.what}`);
           }
           if (/[*?[]/.test(token)) {
             const segments = resolve(dir, token).toLowerCase().split("/");
-            const reached = ctx.protectedAbsolute.find((p) =>
-              globReaches(segments, p.path),
-            );
+            let reached: { label: string } | undefined;
+            let runsCli = false;
+            try {
+              reached = ctx.protectedAbsolute.find((p) =>
+                globReaches(segments, p.path),
+              );
+              runsCli = ctx.cliAbsolute.some((f) => globReaches(segments, f));
+            } catch {
+              // A pattern no regex can mirror (`[z-a]`): asked about; the other words still count.
+              note("has a pattern Consent Layer couldn't read");
+            }
             if (reached) return `uses ${reached.label}`;
-            if (
-              ctx.cliAbsolute.some((f) => globReaches(segments, f)) &&
-              !mention
-            )
-              return RUNS_CLI;
+            if (runsCli && !mention) return RUNS_CLI;
           }
         }
       }
     }
     // `node -e "import('./approve.js')"`, `node -p "require('./dist/enroll.js')"`.
     if (ctx.cli && wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
-      for (const m of form.matchAll(IMPORTS))
+      for (const m of form.matchAll(IMPORTS)) {
+        if (Buffer.byteLength(m[1]!) > MAX_PATH_BYTES) {
+          note(
+            "has a path longer than 4,096 bytes, so Consent Layer did not check it",
+          );
+          continue;
+        }
         for (const dir of dirs)
           if (
-            findProtectedPath({ path: m[1]! }, { ...ctx.cli, base_dir: dir }, 0)
+            findProtectedPath(
+              { path: m[1]! },
+              { ...ctx.cli, base_dir: dir },
+              0,
+              ctx.targets,
+            )
           )
             return RUNS_CLI;
+      }
     if (lower.includes("consent-layer"))
       note("mentions consent-layer (Consent Layer itself)");
   }
