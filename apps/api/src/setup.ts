@@ -27,6 +27,7 @@ import {
   forTerminal,
   keyDirectory,
   parseKey,
+  readSecretFile,
   serviceSecretFile,
   sessionSecretFile,
 } from "@consent-layer/core";
@@ -82,6 +83,8 @@ export interface SetupInput {
   cwd: string;
   /** `--rotate <name>`: replace this one file. */
   rotate?: string;
+  /** Who you are (process.getuid()); existing files must be yours. */
+  uid?: number;
   /** Asks a question; absent when stdin is not a terminal (nothing is then removed). */
   ask?: (question: string) => Promise<string>;
   print: (line: string) => void;
@@ -135,10 +138,8 @@ function urlPassword(path: string): string | undefined {
 const buildUrl = (user: string, password: string, n: Names) =>
   `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${n.POSTGRES_PORT}/${encodeURIComponent(n.POSTGRES_DB)}`;
 
-/** Why an existing file would be refused by its reader, or undefined if it is fine. */
-function invalid(spec: Spec, value: string | undefined): string | undefined {
-  if (value === undefined) return "cannot be read";
-  if (!value) return "is empty";
+/** Why an existing file's value would be refused by its reader, or undefined if it is fine. */
+function invalid(spec: Spec, value: string): string | undefined {
   if (spec.kind === "key")
     try {
       parseKey(spec.name, value);
@@ -268,14 +269,23 @@ export async function setup(input: SetupInput): Promise<number> {
       }
       const rotating = found !== undefined && rotate === spec.name;
       if (found && !rotating) {
-        const value = read(path);
+        // As its reader would: a regular file, yours, chmod 600, not empty; then its format.
+        let value: string;
+        try {
+          value = readSecretFile(spec.name, path, input.uid);
+        } catch (err) {
+          problem(
+            `${(err as Error).message} (or replace it: pnpm consent:setup --rotate ${spec.name})`,
+          );
+          continue;
+        }
         const why = invalid(spec, value);
         if (why)
           problem(
             `${spec.name} ${path} ${why}. Replace it: pnpm consent:setup --rotate ${spec.name}`,
           );
         else {
-          if (spec.kind !== "url") values.set(spec.name, value!);
+          if (spec.kind !== "url") values.set(spec.name, value);
           say("kept", `${spec.name} ${path}`);
         }
         continue;
@@ -364,6 +374,7 @@ if (
       env: process.env,
       home: homedir(),
       cwd: process.cwd(),
+      ...(process.getuid ? { uid: process.getuid() } : {}),
       ...(rotate ? { rotate } : {}),
       ...(ask ? { ask } : {}),
       print: (line) => console.log(line),

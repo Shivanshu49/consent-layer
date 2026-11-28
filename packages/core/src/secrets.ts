@@ -292,21 +292,30 @@ export function readKeyFile(name: string, path: string): Buffer {
 
 /**
  * Reads a secret file (a key, a password, a URL with one in it), trimmed. Refuses one that is not
- * a regular file, that group or others can read or write (`chmod 600`), or that is empty. Never
- * echoes its content.
+ * a regular file, that is not yours (like ssh: whoever owns it can swap it), that group or others
+ * can read or write (`chmod 600`), or that is empty. Never echoes its content.
  */
-export function readSecretFile(name: string, path: string): string {
+export function readSecretFile(
+  name: string,
+  path: string,
+  uid: number | undefined = process.getuid?.(),
+): string {
   let mode: number;
+  let owner: number;
   try {
     const stat = statSync(path);
     if (!stat.isFile()) throw new Error("not a regular file");
-    mode = stat.mode;
+    ({ mode, uid: owner } = stat);
   } catch (err) {
     throw new Error(
       `${name}: cannot read ${path} (${err instanceof Error ? err.message : String(err)})`,
       { cause: err },
     );
   }
+  if (uid !== undefined && owner !== uid)
+    throw new Error(
+      `${name}: ${path} is owned by uid ${owner}, not you (uid ${uid}); chown it to yourself`,
+    );
   if (process.platform !== "win32" && (mode & 0o077) !== 0)
     throw new Error(
       `${name}: ${path} is readable by other users; run chmod 600 ${path}`,

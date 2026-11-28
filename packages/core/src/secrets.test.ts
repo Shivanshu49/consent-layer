@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import {
   loadServiceSecret,
   parseKey,
   readKeyFile,
+  readSecretFile,
   sessionSecretFile,
   signServiceToken,
   verifyServiceToken,
@@ -205,6 +206,15 @@ describe("approver secret file", () => {
     expect(() => readKeyFile("K", file)).toThrow("chmod 600");
     expect(() => readKeyFile("K", join(dir, "missing"))).toThrow("cannot read");
     expect(() => readKeyFile("K", dir)).toThrow("not a regular file");
+  });
+
+  it("refuses a secret file someone else owns", () => {
+    const uid = statSync(file).uid;
+    chmodSync(file, 0o600);
+    expect(readSecretFile("K", file, uid)).not.toBe("");
+    expect(() => readSecretFile("K", file, uid + 1)).toThrow(
+      `K: ${file} is owned by uid ${uid}, not you (uid ${uid + 1}); chown it`,
+    );
   });
 });
 

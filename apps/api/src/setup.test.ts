@@ -219,6 +219,32 @@ describe("consent:setup", () => {
     expect(text).not.toContain(key);
   });
 
+  it("checks existing files as their readers do: one others can read, or not yours, is a problem, not kept", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    chmodSync(join(t.dir, "approver.key"), 0o644);
+    const { problems, text } = await run(t);
+    expect(problems).toBe(1);
+    expect(text).toContain(
+      `PROBLEM approver.key: ${join(t.dir, "approver.key")} is readable by other users; run chmod 600`,
+    );
+    expect(text).toContain(
+      "(or replace it: pnpm consent:setup --rotate approver.key)",
+    );
+    expect(text).not.toMatch(/kept\s+approver\.key/);
+    expect(snapshot(t)).toEqual(before);
+    chmodSync(join(t.dir, "approver.key"), 0o600);
+
+    const uid = statSync(t.dir).uid;
+    const other = await run(t, { uid: uid + 1 });
+    expect(other.problems).toBe(FILES.length);
+    expect(other.text).toContain(
+      `PROBLEM data.key: ${join(t.dir, "data.key")} is owned by uid ${uid}, not you (uid ${uid + 1}); chown it`,
+    );
+    expect(other.text).not.toContain("kept");
+  });
+
   it("builds no URL from names it cannot read", async () => {
     const t = sandbox("POSTGRES_PORT=abc\n");
     const { problems, text } = await run(t);
