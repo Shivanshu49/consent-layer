@@ -212,6 +212,30 @@ describe("loadConfig: no secret as text in consent.config.json", () => {
     expect(config.secret_warning).not.toContain("ghp_");
   });
 
+  it("says plainly that a remote server cannot take a credential yet", async () => {
+    await expect(
+      loadConfig(
+        await configFile({
+          servers: [
+            {
+              name: "r",
+              url: "https://mcp.example/mcp",
+              headers: { Authorization: { file: "r.token" } },
+            },
+          ],
+        }),
+      ),
+    ).rejects.toThrow(/not supported for remote servers yet/);
+    await expect(
+      loadConfig(
+        await configFile({
+          servers: [{ name: "r", url: "https://mcp.example/mcp?token=abc123" }],
+        }),
+        {},
+      ),
+    ).rejects.toThrow(/A remote \(url\) server cannot take a credential yet/);
+  });
+
   it("refuses a file name that is a path", async () => {
     for (const file of ["../x.token", "/etc/passwd", ".hidden", "a/b"])
       await expect(

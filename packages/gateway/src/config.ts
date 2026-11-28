@@ -75,10 +75,19 @@ const StdioServer = z.strictObject({
     .optional(),
 });
 
-const HttpServer = z.strictObject({
-  name: ServerName,
-  url: z.url({ protocol: /^https?$/ }),
-});
+/** No credentials yet: no headers, env or token files (PLAN.md backlog, remote server auth). */
+const HttpServer = z.strictObject(
+  {
+    name: ServerName,
+    url: z.url({ protocol: /^https?$/ }),
+  },
+  {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `a remote (url) server takes only "name" and "url": headers, env and credential files are not supported for remote servers yet. Use one that needs no credential, or run the server locally (command) with its token in a file ({ "file": "<name>" } in env)`
+        : undefined,
+  },
+);
 
 export const ConfigSchema = z.strictObject({
   servers: z
@@ -153,7 +162,7 @@ export async function loadConfig(
   const secrets = secretsInConfig(result.data);
   let secret_warning: string | undefined;
   if (secrets.length > 0) {
-    const message = `${file} holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDirectory(env)} and name it in env, e.g. "env": { "GITHUB_TOKEN": { "file": "github.token" } }; a token in args or a URL has no file form, pass it through env instead.`;
+    const message = `${file} holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDirectory(env)} and name it in env, e.g. "env": { "GITHUB_TOKEN": { "file": "github.token" } }; a token in args has no file form, pass it through env instead. A remote (url) server cannot take a credential yet (no headers or token files): run that server locally instead.`;
     if (env[DEV_SECRETS_FLAG] !== "1")
       throw new Error(
         `${message} (${DEV_SECRETS_FLAG}=1 starts anyway, for development only.)`,

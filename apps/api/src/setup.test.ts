@@ -8,6 +8,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -237,14 +238,40 @@ describe("consent:setup", () => {
     expect(text).not.toMatch(/kept\s+approver\.key/);
     expect(snapshot(t)).toEqual(before);
     chmodSync(join(t.dir, "approver.key"), 0o600);
+  });
 
+  it("stops with a chown hint when the key directory is not yours (docker makes it as root)", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
     const uid = statSync(t.dir).uid;
-    const other = await run(t, { uid: uid + 1 });
-    expect(other.problems).toBe(FILES.length);
-    expect(other.text).toContain(
-      `PROBLEM data.key: ${join(t.dir, "data.key")} is owned by uid ${uid}, not you (uid ${uid + 1}); chown it`,
+    const { problems, text } = await run(t, { uid: uid + 1 });
+    expect(problems).toBe(1);
+    expect(text).toContain(
+      `PROBLEM key directory ${t.dir} is owned by uid ${uid}, not you (uid ${uid + 1}): sudo chown -R "$(id -un)" ${t.dir}`,
     );
-    expect(other.text).not.toContain("kept");
+    expect(text).not.toContain("kept");
+    expect(snapshot(t)).toEqual(before);
+  });
+
+  it("removes the temp files an interrupted setup left, and nothing else", async () => {
+    const t = sandbox();
+    await run(t);
+    const stale = [".approver.key.123.0badc0de.tmp", "data.key.99.tmp"];
+    const others = ["github.token.1.tmp", "notes.tmp", ".data.key.1.xyz.tmp"];
+    for (const name of [...stale, ...others]) put(t, name, "x");
+    symlinkSync(
+      join(t.dir, "notes.tmp"),
+      join(t.dir, ".session.key.7.00000000.tmp"),
+    );
+    const { problems, text } = await run(t);
+    expect(problems).toBe(0);
+    for (const name of stale) {
+      expect(existsSync(join(t.dir, name))).toBe(false);
+      expect(text).toContain(`removed ${join(t.dir, name)} (a temp file`);
+    }
+    for (const name of [...others, ".session.key.7.00000000.tmp"])
+      expect(readdirSync(t.dir)).toContain(name);
   });
 
   it("builds no URL from names it cannot read", async () => {

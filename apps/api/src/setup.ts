@@ -94,7 +94,12 @@ export interface SetupInput {
   print: (line: string) => void;
 }
 
-const LABEL = { created: "created", kept: "kept   ", fixed: "fixed  ", rotated: "rotated", problem: "PROBLEM" } as const; // prettier-ignore
+const LABEL = { created: "created", kept: "kept   ", fixed: "fixed  ", rotated: "rotated", removed: "removed", problem: "PROBLEM" } as const; // prettier-ignore
+
+/** Temp files writeSecret leaves when setup is killed mid-write (and the older `<name>.<pid>.tmp`). */
+const STALE_TEMP = new RegExp(
+  `^\\.?(?:${FILES.map((f) => f.name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
+);
 
 function lstat(path: string) {
   try {
@@ -239,17 +244,35 @@ export async function setup(input: SetupInput): Promise<number> {
       return problems;
     }
   }
+  const uid = input.uid ?? process.getuid?.();
   try {
     const made = mkdirSync(keyDir, { recursive: true, mode: 0o700 });
-    if (!lstatSync(keyDir).isDirectory()) throw new Error("not a directory");
+    const dir = lstatSync(keyDir);
+    if (!dir.isDirectory()) throw new Error("not a directory");
+    // Docker makes it, owned by root, when it mounts a file from it that is missing.
+    if (uid !== undefined && dir.uid !== uid) {
+      problem(
+        `key directory ${keyDir} is owned by uid ${dir.uid}, not you (uid ${uid}): sudo chown -R "$(id -un)" ${keyDir}, then run pnpm consent:setup again`,
+      );
+      return problems;
+    }
     if (made) say("created", `key directory ${keyDir} (mode 700)`);
-    else if ((lstatSync(keyDir).mode & 0o077) !== 0) {
+    else if ((dir.mode & 0o077) !== 0) {
       chmodSync(keyDir, 0o700);
       say("fixed", `key directory ${keyDir}: now mode 700`);
     }
   } catch (err) {
     problem(`key directory ${keyDir}: ${(err as Error).message}`);
     return problems;
+  }
+  // ponytail: two setups at once may remove each other's temp file; the loser reports a problem
+  // and nothing is half-written. Run one at a time.
+  for (const name of readdirSync(keyDir).filter((n) => STALE_TEMP.test(n))) {
+    const path = join(keyDir, name);
+    const found = lstat(path);
+    if (!found?.isFile() || (uid !== undefined && found.uid !== uid)) continue;
+    rmSync(path, { force: true });
+    say("removed", `${path} (a temp file an interrupted setup left)`);
   }
 
   let fromDotenv = new Map<string, string>();
