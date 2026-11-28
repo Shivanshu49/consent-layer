@@ -2,6 +2,8 @@ name: consent-layer
 
 # Development stack. Passwords come from chmod 600 files in ~/.config/consent-layer (docs/api.md),
 # never from the repo .env, which an agent can read. Each container gets only its own files.
+# The directory: CONSENT_CONFIG_DIR, else $XDG_CONFIG_HOME/consent-layer, else ~/.config/consent-layer
+# (pnpm consent:setup ignores a relative XDG_CONFIG_HOME; infra/check-secrets.sh catches a mismatch).
 
 services:
   postgres:
@@ -23,8 +25,8 @@ services:
       - pgdata:/var/lib/postgresql/data
       # z: SELinux hosts (Fedora, RHEL) refuse an unlabelled bind mount.
       - ./postgres-init:/docker-entrypoint-initdb.d:ro,z
-      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/postgres.password:/run/secrets/postgres.password:ro,z
-      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/postgres-app.password:/run/secrets/postgres-app.password:ro,z
+      - ${CONSENT_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/consent-layer}/postgres.password:/run/secrets/postgres.password:ro,z
+      - ${CONSENT_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/consent-layer}/postgres-app.password:/run/secrets/postgres-app.password:ro,z
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -43,7 +45,7 @@ services:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redisdata:/data
-      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/redis.password:/run/secrets/redis.password:ro,z
+      - ${CONSENT_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/consent-layer}/redis.password:/run/secrets/redis.password:ro,z
     healthcheck:
       # Without the password a ping answers NOAUTH (exit 0), so look for PONG.
       test:

@@ -1,23 +1,62 @@
 #!/bin/sh
-# `pnpm infra:up` runs this before docker compose. Compose bind-mounts these files; when one is
-# missing, docker creates a directory (owned by root) in its place instead of failing. Same
-# directory as docker-compose.yml: CONSENT_CONFIG_DIR from the environment, else from .env, else
-# ~/.config/consent-layer.
+# `pnpm infra:up` runs this before docker compose, with the same compose arguments. Compose
+# bind-mounts the password files; when one is missing, docker creates a directory (owned by root)
+# in its place instead of failing. So compose itself says which files it would mount (after its own
+# interpolation of .env and the environment), and each must be a regular file.
 set -eu
-dir="${CONSENT_CONFIG_DIR:-}"
-if [ -z "$dir" ] && [ -f .env ]; then
-  dir="$(sed -n 's/^[[:space:]]*CONSENT_CONFIG_DIR=//p' .env | tail -n 1 | sed "s/^[\"']\(.*\)[\"']\$/\1/")"
+json="$(docker compose "$@" config --format json)" || {
+  echo "infra:up: docker compose config failed (above): nothing was started" >&2
+  exit 1
+}
+# "<name><TAB><host path>" for every file mounted under /run/secrets/.
+mounts="$(printf '%s' "$json" | node -e '
+  let text = "";
+  process.stdin.on("data", (d) => (text += d)).on("end", () => {
+    for (const service of Object.values(JSON.parse(text).services ?? {}))
+      for (const v of service.volumes ?? [])
+        if (v.type === "bind" && v.target.startsWith("/run/secrets/"))
+          console.log(`${v.target.slice("/run/secrets/".length)}\t${v.source}`);
+  });
+')"
+if [ -z "$mounts" ]; then
+  echo "infra:up: compose mounts no files under /run/secrets/: check infra/docker-compose.yml" >&2
+  exit 1
 fi
-dir="${dir:-$HOME/.config/consent-layer}"
+
+# Where pnpm consent:setup writes each file (core keyDirectory, credentialFile): XDG_CONFIG_HOME
+# only if it is an absolute path.
+case "${XDG_CONFIG_HOME:-}" in
+  /*) keydir="$XDG_CONFIG_HOME/consent-layer" ;;
+  *) keydir="$HOME/.config/consent-layer" ;;
+esac
+setup_path() {
+  case "$1" in
+    postgres.password) printf '%s' "${CONSENT_POSTGRES_PASSWORD_FILE:-$keydir/$1}" ;;
+    postgres-app.password) printf '%s' "${CONSENT_POSTGRES_APP_PASSWORD_FILE:-$keydir/$1}" ;;
+    redis.password) printf '%s' "${CONSENT_REDIS_PASSWORD_FILE:-$keydir/$1}" ;;
+    *) printf '%s' "$keydir/$1" ;;
+  esac
+}
+
 status=0
-for name in postgres.password postgres-app.password redis.password; do
-  file="$dir/$name"
+tab="$(printf '\t')"
+while IFS="$tab" read -r name file; do
   if [ -d "$file" ]; then
-    echo "infra:up: $file is a directory, not a file: run pnpm consent:setup first" >&2
-    status=1
+    what="is a directory, not a file"
   elif [ ! -f "$file" ]; then
-    echo "infra:up: $file is missing: run pnpm consent:setup first" >&2
-    status=1
+    what="is missing"
+  else
+    continue
   fi
-done
+  status=1
+  want="$(setup_path "$name")"
+  echo "infra:up: checked $file (what compose mounts as /run/secrets/$name): it $what." >&2
+  if [ "$want" = "$file" ]; then
+    echo "  run pnpm consent:setup first: it writes $want" >&2
+  else
+    echo "  pnpm consent:setup writes $want instead: run it, and make the two agree (CONSENT_CONFIG_DIR in the environment or .env; docs/api.md)" >&2
+  fi
+done <<EOF
+$mounts
+EOF
 exit "$status"

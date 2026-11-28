@@ -281,52 +281,101 @@ describe("consent:setup", () => {
   });
 });
 
-describe("infra/check-secrets.sh (pnpm infra:up runs it before compose)", () => {
-  const script = fileURLToPath(
-    new URL("../../../infra/check-secrets.sh", import.meta.url),
-  );
-  const check = (t: Sandbox, env: Record<string, string> = {}) =>
-    spawnSync("sh", [script], {
-      cwd: t.home,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: t.home, ...env },
-      encoding: "utf8",
+const compose = spawnSync("docker", ["compose", "version"]).status === 0;
+
+// Needs the docker CLI with compose (no daemon: `compose config` only reads the files).
+describe.skipIf(!compose)(
+  "infra/check-secrets.sh (pnpm infra:up runs it before compose)",
+  () => {
+    const script = fileURLToPath(
+      new URL("../../../infra/check-secrets.sh", import.meta.url),
+    );
+    const composeFile = fileURLToPath(
+      new URL("../../../infra/docker-compose.yml", import.meta.url),
+    );
+    // The arguments pnpm infra:up passes, from a home with its own .env.
+    const check = (t: Sandbox, env: Record<string, string> = {}) =>
+      spawnSync("sh", [script, "--env-file", ".env", "-f", composeFile], {
+        cwd: t.home,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: t.home,
+          ...env,
+        },
+        encoding: "utf8",
+      });
+
+    it("fails before setup, naming the file it checked and where setup writes it", () => {
+      const t = sandbox();
+      const r = check(t);
+      expect(r.status).toBe(1);
+      const file = join(t.dir, "postgres.password");
+      expect(r.stderr).toContain(`checked ${file} `);
+      expect(r.stderr).toContain(
+        `run pnpm consent:setup first: it writes ${file}`,
+      );
+      expect(r.stderr.match(/run pnpm consent:setup first/g)).toHaveLength(3);
     });
 
-  it("fails before setup, saying to run it", () => {
-    const r = check(sandbox());
-    expect(r.status).toBe(1);
-    expect(r.stderr.match(/run pnpm consent:setup first/g)).toHaveLength(3);
-  });
+    it("passes once setup has run", async () => {
+      const t = sandbox();
+      await run(t);
+      expect(check(t).status).toBe(0);
+    });
 
-  it("passes once setup has run", async () => {
-    const t = sandbox();
-    await run(t);
-    expect(check(t).status).toBe(0);
-  });
+    it("fails on a directory in a file's place", async () => {
+      const t = sandbox();
+      await run(t);
+      const redis = join(t.dir, "redis.password");
+      spawnSync("rm", [redis]);
+      mkdirSync(redis);
+      const r = check(t);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`checked ${redis} `);
+      expect(r.stderr).toContain("it is a directory, not a file");
+    });
 
-  it("fails on a directory in a file's place", async () => {
-    const t = sandbox();
-    await run(t);
-    const redis = join(t.dir, "redis.password");
-    spawnSync("rm", [redis]);
-    mkdirSync(redis);
-    const r = check(t);
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain(`${redis} is a directory`);
-  });
+    it("looks where compose looks: CONSENT_CONFIG_DIR from the environment or .env, quotes and all", async () => {
+      const t = sandbox();
+      await run(t);
+      const elsewhere = join(t.home, "else where");
+      const fromEnv = check(t, { CONSENT_CONFIG_DIR: elsewhere });
+      expect(fromEnv.status).toBe(1);
+      expect(fromEnv.stderr).toContain(
+        `checked ${join(elsewhere, "postgres.password")} `,
+      );
+      expect(fromEnv.stderr).toContain(
+        `pnpm consent:setup writes ${join(t.dir, "postgres.password")} instead`,
+      );
+      writeFileSync(
+        join(t.home, ".env"),
+        `export CONSENT_CONFIG_DIR="${elsewhere}"\n`,
+      );
+      expect(check(t).stderr).toContain(
+        `checked ${join(elsewhere, "postgres.password")} `,
+      );
+      writeFileSync(join(t.home, ".env"), `CONSENT_CONFIG_DIR='${t.dir}'\n`);
+      expect(check(t).status).toBe(0);
+    });
 
-  it("looks where compose looks: CONSENT_CONFIG_DIR from the environment or .env", async () => {
-    const t = sandbox();
-    await run(t);
-    expect(
-      check(t, { CONSENT_CONFIG_DIR: join(t.home, "elsewhere") }).status,
-    ).toBe(1);
-    writeFileSync(
-      join(t.home, ".env"),
-      `CONSENT_CONFIG_DIR="${join(t.home, "elsewhere")}"\n`,
-    );
-    expect(check(t).stderr).toContain(
-      join(t.home, "elsewhere", "postgres.password"),
-    );
-  });
-});
+    it("follows an absolute XDG_CONFIG_HOME, as setup does, and catches a relative one", async () => {
+      const t = sandbox();
+      const xdg = join(t.home, "xdg");
+      await run({ ...t, env: { XDG_CONFIG_HOME: xdg } });
+      expect(check(t, { XDG_CONFIG_HOME: xdg }).status).toBe(0);
+      // Setup ignores a relative one (~/.config); compose would resolve it against infra/.
+      await run(t);
+      const r = check(t, { XDG_CONFIG_HOME: ".config" });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(
+        `pnpm consent:setup writes ${join(t.dir, "postgres.password")} instead`,
+      );
+    });
+
+    it("refuses when compose cannot read its config", () => {
+      const r = check(sandbox(), { XDG_CONFIG_HOME: "not-a-path" });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("docker compose config failed");
+    });
+  },
+);

@@ -14,7 +14,7 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && eslint eslint.config.js && prettier --check .",
     "format": "prettier --write .",
-    "infra:up": "sh infra/check-secrets.sh && docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
+    "infra:up": "sh infra/check-secrets.sh --env-file .env -f infra/docker-compose.yml && docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down",
     "demo": "pnpm --filter @consent-layer/injection-demo demo",
     "consent:enroll": "node apps/api/dist/enroll.js",
