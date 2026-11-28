@@ -68,6 +68,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Security
 
+- Second review of P2.1a (addendum E): the threat model says what the typed `activate` word is for: it stops a default virtual authenticator, not a forged response claiming a known AAGUID.
 - Second review of P2.1a (addendum D): the provider table is a `Map`: a plain-object lookup found `Object.prototype` members (`constructor`, `toString`) and would have called such an AAGUID recognised (real AAGUIDs are UUIDs, so this was not reachable through a registration).
 - Second review of P2.1a (addendum B): a registration's `transports` must be WebAuthn values (`ble`, `cable`, `hybrid`, `internal`, `nfc`, `smart-card`, `usb`, at most seven); anything else (escape sequences, other strings, other types) is refused with `400` before the passkey is stored. Better Auth stored them unchecked, and the terminal shows them (through `forTerminal()` as well).
 - Second review of P2.1a (addendum A, C): the step-up challenge budget is documented as what it is, a bound on database rows: an agent sharing your session can always keep you from confirming there (availability only; it can never forge a confirmation). New test: another session's flood of challenges never evicts yours (removing the session filter from eviction passed every test before).
