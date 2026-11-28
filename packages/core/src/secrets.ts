@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { tokenize } from "./manifest.js";
 import { looksSecret, maskCredentialText } from "./redact.js";
@@ -24,12 +24,21 @@ export function parseKey(name: string, value: string | undefined): Buffer {
   return key;
 }
 
-/** Where the keys and credentials live by default: `~/.config/consent-layer` (`$XDG_CONFIG_HOME`). */
+/**
+ * Where the keys and credentials live by default: `$XDG_CONFIG_HOME/consent-layer` when that is a
+ * non-empty absolute path (the XDG spec says to ignore anything else), else
+ * `~/.config/consent-layer`. A relative one would put the keys wherever the process started.
+ */
 export const keyDirectory = (
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
-): string =>
-  join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "consent-layer");
+): string => {
+  const xdg = env.XDG_CONFIG_HOME;
+  return join(
+    xdg && isAbsolute(xdg) ? xdg : join(home, ".config"),
+    "consent-layer",
+  );
+};
 
 const keyFile = (env: NodeJS.ProcessEnv, home: string, name: string) =>
   join(keyDirectory(env, home), name);

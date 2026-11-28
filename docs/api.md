@@ -80,7 +80,7 @@ Coming from an older `.env` with `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `CONS
 | `ASK_EXPIRY_SEC`                      | `3600`                                           | An unanswered ASK expires after this                                    |
 | `EXECUTION_LEASE_SEC`                 | `600`                                            | A due action a gateway has not reported on within this is marked failed |
 
-`$XDG_CONFIG_HOME` is honoured for every key and credential file.
+`$XDG_CONFIG_HOME` is honoured for every key and credential file when it is a non-empty absolute path, as the XDG spec says; an empty or relative one is ignored (`~/.config` is used).
 
 ## What it stores
 

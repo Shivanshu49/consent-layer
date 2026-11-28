@@ -16,3 +16,6 @@ consent.config.json
 
 # Gateway state (offline event buffer)
 .consent-layer/
+
+# A key directory must never be committed (keys live in ~/.config/consent-layer, outside the repo)
+consent-layer/

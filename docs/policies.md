@@ -153,7 +153,7 @@ Built in, before every policy, and not configurable: a tool call is denied if an
 - a `.env*` file or directory, anywhere;
 - a `consent.config.json`, anywhere, and the gateway's own config file;
 - the gateway's `state_dir` and your `manifests_dir`;
-- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer`) and everything in it, and the key files (by default `approver.key`, `service.key`, `audit.key`, `session.key`, `data.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
+- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer` when that is an absolute path) and everything in it, and the key files (by default `approver.key`, `service.key`, `audit.key`, `session.key`, `data.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
 
 The path is resolved before comparing, both the way Node's `path.resolve()` reads it (`../` collapsed as text, as the official filesystem server does) and the way the kernel opens it (one part at a time, each symlink followed before a `..` after it, as a plain `open()` does: `link/..` is the parent of the link's target): relative to the folder that holds `consent.config.json`, `~` and `~name` expanded (your home, another user's from `/etc/passwd`), symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded.
 

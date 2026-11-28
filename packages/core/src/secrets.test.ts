@@ -8,6 +8,7 @@ import {
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
+  keyDirectory,
   loadServiceSecret,
   parseKey,
   readKeyFile,
@@ -169,6 +170,11 @@ describe("approver secret file", () => {
     expect(approverSecretFile({ XDG_CONFIG_HOME: "/cfg" }, "/home/u")).toBe(
       "/cfg/consent-layer/approver.key",
     );
+    // The XDG spec: an empty or relative XDG_CONFIG_HOME is ignored (it would follow the cwd).
+    for (const XDG_CONFIG_HOME of ["", ".config", "cfg/x"])
+      expect(keyDirectory({ XDG_CONFIG_HOME }, "/home/u")).toBe(
+        "/home/u/.config/consent-layer",
+      );
     expect(
       approverSecretFile({ CONSENT_APPROVER_SECRET_FILE: "/k" }, "/home/u"),
     ).toBe("/k");
