@@ -395,6 +395,12 @@ describe("approver secret and protected paths", () => {
       "/home/u/.config/consent-layer/audit.key",
       "/home/u/.config/consent-layer/audit-checkpoints.log",
       "/home/u/.config/consent-layer/session.key",
+      "/home/u/.config/consent-layer/database.url",
+      "/home/u/.config/consent-layer/migration-database.url",
+      "/home/u/.config/consent-layer/redis.password",
+      "/home/u/.config/consent-layer/data.key",
+      "/home/u/.config/consent-layer/postgres.password",
+      "/home/u/.config/consent-layer/postgres-app.password",
       join(dir, "manifests"),
     ]);
     // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
@@ -405,8 +411,13 @@ describe("approver secret and protected paths", () => {
     );
     const custom = protectedPathsFor(config, file, {
       CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
+      CONSENT_DATABASE_URL_FILE: "/k/db.url",
     });
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    expect(custom.paths).toContainEqual({
+      path: "/k/db.url",
+      label: "the database URL file",
+    });
     await rm(dir, { recursive: true, force: true });
   });
 });

@@ -13,15 +13,21 @@ function keyFile(value = key(), mode = 0o600) {
   chmodSync(file, mode);
   return file;
 }
+const missing = join(dir, "missing");
 const base = (): NodeJS.ProcessEnv => ({
-  DATABASE_URL: "postgres://consent:pw@127.0.0.1:5432/consent",
   REDIS_URL: "redis://127.0.0.1:6379",
-  CONSENT_DATA_KEY: key(),
+  CONSENT_DATABASE_URL_FILE: keyFile(
+    "postgres://consent:pw@127.0.0.1:5432/consent",
+  ),
+  CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile(
+    "postgres://owner:pw@127.0.0.1:5432/consent",
+  ),
+  CONSENT_REDIS_PASSWORD_FILE: keyFile("redis pw/1"),
+  CONSENT_DATA_KEY_FILE: keyFile(),
   CONSENT_SERVICE_SECRET_FILE: keyFile(),
   CONSENT_APPROVER_SECRET_FILE: keyFile(),
   CONSENT_AUDIT_KEY_FILE: keyFile(),
   CONSENT_SESSION_SECRET_FILE: keyFile(),
-  MIGRATION_DATABASE_URL: "postgres://owner:pw@127.0.0.1:5432/consent",
 });
 
 describe("loadEnv", () => {
@@ -36,18 +42,18 @@ describe("loadEnv", () => {
   });
 
   it("refuses to start without a data key, or with a weak one", () => {
-    expect(() => loadEnv({ ...base(), CONSENT_DATA_KEY: undefined })).toThrow(
-      "CONSENT_DATA_KEY is not set",
-    );
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_DATA_KEY_FILE: missing }),
+    ).toThrow("CONSENT_DATA_KEY_FILE: cannot read");
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_DATA_KEY: Buffer.alloc(32).toString("base64"),
+        CONSENT_DATA_KEY_FILE: keyFile(Buffer.alloc(32).toString("base64")),
       }),
     ).toThrow("weak");
-    expect(() => loadEnv({ ...base(), CONSENT_DATA_KEY: "change-me" })).toThrow(
-      "32 bytes",
-    );
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_DATA_KEY_FILE: keyFile("change-me") }),
+    ).toThrow("32 bytes");
   });
 
   it("reads the service secret from its 0600 file; the environment needs the dev flag and warns", () => {
@@ -95,7 +101,7 @@ describe("loadEnv", () => {
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_DATA_KEY: same,
+        CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
     ).toThrow("five different keys");
@@ -120,7 +126,7 @@ describe("loadEnv", () => {
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_DATA_KEY: same,
+        CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_AUDIT_KEY_FILE: keyFile(same),
       }),
     ).toThrow("five different keys");
@@ -212,7 +218,8 @@ describe("loadEnv", () => {
   it("warns when one role does both migrations and runtime", () => {
     expect(loadEnv(base()).warnings).toEqual([]);
     expect(
-      loadEnv({ ...base(), MIGRATION_DATABASE_URL: undefined }).warnings?.[0],
+      loadEnv({ ...base(), CONSENT_MIGRATION_DATABASE_URL_FILE: missing })
+        .warnings?.[0],
     ).toContain("MIGRATION_DATABASE_URL is not set");
   });
 
@@ -220,11 +227,69 @@ describe("loadEnv", () => {
     const secret = "postgres-password-123";
     let message = "";
     try {
-      loadEnv({ ...base(), DATABASE_URL: `mysql://u:${secret}@h/db` });
+      loadEnv({
+        ...base(),
+        CONSENT_DATABASE_URL_FILE: keyFile(`mysql://u:${secret}@h/db`),
+      });
     } catch (err) {
       message = (err as Error).message;
     }
     expect(message).toContain("DATABASE_URL");
     expect(message).not.toContain(secret);
   });
+
+  it("reads the database URLs, the Redis password and the data key from 0600 files", () => {
+    const env = loadEnv(base());
+    expect(env.databaseUrl).toBe(
+      "postgres://consent:pw@127.0.0.1:5432/consent",
+    );
+    expect(env.migrationDatabaseUrl).toBe(
+      "postgres://owner:pw@127.0.0.1:5432/consent",
+    );
+    // The password goes into the URL in memory, encoded; ioredis decodes it.
+    expect(env.redisUrl).toBe("redis://:redis%20pw%2F1@127.0.0.1:6379");
+    expect(decodeURIComponent(new URL(env.redisUrl).password)).toBe(
+      "redis pw/1",
+    );
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_DATABASE_URL_FILE: keyFile("x", 0o644) }),
+    ).toThrow("chmod 600");
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_DATABASE_URL_FILE: keyFile("  ") }),
+    ).toThrow("is empty");
+  });
+
+  it("takes Postgres over a unix socket with peer auth (no password at all)", () => {
+    const socket = "postgresql://consent_app@%2Frun%2Fpostgresql/consent";
+    expect(
+      loadEnv({ ...base(), CONSENT_DATABASE_URL_FILE: keyFile(socket) })
+        .databaseUrl,
+    ).toBe(socket);
+  });
+
+  it("refuses Redis without a password", () => {
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_REDIS_PASSWORD_FILE: missing }),
+    ).toThrow("Redis requires a password");
+  });
+
+  it.each([
+    ["DATABASE_URL", "postgres://consent:pw@127.0.0.1:5432/consent"],
+    ["MIGRATION_DATABASE_URL", "postgres://owner:pw@127.0.0.1:5432/consent"],
+    ["CONSENT_DATA_KEY", key()],
+    ["REDIS_URL", "redis://:pw@127.0.0.1:6379"],
+  ])(
+    "refuses %s with a credential in the environment, unless the dev flag is set (warned)",
+    (name, value) => {
+      expect(() => loadEnv({ ...base(), [name]: value })).toThrow(
+        "where an agent may read",
+      );
+      const env = loadEnv({
+        ...base(),
+        [name]: value,
+        CONSENT_DEV_SECRETS_IN_ENV: "1",
+      });
+      expect(env.warnings?.join("\n")).toContain("for development only");
+    },
+  );
 });

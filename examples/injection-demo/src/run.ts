@@ -139,20 +139,28 @@ export async function runDemo(
         : "(starting Postgres, Redis and the Consent Layer API...)",
       "dim",
     );
+    const redisPassword = randomBytes(24).toString("hex");
     const [postgres, redis] = await Promise.all([
       new PostgreSqlContainer("docker.io/library/postgres:16-alpine").start(),
-      new RedisContainer("docker.io/library/redis:7-alpine").start(),
+      new RedisContainer("docker.io/library/redis:7-alpine")
+        .withPassword(redisPassword)
+        .start(),
     ]);
     containers.push(postgres, redis);
+    // Like the keys: chmod 600 files in the throwaway config dir, never the environment.
+    for (const [name, value] of [
+      ["database.url", postgres.getConnectionUri()],
+      ["redis.password", redisPassword],
+      ["data.key", randomBytes(32).toString("base64")],
+    ] as const)
+      writeFileSync(join(keys, name), value, { mode: 0o600 });
     const port = await freePort();
     // One DB role is fine for a demo; the API's "running as owner" warning goes nowhere (stdio ignored).
     api = spawn(process.execPath, [API_MAIN], {
       env: {
         ...baseEnv,
-        DATABASE_URL: postgres.getConnectionUri(),
-        REDIS_URL: redis.getConnectionUrl(),
+        REDIS_URL: `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`,
         API_PORT: String(port),
-        CONSENT_DATA_KEY: randomBytes(32).toString("base64"),
       },
       stdio: "ignore",
     });

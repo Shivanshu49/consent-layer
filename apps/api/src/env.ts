@@ -1,12 +1,18 @@
 import {
+  CREDENTIAL_FILES,
+  type CredentialKind,
+  DEV_SECRETS_FLAG,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
+  credentialFile,
   loadServiceSecret,
   parseKey,
   readKeyFile,
+  readSecretFile,
   sessionSecretFile,
 } from "@consent-layer/core";
+import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import { z } from "zod";
 
@@ -19,10 +25,7 @@ export const BROWSER_APPROVALS_ON =
   "!!! SECURITY: CONSENT_BROWSER_APPROVALS=on. A browser session can approve actions, turn the kill switch off and confirm rules with a passkey tap. An agent that controls that browser (CDP, Playwright, an extension) can redirect your tap to a different action, or may have enrolled a passkey of its own (docs/THREAT_MODEL.md). Turn it on only if no agent can drive the browser profile you approve in. !!!";
 
 const EnvSchema = z.object({
-  /** The runtime role: may INSERT/SELECT audit events, not change or delete them. */
-  DATABASE_URL: Url(/^postgres(ql)?$/),
-  /** The migration role (owns the tables, runs DDL). Unset: DATABASE_URL does both (dev only). */
-  MIGRATION_DATABASE_URL: Url(/^postgres(ql)?$/).optional(),
+  /** Where Redis is, without its password (that is in its own file). */
   REDIS_URL: Url(/^rediss?$/),
   API_PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
   /** Loopback by default: approval endpoints must not be reachable from the network. */
@@ -92,7 +95,9 @@ export function parseWebOrigins(value: string | undefined): {
 }
 
 export interface ApiEnv {
+  /** From its chmod 600 file (CONSENT_DATABASE_URL_FILE). */
   databaseUrl: string;
+  /** REDIS_URL with the password from its chmod 600 file (CONSENT_REDIS_PASSWORD_FILE). */
   redisUrl: string;
   port: number;
   host: string;
@@ -126,12 +131,105 @@ export interface ApiEnv {
   warnings?: string[];
 }
 
+/**
+ * A credential from its chmod 600 file (CREDENTIAL_FILES). In the environment it would usually
+ * sit in an .env file an agent can read: `envName` there is refused, unless
+ * CONSENT_DEV_SECRETS_IN_ENV=1 (development only, with a warning).
+ */
+function credential(
+  env: NodeJS.ProcessEnv,
+  kind: CredentialKind,
+  envName: string,
+  warnings: string[],
+  optional = false,
+): string | undefined {
+  const variable = CREDENTIAL_FILES[kind][0];
+  const file = credentialFile(kind, env);
+  if (env[envName] !== undefined) {
+    if (env[DEV_SECRETS_FLAG] !== "1")
+      throw new Error(
+        `${envName} is set in the environment, where an agent may read it. Put it in a chmod 600 file (${variable}, default ${file}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+      );
+    warnings.push(
+      `${envName} is read from the environment (${DEV_SECRETS_FLAG}=1): for development only, an agent that can read the environment can read it too.`,
+    );
+    return env[envName];
+  }
+  if (optional && !existsSync(file)) return undefined;
+  return readSecretFile(variable, file);
+}
+
+/** A postgres:// URL, or an error that names it without echoing it (it holds a password). */
+function postgresUrl(name: string, value: string): string {
+  if (!Url(/^postgres(ql)?$/).safeParse(value).success)
+    throw new Error(`${name} must be a postgres:// URL`);
+  return value;
+}
+
+/**
+ * REDIS_URL with the password from its file. A password in REDIS_URL itself is an environment
+ * credential (dev flag only). Redis without a password is refused: anything on the machine
+ * could rewrite the timers that release held actions.
+ */
+function redisUrl(
+  env: NodeJS.ProcessEnv,
+  url: string,
+  warnings: string[],
+): string {
+  const redis = new URL(url);
+  const variable = CREDENTIAL_FILES.redis_password[0];
+  const file = credentialFile("redis_password", env);
+  if (redis.username || redis.password) {
+    if (env[DEV_SECRETS_FLAG] !== "1")
+      throw new Error(
+        `REDIS_URL has credentials in it, where an agent may read them. Put the password in a chmod 600 file (${variable}, default ${file}) and leave it out of REDIS_URL, or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+      );
+    if (!redis.password)
+      throw new Error("REDIS_URL has a user but no password");
+    warnings.push(
+      `REDIS_URL's password is read from the environment (${DEV_SECRETS_FLAG}=1): for development only, an agent that can read the environment can read it too.`,
+    );
+    return url;
+  }
+  let password: string;
+  try {
+    password = readSecretFile(variable, file);
+  } catch (err) {
+    throw new Error(
+      `Redis requires a password (requirepass): ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  redis.password = encodeURIComponent(password);
+  return redis.toString();
+}
+
 /** Validates the API's environment. Throws a readable error (never echoing a value) if invalid. */
 export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   const result = EnvSchema.safeParse(env);
   if (!result.success)
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
-  const dataKey = parseKey("CONSENT_DATA_KEY", env.CONSENT_DATA_KEY);
+  const warnings: string[] = [];
+  const databaseUrl = postgresUrl(
+    "DATABASE_URL",
+    credential(env, "database_url", "DATABASE_URL", warnings)!,
+  );
+  const migration = credential(
+    env,
+    "migration_database_url",
+    "MIGRATION_DATABASE_URL",
+    warnings,
+    true,
+  );
+  const migrationDatabaseUrl =
+    migration === undefined
+      ? undefined
+      : postgresUrl("MIGRATION_DATABASE_URL", migration);
+  const redis = redisUrl(env, result.data.REDIS_URL, warnings);
+  const dataKey = parseKey(
+    "CONSENT_DATA_KEY",
+    credential(env, "data_key", "CONSENT_DATA_KEY", warnings),
+  );
   const { secret: serviceSecret, warning } = loadServiceSecret(env);
   // In the environment it would sit in an .env file an agent can read: it belongs in a file.
   if (env.CONSENT_APPROVER_SECRET !== undefined)
@@ -172,18 +270,17 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
       "BETTER_AUTH_TELEMETRY is set: Consent Layer runs with telemetry off; unset it",
     );
   const { webOrigins, rpId } = parseWebOrigins(env.CONSENT_WEB_ORIGINS);
-  const warnings = warning ? [warning] : [];
+  if (warning) warnings.push(warning);
   if (result.data.CONSENT_BROWSER_APPROVALS === "on")
     warnings.push(BROWSER_APPROVALS_ON);
-  if (!result.data.MIGRATION_DATABASE_URL)
+  if (!migrationDatabaseUrl)
     warnings.push(
-      "MIGRATION_DATABASE_URL is not set: the API runs as the tables' owner, which can disable the audit log's append-only trigger. Use two roles outside development (docs/api.md).",
+      "MIGRATION_DATABASE_URL is not set (no migration database URL file): the API runs as the tables' owner, which can disable the audit log's append-only trigger. Use two roles outside development (docs/api.md).",
     );
-  const { DATABASE_URL, REDIS_URL, API_PORT, API_HOST, ASK_EXPIRY_SEC } =
-    result.data;
+  const { API_PORT, API_HOST, ASK_EXPIRY_SEC } = result.data;
   return {
-    databaseUrl: DATABASE_URL,
-    redisUrl: REDIS_URL,
+    databaseUrl,
+    redisUrl: redis,
     port: API_PORT,
     host: API_HOST,
     dataKey,
@@ -195,9 +292,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     webOrigins,
     rpId,
     browserApprovals: result.data.CONSENT_BROWSER_APPROVALS === "on",
-    ...(result.data.MIGRATION_DATABASE_URL
-      ? { migrationDatabaseUrl: result.data.MIGRATION_DATABASE_URL }
-      : {}),
+    ...(migrationDatabaseUrl ? { migrationDatabaseUrl } : {}),
     askExpiryMs: ASK_EXPIRY_SEC * 1000,
     leaseMs: result.data.EXECUTION_LEASE_SEC * 1000,
     rates: {

@@ -1,21 +1,30 @@
 name: consent-layer
 
+# Development stack. Passwords come from chmod 600 files in ~/.config/consent-layer (docs/api.md),
+# never from the repo .env, which an agent can read. Each container gets only its own files.
+
 services:
   postgres:
     image: postgres:16-alpine
+    # Read as root, before the image drops to the postgres user: the files are chmod 600.
+    entrypoint:
+      - sh
+      - -c
+      - export CONSENT_DB_APP_PASSWORD="$$(cat /run/secrets/postgres-app.password)" && exec docker-entrypoint.sh postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-consent}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres.password
       POSTGRES_DB: ${POSTGRES_DB:-consent}
       # The API's runtime role (created by postgres-init on the first start).
       CONSENT_DB_APP_USER: ${CONSENT_DB_APP_USER:-consent_app}
-      CONSENT_DB_APP_PASSWORD: ${CONSENT_DB_APP_PASSWORD:?set CONSENT_DB_APP_PASSWORD in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       # z: SELinux hosts (Fedora, RHEL) refuse an unlabelled bind mount.
       - ./postgres-init:/docker-entrypoint-initdb.d:ro,z
+      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/postgres.password:/run/secrets/postgres.password:ro,z
+      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/postgres-app.password:/run/secrets/postgres-app.password:ro,z
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -24,19 +33,24 @@ services:
 
   redis:
     image: redis:7-alpine
+    # requirepass on stdin (`-`), not the command line, where `ps` would show it.
     # noeviction: BullMQ requires it; appendonly: delayed jobs survive a restart.
     command:
-      - redis-server
-      - --maxmemory-policy
-      - noeviction
-      - --appendonly
-      - "yes"
+      - sh
+      - -c
+      - printf 'requirepass %s\n' "$$(cat /run/secrets/redis.password)" | docker-entrypoint.sh redis-server --maxmemory-policy noeviction --appendonly yes -
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redisdata:/data
+      - ${CONSENT_CONFIG_DIR:-${HOME}/.config/consent-layer}/redis.password:/run/secrets/redis.password:ro,z
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # Without the password a ping answers NOAUTH (exit 0), so look for PONG.
+      test:
+        [
+          "CMD-SHELL",
+          'REDISCLI_AUTH="$$(cat /run/secrets/redis.password)" redis-cli ping | grep -q PONG',
+        ]
       interval: 5s
       timeout: 3s
       retries: 10

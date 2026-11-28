@@ -9,10 +9,13 @@ import {
   type PolicySet,
   PolicySchema,
   type ProtectedPaths,
+  CREDENTIAL_FILES,
+  type CredentialKind,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
   canonicalJson,
+  credentialFile,
   serviceSecretFile,
   sessionSecretFile,
   loadManifests,
@@ -236,7 +239,7 @@ export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
     );
 }
 
-/** What no tool call may touch: the config file, the state and manifests directories, the approver key. */
+/** What no tool call may touch: the config file, the state and manifests directories, the keys and credentials. */
 export function protectedPathsFor(
   config: Config,
   configFile: string,
@@ -267,6 +270,11 @@ export function protectedPathsFor(
         path: sessionSecretFile(env, home),
         label: "the browser session key file",
       },
+      // The database URLs, the Redis and Postgres passwords, the data key.
+      ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({
+        path: credentialFile(kind as CredentialKind, env, home),
+        label,
+      })),
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]
         : []),

@@ -80,6 +80,31 @@ export function sessionSecretFile(
   return env.CONSENT_SESSION_SECRET_FILE ?? keyFile(env, home, "session.key");
 }
 
+/**
+ * Credentials besides the keys, each in its own chmod 600 file like them, never in an .env file
+ * an agent can read: `[variable that moves it, default file name, label]`. The API reads the
+ * first four; docker compose (`pnpm infra:up`) the last two. All are protected paths.
+ */
+export const CREDENTIAL_FILES = {
+  database_url: ["CONSENT_DATABASE_URL_FILE", "database.url", "the database URL file"],
+  migration_database_url: ["CONSENT_MIGRATION_DATABASE_URL_FILE", "migration-database.url", "the migration database URL file"],
+  redis_password: ["CONSENT_REDIS_PASSWORD_FILE", "redis.password", "the Redis password file"],
+  data_key: ["CONSENT_DATA_KEY_FILE", "data.key", "the data key file"],
+  postgres_password: ["CONSENT_POSTGRES_PASSWORD_FILE", "postgres.password", "the Postgres owner password file"],
+  postgres_app_password: ["CONSENT_POSTGRES_APP_PASSWORD_FILE", "postgres-app.password", "the Postgres runtime role password file"],
+} as const; // prettier-ignore
+export type CredentialKind = keyof typeof CREDENTIAL_FILES;
+
+/** Where a credential file lives: its variable, else `~/.config/consent-layer/<name>`. */
+export function credentialFile(
+  kind: CredentialKind,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  const [variable, name] = CREDENTIAL_FILES[kind];
+  return env[variable] ?? keyFile(env, home, name);
+}
+
 /** Development only: allows CONSENT_SERVICE_SECRET in the environment (with a warning). */
 export const DEV_SECRETS_FLAG = "CONSENT_DEV_SECRETS_IN_ENV";
 
@@ -114,6 +139,15 @@ export function loadServiceSecret(
  * group or others can read or write: like an SSH key, it must be `chmod 600`.
  */
 export function readKeyFile(name: string, path: string): Buffer {
+  return parseKey(name, readSecretFile(name, path));
+}
+
+/**
+ * Reads a secret file (a key, a password, a URL with one in it), trimmed. Refuses one that is not
+ * a regular file, that group or others can read or write (`chmod 600`), or that is empty. Never
+ * echoes its content.
+ */
+export function readSecretFile(name: string, path: string): string {
   let mode: number;
   try {
     const stat = statSync(path);
@@ -129,7 +163,9 @@ export function readKeyFile(name: string, path: string): Buffer {
     throw new Error(
       `${name}: ${path} is readable by other users; run chmod 600 ${path}`,
     );
-  return parseKey(name, readFileSync(path, "utf8"));
+  const value = readFileSync(path, "utf8").trim();
+  if (!value) throw new Error(`${name}: ${path} is empty`);
+  return value;
 }
 
 /**
