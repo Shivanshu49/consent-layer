@@ -84,10 +84,12 @@ const REFUSED = "Step-up failed: confirm with your passkey again";
  * is created or dropped. Within that budget it keeps its MAX_OUTSTANDING newest unanswered ones
  * (the oldest are dropped). A correct proof is never refused. Failed proofs are counted per
  * session: the first FAILURES_PER_MIN a minute are recorded one by one, the rest get 429 and one
- * summary (by the minute sweep). The budget bounds what asking costs, not who asks: whoever holds
- * the session cookie (an agent in the same browser, one that took the cookie) can use it up and
- * keep the user from confirming in that session for the minute, but cannot confirm anything
- * without the user's passkey. A new sign-in has a budget of its own; the approver key has none.
+ * summary (by the minute sweep). Both budgets only bound database rows; they protect nothing
+ * else. An agent sharing the session (in the same browser, or holding its cookie) can always keep
+ * the user from confirming there, by asking or failing on purpose: availability only, it can
+ * never forge a confirmation. The user's way out is a session or profile it doesn't control, the
+ * approver key, or (P2.1b2) the trusted display. Eviction is per session: another session's
+ * challenges are never dropped.
  */
 export class StepUps {
   private readonly failures = new FailureTally();

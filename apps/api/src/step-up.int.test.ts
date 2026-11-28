@@ -511,6 +511,40 @@ describe("the other loosening operations", () => {
     ).toBe(200);
   });
 
+  it("drops only the asking session's own challenges: another session's flood leaves yours alone", async () => {
+    const a = await signedIn();
+    const b = await signedIn();
+    const id = await pending();
+    const begun = await a.browser.fetch("POST", "/step-up", {
+      op: "approve",
+      target: id,
+    });
+    expect(begun.status).toBe(200);
+    for (let i = 0; i < 6; i++)
+      expect(
+        (
+          await b.browser.fetch("POST", "/step-up", {
+            op: "approve",
+            target: ulid(),
+          })
+        ).status,
+      ).toBe(200);
+    const { id: challenge, options } = begun.body as {
+      id: string;
+      options: AuthenticationOptions;
+    };
+    expect(
+      (
+        await a.browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: {
+            id: challenge,
+            response: a.key.assert(options, a.browser.origin),
+          },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
   it("keeps a session's five newest unanswered challenges; asking for more drops the oldest", async () => {
     const { browser, key } = await signedIn();
     const id = await pending();
