@@ -30,6 +30,8 @@ The database URLs and the Redis password are `chmod 600` files in the same direc
 | `postgres.password`                         | (compose: `CONSENT_CONFIG_DIR`)       | `pnpm infra:up` only: the owner role's password                                      |
 | `postgres-app.password`                     | (compose: `CONSENT_CONFIG_DIR`)       | `pnpm infra:up` only: the runtime role's password                                    |
 
+**Your tool servers' tokens** go in the same directory, one file each under any plain name (`github.token`), and `consent.config.json` names them instead of holding them: `"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": { "file": "github.token" } }`. The gateway reads each at startup under the same rules (refused if others can read it or it is empty; a protected path, like everything in the directory) and hands it to that server only ([Claude Desktop](./claude-desktop.md)).
+
 `REDIS_URL` itself (where Redis is) stays in the environment. Without a password, any process on the machine could change the timers that release held actions. `pnpm infra:up` reads all three of its files from `CONSENT_CONFIG_DIR` (default `~/.config/consent-layer`). The repo `.env` holds only names, ports and origins.
 
 ## Two database roles

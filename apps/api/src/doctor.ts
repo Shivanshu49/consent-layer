@@ -9,6 +9,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   CREDENTIAL_FILES,
+  CredentialFileName,
   type CredentialKind,
   approverSecretFile,
   auditAnchorFile,
@@ -17,6 +18,7 @@ import {
   forTerminal,
   keyDirectory,
   looksSecret,
+  secretsInConfig,
   serviceSecretFile,
   sessionSecretFile,
 } from "@consent-layer/core";
@@ -58,6 +60,7 @@ const ServersSchema = z.object({
         name: z.string(),
         command: z.string(),
         args: z.array(z.string()).default([]),
+        env: z.record(z.string(), z.unknown()).optional(),
       }),
       z.object({ name: z.string(), url: z.string() }),
     ]),
@@ -65,6 +68,14 @@ const ServersSchema = z.object({
 });
 
 const mode = (m: number) => (m & 0o777).toString(8).padStart(3, "0");
+/** A remote server's host only: its URL may carry a token. */
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "not a URL";
+  }
+};
 
 function stat(path: string) {
   try {
@@ -241,15 +252,23 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
       level: "warn",
       text: `consent.config.json ${path}: inside the key directory. Relative paths and the servers' working directory resolve against its folder, which agents may not touch: keep it next to your project`,
     });
-  const s = stat(path);
-  if (s && (s.mode & 0o077) !== 0)
-    findings.push({
-      level: "warn",
-      text: `consent.config.json ${path}: other users can read it (mode ${mode(s.mode)}), and it may hold tokens: chmod 600 ${path}`,
-    });
   let parsed: z.infer<typeof ServersSchema>;
   try {
-    parsed = ServersSchema.parse(JSON.parse(raw));
+    const json: unknown = JSON.parse(raw);
+    // The gateway refuses to start with any of these; say where they are, never what.
+    const secrets = secretsInConfig(json);
+    findings.push(
+      secrets.length
+        ? {
+            level: "warn",
+            text: `consent.config.json ${path}: holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDir} and name it: "env": { "GITHUB_TOKEN": { "file": "github.token" } }`,
+          }
+        : {
+            level: "ok",
+            text: `consent.config.json ${path}: no secrets as text`,
+          },
+    );
+    parsed = ServersSchema.parse(json);
   } catch {
     findings.push({
       level: "warn",
@@ -261,9 +280,24 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
     if ("url" in server) {
       findings.push({
         level: "info",
-        text: `server "${server.name}": remote (${server.url}); it runs wherever it is hosted`,
+        text: `server "${server.name}": remote (${hostOf(server.url)}); it runs wherever it is hosted`,
       });
       continue;
+    }
+    for (const [name, value] of Object.entries(server.env ?? {})) {
+      const file = CredentialFileName.safeParse(
+        value && typeof value === "object" && "file" in value
+          ? value.file
+          : undefined,
+      );
+      if (file.success)
+        findings.push(
+          checkPrivate(
+            `server "${server.name}" ${name}`,
+            join(keyDir, file.data),
+            { uid: input.uid, dir: false },
+          ),
+        );
     }
     const as = runsAs(server.command, server.args, input.user);
     findings.push(

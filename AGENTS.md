@@ -175,6 +175,7 @@ Design: section 11 of `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **provenance_detail:** values only as fingerprints (first 3 chars, length, sha256 prefix). **Denied calls:** no content summary.
 - **Re-check before running:** unfinished checks never run an action and never call it forged; retried within the lease.
 - **`pnpm consent:doctor`** checks the recommended setup; read-only, prints names and modes, never values.
+- **No secrets in `consent.config.json`:** server tokens are credential files in the key directory, named as `"env": { "NAME": { "file": "<name>" } }` (plain names, no paths), read at startup with `readSecretFile`. A literal secret-looking value (core `secretsInConfig`: env by name or format, args, URLs) stops the gateway; with `CONSENT_DEV_SECRETS_IN_ENV=1` it starts with an `error`-level warning. Doctor runs the same check.
 
 | Package | Pinned              | Licence | Maintenance (checked 2026-11-28)                                                                                                                                       |
 | ------- | ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

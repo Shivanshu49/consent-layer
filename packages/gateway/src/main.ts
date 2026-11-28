@@ -11,6 +11,7 @@ import {
   loadAllManifests,
   loadConfig,
   protectedPathsFor,
+  serverEnv,
   watchKillSwitch,
 } from "./config.js";
 import { httpConsentApi } from "./api-client.js";
@@ -19,13 +20,15 @@ import { openOfflineBuffer } from "./offline-buffer.js";
 import { loadGatewayId, openProposalStore } from "./proposal-store.js";
 
 function upstream(server: ServerConfig, cwd: string): Upstream {
+  // Credential files are read now: a missing or readable-by-others one stops the start.
+  const env = serverEnv(server);
   const transport =
     "url" in server
       ? new StreamableHTTPClientTransport(new URL(server.url))
       : new StdioClientTransport({
           command: server.command,
           args: server.args,
-          ...(server.env ? { env: server.env } : {}),
+          ...(env ? { env } : {}),
           cwd,
         });
   return { name: server.name, transport };
@@ -46,6 +49,12 @@ async function main() {
   if (warning)
     stderrLog({ event: "dev_secret_in_env", level: "warn", message: warning });
   const config = await loadConfig(values.config);
+  if (config.secret_warning)
+    stderrLog({
+      event: "config_holds_secrets",
+      level: "error",
+      message: config.secret_warning,
+    });
   const manifests = await loadAllManifests(config.manifests_dir);
   const buffer = await openOfflineBuffer(
     join(config.state_dir, "offline-events.jsonl"),

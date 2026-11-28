@@ -3,6 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { tokenize } from "./manifest.js";
+import { looksSecret, maskCredentialText } from "./redact.js";
 
 const BASE64_32_BYTES = /^[A-Za-z0-9+/]{43}=$/;
 const GENERATE = "generate one with: openssl rand -base64 32";
@@ -110,6 +112,112 @@ export function credentialFile(
 ): string {
   const [variable, name] = CREDENTIAL_FILES[kind];
   return env[variable] ?? keyFile(env, home, name);
+}
+
+/**
+ * A credential file named in `consent.config.json` (`"env": { "GITHUB_TOKEN": { "file":
+ * "github.token" } }`): a plain name in the key directory, which tools may not touch.
+ */
+export const CredentialFileName = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+    "a file name in the key directory (letters, digits, '.', '_', '-'; no '/')",
+  );
+
+const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/i;
+
+/**
+ * A value that is a credential whatever it is called: a known token format (`ghp_`, `sk-`,
+ * `AKIA`, `xoxb-`, a PEM private key), a URL with a password, a 32-byte base64 key.
+ */
+export function looksLikeCredential(value: string): boolean {
+  return (
+    maskCredentialText(value) !== value ||
+    URL_WITH_PASSWORD.test(value.trim()) ||
+    BASE64_32_BYTES.test(value.trim())
+  );
+}
+
+/** Names that say what a secret is about, not the secret: `API_KEY_FILE`, `AUTH_URL`, `SESSION_ID`. */
+const ABOUT_A_SECRET = new Set(["file", "files", "path", "dir", "url", "uri", "host", "port", "user", "username", "name", "id", "env", "enabled", "mode", "type"]); // prettier-ignore
+const secretName = (name: string) =>
+  looksSecret(name) && !ABOUT_A_SECRET.has(tokenize(name).at(-1) ?? "");
+/** What a secret-looking name can hold that is not a secret: a flag, a number, a path. */
+const holdsSecret = (value: string) => {
+  const v = value.trim();
+  return (
+    v !== "" &&
+    !/^(?:true|false|yes|no|on|off|-?\d+(?:\.\d+)?)$/i.test(v) &&
+    !/^[/~.]/.test(v)
+  );
+};
+
+/**
+ * Where a `consent.config.json` holds what looks like a secret, as `servers[0].env.GITHUB_TOKEN`,
+ * never the value: an env value under a secret-looking name or that looks like a credential, an
+ * argument that does (`--token=x`, `--api-key x`, `ghp_...`), a server URL with a password, a
+ * secret-looking query parameter or a credential in it. Tokens belong in credential files in the
+ * key directory, referenced as `{ "file": "<name>" }`: an agent that reads the config has the
+ * rest.
+ */
+export function secretsInConfig(config: unknown): string[] {
+  const found: string[] = [];
+  const servers =
+    config && typeof config === "object" && "servers" in config
+      ? config.servers
+      : undefined;
+  if (!Array.isArray(servers)) return found;
+  servers.forEach((server: unknown, i) => {
+    if (!server || typeof server !== "object") return;
+    const { env, args, url } = server as Record<string, unknown>;
+    const at = `servers[${i}]`;
+    if (env && typeof env === "object")
+      for (const [name, value] of Object.entries(env))
+        if (
+          typeof value === "string" &&
+          ((secretName(name) && holdsSecret(value)) ||
+            looksLikeCredential(value))
+        )
+          found.push(`${at}.env.${name}`);
+    if (Array.isArray(args))
+      args.forEach((arg: unknown, j) => {
+        if (typeof arg !== "string") return;
+        const flag = /^--?([A-Za-z][A-Za-z0-9_-]*)(?:=([\s\S]*))?$/.exec(arg);
+        const next: unknown = args[j + 1];
+        if (looksLikeCredential(arg)) found.push(`${at}.args[${j}]`);
+        else if (flag?.[2] !== undefined) {
+          if (secretName(flag[1]!) && holdsSecret(flag[2]))
+            found.push(`${at}.args[${j}]`);
+        } else if (
+          flag &&
+          secretName(flag[1]!) &&
+          typeof next === "string" &&
+          !next.startsWith("-") &&
+          holdsSecret(next) &&
+          !looksLikeCredential(next)
+        )
+          found.push(`${at}.args[${j + 1}]`);
+      });
+    if (typeof url === "string") {
+      let parsed: URL | undefined;
+      try {
+        parsed = new URL(url);
+      } catch {
+        // not a URL: the schema refuses it
+      }
+      if (
+        looksLikeCredential(url) ||
+        (parsed &&
+          (parsed.password !== "" ||
+            [...parsed.searchParams].some(
+              ([name, value]) => secretName(name) && holdsSecret(value),
+            )))
+      )
+        found.push(`${at}.url`);
+    }
+  });
+  return found;
 }
 
 /** Development only: allows CONSENT_SERVICE_SECRET in the environment (with a warning). */

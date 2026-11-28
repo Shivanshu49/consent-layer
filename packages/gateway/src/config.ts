@@ -1,6 +1,6 @@
 import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
@@ -10,13 +10,17 @@ import {
   PolicySchema,
   type ProtectedPaths,
   CREDENTIAL_FILES,
+  CredentialFileName,
   type CredentialKind,
+  DEV_SECRETS_FLAG,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
   canonicalJson,
   credentialFile,
   keyDirectory,
+  readSecretFile,
+  secretsInConfig,
   serviceSecretFile,
   sessionSecretFile,
   loadManifests,
@@ -59,7 +63,16 @@ const StdioServer = z.strictObject({
   name: ServerName,
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
-  env: z.record(z.string(), z.string()).optional(),
+  /**
+   * Added to the server's minimal environment. A token never goes here as text: `{ "file":
+   * "github.token" }` names a chmod 600 file in the key directory (`~/.config/consent-layer`).
+   */
+  env: z
+    .record(
+      z.string(),
+      z.union([z.string(), z.strictObject({ file: CredentialFileName })]),
+    )
+    .optional(),
 });
 
 const HttpServer = z.strictObject({
@@ -109,9 +122,14 @@ export type ServerConfig =
 export type Config = z.infer<typeof ConfigSchema> & {
   /** Directory of the config file. Relative paths and stdio servers resolve against it. */
   dir: string;
+  /** With CONSENT_DEV_SECRETS_IN_ENV=1: the secrets the file holds, to warn about loudly. */
+  secret_warning?: string;
 };
 
-export async function loadConfig(path: string): Promise<Config> {
+export async function loadConfig(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Config> {
   const file = resolve(path);
   let raw: unknown;
   try {
@@ -130,11 +148,24 @@ export async function loadConfig(path: string): Promise<Config> {
   if (!result.success)
     throw new Error(`Invalid ${file}:\n${z.prettifyError(result.error)}`);
 
+  // No secret as text: an agent that reads the config (a content search over the project) has
+  // what is in it. Where, never what.
+  const secrets = secretsInConfig(result.data);
+  let secret_warning: string | undefined;
+  if (secrets.length > 0) {
+    const message = `${file} holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDirectory(env)} and name it in env, e.g. "env": { "GITHUB_TOKEN": { "file": "github.token" } }; a token in args or a URL has no file form, pass it through env instead.`;
+    if (env[DEV_SECRETS_FLAG] !== "1")
+      throw new Error(
+        `${message} (${DEV_SECRETS_FLAG}=1 starts anyway, for development only.)`,
+      );
+    secret_warning = `${message} Starting anyway because ${DEV_SECRETS_FLAG}=1: for development only.`;
+  }
   const dir = dirname(file);
   const { manifests_dir, state_dir } = result.data;
   return {
     ...result.data,
     dir,
+    ...(secret_warning ? { secret_warning } : {}),
     state_dir: resolve(dir, state_dir),
     ...(manifests_dir ? { manifests_dir: resolve(dir, manifests_dir) } : {}),
   };
@@ -227,6 +258,29 @@ export function watchKillSwitch(
 
   watchFile(file, { interval: intervalMs, persistent: false }, check);
   return () => unwatchFile(file, check);
+}
+
+/**
+ * A stdio server's environment with every `{ "file": name }` read from the key directory, under
+ * the same rules as the keys (a regular, non-empty file nobody else can read). Never logged.
+ */
+export function serverEnv(
+  server: ServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): Record<string, string> | undefined {
+  if ("url" in server || !server.env) return undefined;
+  return Object.fromEntries(
+    Object.entries(server.env).map(([name, value]) => [
+      name,
+      typeof value === "string"
+        ? value
+        : readSecretFile(
+            `server "${server.name}" env ${name}`,
+            join(keyDirectory(env, home), value.file),
+          ),
+    ]),
+  );
 }
 
 /**

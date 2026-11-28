@@ -147,7 +147,7 @@ describe("consent:doctor", () => {
     ).toEqual([]);
   });
 
-  it("warns about a config file inside the key directory, or readable by others", () => {
+  it("warns about a config file inside the key directory", () => {
     const input = setup();
     const inside = join(
       input.home,
@@ -156,12 +156,74 @@ describe("consent:doctor", () => {
       "consent.config.json",
     );
     writeFileSync(inside, JSON.stringify({ servers: [] }));
-    chmodSync(inside, 0o644);
-    const found = warnings(doctor({ ...input, config: inside }));
-    expect(found.some((w) => w.includes("inside the key directory"))).toBe(
-      true,
+    expect(
+      warnings(doctor({ ...input, config: inside })).some((w) =>
+        w.includes("inside the key directory"),
+      ),
+    ).toBe(true);
+  });
+
+  it("names a secret in consent.config.json without printing it", () => {
+    const input = setup({
+      servers: [
+        {
+          name: "github",
+          command: "sudo",
+          args: ["-u", "agent", "gh-mcp"],
+          env: { GITHUB_TOKEN: "ghp_abcdefghijklmnopqrstuvwxyz0123" },
+        },
+        {
+          name: "docs",
+          url: "https://mcp.example.com/mcp?api_key=s3cr3tvalue",
+        },
+      ],
+    });
+    const text = report(doctor(input)).lines.join("\n");
+    expect(text).toContain(
+      "holds what looks like a secret at servers[0].env.GITHUB_TOKEN, servers[1].url (values not shown)",
     );
-    expect(found.some((w) => w.includes("chmod 600"))).toBe(true);
+    expect(text).toContain('server "docs": remote (mcp.example.com)');
+    expect(text).not.toContain("ghp_");
+    expect(text).not.toContain("s3cr3tvalue");
+  });
+
+  it("checks every credential file the config names", () => {
+    const input = setup({
+      servers: [
+        {
+          name: "github",
+          command: "sudo",
+          args: ["-u", "agent", "gh-mcp"],
+          env: {
+            GITHUB_TOKEN: { file: "github.token" },
+            SLACK_TOKEN: { file: "slack.token" },
+            OPEN: { file: "open.token" },
+            MODE: "ro",
+          },
+        },
+      ],
+    });
+    const keys = join(input.home, ".config", "consent-layer");
+    writeFileSync(join(keys, "github.token"), "x", { mode: 0o600 });
+    writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+    const findings = doctor(input);
+    expect(findings).toContainEqual({
+      level: "ok",
+      text: `server "github" GITHUB_TOKEN ${join(keys, "github.token")}: mode 600, yours`,
+    });
+    expect(findings).toContainEqual({
+      level: "ok",
+      text: `consent.config.json ${join(input.cwd, "consent.config.json")}: no secrets as text`,
+    });
+    const found = warnings(findings);
+    expect(found).toContain(
+      `server "github" SLACK_TOKEN ${join(keys, "slack.token")}: missing`,
+    );
+    expect(
+      found.some(
+        (w) => w.startsWith('server "github" OPEN') && w.includes("chmod 600"),
+      ),
+    ).toBe(true);
   });
 
   it("says so when it cannot find the config", () => {

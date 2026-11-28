@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   loadAllManifests,
   loadConfig,
   protectedPathsFor,
+  serverEnv,
   watchKillSwitch,
 } from "./config.js";
 
@@ -34,7 +36,7 @@ describe("loadConfig", () => {
           name: "gmail",
           command: "node",
           args: ["gmail.js"],
-          env: { TOKEN: "x" },
+          env: { TOKEN: { file: "gmail.token" }, REGION: "eu" },
         },
         { name: "remote-docs", url: "https://mcp.example.com/mcp" },
       ],
@@ -177,6 +179,94 @@ describe("loadConfig", () => {
   });
 });
 
+describe("loadConfig: no secret as text in consent.config.json", () => {
+  const withSecret = {
+    servers: [
+      {
+        name: "github",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        env: {
+          GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_abcdefghijklmnopqrstuvwxyz0123",
+        },
+      },
+    ],
+  };
+
+  it("refuses to load one, naming where it is, never what", async () => {
+    const error = (await loadConfig(await configFile(withSecret), {}).catch(
+      (e: unknown) => e,
+    )) as Error;
+    expect(error.message).toContain(
+      "holds what looks like a secret at servers[0].env.GITHUB_PERSONAL_ACCESS_TOKEN (values not shown)",
+    );
+    expect(error.message).toContain('{ "file": "github.token" }');
+    expect(error.message).not.toContain("ghp_");
+  });
+
+  it("loads it with CONSENT_DEV_SECRETS_IN_ENV=1, with a warning to log loudly", async () => {
+    const config = await loadConfig(await configFile(withSecret), {
+      CONSENT_DEV_SECRETS_IN_ENV: "1",
+    });
+    expect(config.secret_warning).toContain("for development only");
+    expect(config.secret_warning).not.toContain("ghp_");
+  });
+
+  it("refuses a file name that is a path", async () => {
+    for (const file of ["../x.token", "/etc/passwd", ".hidden", "a/b"])
+      await expect(
+        loadConfig(
+          await configFile({
+            servers: [{ name: "s", command: "x", env: { T: { file } } }],
+          }),
+        ),
+      ).rejects.toThrow(/^Invalid /);
+  });
+});
+
+describe("serverEnv: credential files from the key directory", () => {
+  const home = mkdtempSync(join(tmpdir(), "consent-home-"));
+  const keys = join(home, ".config", "consent-layer");
+  mkdirSync(keys, { recursive: true });
+  writeFileSync(join(keys, "github.token"), "ghp_secret\n", { mode: 0o600 });
+  writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+  const server = (env: Record<string, string | { file: string }>) => ({
+    name: "github",
+    command: "npx",
+    args: [],
+    env,
+  });
+
+  it("reads a { file } value, trimmed, and passes text through", () => {
+    expect(
+      serverEnv(
+        server({ GITHUB_TOKEN: { file: "github.token" }, MODE: "ro" }),
+        {},
+        home,
+      ),
+    ).toEqual({ GITHUB_TOKEN: "ghp_secret", MODE: "ro" });
+  });
+
+  it("refuses a missing file or one others can read, without its content", () => {
+    expect(() =>
+      serverEnv(server({ T: { file: "nope.token" } }), {}, home),
+    ).toThrow(/server "github" env T: cannot read/);
+    expect(() =>
+      serverEnv(server({ T: { file: "open.token" } }), {}, home),
+    ).toThrow(/readable by other users; run chmod 600/);
+  });
+
+  it("follows XDG_CONFIG_HOME, like the keys", () => {
+    expect(
+      serverEnv(
+        server({ T: { file: "github.token" } }),
+        { XDG_CONFIG_HOME: join(home, ".config") },
+        "/nowhere",
+      ),
+    ).toEqual({ T: "ghp_secret" });
+  });
+});
+
 describe("loadAllManifests", () => {
   it("loads the bundled filesystem and GitHub manifests", async () => {
     const manifests = await loadAllManifests();
@@ -292,6 +382,28 @@ describe("watchKillSwitch", () => {
       await w.write({ ...base, kill_switch: false });
       await vi.waitFor(() => expect(w.states).toEqual([true, false]));
       expect(w.events.some((e) => e.event === "config_valid_again")).toBe(true);
+    } finally {
+      w.stop();
+    }
+  });
+
+  it("forces the kill switch on when a secret is written into the running config", async () => {
+    const w = await watched(base);
+    try {
+      await w.write({
+        ...base,
+        servers: [
+          {
+            name: "a",
+            command: "x",
+            env: { API_TOKEN: "sk-live-do-not-print" },
+          },
+        ],
+      });
+      await vi.waitFor(() => expect(w.states).toEqual([true]));
+      const invalid = w.events.find((e) => e.event === "config_invalid");
+      expect(JSON.stringify(invalid)).toContain("servers[0].env.API_TOKEN");
+      expect(JSON.stringify(w.events)).not.toContain("do-not-print");
     } finally {
       w.stop();
     }

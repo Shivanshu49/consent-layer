@@ -14,6 +14,8 @@ import {
   sessionSecretFile,
   signServiceToken,
   verifyServiceToken,
+  looksLikeCredential,
+  secretsInConfig,
 } from "./secrets.js";
 
 const good = randomBytes(32).toString("base64");
@@ -230,5 +232,80 @@ describe("service secret", () => {
         CONSENT_DEV_SECRETS_IN_ENV: "true",
       }),
     ).toThrow();
+  });
+});
+
+describe("secretsInConfig: what consent.config.json must not hold", () => {
+  const at = (server: Record<string, unknown>) =>
+    secretsInConfig({ servers: [{ name: "s", command: "x", ...server }] });
+
+  it.each([
+    [
+      { env: { GITHUB_PERSONAL_ACCESS_TOKEN: "abc123" } },
+      "servers[0].env.GITHUB_PERSONAL_ACCESS_TOKEN",
+    ],
+    [
+      { env: { SLACK_BOT: "xoxb-123456789012-abcdefghij" } },
+      "servers[0].env.SLACK_BOT",
+    ],
+    [{ env: { DB: "postgres://u:hunter2@db/x" } }, "servers[0].env.DB"],
+    [{ env: { password: "hunter2" } }, "servers[0].env.password"],
+    [{ args: ["--token=abc123"] }, "servers[0].args[0]"],
+    [{ args: ["--api-key", "abc123", "--verbose"] }, "servers[0].args[1]"],
+    [
+      { args: ["run", "ghp_abcdefghijklmnopqrstuvwxyz0123"] },
+      "servers[0].args[1]",
+    ],
+    [
+      { command: undefined, url: "https://u:pw@mcp.example.com/mcp" },
+      "servers[0].url",
+    ],
+    [
+      { command: undefined, url: "https://mcp.example.com/mcp?api_key=abc123" },
+      "servers[0].url",
+    ],
+  ])("finds %j", (server, where) => {
+    expect(at(server)).toEqual([where]);
+  });
+
+  it.each([
+    [{ env: { GITHUB_TOKEN: { file: "github.token" } } }],
+    [{ env: { OUTBOX: "/tmp/outbox.json", NODE_ENV: "production" } }],
+    [
+      {
+        env: {
+          API_KEY_FILE: "/run/secrets/key",
+          AUTH_URL: "https://x",
+          AUTH_ENABLED: "true",
+        },
+      },
+    ],
+    [{ env: { SSL_KEY: "~/certs/key.pem", TOKEN_TTL: "3600" } }],
+    [
+      {
+        args: [
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "/Users/me/Documents",
+        ],
+      },
+    ],
+    [{ args: ["--token-file", "/run/secrets/t", "--key", "./k.pem"] }],
+    [{ command: undefined, url: "https://mcp.example.com/mcp?page=2" }],
+  ])("leaves alone %j", (server) => {
+    expect(at(server)).toEqual([]);
+  });
+
+  it("never returns a value, only where it is", () => {
+    const found = at({ env: { TOKEN: "sk-ant-do-not-print-me" } });
+    expect(found).toEqual(["servers[0].env.TOKEN"]);
+    expect(JSON.stringify(found)).not.toContain("do-not-print");
+  });
+
+  it("knows a credential whatever it is called", () => {
+    expect(looksLikeCredential("AKIAABCDEFGHIJKLMNOP")).toBe(true);
+    expect(looksLikeCredential(`${"A".repeat(43)}=`)).toBe(true);
+    expect(looksLikeCredential("redis://:pw@127.0.0.1:6379")).toBe(true);
+    expect(looksLikeCredential("hello world")).toBe(false);
   });
 });
