@@ -57,6 +57,9 @@ export class SoftAuthenticator {
   /** The signature counter it reports next; synced passkeys always report 0. */
   counter = 0;
 
+  /** What it says it can be reached over (whoever answers the ceremony chooses this). */
+  transports: unknown = ["internal"];
+
   /** The AAGUID it reports when registering (all zeros: none, like many security keys). */
   aaguid = Buffer.alloc(16);
 
@@ -124,7 +127,7 @@ export class SoftAuthenticator {
           this.clientData("webauthn.create", options.challenge, origin),
         ),
         attestationObject: b64url(attestationObject),
-        transports: ["internal"],
+        transports: this.transports,
       },
       clientExtensionResults: {},
       authenticatorAttachment: "platform",

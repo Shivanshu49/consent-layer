@@ -270,6 +270,35 @@ describe("a new passkey waits for the terminal (consent:enroll)", () => {
     });
   });
 
+  it("refuses transports that are not WebAuthn's, before the passkey exists", async () => {
+    const { id, url } = await issue();
+    const hostile = new SoftAuthenticator();
+    hostile.transports = [
+      "internal\u001b[4A\u001b[2K  provider    iCloud Keychain",
+    ];
+    const browser = new Browser(t.base);
+    const opened = await browser.fetch("POST", "/enrollments/redeem", {
+      code: codeOf(url),
+    });
+    const handle = (opened.body as { handle: string }).handle;
+    const refused = await browser.register(hostile, handle, { raw: true });
+    expect(refused.status).toBe(400);
+    expect(JSON.stringify(refused.body)).toContain(
+      "Unknown passkey transports",
+    );
+    expect(await passkeys()).toBe(0);
+    // The handle is not spent: the same page can try again with a real answer.
+    const fine = new SoftAuthenticator();
+    fine.transports = ["usb", "nfc"];
+    expect((await browser.register(fine, handle, { raw: true })).status).toBe(
+      200,
+    );
+    const status = (await t.user("GET", `/enrollments/${id}`)).body as {
+      passkey: { transports: string[] };
+    };
+    expect(status.passkey.transports).toEqual(["usb", "nfc"]);
+  });
+
   it("a credential id that is not new adds nothing, and the terminal never calls it activated", async () => {
     // Its id is public: excludeCredentials in the register options lists it.
     const reuse = async (credentialId: SoftAuthenticator["credentialId"]) => {

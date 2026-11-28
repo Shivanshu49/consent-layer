@@ -6,6 +6,7 @@ import {
   authMiddleware,
   authPathAllowed,
   hostAllowed,
+  transportsValid,
 } from "./auth.js";
 
 const ORIGINS = ["http://localhost:3000"];
@@ -166,5 +167,55 @@ describe("authLogLine (Better Auth's logs)", () => {
     expect(line).toBe(
       "Failed to verify registration [redacted] Error: insert failed [object]",
     );
+  });
+});
+
+describe("transportsValid (what a registration may say it is reachable over)", () => {
+  const body = (transports: unknown) => ({
+    response: { response: { transports } },
+  });
+
+  it("accepts WebAuthn's transports, none, or no list at all", () => {
+    expect(transportsValid(body(undefined))).toBe(true);
+    expect(transportsValid({ response: { response: {} } })).toBe(true);
+    expect(transportsValid(body([]))).toBe(true);
+    expect(transportsValid(body(["internal", "hybrid"]))).toBe(true);
+    expect(
+      transportsValid(
+        body([
+          "ble",
+          "cable",
+          "hybrid",
+          "internal",
+          "nfc",
+          "smart-card",
+          "usb",
+        ]),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses escape sequences, look-alikes, other types and long lists", () => {
+    const ESC = "\u001b";
+    for (const transports of [
+      [`internal${ESC}[4A${ESC}[2K  provider    iCloud Keychain`],
+      [`usb${ESC}[8m`],
+      ["nfc\r\n  AAGUID      fbfc3007-154e-4ecc-8c0b-6e020557d7bd"],
+      ["USB"],
+      ["usb "],
+      ["bluetooth"],
+      [""],
+      [1],
+      [null],
+      ["usb", ["nfc"]],
+      "usb",
+      null,
+      { 0: "usb" },
+      Array<string>(8).fill("usb"),
+    ])
+      expect(
+        transportsValid(body(transports)),
+        JSON.stringify(transports),
+      ).toBe(false);
   });
 });

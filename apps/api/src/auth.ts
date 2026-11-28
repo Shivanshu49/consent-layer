@@ -143,6 +143,34 @@ export function authMiddleware(
   };
 }
 
+/** WebAuthn's AuthenticatorTransport values: the only transports a passkey may be stored with. */
+export const TRANSPORTS: ReadonlySet<string> = new Set([
+  "ble",
+  "cable",
+  "hybrid",
+  "internal",
+  "nfc",
+  "smart-card",
+  "usb",
+]);
+
+/**
+ * A registration's `transports` are absent or a short list of WebAuthn values. Better Auth stores
+ * them unchecked (its body schema takes any response) and the terminal shows them, so anything
+ * else is refused before the passkey exists.
+ */
+export function transportsValid(body: unknown): boolean {
+  const transports = (
+    body as { response?: { response?: { transports?: unknown } } } | undefined
+  )?.response?.response?.transports;
+  return (
+    transports === undefined ||
+    (Array.isArray(transports) &&
+      transports.length <= TRANSPORTS.size &&
+      transports.every((t) => typeof t === "string" && TRANSPORTS.has(t)))
+  );
+}
+
 export type Auth = ReturnType<typeof createAuth>;
 
 const NOT_ACTIVE_YET =
@@ -238,6 +266,13 @@ export function createAuth(
             ?.createSession === true
         )
           throw new APIError("BAD_REQUEST", { message: NOT_ACTIVE_YET });
+        if (
+          ctx.path === "/passkey/verify-registration" &&
+          !transportsValid(ctx.body)
+        )
+          throw new APIError("BAD_REQUEST", {
+            message: `Unknown passkey transports: only ${[...TRANSPORTS].join(", ")}`,
+          });
         if (ctx.path !== "/sign-out" || !(await getSessionFromCtx(ctx))) return;
         try {
           await audit.appendNow([
