@@ -8,6 +8,7 @@ import {
   OTHER_GATEWAY,
   READ_CALL,
   type TestApi,
+  proposal,
   startTestApi,
 } from "../test/harness.js";
 
@@ -181,6 +182,49 @@ describe("proposals", () => {
     expect(t.timers.calls).toEqual([
       { name: "expire", id: res.id, at: new Date(res.expires_at ?? "") },
     ]);
+  });
+
+  it("holds a call the gateway's own rules could not read (hold_for_review): ALLOW and DELAY become ASK, DENY stands", async () => {
+    const hold_for_review = "Couldn't read amount, needs your review.";
+    const read = await t.propose({ ...READ_CALL, hold_for_review });
+    expect(read).toMatchObject({
+      decision: "ASK",
+      status: "pending_approval",
+      rule_id: "gateway_review",
+      reason: hold_for_review,
+    });
+    const send = () => ({
+      params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
+    });
+    const delayed = await t.propose({
+      ...send(),
+      policies: [DELAY_SENDS],
+      hold_for_review,
+    });
+    expect(delayed).toMatchObject({
+      decision: "ASK",
+      status: "pending_approval",
+    });
+    const denied = await t.propose({
+      ...send(),
+      policies: [
+        { id: "no-sends", effect: "deny", action: "gmail.send", when: [] },
+      ],
+      hold_for_review,
+    });
+    expect(denied).toMatchObject({ decision: "DENY", status: "denied" });
+    // Without it, the same read runs.
+    expect(
+      await t.propose({ ...READ_CALL, params: { folder: "sent" } }),
+    ).toMatchObject({ decision: "ALLOW" });
+    // It is the gateway's text, shown to the user: bounded like the rest of a proposal.
+    expect(
+      (
+        await t.call("POST", "/actions", {
+          ...proposal({ hold_for_review: "x".repeat(1001) }),
+        })
+      ).status,
+    ).toBe(400);
   });
 
   it("stages a delay-policy call behind its undo window and schedules the timer", async () => {

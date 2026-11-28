@@ -6,6 +6,7 @@ import {
   type ProposedAction,
   type Provenance,
   decide,
+  withGatewayHold,
 } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
 import {
@@ -1555,5 +1556,30 @@ describe("decide: provenance detail in the reason", () => {
         ),
       ),
     ).toEqual({ decision, rule_id: "provenance", reason });
+  });
+});
+
+describe("withGatewayHold: the proposing gateway's rules could not decide", () => {
+  const reason = "Couldn't read amount, needs your review.";
+  const d = (decision: DecisionKind) => ({
+    decision,
+    rule_id: "r",
+    reason: "x",
+  });
+
+  it("turns ALLOW and DELAY into ASK with the gateway's reason", () => {
+    for (const kind of ["ALLOW", "DELAY"] as const)
+      expect(withGatewayHold(d(kind), reason)).toEqual({
+        decision: "ASK",
+        rule_id: "gateway_review",
+        reason,
+      });
+  });
+
+  it("never loosens: DENY and ASK stand, and no hold changes nothing", () => {
+    for (const kind of ["DENY", "ASK"] as const)
+      expect(withGatewayHold(d(kind), reason)).toEqual(d(kind));
+    for (const kind of ["ALLOW", "DELAY", "ASK", "DENY"] as const)
+      expect(withGatewayHold(d(kind), undefined)).toEqual(d(kind));
   });
 });

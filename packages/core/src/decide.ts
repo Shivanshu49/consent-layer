@@ -26,6 +26,22 @@ export interface Decision {
   rule_id: string;
 }
 
+/**
+ * The proposing gateway's own rules could not decide (`hold_for_review`): an ALLOW or a DELAY
+ * becomes ASK with its reason, so the user looks before it runs. DENY and ASK stand. Never looser.
+ */
+export function withGatewayHold(
+  decision: Decision,
+  reason: string | undefined,
+): Decision {
+  if (
+    !reason ||
+    (decision.decision !== "ALLOW" && decision.decision !== "DELAY")
+  )
+    return decision;
+  return { decision: "ASK", rule_id: "gateway_review", reason };
+}
+
 export interface ProposedAction {
   manifest: Manifest;
   manifest_source?: ResolvedManifest["source"];

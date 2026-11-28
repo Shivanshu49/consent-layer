@@ -103,7 +103,7 @@ Conditions are `{ "param", "op", "value" }` on a top-level tool parameter:
 
 **Numbers in the call** may be written `1500`, `"1,500"`, `"$1500"`, `"1500 USD"` or `"USD 1,500.50"` (common currency symbols and codes). Anything else (`"1.5k"`, `"1.500,00"`, `"lots"`) cannot be read.
 
-**Values a rule cannot read** are never allowed and never silently denied: the call is **asked about** (`needs_review`, reason "Couldn't read amount, needs your review."), and a delay does not apply. Rules that come before still win for their own reason: the kill switch, a deny policy matched by a readable value, or a limit. A call that may come from content the agent read, at risk 2 or 3, is denied instead.
+**Values a rule cannot read** are never allowed and never silently denied: the call is **asked about** (`needs_review`, reason "Couldn't read amount, needs your review."), and a delay does not apply. Rules that come before still win for their own reason: the kill switch, a deny policy matched by a readable value, or a limit. A call that may come from content the agent read, at risk 2 or 3, is denied instead. The gateway applies the same rule with its own file deny policies: if one of them cannot read a value, the gateway asks the API to hold the call for you (`hold_for_review`), even when the API's own rules would have allowed or delayed it, and it never runs such a call without your approval.
 
 ### Limits
 

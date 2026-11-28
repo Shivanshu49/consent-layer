@@ -782,8 +782,8 @@ export async function startGateway({
      * apply to every call, whatever the API answered. The API decides with its effective rules,
      * which an approver can change (a rejected revision drops its denies); the file can't be.
      */
-    const localDeny = () => {
-      const local = decide(
+    const localRules = () =>
+      decide(
         {
           manifest,
           manifest_source: source,
@@ -798,7 +798,22 @@ export async function startGateway({
           limits: [],
         },
       );
-      return local.decision === "DENY" ? local : undefined;
+    /**
+     * Its rules could not decide (a value a deny policy cannot read, or an error): the proposal
+     * asks the API to hold it for the user (`hold_for_review`). A risk-tier ASK is the API's own.
+     */
+    const holdsForReview = (d: Decision) =>
+      d.decision === "ASK" &&
+      (d.rule_id === "needs_review" || d.rule_id === "fail_closed");
+    /**
+     * What this gateway refuses whatever the API answered: anything its rules deny, and (fail
+     * closed) a call they hold for review that the API let run anyway.
+     */
+    const localRefusal = (res: ProposeResponse) => {
+      const local = localRules();
+      if (local.decision === "DENY") return local;
+      if (holdsForReview(local) && res.status === "executing") return local;
+      return undefined;
     };
 
     /** The API let it through (or held it) but this gateway's rules deny it: it never runs. */
@@ -919,6 +934,7 @@ export async function startGateway({
     };
 
     if (!online) return decideOffline();
+    const ownVerdict = localRules();
     const proposal: ProposeRequest = {
       id: ulid(),
       gateway_id: gatewayId,
@@ -934,6 +950,9 @@ export async function startGateway({
         : {}),
       kill_switch: killSwitch,
       protected_paths: protectedPaths,
+      ...(holdsForReview(ownVerdict)
+        ? { hold_for_review: ownVerdict.reason.slice(0, 1000) }
+        : {}),
     };
     let res: ProposeResponse;
     const proposedAt = Date.now();
@@ -976,7 +995,7 @@ export async function startGateway({
     }
     apiKillSwitch = res.kill_switch;
     try {
-      const local = res.decision === "DENY" ? undefined : localDeny();
+      const local = res.decision === "DENY" ? undefined : localRefusal(res);
       return await (local ? refuseLocally(res, local) : onDecision(res));
     } finally {
       inflight.delete(proposal.id);

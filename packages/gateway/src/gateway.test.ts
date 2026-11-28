@@ -599,6 +599,130 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     expect(fake.rows.get(proposed?.id ?? "")?.status).toBe("cancelled");
   });
 
+  /** A risk-1 payment tool, and a file deny on big payments that the API has lost. */
+  async function billing() {
+    const ran = { pay: 0 };
+    const server = new McpServer({ name: "fake-billing", version: "1.0.0" });
+    server.registerTool(
+      "pay_invoice",
+      {
+        description: "Pay an invoice",
+        inputSchema: z.object({ amount: z.string() }),
+      },
+      () => {
+        ran.pay += 1;
+        return { content: [{ type: "text", text: "paid" }] };
+      },
+    );
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverSide);
+    const connected = await rejectedRevision(
+      {
+        manifests: new Map([
+          [
+            "billing.pay",
+            {
+              action: "billing.pay",
+              risk: 1,
+              reversible: false,
+              external: true,
+              affects: ["money"],
+              params_preview: ["amount"],
+              description: "Pay an invoice.",
+            },
+          ],
+        ]),
+        aliases: { "billing.pay_invoice": "billing.pay" },
+        policies: [
+          policy({
+            id: "no-big-payments",
+            effect: "deny",
+            action: "billing.pay",
+            when: [{ param: "amount", op: "gt", value: 1000 }],
+          }),
+        ],
+      },
+      { name: "billing", transport: clientSide },
+    );
+    const pay = (amount: string) =>
+      connected.agent.callTool({
+        name: "billing__pay_invoice",
+        arguments: { amount },
+      });
+    return { ...connected, ran, pay };
+  }
+
+  it("holds for review a risk-1 call its rules cannot read, instead of letting the API run it", async () => {
+    const { pay, ran, fake } = await billing();
+    // Readable and under the limit: the API allows it and it runs.
+    expect(text(await pay("50"))).toBe("paid");
+    expect(ran.pay).toBe(1);
+    expect(fake.calls.propose[0]?.hold_for_review).toBeUndefined();
+    // Readable and over: denied here, whatever the API said.
+    expect(text(await pay("5000"))).toMatch(/^Blocked by Consent Layer/);
+    // "1.5k": the deny cannot tell, so neither ALLOW nor a silent DENY: the user is asked.
+    const held = await pay("1.5k");
+    expect(held.isError).toBeFalsy();
+    expect(text(held)).toMatch(/^Not run yet\./);
+    expect(text(held)).toContain("Couldn't read amount");
+    expect(ran.pay).toBe(1);
+    const proposed = fake.calls.propose.at(-1);
+    expect(proposed?.hold_for_review).toMatch(/^Couldn't read amount/);
+    const row = fake.rows.get(proposed?.id ?? "");
+    expect(row?.status).toBe("pending_approval");
+    expect(row?.res).toMatchObject({
+      decision: "ASK",
+      rule_id: "gateway_review",
+    });
+    // Approved, it runs: the user has looked.
+    fake.approve(proposed?.id ?? "");
+    await eventually(() => expect(ran.pay).toBe(2));
+  });
+
+  it("refuses a call its rules hold for review if the API lets it run anyway (fail closed)", async () => {
+    const { pay, ran, fake } = await billing();
+    fake.state.decideNext = "ALLOW";
+    const result = await pay("1.5k");
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("Couldn't read amount");
+    expect(ran.pay).toBe(0);
+    const [proposed] = fake.calls.propose;
+    await eventually(() =>
+      expect(fake.calls.reports).toEqual([
+        {
+          id: proposed?.id,
+          req: expect.objectContaining({ status: "failed" }) as unknown,
+        },
+      ]),
+    );
+  });
+
+  it("does not turn a risk-tier ASK into a hold: a confirmed delay still applies", async () => {
+    const { upstream } = await fakeMail();
+    const fake = fakeApi();
+    const { agent } = await connect(
+      [upstream],
+      {
+        ...asGmail(),
+        policies: [
+          policy({
+            id: "undo-sends",
+            effect: "delay",
+            action: "gmail.send",
+            when: [],
+          }),
+        ],
+      },
+      fake,
+    );
+    const result = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    expect(text(result)).toMatch(/^Scheduled/);
+    expect(fake.calls.propose[0]?.hold_for_review).toBeUndefined();
+  });
+
   it("leaves a call its rules allow to the API's decision", async () => {
     const { upstream, ran } = await fakeMail();
     const { agent, fake } = await rejectedRevision(

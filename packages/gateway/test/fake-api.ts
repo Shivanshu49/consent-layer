@@ -12,6 +12,7 @@ import {
   type WithdrawReason,
   canonicalJson,
   decide,
+  withGatewayHold,
   effectivePolicySet,
   policySetHash,
 } from "@consent-layer/core";
@@ -77,7 +78,7 @@ export function fakeApi() {
     /** Fail reads of the effective rules (the re-check then uses its last copy). */
     failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
-    decideNext: undefined as "DELAY" | undefined,
+    decideNext: undefined as "DELAY" | "ALLOW" | undefined,
   };
   const check = () => {
     if (state.down) throw new ApiUnreachableError("fake API is down");
@@ -126,23 +127,26 @@ export function fakeApi() {
           at: r.at,
           params: r.req.params,
         }));
-      const decision = decide(
-        {
-          manifest: req.manifest,
-          manifest_source: req.manifest_source,
-          params: req.params,
-          provenance: req.provenance,
-          ...(req.provenance_detail
-            ? { provenance_detail: req.provenance_detail }
-            : {}),
-        },
-        {
-          kill_switch: kill,
-          protected_paths: req.protected_paths,
-          policies: rules().policies,
-          limits: rules().limits,
-          history,
-        },
+      const decision = withGatewayHold(
+        decide(
+          {
+            manifest: req.manifest,
+            manifest_source: req.manifest_source,
+            params: req.params,
+            provenance: req.provenance,
+            ...(req.provenance_detail
+              ? { provenance_detail: req.provenance_detail }
+              : {}),
+          },
+          {
+            kill_switch: kill,
+            protected_paths: req.protected_paths,
+            policies: rules().policies,
+            limits: rules().limits,
+            history,
+          },
+        ),
+        req.hold_for_review,
       );
       if (state.decideNext) {
         decision.decision = state.decideNext;

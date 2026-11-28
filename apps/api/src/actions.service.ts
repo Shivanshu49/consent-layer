@@ -20,6 +20,7 @@ import {
   assertTransition,
   canTransition,
   decide,
+  withGatewayHold,
   isTerminal,
   redactParams,
   statusesThatCanBecome,
@@ -426,27 +427,35 @@ export class ActionsService {
             return { row: held, duplicate: true, apiKill, created: false };
         }
 
-        const decision = decide(
-          {
-            manifest: req.manifest,
-            manifest_source: req.manifest_source,
-            params: req.params,
-            provenance: req.provenance,
-            ...(req.provenance_detail
-              ? { provenance_detail: req.provenance_detail }
-              : {}),
-          },
-          {
-            kill_switch: killSwitch,
-            policies: rules.policies,
-            limits: rules.limits,
-            protected_paths: req.protected_paths,
-            history:
-              rules.limits.length > 0
-                ? await this.history(tx, now, req.gateway_id, confirmedGateway)
-                : [],
-            now,
-          },
+        const decision = withGatewayHold(
+          decide(
+            {
+              manifest: req.manifest,
+              manifest_source: req.manifest_source,
+              params: req.params,
+              provenance: req.provenance,
+              ...(req.provenance_detail
+                ? { provenance_detail: req.provenance_detail }
+                : {}),
+            },
+            {
+              kill_switch: killSwitch,
+              policies: rules.policies,
+              limits: rules.limits,
+              protected_paths: req.protected_paths,
+              history:
+                rules.limits.length > 0
+                  ? await this.history(
+                      tx,
+                      now,
+                      req.gateway_id,
+                      confirmedGateway,
+                    )
+                  : [],
+              now,
+            },
+          ),
+          req.hold_for_review,
         );
         const status = STATUS_FOR[decision.decision];
         assertTransition("proposed", status);

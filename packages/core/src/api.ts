@@ -36,6 +36,11 @@ export const ProposeRequestSchema = z.strictObject({
   // carries them is rejected (strict object).
   /** Checked where the files are: the API runs on the gateway's machine (loopback). */
   protected_paths: ProtectedPathsSchema,
+  /**
+   * The gateway's own rules want the user to look (a value its file deny policies cannot read):
+   * the API holds the call for approval with this reason. It can only make a decision stricter.
+   */
+  hold_for_review: z.string().min(1).max(1000).optional(),
 });
 export type ProposeRequest = z.infer<typeof ProposeRequestSchema>;
 
