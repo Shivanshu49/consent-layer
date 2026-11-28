@@ -270,6 +270,40 @@ describe("a new passkey waits for the terminal (consent:enroll)", () => {
     });
   });
 
+  it("a credential id that is not new adds nothing, and the terminal never calls it activated", async () => {
+    // Its id is public: excludeCredentials in the register options lists it.
+    const reuse = async (credentialId: SoftAuthenticator["credentialId"]) => {
+      const { id, url } = await issue();
+      const copy = new SoftAuthenticator();
+      copy.credentialId = credentialId;
+      const reply = await new Browser(t.base).register(copy, codeOf(url));
+      expect(reply.status).toBe(401);
+      expect(JSON.stringify(reply.body)).toContain("invalid, used or expired");
+      const status = (await t.user("GET", `/enrollments/${id}`)).body as {
+        status: string;
+      };
+      expect(status.status).toBe("waiting");
+    };
+    // An active passkey this API enrolled: another enrolment already claims its id.
+    const { key } = await enrolled();
+    await reuse(key.credentialId);
+    // One no enrolment claims (enrolled before 0007): it already exists as a passkey.
+    await t.sql.query("update auth_enrollment_codes set credential_id = null");
+    await reuse(key.credentialId);
+    expect(await passkeys()).toBe(1);
+    // One an earlier enrolment added and then discarded: still claimed by that enrolment.
+    const first = await issue();
+    const fresh = new SoftAuthenticator();
+    expect(
+      (await new Browser(t.base).register(fresh, codeOf(first.url))).status,
+    ).toBe(200);
+    expect(
+      (await t.user("POST", `/enrollments/${first.id}/discard`)).status,
+    ).toBe(200);
+    await reuse(fresh.credentialId);
+    expect(await passkeys()).toBe(1);
+  });
+
   it("the sweep removes an inactive passkey no enrolment is waiting for", async () => {
     const { url } = await issue();
     await new Browser(t.base).register(new SoftAuthenticator(), codeOf(url));

@@ -57,6 +57,13 @@
       "when": 1795775707006,
       "tag": "0007_passkey_activation",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795836625452,
+      "tag": "0008_enrollment_credential_unique",
+      "breakpoints": true
     }
   ]
 }

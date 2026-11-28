@@ -50,6 +50,13 @@ export type EnrollmentStatus =
   | { status: "active"; passkey: PasskeyView }
   | { status: "removed" | "expired" | "void" };
 
+/** Postgres refused a duplicate (23505), as Drizzle wraps it. */
+const uniqueViolation = (err: unknown): boolean =>
+  typeof err === "object" &&
+  err !== null &&
+  ((err as { code?: unknown }).code === "23505" ||
+    uniqueViolation((err as { cause?: unknown }).cause));
+
 /** A short, stable reference for the audit log (a passkey, a session): never the id itself. */
 export const ref = (id: string) => hashOf(id).slice(0, 16);
 
@@ -145,7 +152,10 @@ export class Enrollments {
   /**
    * Uses the handle up, at most once, recording which passkey it added: that passkey stays
    * inactive until the terminal activates it, within ten minutes. False if the handle is
-   * unknown, used or expired: two ceremonies racing with one handle get one passkey.
+   * unknown, used or expired (two ceremonies racing with one handle get one passkey), or if the
+   * credential id is not new: a passkey already has it, or another enrolment claimed it (unique).
+   * So an enrolment's credential id is always the passkey that enrolment inserted, and the
+   * terminal never reports someone else's passkey as the one it just activated.
    */
   async consume(
     handle: unknown,
@@ -153,31 +163,49 @@ export class Enrollments {
     aaguid: string | undefined,
   ): Promise<boolean> {
     if (typeof handle !== "string" || !SECRET.test(handle)) return false;
-    return this.db.transaction(async (tx) => {
-      const used = await tx
-        .update(enrollmentCodes)
-        .set({
-          consumedAt: new Date(this.now()),
-          credentialId,
-          activateBy: new Date(this.now() + ACTIVATE_WITHIN_MS),
+    return (
+      this.db
+        .transaction(async (tx) => {
+          const used = await tx
+            .update(enrollmentCodes)
+            .set({
+              consumedAt: new Date(this.now()),
+              credentialId,
+              activateBy: new Date(this.now() + ACTIVATE_WITHIN_MS),
+            })
+            .where(
+              and(
+                this.usable(handle),
+                notExists(
+                  tx
+                    .select({ id: authPasskey.id })
+                    .from(authPasskey)
+                    .where(eq(authPasskey.credentialID, credentialId)),
+                ),
+              ),
+            )
+            .returning({ codeHash: enrollmentCodes.codeHash });
+          if (used.length === 0) return false;
+          await this.audit.append(tx, [
+            {
+              event_type: "auth.enrollment.redeemed",
+              actor: "user",
+              payload: {
+                method: "passkey",
+                credential: ref(credentialId),
+                aaguid: aaguid ?? null,
+                provider: providerName(aaguid),
+              },
+            },
+          ]);
+          return true;
         })
-        .where(this.usable(handle))
-        .returning({ codeHash: enrollmentCodes.codeHash });
-      if (used.length === 0) return false;
-      await this.audit.append(tx, [
-        {
-          event_type: "auth.enrollment.redeemed",
-          actor: "user",
-          payload: {
-            method: "passkey",
-            credential: ref(credentialId),
-            aaguid: aaguid ?? null,
-            provider: providerName(aaguid),
-          },
-        },
-      ]);
-      return true;
-    });
+        // Another enrolment holds this credential id (the unique constraint): not a new passkey.
+        .catch((err: unknown) => {
+          if (uniqueViolation(err)) return false;
+          throw err;
+        })
+    );
   }
 
   /** True only for a passkey the terminal has activated. */

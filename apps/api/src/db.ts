@@ -282,7 +282,8 @@ export const enrollmentCodes = pgTable("auth_enrollment_codes", {
   handleHash: text().unique(),
   handleExpiresAt: instant(),
   consumedAt: instant(),
-  credentialId: text(),
+  /** The passkey this enrolment added: one enrolment per credential id, ever. */
+  credentialId: text().unique(),
   activateBy: instant(),
 });
 
