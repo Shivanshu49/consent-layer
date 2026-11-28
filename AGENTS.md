@@ -180,3 +180,12 @@ Design: section 11 of `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 | Package | Pinned              | Licence | Maintenance (checked 2026-11-28)                                                                                                                                       |
 | ------- | ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tsx`   | 4.23.15 (dev, core) | MIT     | Latest release (2026-09-20), first published 2015; already in the lockfile as a vite peer. Only loads the worker's TypeScript in core's own tests; dist never uses it. |
+
+## Agreed decisions (2026-11-29, P2.1b2a sixth review)
+
+- **`XDG_CONFIG_HOME`** counts only as a non-empty absolute path (XDG spec), in core and in `infra/check-secrets.sh`; compose's default is `${CONSENT_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/consent-layer}` (it cannot ignore a relative one; the check script reports the mismatch).
+- **Credential file names:** `CredentialFileName` refuses `RESERVED_FILE_NAMES` (core) case-insensitively, also with a suffix; `serverEnv` refuses one of Consent Layer's own files by device and inode. A new key file name goes into `RESERVED_FILE_NAMES`.
+- **`infra/check-secrets.sh`** takes compose's arguments and reads the mounts from `docker compose config --format json`, never from `.env`.
+- **`readSecretFile`** refuses a file not owned by you (like ssh), everywhere. Setup checks existing files with it.
+- **Setup writes** via a hidden temp file (`.<name>.<pid>.<hex>.tmp`, `wx`, fsync), then `link` (new) or `rename` (rotation). Stale temp files matching its own names, and yours, are removed at start.
+- **Remote (`url`) servers take no credentials** until the backlog item: the schema says so plainly.
