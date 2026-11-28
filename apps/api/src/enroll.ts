@@ -155,6 +155,32 @@ export function activates(p: Pick<Passkey, "aaguid">, answer: string): boolean {
   return recognised(p) && (said === "y" || said === "yes");
 }
 
+/**
+ * `consent:enroll --reset` removes every passkey and ends every session: only on the typed word
+ * `reset`, in a terminal. Anything else, or no terminal, sends nothing.
+ */
+export async function confirmReset({
+  ask,
+  print,
+  interactive,
+}: {
+  ask: (question: string) => Promise<string>;
+  print: (line: string) => void;
+  interactive: boolean;
+}): Promise<boolean> {
+  if (!interactive) {
+    print("No terminal: nothing was sent. Run this in your own terminal.");
+    return false;
+  }
+  print(
+    "--reset removes every passkey and ends every session, yours included (for a lost or stolen device).",
+  );
+  const answer = await ask('Type "reset" to go on; anything else stops: ');
+  if (answer.trim().toLowerCase() === "reset") return true;
+  print("Not reset. Nothing was sent.");
+  return false;
+}
+
 export type Outcome =
   "activated" | "discarded" | "removed" | "expired" | "void";
 
@@ -217,36 +243,52 @@ if (
       approverSecretFile(),
     ),
   };
+  // A link was issued: a passkey added with it meanwhile stays inactive until the sweep.
+  let issued = false;
+  const stopped = () =>
+    issued
+      ? "Stopped: nothing was sent. A passkey added meanwhile stays inactive and is deleted within ten minutes."
+      : "Stopped: nothing was sent.";
   const run = async () => {
-    const { id, url, expires_at, removed } = await enroll({
-      ...connection,
-      reset: process.argv.includes("--reset"),
-    });
-    const link = enrollmentLink(
-      url,
-      parseWebOrigins(process.env.CONSENT_WEB_ORIGINS).webOrigins,
-    );
-    if (removed)
-      console.log(
-        `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
-      );
-    console.log(
-      `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${forTerminal(expires_at)}:\n\n  ${forTerminal(link)}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
-    );
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
     });
-    // Ctrl-C works while waiting too, not only at the question (readline holds the terminal).
+    // Ctrl-C works while waiting too, not only at a question (readline holds the terminal).
     stopOnCtrlC(rl, {
       posting: () => false,
-      print: () =>
-        console.log(
-          "\nStopped. A passkey added meanwhile stays inactive and is deleted within ten minutes.",
-        ),
+      print: () => console.log(`\n${stopped()}`),
       exit: (code) => process.exit(code),
     });
     try {
+      const reset = process.argv.includes("--reset");
+      if (
+        reset &&
+        !(await confirmReset({
+          ask: (q) => askLine(rl, q),
+          print: (line) => console.log(line),
+          interactive: Boolean(process.stdin.isTTY),
+        }))
+      ) {
+        process.exitCode = 1;
+        return;
+      }
+      const { id, url, expires_at, removed } = await enroll({
+        ...connection,
+        reset,
+      });
+      issued = true;
+      const link = enrollmentLink(
+        url,
+        parseWebOrigins(process.env.CONSENT_WEB_ORIGINS).webOrigins,
+      );
+      if (removed)
+        console.log(
+          `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
+        );
+      console.log(
+        `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${forTerminal(expires_at)}:\n\n  ${forTerminal(link)}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
+      );
       const outcome = await confirmPasskey({
         ...connection,
         id,
@@ -263,10 +305,7 @@ if (
   };
   run().catch((err: unknown) => {
     if (err instanceof PromptAborted) {
-      // Nothing sent: the passkey stays inactive and the sweep deletes it after ten minutes.
-      console.log(
-        "Stopped: nothing was sent. The passkey stays inactive and is deleted within ten minutes.",
-      );
+      console.log(stopped());
       process.exitCode = ABORTED_EXIT;
       return;
     }

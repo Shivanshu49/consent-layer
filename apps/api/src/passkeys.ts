@@ -70,7 +70,7 @@ if (
     } else if (command === "revoke" && id) {
       const { sessions } = await revokePasskey(connection, id);
       console.log(
-        `Revoked passkey ${id} and ended ${sessions} session(s): sign in again with a passkey you still trust.`,
+        `Revoked passkey ${forTerminal(id, 64)} and ended ${sessions} session(s): sign in again with a passkey you still trust.`,
       );
     } else {
       console.error("Usage: pnpm consent:passkeys list | revoke <id>");

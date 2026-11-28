@@ -6,7 +6,11 @@ import {
   describeRevision,
   run,
 } from "./approve.js";
-import { policySetHash } from "@consent-layer/core";
+import {
+  EMPTY_POLICY_SET,
+  diffPolicySets,
+  policySetHash,
+} from "@consent-layer/core";
 import { ApiError } from "./approver-client.js";
 import { PromptAborted } from "./prompt.js";
 
@@ -90,6 +94,14 @@ function fake(
   const call: Call = (method, path, body) => {
     calls.push([method, path, body]);
     const key = `${method} ${path}`;
+    // Unless a test says otherwise: nothing confirmed yet.
+    if (!(key in routes) && method === "GET" && path === "/policies/effective")
+      return Promise.resolve({
+        policies: [],
+        limits: [],
+        confirmed_revision: null,
+        pending_revisions: [],
+      });
     // Unless a test says otherwise: params already gone, so the redacted preview is shown.
     if (!(key in routes) && method === "GET" && path.endsWith("/params"))
       return Promise.resolve({ held: false });
@@ -164,25 +176,25 @@ describe("consent:approve prints nothing an action can use against the terminal"
   it.each(HOSTILE.map((h, i) => [i, h]))(
     "hostile string %i in a revision and a gateway list",
     async (_, hostile) => {
-      const bad = revision({
-        proposed_by: hostile,
-        diff: {
-          ...revision().diff,
-          added_policies: [
+      const policies = [
+        {
+          id: "p1",
+          effect: "deny" as const,
+          action: "mail.*",
+          when: [
             {
-              item: {
-                id: "p1",
-                effect: "deny",
-                action: "mail.*",
-                when: [
-                  { param: "to", op: "equals", value: hostile.slice(0, 256) },
-                ],
-                reason: hostile.slice(0, 200),
-              },
-              applies: "now",
+              param: "to",
+              op: "equals" as const,
+              value: hostile.slice(0, 256),
             },
           ],
+          reason: hostile.slice(0, 200),
         },
+      ];
+      const bad = revision({
+        proposed_by: hostile,
+        policies,
+        content_hash: policySetHash({ policies, limits: [] }),
       });
       const one = fake({ [`GET /policies/revisions/${REV}`]: bad });
       await run(["revisions", REV], one.io);
@@ -214,16 +226,17 @@ describe("consent:approve prints nothing an action can use against the terminal"
         { id: hostile, action: hostile, max: 1, per: hostile, sum: "amount" },
         { id: hostile, action: hostile, max: 1, items: ["to"] },
       ];
-      const lines = describeRevision({
+      const shown = {
         ...revision(),
         status: hostile,
-        diff: {
-          added_policies: [{ item: policy, applies: "now" }],
-          removed_policies: [],
-          added_limits: limits.map((item) => ({ item, applies: "now" })),
-          removed_limits: [],
-        },
-      } as unknown as Parameters<typeof describeRevision>[0]);
+        policies: [policy],
+        limits,
+      } as unknown as Parameters<typeof describeRevision>[0];
+      const lines = describeRevision(
+        shown,
+        diffPolicySets(EMPTY_POLICY_SET, shown),
+        hostile,
+      );
       assertSafe(lines);
     },
   );
@@ -629,5 +642,131 @@ describe("consent:approve pages a long list", () => {
     expect(await run(["approve", "--after", ID], t.io)).toBe(0);
     expect(t.lines).toContain("Nothing is waiting for approval.");
     expect(await run(["deny", "--after", "nope"], fake({}).io)).toBe(2);
+  });
+});
+
+describe("consent:revisions works out what confirming changes itself (fifth review, L2)", () => {
+  const CONFIRMED = "01JREV0000000000000000000C";
+  const delay = {
+    id: "team-mail",
+    effect: "delay" as const,
+    action: "mail.send",
+    when: [],
+  };
+  const deny = {
+    id: "no-external",
+    effect: "deny" as const,
+    action: "mail.*",
+    when: [
+      { param: "to", op: "not_ends_with" as const, value: "@company.com" },
+    ],
+  };
+  const limit = {
+    id: "per-hour",
+    action: "mail.send",
+    max: 20,
+    per: "hour" as const,
+  };
+  const rev = (
+    id: string,
+    status: string,
+    policies: unknown[],
+    limits: unknown[],
+    over = {},
+  ) =>
+    revision({
+      id,
+      status,
+      policies,
+      limits,
+      content_hash: policySetHash({ policies, limits } as never),
+      // What a lying API might say: a harmless-looking change.
+      diff: { ...revision().diff },
+      ...over,
+    });
+  const routes = (pending: unknown, confirmed: unknown) => ({
+    [`GET /policies/revisions/${REV}`]: pending,
+    [`GET /policies/revisions/${CONFIRMED}`]: confirmed,
+    "GET /policies/effective": {
+      policies: [],
+      limits: [],
+      confirmed_revision: CONFIRMED,
+      pending_revisions: [REV],
+    },
+  });
+
+  it("prints the revision's own rules and its own diff, not the API's", async () => {
+    // Confirmed: a deny and a limit. Pending: drops both, adds a delay. The API claims only an
+    // added deny that applies now.
+    const t = fake(
+      routes(
+        rev(REV, "pending", [delay], []),
+        rev(CONFIRMED, "confirmed", [deny], [limit]),
+      ),
+    );
+    expect(await run(["revisions", REV], t.io)).toBe(0);
+    expect(t.lines).toContain(
+      "Its rules (1 policies, 0 limits; they match its hash):",
+    );
+    expect(t.lines).toContain('  · delay policy "team-mail" on mail.send');
+    expect(t.lines).toContain(
+      `Changes against the confirmed revision ${CONFIRMED}, worked out here (applies now: already in force while pending; applies on confirm: waits for you):`,
+    );
+    expect(t.lines).toContain(
+      '  + delay policy "team-mail" on mail.send  (applies on confirm)',
+    );
+    expect(t.lines).toContain(
+      '  - deny policy "no-external" on mail.*  (applies on confirm)',
+    );
+    expect(t.lines).toContain(
+      '  - limit "per-hour" on mail.send: at most 20 per hour  (applies on confirm)',
+    );
+  });
+
+  it("shows and sends nothing when the confirmed revision does not match its hash", async () => {
+    const t = fake(
+      {
+        ...routes(
+          rev(REV, "pending", [delay], []),
+          rev(CONFIRMED, "confirmed", [deny], [], {
+            content_hash: "c".repeat(64),
+          }),
+        ),
+      },
+      ["confirm"],
+    );
+    expect(await run(["revisions", REV, "confirm"], t.io)).toBe(1);
+    expect(t.posts()).toEqual([]);
+    expect(t.lines).toEqual([
+      "The confirmed revision's content does not match its hash: nothing shown, nothing sent.",
+    ]);
+  });
+
+  it("refuses a different revision handed out as the confirmed one", async () => {
+    const t = fake(
+      routes(
+        rev(REV, "pending", [delay], []),
+        rev(GW, "confirmed", [deny], []),
+      ),
+    );
+    expect(await run(["revisions", REV], t.io)).toBe(1);
+  });
+
+  it("with nothing confirmed, its denies apply now and its delays wait", async () => {
+    const t = fake({
+      [`GET /policies/revisions/${REV}`]: rev(
+        REV,
+        "pending",
+        [deny, delay],
+        [],
+      ),
+    });
+    await run(["revisions", REV], t.io);
+    expect(t.lines).toContain(
+      '  + deny policy "no-external" on mail.*  (applies now)',
+    );
+    expect(t.lines).toContain(
+      '  + delay policy "team-mail" on mail.send  (applies on confirm)',
+    );
   });
 });

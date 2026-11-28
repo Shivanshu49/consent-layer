@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   IssuedSchema,
+  confirmReset,
   enrollmentLink,
   type Passkey,
   PasskeySchema,
@@ -239,5 +240,39 @@ describe("the enrolment link", () => {
     "not a url",
   ])("refuses anything else: %j", (url) => {
     expect(() => enrollmentLink(url, origins)).toThrow("is not shown");
+  });
+});
+
+describe("consent:enroll --reset asks for the word first (fifth review, L6)", () => {
+  const ask = (answer: string) => ({
+    lines: [] as string[],
+    run(interactive = true) {
+      return confirmReset({
+        ask: (q) => {
+          this.lines.push(q);
+          return Promise.resolve(answer);
+        },
+        print: (line) => this.lines.push(line),
+        interactive,
+      });
+    },
+  });
+
+  it.each([
+    ["reset", true],
+    [" RESET ", true],
+    ["y", false],
+    ["yes", false],
+    ["", false],
+  ])("answer %j: %s", async (answer, expected) => {
+    expect(await ask(answer).run()).toBe(expected);
+  });
+
+  it("sends nothing without a terminal", async () => {
+    const t = ask("reset");
+    expect(await t.run(false)).toBe(false);
+    expect(t.lines).toEqual([
+      "No terminal: nothing was sent. Run this in your own terminal.",
+    ]);
   });
 });

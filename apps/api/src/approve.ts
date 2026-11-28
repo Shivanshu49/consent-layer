@@ -7,15 +7,19 @@
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
+  EMPTY_POLICY_SET,
+  EffectivePoliciesSchema,
   KillSwitchResponseSchema,
   type Limit,
-  LimitSchema,
   type Policy,
-  PolicySchema,
+  type PolicySet,
+  type PolicySetDiff,
   REDACTED,
+  type RevisionView,
   RevisionViewSchema,
   Ulid,
   approverSecretFile,
+  diffPolicySets,
   forTerminal,
   policySetHash,
   readKeyFile,
@@ -57,17 +61,12 @@ const ActionShownSchema = z
   .loose();
 type ActionShown = z.infer<typeof ActionShownSchema>;
 
-const changes = <T extends z.ZodType>(item: T) =>
-  z.array(z.object({ item, applies: z.enum(["now", "on_confirm"]) }));
-const RevisionShownSchema = RevisionViewSchema.extend({
-  diff: z.object({
-    added_policies: changes(PolicySchema),
-    removed_policies: changes(PolicySchema),
-    added_limits: changes(LimitSchema),
-    removed_limits: changes(LimitSchema),
-  }),
+/** A revision as the API sends it. Its `diff` is not used: the CLI works the changes out itself. */
+const RevisionFetchedSchema = RevisionViewSchema.extend({
+  diff: z.unknown().optional(),
 });
-type RevisionShown = z.infer<typeof RevisionShownSchema>;
+const matchesHash = (r: RevisionView) =>
+  policySetHash({ policies: r.policies, limits: r.limits }) === r.content_hash;
 
 /** A held action's params, decrypted by the API, known credential formats masked. */
 const ParamsSchema = z.object({
@@ -305,9 +304,9 @@ export function describeParams(
 const applies = (a: "now" | "on_confirm") =>
   a === "now" ? "applies now" : "applies on confirm";
 
-function describePolicy(sign: string, p: Policy, when: string): string[] {
+function describePolicy(sign: string, p: Policy, when?: string): string[] {
   return [
-    `  ${sign} ${safe(p.effect)} policy "${safe(p.id, 64)}" on ${safe(p.action)}  (${when})`,
+    `  ${sign} ${safe(p.effect)} policy "${safe(p.id, 64)}" on ${safe(p.action)}${when ? `  (${when})` : ""}`,
     ...p.when.map(
       (c) =>
         `      when ${safe(c.param, 64)} ${safe(c.op, 64)} ${typeof c.value === "number" ? c.value : `"${safe(c.value, 400)}"`}`,
@@ -316,18 +315,30 @@ function describePolicy(sign: string, p: Policy, when: string): string[] {
   ];
 }
 
-function describeLimit(sign: string, l: Limit, when: string): string {
+function describeLimit(sign: string, l: Limit, when?: string): string {
   const what =
     "items" in l
       ? `at most ${l.max} values across ${safe(l.items.join(", "), 700)}`
       : "sum" in l
         ? `"${safe(l.sum, 64)}" totals at most ${l.max} per ${safe(l.per, 64)}`
         : `at most ${l.max} per ${safe(l.per, 64)}`;
-  return `  ${sign} limit "${safe(l.id, 64)}" on ${safe(l.action)}: ${what}  (${when})`;
+  return `  ${sign} limit "${safe(l.id, 64)}" on ${safe(l.action)}: ${what}${when ? `  (${when})` : ""}`;
 }
 
-export function describeRevision(r: RevisionShown): string[] {
-  const { diff } = r;
+/**
+ * A revision: its own rules, every one (checked against its hash by the caller), then what
+ * confirming it changes against the confirmed revision `against` (both worked out here from
+ * hash-checked content, never the API's word for it).
+ */
+export function describeRevision(
+  r: RevisionView,
+  diff: PolicySetDiff,
+  against: string | null,
+): string[] {
+  const rules = [
+    ...r.policies.flatMap((p) => describePolicy("·", p)),
+    ...r.limits.map((l) => describeLimit("·", l)),
+  ];
   const items = [
     ...diff.added_policies.flatMap((c) =>
       describePolicy("+", c.item, applies(c.applies)),
@@ -348,7 +359,9 @@ export function describeRevision(r: RevisionShown): string[] {
     row("From", `gateway ${safe(r.proposed_by, 64)}`),
     row("Created", when(r.created_at)),
     row("Hash", safe(r.content_hash)),
-    "Changes against the confirmed rules (applies now: already in force while pending; applies on confirm: waits for you):",
+    `Its rules (${r.policies.length} policies, ${r.limits.length} limits; they match its hash):`,
+    ...(rules.length ? rules : ["  None."]),
+    `Changes against ${against ? `the confirmed revision ${safe(against, 64)}` : "nothing confirmed yet"}, worked out here (applies now: already in force while pending; applies on confirm: waits for you):`,
     ...(items.length ? items : ["  None."]),
   ];
 }
@@ -482,19 +495,40 @@ async function revisions(
       );
     return 0;
   }
-  const r = RevisionShownSchema.parse(
+  const r = RevisionFetchedSchema.parse(
     await io.call("GET", `/policies/revisions/${id}`),
   );
   // The hash you confirm must be the content you are shown: check it before showing anything.
-  if (
-    policySetHash({ policies: r.policies, limits: r.limits }) !== r.content_hash
-  ) {
+  if (!matchesHash(r)) {
     io.print(
       "This revision's content does not match its hash: nothing shown, nothing sent.",
     );
     return 1;
   }
-  for (const line of describeRevision(r)) io.print(line);
+  // What confirming it changes, worked out here against the confirmed revision's own
+  // hash-checked content: the API's diff is not taken on trust.
+  const { confirmed_revision: against } = EffectivePoliciesSchema.parse(
+    await io.call("GET", "/policies/effective"),
+  );
+  let active: PolicySet = EMPTY_POLICY_SET;
+  if (against === r.id) active = r;
+  else if (against) {
+    const c = RevisionFetchedSchema.parse(
+      await io.call("GET", `/policies/revisions/${against}`),
+    );
+    if (c.id !== against || !matchesHash(c)) {
+      io.print(
+        "The confirmed revision's content does not match its hash: nothing shown, nothing sent.",
+      );
+      return 1;
+    }
+    active = c;
+  }
+  const diff = diffPolicySets(
+    { policies: active.policies, limits: active.limits },
+    { policies: r.policies, limits: r.limits },
+  );
+  for (const line of describeRevision(r, diff, against)) io.print(line);
   if (!op) return 0;
   if (r.status !== "pending") {
     io.print(`Nothing to ${op}: it is ${safe(r.status)}.`);
