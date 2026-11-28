@@ -262,7 +262,7 @@ export async function runDemo(
     await guardedClient.close();
     if (!record) say("   read_inbox: done (read-only, allowed)");
     const why =
-      /: ("[^"]+" in "to" appeared in the result of \w+(?:\.\w+)*)/.exec(
+      /: (an email address in "to" \([^)]*\) appeared in the result of \w+(?:\.\w+)*)/.exec(
         guarded.reason ?? "",
       )?.[1];
     const held =

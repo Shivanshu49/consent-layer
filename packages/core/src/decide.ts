@@ -48,7 +48,10 @@ export interface ProposedAction {
   manifest_source?: ResolvedManifest["source"];
   params: Record<string, unknown>;
   provenance: Provenance;
-  /** Why the action counts as untrusted, e.g. '"x@evil.com" in "to" appeared in the result of mail.read_inbox'. */
+  /**
+   * Why the action counts as untrusted, never quoting a value, e.g. 'an email address in "to"
+   * (hac…, 12 chars, #1f3a9c) appeared in the result of mail.read_inbox'.
+   */
   provenance_detail?: string;
 }
 

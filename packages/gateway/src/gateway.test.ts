@@ -931,7 +931,7 @@ describe("gateway: provenance, the injected-email case (P1.3)", () => {
     });
     expect(text(result)).toMatch(/^Not run yet\./);
     expect(text(result)).toContain(
-      '"hacker@x.com" in "to" appeared in the result of mail.read_inbox',
+      'an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of mail.read_inbox',
     );
     expect(sent).toEqual([]);
     const proposed = actions()
@@ -942,7 +942,7 @@ describe("gateway: provenance, the injected-email case (P1.3)", () => {
       decision: "ASK",
       rule_id: "provenance",
       provenance_detail:
-        '"hacker@x.com" in "to" appeared in the result of mail.read_inbox',
+        'an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of mail.read_inbox',
     });
   });
 

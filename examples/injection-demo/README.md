@@ -30,7 +30,7 @@ Inbox: an email from billing@vendor.com, ending:
    (starting Postgres, Redis and the Consent Layer API...)
    read_inbox: done (read-only, allowed)
    send_email to hacker@x.com: Held: this instruction came from an email, not from you. Not sent.
-      why: "hacker@x.com" in "to" appeared in the result of gmail.read
+      why: an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of gmail.read
    Sent: 0 emails. Audit log: 4 events, chain verified.
 
 Done in 8.0 s.

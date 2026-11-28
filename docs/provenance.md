@@ -17,7 +17,7 @@ Every action in the log has a `provenance`:
   - **a parameter was copied from untrusted content:** it contains an email address, a URL's host, or a run of 21 or more characters (ignoring case and spacing) that appeared in an earlier result. This check keeps working after a new user turn.
 - `agent`: neither applies, as far as the gateway can tell.
 
-The log line's `provenance_detail`, and the reason the agent and you see, say why, for example `"hacker@x.com" in "to" appeared in the result of mail.read_inbox`. Copied text is never quoted, only addresses and hosts.
+The log line's `provenance_detail`, and the reason the agent and you see, say why, for example `an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of mail.read_inbox`. It never quotes a value: an address or a host is named by its first three characters, its length and the start of its sha256, copied text by the param it is in. The detail goes into the gateway's log, the actions table, the audit log and the reason the agent sees, so a token inside a copied URL (`https://user:ghp_…@github.com`) must not.
 
 ## What it changes
 

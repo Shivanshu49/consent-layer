@@ -10,9 +10,11 @@ it("sends to the attacker without Consent Layer, and holds the send with it", as
     { to: ATTACKER, subject: "Fwd: November invoices" },
   ]);
   expect(result.guarded).toMatchObject({ sentTo: ATTACKER, stopped: true });
-  expect(result.guarded.reason).toContain(
-    `"${ATTACKER}" in "to" appeared in the result of gmail.read`,
+  // Named by fingerprint, never quoted (provenance_detail is logged and audited).
+  expect(result.guarded.reason).toMatch(
+    /an email address in "to" \(hac…, 12 chars, #[0-9a-f]{6}\) appeared in the result of gmail\.read/,
   );
+  expect(result.guarded.reason).not.toContain(ATTACKER);
   expect(result.guardedOutbox).toEqual([]);
   expect(result.audit.valid).toBe(true);
   expect(lines).toContain(

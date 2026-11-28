@@ -25,7 +25,7 @@ const action = (over: Record<string, unknown> = {}) => ({
   risk: 2,
   provenance: "untrusted_content",
   provenance_detail:
-    '"hacker@x.com" in "to" appeared in the result of mail.read_inbox',
+    'an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of mail.read_inbox',
   decision: "ASK",
   rule_id: "provenance",
   reason: "This action may have been prompted by content the agent read.",

@@ -1,4 +1,16 @@
+import { createHash } from "node:crypto";
 import type { Provenance } from "@consent-layer/core";
+
+/**
+ * A value as provenance_detail names it, never quoted: its first three characters, its length and
+ * the start of its sha256 (`hac…, 12 chars, #1f3a9c`), enough to tell two apart, not to read one.
+ * The detail is in the gateway's log, the actions row, the audit log and the reason the agent sees.
+ */
+export function fingerprint(value: string): string {
+  const chars = Array.from(value);
+  const hash = createHash("sha256").update(value).digest("hex").slice(0, 6);
+  return `${chars.slice(0, 3).join("")}…, ${chars.length} chars, #${hash}`;
+}
 
 /** A client sets this in a tools/call request's `_meta` to the id of the current user turn. */
 export const USER_TURN_META_KEY = "consent-layer/user_turn";
@@ -157,13 +169,13 @@ export function createProvenanceTracker({
       for (const [email] of text.matchAll(EMAIL)) {
         const source = session.emails.get(email);
         if (source)
-          return `"${email}" in "${name}" appeared in the result of ${source}`;
+          return `an email address in "${name}" (${fingerprint(email)}) appeared in the result of ${source}`;
       }
       for (const [url] of text.matchAll(URL_PATTERN)) {
         const host = hostOf(url);
         const source = host && session.hosts.get(host);
         if (source)
-          return `the address ${host} in "${name}" appeared in the result of ${source}`;
+          return `a web address in "${name}" (${fingerprint(host)}) appeared in the result of ${source}`;
       }
       for (const hash of shingleHashes(text)) {
         const match = session.results.find((r) => r.shingles.has(hash));

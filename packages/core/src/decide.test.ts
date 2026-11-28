@@ -1542,7 +1542,7 @@ describe("decide: common recipient object shapes", () => {
 
 describe("decide: provenance detail in the reason", () => {
   const detail =
-    '"hacker@x.com" in "to" appeared in the result of mail.read_inbox';
+    'an email address in "to" (hac…, 12 chars, #bd2219) appeared in the result of mail.read_inbox';
   it.each([
     [
       2,
