@@ -1,0 +1,372 @@
+/**
+ * `pnpm consent:doctor`: checks the recommended setup (docs/THREAT_MODEL.md#recommended-setup) and
+ * says what is off. It reads file modes and owners, the names in `.env` and the server commands in
+ * `consent.config.json`; it never prints (or reads) a key, and never prints a value from `.env`.
+ */
+import { readFileSync, statSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { basename, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  CREDENTIAL_FILES,
+  type CredentialKind,
+  approverSecretFile,
+  auditAnchorFile,
+  auditKeyFile,
+  credentialFile,
+  forTerminal,
+  keyDirectory,
+  looksSecret,
+  serviceSecretFile,
+  sessionSecretFile,
+} from "@consent-layer/core";
+import { z } from "zod";
+
+export interface Finding {
+  level: "ok" | "warn" | "info";
+  text: string;
+}
+
+export interface DoctorInput {
+  env: NodeJS.ProcessEnv;
+  home: string;
+  /** Where `.env` and (by default) `consent.config.json` are looked for. */
+  cwd: string;
+  /** `--config <path>`. */
+  config?: string;
+  /** Who you are (process.getuid()). */
+  uid: number;
+  /** Your user name, so `sudo -u <you>` does not count as another user. */
+  user: string;
+}
+
+/** Optional files: missing is fine (one database role does both; compose-only passwords). */
+const OPTIONAL = new Set<CredentialKind>([
+  "migration_database_url",
+  "postgres_password",
+  "postgres_app_password",
+]);
+
+/** Commands that start a server as another user or in a container. */
+const AS_USER = new Set(["sudo", "doas", "runuser", "su"]);
+const CONTAINERS = new Set(["docker", "podman", "nerdctl"]);
+
+const ServersSchema = z.object({
+  servers: z.array(
+    z.union([
+      z.object({
+        name: z.string(),
+        command: z.string(),
+        args: z.array(z.string()).default([]),
+      }),
+      z.object({ name: z.string(), url: z.string() }),
+    ]),
+  ),
+});
+
+const mode = (m: number) => (m & 0o777).toString(8).padStart(3, "0");
+
+function stat(path: string) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A file or directory that should be yours alone: `want` is 700 for a directory, 600 for a file. */
+function checkPrivate(
+  label: string,
+  path: string,
+  { uid, dir, optional }: { uid: number; dir: boolean; optional?: boolean },
+): Finding {
+  const s = stat(path);
+  const where = `${label} ${path}`;
+  if (!s)
+    return optional
+      ? { level: "info", text: `${where}: not there (optional)` }
+      : { level: "warn", text: `${where}: missing` };
+  if (dir ? !s.isDirectory() : !s.isFile())
+    return {
+      level: "warn",
+      text: `${where}: not a ${dir ? "directory" : "regular file"}`,
+    };
+  const fix = `chmod ${dir ? "700" : "600"} ${path}`;
+  if (s.uid !== uid)
+    return {
+      level: "warn",
+      text: `${where}: owned by uid ${s.uid}, not you (uid ${uid}): chown it to yourself, then ${fix}`,
+    };
+  if ((s.mode & 0o077) !== 0)
+    return {
+      level: "warn",
+      text: `${where}: other users can reach it (mode ${mode(s.mode)}): ${fix}`,
+    };
+  return { level: "ok", text: `${where}: mode ${mode(s.mode)}, yours` };
+}
+
+/** `KEY=value` lines of a dotenv file, `export` and quotes allowed. */
+function dotenv(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(
+      line,
+    );
+    if (!m) continue;
+    out.set(m[1]!, m[2]!.trim().replace(/^(['"])(.*)\1$/, "$2"));
+  }
+  return out;
+}
+
+/** Names an agent reading `.env` must not find a value for (they belong in chmod 600 files). */
+const SECRET_NAMES = new Set([
+  "DATABASE_URL",
+  "MIGRATION_DATABASE_URL",
+  "POSTGRES_PASSWORD",
+  "CONSENT_DB_APP_PASSWORD",
+  "REDIS_PASSWORD",
+  "CONSENT_DATA_KEY",
+  "CONSENT_SERVICE_SECRET",
+  "CONSENT_APPROVER_SECRET",
+  "CONSENT_AUDIT_KEY",
+  "CONSENT_SESSION_SECRET",
+  "BETTER_AUTH_SECRET",
+]);
+const hasUrlPassword = (value: string) =>
+  /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]+@/i.test(value);
+const looksLikeKey = (value: string) => /^[A-Za-z0-9+/]{43}=$/.test(value);
+
+function checkDotenv(path: string): Finding[] {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return [{ level: "info", text: `.env ${path}: not there` }];
+  }
+  const vars = dotenv(text);
+  const bad = [...vars]
+    .filter(
+      ([name, value]) =>
+        value !== "" &&
+        (SECRET_NAMES.has(name) ||
+          looksSecret(name) ||
+          hasUrlPassword(value) ||
+          looksLikeKey(value)),
+    )
+    .map(([name]) => name);
+  const findings: Finding[] = bad.length
+    ? [
+        {
+          level: "warn",
+          text: `.env ${path}: holds what looks like a secret in ${bad.join(", ")} (values not shown). An agent that can read the repo can read it: move each to its chmod 600 file in ~/.config/consent-layer (docs/api.md, "Credentials, kept the same way")`,
+        },
+      ]
+    : [
+        {
+          level: "ok",
+          text: `.env ${path}: names, ports and origins only`,
+        },
+      ];
+  if (vars.get("CONSENT_DEV_SECRETS_IN_ENV") === "1")
+    findings.push({
+      level: "warn",
+      text: `.env ${path}: CONSENT_DEV_SECRETS_IN_ENV=1 lets secrets come from the environment: for development only`,
+    });
+  return findings;
+}
+
+function checkRedis(input: DoctorInput, dotenvUrl: string | undefined) {
+  const findings: Finding[] = [];
+  const url = input.env.REDIS_URL ?? dotenvUrl;
+  if (url && hasUrlPassword(url))
+    findings.push({
+      level: "warn",
+      text: "REDIS_URL has a password in it, where an agent may read it: put it in redis.password and leave it out of REDIS_URL",
+    });
+  // Its mode and owner are checked with the other credential files; here, that it is set.
+  const file = credentialFile("redis_password", input.env, input.home);
+  const s = stat(file);
+  if (!s || !s.isFile() || s.size === 0)
+    findings.push({
+      level: "warn",
+      text: `Redis password ${file}: ${s ? "empty" : "missing"}. Without one any local process can change the timers that release held actions: (umask 077; openssl rand -hex 32 > ${file})`,
+    });
+  else findings.push({ level: "ok", text: `Redis password ${file}: set` });
+  return findings;
+}
+
+/** Who a stdio server runs as, from its command: another user, a container, or you. */
+function runsAs(
+  command: string,
+  args: string[],
+  user: string,
+): "other user" | "container" | "you" {
+  const cmd = basename(command);
+  if (CONTAINERS.has(cmd) && args.some((a) => a === "run" || a === "exec"))
+    return "container";
+  if (AS_USER.has(cmd)) {
+    const i = args.findIndex((a) => a === "-u" || a === "--user");
+    const named =
+      i >= 0
+        ? args[i + 1]
+        : (args.find((a) => a.startsWith("--user="))?.slice(7) ??
+          (cmd === "su" ? args.find((a) => !a.startsWith("-")) : undefined));
+    if (named && named !== user && named !== "root") return "other user";
+  }
+  if (
+    cmd === "systemd-run" &&
+    args.some((a) => /^--uid=|^-p\s*User=|^--property=User=/.test(a))
+  )
+    return "other user";
+  return "you";
+}
+
+function checkServers(input: DoctorInput, keyDir: string): Finding[] {
+  const path = resolve(input.cwd, input.config ?? "consent.config.json");
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return [
+      {
+        level: "warn",
+        text: `consent.config.json ${path}: not found (pass --config <path>), so the tool servers were not checked`,
+      },
+    ];
+  }
+  const findings: Finding[] = [];
+  const inKeyDir = relative(keyDir, path);
+  if (!inKeyDir.startsWith("..") && inKeyDir !== path)
+    findings.push({
+      level: "warn",
+      text: `consent.config.json ${path}: inside the key directory. Relative paths and the servers' working directory resolve against its folder, which agents may not touch: keep it next to your project`,
+    });
+  const s = stat(path);
+  if (s && (s.mode & 0o077) !== 0)
+    findings.push({
+      level: "warn",
+      text: `consent.config.json ${path}: other users can read it (mode ${mode(s.mode)}), and it may hold tokens: chmod 600 ${path}`,
+    });
+  let parsed: z.infer<typeof ServersSchema>;
+  try {
+    parsed = ServersSchema.parse(JSON.parse(raw));
+  } catch {
+    findings.push({
+      level: "warn",
+      text: `consent.config.json ${path}: not a valid config, so the tool servers were not checked`,
+    });
+    return findings;
+  }
+  for (const server of parsed.servers) {
+    if ("url" in server) {
+      findings.push({
+        level: "info",
+        text: `server "${server.name}": remote (${server.url}); it runs wherever it is hosted`,
+      });
+      continue;
+    }
+    const as = runsAs(server.command, server.args, input.user);
+    findings.push(
+      as === "you"
+        ? {
+            level: "warn",
+            text: `server "${server.name}" (${server.command}) runs as you: a command you approve, or a hostile tool, can read your keys. Start it as another user (sudo -n -u agent -- ...) or in a container (docker run --rm -i ...)`,
+          }
+        : {
+            level: "ok",
+            text: `server "${server.name}": runs as ${as === "container" ? "a container" : "another user"}`,
+          },
+    );
+  }
+  return findings;
+}
+
+/** Every check of the recommended setup, in the order they are printed. */
+export function doctor(input: DoctorInput): Finding[] {
+  const { env, home, uid } = input;
+  const keyDir = keyDirectory(env, home);
+  const findings: Finding[] = [
+    checkPrivate("home directory", home, { uid, dir: true }),
+    checkPrivate("key directory", keyDir, { uid, dir: true }),
+  ];
+  const files: [string, string, boolean][] = [
+    ["approver key", approverSecretFile(env, home), false],
+    ["gateway key", serviceSecretFile(env, home), false],
+    ["audit key", auditKeyFile(env, home), false],
+    ["session key", sessionSecretFile(env, home), false],
+    ["audit checkpoint log", auditAnchorFile(env, home), true],
+    ...Object.entries(CREDENTIAL_FILES).map(
+      ([kind, [, , label]]): [string, string, boolean] => [
+        label.replace(/^the /, ""),
+        credentialFile(kind as CredentialKind, env, home),
+        OPTIONAL.has(kind as CredentialKind),
+      ],
+    ),
+  ];
+  for (const [label, path, optional] of files) {
+    const found = checkPrivate(label, path, { uid, dir: false, optional });
+    // A missing Redis password is said once, below, with why it matters.
+    if (path === credentialFile("redis_password", env, home) && !stat(path))
+      continue;
+    findings.push(found);
+  }
+  const dotenvPath = join(input.cwd, ".env");
+  findings.push(...checkDotenv(dotenvPath));
+  let dotenvUrl: string | undefined;
+  try {
+    dotenvUrl = dotenv(readFileSync(dotenvPath, "utf8")).get("REDIS_URL");
+  } catch {
+    // no .env
+  }
+  findings.push(...checkRedis(input, dotenvUrl));
+  findings.push(...checkServers(input, keyDir));
+  return findings;
+}
+
+const LABEL = { ok: "ok   ", warn: "WARN ", info: "info " } as const;
+
+/** The report, one safe line per finding, and how many warnings there were. */
+export function report(findings: Finding[]): {
+  lines: string[];
+  warnings: number;
+} {
+  const warnings = findings.filter((f) => f.level === "warn").length;
+  return {
+    lines: [
+      "Consent Layer doctor: the recommended setup (docs/THREAT_MODEL.md#recommended-setup)",
+      ...findings.map((f) => `  ${LABEL[f.level]} ${forTerminal(f.text, 600)}`),
+      warnings
+        ? `${warnings} warning(s). Each says what to change.`
+        : "No warnings.",
+    ],
+    warnings,
+  };
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  const args = process.argv.slice(2);
+  const at = args.indexOf("--config");
+  const config = at >= 0 ? args[at + 1] : undefined;
+  if (args.length > 0 && !(at === 0 && config && args.length === 2)) {
+    console.error(
+      "Usage: pnpm consent:doctor [--config <path to consent.config.json>]",
+    );
+    process.exitCode = 2;
+  } else {
+    const { lines, warnings } = report(
+      doctor({
+        env: process.env,
+        home: homedir(),
+        cwd: process.cwd(),
+        ...(config ? { config } : {}),
+        uid: process.getuid?.() ?? -1,
+        user: userInfo().username,
+      }),
+    );
+    for (const line of lines) console.log(line);
+    process.exitCode = warnings ? 1 : 0;
+  }
+}

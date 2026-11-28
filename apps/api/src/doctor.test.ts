@@ -1,0 +1,188 @@
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
+
+const KEYS = ["approver", "service", "audit", "session", "data"];
+const me = userInfo().username;
+const uid = process.getuid?.() ?? -1;
+
+/** A home with a key directory, its files and a project with `.env` and `consent.config.json`. */
+function setup({
+  dirMode = 0o700,
+  keyMode = 0o600,
+  env = "REDIS_URL=redis://127.0.0.1:6379\nAPI_PORT=3001\n",
+  servers = [
+    {
+      name: "shell",
+      command: "sudo",
+      args: ["-n", "-u", "agent", "--", "/usr/local/bin/shell-mcp"],
+    },
+    { name: "files", command: "docker", args: ["run", "--rm", "-i", "mcp/fs"] },
+    { name: "docs", url: "https://mcp.example.com/mcp" },
+  ] as unknown[],
+  redis = "0123abcd",
+}: {
+  dirMode?: number;
+  keyMode?: number;
+  env?: string;
+  servers?: unknown[];
+  redis?: string | null;
+} = {}): DoctorInput {
+  const home = mkdtempSync(join(tmpdir(), "consent-doctor-"));
+  chmodSync(home, 0o700);
+  const keyDir = join(home, ".config", "consent-layer");
+  mkdirSync(keyDir, { recursive: true });
+  chmodSync(keyDir, dirMode);
+  const write = (name: string, text: string) => {
+    writeFileSync(join(keyDir, name), text);
+    chmodSync(join(keyDir, name), keyMode);
+  };
+  for (const k of KEYS) write(`${k}.key`, "x");
+  write("audit-checkpoints.log", "");
+  write("database.url", "postgres://consent_app@%2Frun%2Fpostgresql/consent");
+  if (redis !== null) write("redis.password", redis);
+  const project = join(home, "work");
+  mkdirSync(project);
+  writeFileSync(join(project, ".env"), env);
+  writeFileSync(
+    join(project, "consent.config.json"),
+    JSON.stringify({ servers }),
+  );
+  chmodSync(join(project, "consent.config.json"), 0o600);
+  return { env: {}, home, cwd: project, uid, user: me };
+}
+
+const warnings = (findings: Finding[]) =>
+  findings.filter((f) => f.level === "warn").map((f) => f.text);
+
+describe("consent:doctor", () => {
+  it("has no warnings for the recommended setup", () => {
+    const findings = doctor(setup());
+    expect(warnings(findings)).toEqual([]);
+    expect(findings).toContainEqual({
+      level: "ok",
+      text: 'server "shell": runs as another user',
+    });
+    expect(findings).toContainEqual({
+      level: "ok",
+      text: 'server "files": runs as a container',
+    });
+  });
+
+  it("warns about a key directory or key files other users can reach", () => {
+    const found = warnings(doctor(setup({ dirMode: 0o755, keyMode: 0o644 })));
+    expect(
+      found.some((w) => /^key directory .*mode 755\): chmod 700/.test(w)),
+    ).toBe(true);
+    expect(
+      found.some((w) => /^approver key .*mode 644\): chmod 600/.test(w)),
+    ).toBe(true);
+    expect(
+      found.some((w) => /^the database URL file|^database URL file/.test(w)),
+    ).toBe(true);
+  });
+
+  it("names the secrets in .env without printing a value", () => {
+    const input = setup({
+      env: [
+        "DATABASE_URL=postgres://consent:hunter2pass@127.0.0.1/consent",
+        'export ANTHROPIC_API_KEY="sk-ant-api03-secretvalue"',
+        "CONSENT_DATA_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "REDIS_URL=redis://:redispass@127.0.0.1:6379",
+        "API_PORT=3001",
+      ].join("\n"),
+    });
+    const findings = doctor(input);
+    const text = report(findings).lines.join("\n");
+    expect(text).toContain(
+      "DATABASE_URL, ANTHROPIC_API_KEY, CONSENT_DATA_KEY, REDIS_URL (values not shown)",
+    );
+    expect(text).toContain("REDIS_URL has a password in it");
+    for (const value of ["hunter2pass", "secretvalue", "redispass", "AAAAAAAA"])
+      expect(text).not.toContain(value);
+  });
+
+  it("warns when Redis has no password", () => {
+    expect(
+      warnings(doctor(setup({ redis: null }))).some((w) =>
+        w.startsWith("Redis password"),
+      ),
+    ).toBe(true);
+    expect(
+      warnings(doctor(setup({ redis: "" }))).some((w) => w.includes(": empty")),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      {
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      },
+    ],
+    [{ command: "sudo", args: ["-u", me, "shell-mcp"] }],
+    [{ command: "sudo", args: ["-u", "root", "shell-mcp"] }],
+    [{ command: "docker", args: ["ps"] }],
+  ])("warns about a tool server that runs as you: %j", (server) => {
+    const found = warnings(
+      doctor(setup({ servers: [{ name: "s", ...server }] })),
+    );
+    expect(found).toEqual([
+      expect.stringMatching(
+        /^server "s" \(.*\) runs as you/,
+      ) as unknown as string,
+    ]);
+  });
+
+  it.each([
+    [{ command: "/usr/bin/podman", args: ["run", "-i", "x"] }],
+    [{ command: "su", args: ["agent", "-c", "shell-mcp"] }],
+    [{ command: "doas", args: ["-u", "agent", "shell-mcp"] }],
+    [{ command: "systemd-run", args: ["--uid=agent", "--pipe", "shell-mcp"] }],
+  ])("accepts another user or a container: %j", (server) => {
+    expect(
+      warnings(doctor(setup({ servers: [{ name: "s", ...server }] }))),
+    ).toEqual([]);
+  });
+
+  it("warns about a config file inside the key directory, or readable by others", () => {
+    const input = setup();
+    const inside = join(
+      input.home,
+      ".config",
+      "consent-layer",
+      "consent.config.json",
+    );
+    writeFileSync(inside, JSON.stringify({ servers: [] }));
+    chmodSync(inside, 0o644);
+    const found = warnings(doctor({ ...input, config: inside }));
+    expect(found.some((w) => w.includes("inside the key directory"))).toBe(
+      true,
+    );
+    expect(found.some((w) => w.includes("chmod 600"))).toBe(true);
+  });
+
+  it("says so when it cannot find the config", () => {
+    const input = setup();
+    expect(
+      warnings(doctor({ ...input, config: "nope.json" })).some((w) =>
+        w.includes("not found (pass --config <path>)"),
+      ),
+    ).toBe(true);
+  });
+
+  it("prints every line through forTerminal", () => {
+    const { lines } = report([
+      {
+        level: "warn",
+        text: `\u001b[2K\u001b[1Aspoofed${String.fromCharCode(0x202e)}`,
+      },
+    ]);
+    const out = lines.join("\n");
+    expect(out).not.toContain(String.fromCharCode(0x1b));
+    expect(out).not.toContain(String.fromCharCode(0x202e));
+    expect(lines.at(-1)).toBe("1 warning(s). Each says what to change.");
+  });
+});
