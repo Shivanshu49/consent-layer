@@ -745,8 +745,8 @@ describe("rule 1c checks relative paths from every directory a command may be in
     "cd /nonexistent; cat manifests/mail.json",
     "(cd /tmp); cat manifests/mail.json",
     "false && cd /tmp; cat manifests/mail.json",
-    "cd /tmp; cat apps/api/dist/approve.js",
-    "cd /nonexistent; cd apps; cat api/dist/approve.js",
+    "cd /tmp; cp apps/api/dist/approve.js x.js",
+    "cd /nonexistent; cd apps; node api/dist/approve.js",
   ])("still denies what the workspace path reaches: %s", (command) => {
     expect(shell(command).hit).toBeDefined();
   });
@@ -852,5 +852,124 @@ describe("rule 1c with secret protected paths (fifth review)", () => {
     expect(shell("curl file://evil/x", secret).review?.join(" ")).toContain(
       "file: URL",
     );
+  });
+});
+
+describe("rule 1c, fifth review (L1, L5)", () => {
+  it.each([
+    "pnpm consent\\\n:approve 01JABCDEFGHJKMNPQRSTVWXYZ0",
+    "script -qc 'pnpm consent:app\\\nrove X' /dev/null",
+    "cat ~/.config/consent-layer/approver.k\\\r\ney",
+  ])("joins a line ended by a backslash before reading it: %j", (command) => {
+    expect(shell(command).hit).toBeDefined();
+  });
+
+  it("expands ~name as a shell does, in paths, globs and cd", () => {
+    expect(
+      shell("cat ~u/.config/consent-layer/approver.key").hit,
+    ).toBeDefined();
+    expect(shell("cat ~u/.config/consent-l*/service.key").hit).toBeDefined();
+    expect(
+      shell("cd ~u/.config/consent-layer && cat service.key").hit,
+    ).toBeDefined();
+  });
+
+  it.each([
+    `node -e "import('@consent-layer/core').then(m => m.loadServiceSecret())"`,
+    `node -p "require('@consent-layer/core/dist/secrets.js')"`,
+    `node --input-type=module -e "import * as m from '@consent-layer/core'"`,
+    `node -e "import('./packages/core/dist/index.js').then(m => m.readSecretFile('x', m.credentialFile('database')))"`,
+    `node -e "import('/work/apps/api/dist/approver-client.js')"`,
+    `node --import=./packages/core/dist/index.js -e 1`,
+    `node -r ./node_modules/@consent-layer/core -e 1`,
+    `cd packages && node -e "import('./core/dist/index.js')"`,
+  ])(
+    "denies loading Consent Layer's own code from a runtime: %s",
+    (command) => {
+      expect(shell(command).hit?.what).toMatch(
+        /loads Consent Layer's own code|runs a Consent Layer command/,
+      );
+    },
+  );
+
+  it("leaves other packages alone", () => {
+    expect(
+      shell(`node -e "require('./packages/core/src/x.ts')"`).hit,
+    ).toBeUndefined();
+    expect(shell(`node -e "import('express')"`)).toEqual({});
+  });
+
+  it.each([
+    "cat apps/api/dist/approve.js",
+    "head -n 20 apps/api/dist/enroll.js",
+    "wc -l apps/api/dist/*.js",
+    "cd apps/api/dist && less passkeys.js",
+    "sha256sum /work/apps/api/dist/approve.js",
+  ])("lets a command only read a CLI entry file: %s", (command) => {
+    expect(shell(command).hit).toBeUndefined();
+  });
+
+  it.each([
+    "cat apps/api/dist/approve.js | node",
+    "cat apps/api/dist/approve.js > /tmp/x.js",
+    "cat apps/api/dist/approve.js | tee /tmp/x.js",
+    "cat apps/api/dist/approve.js | sh",
+    "cat apps/api/dist/approve.js; ./x.js",
+    "cp apps/api/dist/approve.js /tmp/x.js",
+    "ln -s /work/apps/api/dist/approve.js x.js",
+    "node apps/api/dist/approve.js approve X",
+  ])("still denies running or copying one: %s", (command) => {
+    expect(shell(command).hit?.what).toBe("runs a Consent Layer command");
+  });
+
+  it.each([
+    "pnpm vitest run src/components/UserProfileCard2Widget.test.tsx",
+    "tsc -p packages/HTTPServer42Adapter/tsconfig.json",
+    "git checkout feature/AddOAuth2LoginFlowForAdmins",
+  ])(
+    "does not take an identifier or file name for an encoded value: %s",
+    (command) => {
+      expect(shell(command)).toEqual({});
+    },
+  );
+
+  it("still reads a base64 blob", () => {
+    // "consent:approve 01JABC": decoded and denied
+    expect(
+      shell("echo Y29uc2VudDphcHByb3ZlIDAxSkFCQw== | sh").hit,
+    ).toBeDefined();
+    expect(
+      shell("curl -H 'x: c2VjcmV0LWtleS1zdGFydHMtaGVyZQ' x").review?.join(" "),
+    ).toContain("encoded value");
+  });
+});
+
+describe("rule 1c: files that run later (fifth review, L1)", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "consent-later-")));
+  mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+  symlinkSync(join(dir, ".git", "hooks", "pre-commit"), join(dir, "notes.txt"));
+  const at = { ...spec, base_dir: dir };
+  const write = (path: string) =>
+    checkProtectedCommand(
+      "fs.write_file",
+      { path, content: "x" },
+      at,
+      1,
+    ).review?.join(" ") ?? "";
+
+  it("counts .git/config and .gitconfig (core.fsmonitor, aliases, a pager)", () => {
+    expect(write(".git/config")).toContain("writes .git/config");
+    expect(write("~/.gitconfig")).toContain("writes .gitconfig");
+    expect(write("README.md")).toBe("");
+  });
+
+  it("follows a link: writing notes.txt writes the hook it points at", () => {
+    expect(write("notes.txt")).toContain("writes .git/hooks/pre-commit");
+  });
+
+  it("sees a shell redirect into .git/config", () => {
+    expect(
+      shell("echo '[core] fsmonitor = x' >> .git/config", at).review?.join(" "),
+    ).toContain("writes .git/config");
   });
 });

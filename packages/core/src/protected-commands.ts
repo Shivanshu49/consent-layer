@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { basename, dirname, extname, resolve } from "node:path";
+import { basename, dirname, extname, relative, resolve } from "node:path";
 import { runsCommands, tokenize } from "./manifest.js";
 import {
   DISTINCTIVE_NAMES,
@@ -9,6 +9,7 @@ import {
   expandHome,
   isPathName,
   newTargetCache,
+  pathForms,
   pathReach,
 } from "./protected-paths.js";
 
@@ -49,10 +50,17 @@ const GIT_READS = new Set([
 ]);
 /** Files whose content runs later: a write to one is asked about. */
 const RUNS_LATER = new Set([
-  "package.json", "makefile", "gnumakefile", ".bashrc", ".bash_profile", ".bash_login",
+  ".gitconfig", "package.json", "makefile", "gnumakefile", ".bashrc", ".bash_profile", ".bash_login",
   ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".kshrc",
   ".cshrc", ".tcshrc", "config.fish",
 ]); // prettier-ignore
+/** Commands that only show a file: reading a CLI entry file is fine, running or copying it is not. */
+const READERS = new Set([
+  "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "wc", "file", "stat", "ls", "diff",
+  "cmp", "md5sum", "sha1sum", "sha256sum", "sha512sum", "od", "hexdump", "strings",
+]); // prettier-ignore
+/** Commands that, anywhere in a command, can run or copy what a reader shows: `cat x | node`. */
+const RUNS_INPUT = new Set(["source", ".", "eval", "script", "tee", "xargs"]);
 /** Words before the command itself: `sudo -u x eval ...` runs `eval`. */
 const PREFIXES = new Set([
   "sudo", "doas", "env", "nohup", "time", "exec", "command", "builtin", "nice", "xargs",
@@ -138,14 +146,25 @@ const unescape = (s: string) =>
 /** One Unicode form, no format characters (zero-width, bidi), case kept. */
 const clean = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "");
 
-/** Escapes decoded, quotes dropped, `$HOME`, `${HOME}` and a leading `~` expanded. */
-const decoded = (s: string, home: string | undefined) => {
+/** A backslash before a line break joins the lines, as a shell reads it (`consent\<LF>:approve`). */
+const joinLines = (s: string) => s.replace(/\\\r?\n/g, "");
+
+/**
+ * Escapes decoded, quotes dropped, `$HOME`, `${HOME}`, a leading `~` and `~name` (that user's
+ * home, most likely first) expanded.
+ */
+const decoded = (s: string, spec: ProtectedPaths | undefined) => {
   const out = unescape(s).replace(/['"`]/g, "");
-  return home === undefined
+  return spec === undefined
     ? out
     : out
-        .replace(/\$\{HOME\}|\$HOME\b/g, home)
-        .replace(/(^|[\s=:;|&(>])~(?=\/|\s|$)/g, `$1${home}`);
+        .replace(/\$\{HOME\}|\$HOME\b/g, spec.home_dir)
+        .replace(
+          /(^|[\s=:;|&(>])(~[A-Za-z_][A-Za-z0-9_.-]*)(?=\/|\s|$)/g,
+          (_, before: string, word: string) =>
+            `${before}${expandHome(word, spec)[1] ?? word}`,
+        )
+        .replace(/(^|[\s=:;|&(>])~(?=\/|\s|$)/g, `$1${spec.home_dir}`);
 };
 
 /** `a{b,c}d` as `abd` and `acd`, innermost first; `capped` when there are too many to check. */
@@ -175,8 +194,20 @@ function expandBraces(s: string): { variants: string[]; capped: boolean } {
 }
 
 /**
+ * A piece made of words, as identifiers and file names are (`UserProfileCard2Widget`,
+ * `HTTPServer42`, `AddOAuth2Login`): words of two or more letters (`User`, `HTTP`, `card`), an
+ * acronym right before a word (`O` in `OAuth`, `XML` in `XMLHttp`) and numbers. Base64 of anything
+ * almost always has a lone lowercase letter or a `+` within 16 characters.
+ */
+const IDENTIFIER_PART =
+  /[A-Z]+(?=[A-Z][a-z])|[A-Z]{2,}(?![a-z])|[A-Z]?[a-z]{2,}|[0-9]+/g;
+const isIdentifier = (piece: string) =>
+  piece.replace(IDENTIFIER_PART, "") === "";
+
+/**
  * Base64-looking runs: 20+ characters with upper and lower case and a digit, and a piece without
- * `/` of 16+ characters (so `/home/u/Projects/MyApp2/src` is a path, not a blob).
+ * `/` of 16+ characters that is not made of words (so `/home/u/Projects/MyApp2/src` is a path and
+ * `src/components/UserProfileCard2Widget` a file name, not a blob).
  */
 const blobs = (s: string) =>
   (s.match(/[A-Za-z0-9+/]{20,}={0,2}/g) ?? []).filter(
@@ -184,7 +215,10 @@ const blobs = (s: string) =>
       /[A-Z]/.test(run) &&
       /[a-z]/.test(run) &&
       /[0-9]/.test(run) &&
-      run.split("/").some((piece) => piece.length >= 16),
+      run
+        .replace(/=+$/, "")
+        .split("/")
+        .some((piece) => piece.length >= 16 && !isIdentifier(piece)),
   );
 
 const isPathLike = (token: string) =>
@@ -458,6 +492,8 @@ interface Context {
   /** The CLI entry files (with and without extension), to resolve tokens against. */
   cli?: ProtectedPaths;
   cliAbsolute: string[];
+  /** Where Consent Layer is installed (from the CLI entry files): its code must not be loaded. */
+  installRoots: string[];
   /** Protected paths outside the workspace (the keys): a path that holds one is asked about. */
   keys?: ProtectedPaths;
   /** File names that, once a command has `cd`'d, may be a protected file or a CLI entry file. */
@@ -475,6 +511,7 @@ function context(spec?: ProtectedPaths): Context {
       needles: [],
       protectedAbsolute: [],
       cliAbsolute: [],
+      installRoots: [],
       bareNames: new Set(),
       pathTokens: 0,
       scanned: 0,
@@ -513,6 +550,14 @@ function context(spec?: ProtectedPaths): Context {
       ? { ...spec, paths: cliFiles.map((path) => ({ path, label: RUNS_CLI })) }
       : undefined,
     cliAbsolute: cliFiles.map((f) => f.toLowerCase()),
+    // `<root>/apps/api/dist/approve.js`
+    installRoots: [
+      ...new Set(
+        (spec.cli_files ?? []).map((f) =>
+          resolve(spec.base_dir, f, "../../../..").toLowerCase(),
+        ),
+      ),
+    ],
     keys: outside.length ? { ...spec, paths: outside } : undefined,
     bareNames: new Set(
       [
@@ -554,21 +599,30 @@ function runsCliByName(words: string[]): boolean {
   return false;
 }
 
-/** What a file a write reaches runs later as, e.g. `.git/hooks/pre-commit`, or undefined. */
-function runsLater(raw: string, spec?: ProtectedPaths): string | undefined {
-  let path = clean(raw).trim().replace(/\\/g, "/");
-  if (spec && (path === "~" || path.startsWith("~/")))
-    path = spec.home_dir + path.slice(1);
-  const absolute = resolve(spec?.base_dir ?? "/", path);
-  const folded = absolute.toLowerCase();
-  const name = basename(folded);
-  if (/\/\.git\/hooks\/[^/]+$/.test(folded)) return `.git/hooks/${name}`;
-  if (RUNS_LATER.has(name)) return name;
-  if (spec && name.endsWith(".sh")) {
-    try {
-      if (statSync(absolute).mode & 0o111) return basename(absolute);
-    } catch {
-      // not there yet: not executable
+/**
+ * What a file a write reaches runs later as, e.g. `.git/hooks/pre-commit`, `.git/config`
+ * (`core.fsmonitor`, `core.hooksPath`), or undefined. Checked where the path leads too: a write
+ * through `notes -> .git/hooks/pre-commit` writes the hook.
+ */
+function runsLater(
+  raw: string,
+  spec: ProtectedPaths | undefined,
+  cache: TargetCache,
+): string | undefined {
+  const path = clean(raw).trim().replace(/\\/g, "/");
+  const forms = spec ? pathForms(path, spec, cache) : [resolve("/", path)];
+  for (const absolute of forms) {
+    const folded = absolute.toLowerCase();
+    const name = basename(folded);
+    if (/\/\.git\/hooks\/[^/]+$/.test(folded)) return `.git/hooks/${name}`;
+    if (/\/\.git\/config$/.test(folded)) return ".git/config";
+    if (RUNS_LATER.has(name)) return name;
+    if (spec && name.endsWith(".sh")) {
+      try {
+        if (statSync(absolute).mode & 0o111) return basename(absolute);
+      } catch {
+        // not there yet: not executable
+      }
     }
   }
   return undefined;
@@ -594,24 +648,27 @@ function directoriesOf(
       .split(/\s+/)
       .map((w) => w.replace(/['"]/g, ""));
     if (words[0] !== "cd" && words[0] !== "pushd") continue;
-    const to = expandTilde(words[1] ?? "~", spec.home_dir);
+    const to = words[1] ?? "~";
     if (to === "-") continue;
-    for (const dir of [...dirs]) {
-      dirs.add(resolve(dir, to));
-      if (dirs.size > MAX_DIRS) {
-        note("couldn't follow every cd");
-        return [...dirs].slice(0, MAX_DIRS);
+    for (const dir of [...dirs])
+      for (const form of expandHome(to, spec)) {
+        dirs.add(resolve(dir, form));
+        if (dirs.size > MAX_DIRS) {
+          note("couldn't follow every cd");
+          return [...dirs].slice(0, MAX_DIRS);
+        }
       }
-    }
   }
   return [...dirs];
 }
 
-/** Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`. */
+/**
+ * Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`, and
+ * `--import`, `--require`, `-r`, `--loader` options.
+ */
 const IMPORTS =
-  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+)\s*['"`]?([^'"`)\s;,]+)/g;
-const expandTilde = (path: string, home: string) =>
-  path === "~" || path.startsWith("~/") ? home + path.slice(1) : path;
+  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+|--(?:import|require|loader|experimental-loader)=|--require\s+|(?:^|\s)-r\s+)\s*['"`]?([^'"`)\s;,]+)/g;
+const LOADS_OWN_CODE = "loads Consent Layer's own code";
 
 /**
  * Judges one string of a command-running call: a DENY (returned), or notes for review (added).
@@ -631,8 +688,8 @@ function judgeCommand(
     return undefined;
   }
   const { spec } = ctx;
-  const kept = clean(text);
-  const plain = decoded(kept, spec?.home_dir);
+  const kept = joinLines(clean(text));
+  const plain = decoded(kept, spec);
   const expanded =
     plain.length <= MAX_BRACE_TEXT
       ? expandBraces(plain)
@@ -649,10 +706,22 @@ function judgeCommand(
   for (const form of forms) {
     const lower = form.toLowerCase();
     const dirs = spec ? directoriesOf(form, spec, note) : ["/"];
+    const runsInput = runsWhatItReads(form);
     for (const segment of form.split(/[;&|()`\n]+/)) {
       const seg = segment.toLowerCase();
       const words = seg.trim().split(/\s+/).filter(Boolean);
       const mention = isMention(words);
+      // `cat apps/api/dist/approve.js` shows the CLI; `cat ... | node`, `cat ... > x.js` do not.
+      const reads =
+        !runsInput &&
+        !segment.includes(">") &&
+        READERS.has(commandOf(words)?.cmd ?? "");
+      const cliFile = () => {
+        if (reads) return undefined;
+        if (!mention) return RUNS_CLI;
+        note("mentions a Consent Layer command");
+        return undefined;
+      };
       if (CLI_SCRIPT.test(seg)) {
         if (!mention) return RUNS_CLI;
         note("mentions a Consent Layer command");
@@ -670,7 +739,7 @@ function judgeCommand(
         ...segment.matchAll(/>{1,2}\s*([^\s;&|<>]+)/g),
         ...segment.matchAll(/\btee\s+(?:-a\s+)?([^\s;&|<>]+)/g),
       ]) {
-        const later = runsLater(target[1]!, spec);
+        const later = runsLater(target[1]!, spec, ctx.targets);
         if (later) note(`writes ${later}, which runs commands later`);
       }
       if (!spec) continue;
@@ -689,8 +758,8 @@ function judgeCommand(
           const file = ctx.protectedAbsolute.find((p) => p.path === absolute);
           if (file) return `uses ${file.label}`;
           if (ctx.cliAbsolute.includes(absolute)) {
-            if (!mention) return RUNS_CLI;
-            note("mentions a Consent Layer command");
+            const deny = cliFile();
+            if (deny) return deny;
           }
         }
       }
@@ -722,8 +791,8 @@ function judgeCommand(
             ctx.cli &&
             pathReach(token, { ...ctx.cli, base_dir: dir }, ctx.targets).inside
           ) {
-            if (!mention) return RUNS_CLI;
-            note("mentions a Consent Layer command");
+            const deny = cliFile();
+            if (deny) return deny;
           }
           if (ctx.keys) {
             const holds = pathReach(
@@ -751,25 +820,47 @@ function judgeCommand(
               }
             }
             if (reached) return `uses ${reached.label}`;
-            if (runsCli && !mention) return RUNS_CLI;
+            const deny = runsCli ? cliFile() : undefined;
+            if (deny) return deny;
           }
         }
       }
     }
-    // `node -e "import('./approve.js')"`, `node -p "require('./dist/enroll.js')"`.
-    if (ctx.cli && wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
+    // `node -e "import('./approve.js')"`, `node -p "require('./dist/enroll.js')"`, and any of
+    // Consent Layer's own code: `@consent-layer/*`, `packages/*/dist` and `apps/*/dist` where it
+    // is installed (its key helpers, its approver client), rather than a list of helper names.
+    if (wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
       for (const m of form.matchAll(IMPORTS)) {
-        if (Buffer.byteLength(m[1]!) > MAX_PATH_BYTES) {
+        const specifier = m[1]!;
+        if (Buffer.byteLength(specifier) > MAX_PATH_BYTES) {
           note(
             "has a path longer than 4,096 bytes, so Consent Layer did not check it",
           );
           continue;
         }
-        for (const dir of dirs)
+        if (/^@consent-layer(?:\/|$)/i.test(specifier)) return LOADS_OWN_CODE;
+        if (!spec) continue;
+        for (const dir of dirs) {
           if (
-            pathReach(m[1]!, { ...ctx.cli, base_dir: dir }, ctx.targets).inside
+            ctx.cli &&
+            pathReach(specifier, { ...ctx.cli, base_dir: dir }, ctx.targets)
+              .inside
           )
             return RUNS_CLI;
+          for (const absolute of pathForms(
+            specifier,
+            { ...spec, base_dir: dir },
+            ctx.targets,
+          ))
+            for (const root of ctx.installRoots) {
+              const inside = relative(root, absolute.toLowerCase());
+              if (
+                /^(?:packages|apps)\/[^/]+\/dist(?:\/|$)/.test(inside) ||
+                /^node_modules\/@consent-layer(?:\/|$)/.test(inside)
+              )
+                return LOADS_OWN_CODE;
+            }
+        }
       }
     if (lower.includes("consent-layer"))
       note("mentions consent-layer (Consent Layer itself)");
@@ -779,9 +870,25 @@ function judgeCommand(
 
 const wordsOf = (text: string) => text.split(/[\s;&|()`]+/).filter(Boolean);
 
+/**
+ * Whether a command can run what one of its readers shows: a runtime, a shell or `source`
+ * anywhere in it (`cat x | node`), `tee`, or a command given by path (`./x.js`).
+ */
+const runsWhatItReads = (form: string) =>
+  shellSegments(form).some((words) => {
+    const c = commandOf(words);
+    return (
+      !!c &&
+      (RUNTIMES.has(c.cmd) ||
+        SHELLS.has(c.cmd) ||
+        RUNS_INPUT.has(c.cmd) ||
+        c.raw.includes("/"))
+    );
+  });
+
 /** Judges text a write would put in a file: literal mentions only (it does not run now). */
 function judgeContent(text: string, ctx: Context): string | undefined {
-  const kept = clean(text);
+  const kept = joinLines(clean(text));
   for (const form of [kept, unescape(kept)]) {
     const lower = form.toLowerCase();
     if (CLI_SCRIPT.test(lower)) return RUNS_CLI;
@@ -834,7 +941,7 @@ export function checkProtectedCommand(
       continue;
     }
     if (writes) {
-      const later = isPath ? runsLater(value, spec) : undefined;
+      const later = isPath ? runsLater(value, spec, ctx.targets) : undefined;
       if (later)
         notes.add(
           `${name} writes ${later}, which runs commands later, needs your review`,

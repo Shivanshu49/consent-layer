@@ -228,7 +228,7 @@ function passwdHome(user: string): string | undefined {
 
 /**
  * Every form `~` or `~name` may take: the home dir for `~`; for `~name`, the text as written (an
- * unknown user leaves it alone), that user's home from /etc/passwd, yours if it is you, and a
+ * unknown user leaves it alone), then yours if it is you, that user's home from /etc/passwd and a
  * sibling of yours (`/home/name`). Anything else is returned as it is.
  */
 export function expandHome(
@@ -241,14 +241,16 @@ export function expandHome(
   if (!m) return [path];
   const user = m[1]!;
   const rest = path.slice(m[0].length);
-  const homes = new Set([join(dirname(resolve(spec.home_dir)), user)]);
-  const known = passwdHome(user);
-  if (known) homes.add(known);
+  // Most likely first: you, then /etc/passwd, then a sibling of your home (`/home/name`).
+  const homes = new Set<string>();
   try {
     if (userInfo().username === user) homes.add(spec.home_dir);
   } catch {
     // no user name for this uid
   }
+  const known = passwdHome(user);
+  if (known) homes.add(known);
+  homes.add(join(dirname(resolve(spec.home_dir)), user));
   return [path, ...[...homes].map((home) => home + rest)];
 }
 
@@ -274,6 +276,8 @@ function resolveLikeKernel(
 ): Resolved {
   const pending = path.split("/").reverse();
   const out: string[] = [];
+  /** `/a`, `/a/b`, ...: the path so far at each depth, built once. */
+  const prefixes: string[] = [];
   /** Index in `out` of the first part that does not exist (nothing below it is looked up). */
   let missing = Number.POSITIVE_INFINITY;
   let hops = 0;
@@ -282,12 +286,14 @@ function resolveLikeKernel(
     if (part === "" || part === ".") continue;
     if (part === "..") {
       out.pop();
+      prefixes.pop();
       if (out.length <= missing) missing = Number.POSITIVE_INFINITY;
       continue;
     }
     out.push(part);
-    const here = `/${out.join("/")}`;
-    if (PROCESS_RELATIVE.test(here))
+    const here = `${prefixes.at(-1) ?? ""}/${part}`;
+    prefixes.push(here);
+    if (here.startsWith("/proc/") && PROCESS_RELATIVE.test(here))
       return { unresolved: "a /proc path that depends on the process" };
     if (out.length - 1 > missing) continue;
     let link = links.get(here);
@@ -308,7 +314,8 @@ function resolveLikeKernel(
     if (++hops > MAX_LINK_HOPS)
       return { unresolved: "more than 40 symbolic links" };
     out.pop();
-    if (link.startsWith("/")) out.length = 0;
+    prefixes.pop();
+    if (link.startsWith("/")) out.length = prefixes.length = 0;
     pending.push(...link.split("/").reverse());
   }
   return { path: `/${out.join("/")}` };
@@ -408,6 +415,19 @@ function targetsOf(spec: ProtectedPaths, cache: TargetCache): Targets {
 const within = (path: string, dir: string) =>
   path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
 
+/**
+ * Every absolute form a value may reach (see reachable()), for checks of their own (rule 1c: does
+ * a write land on a file that runs later?). None for a `file:` URL it cannot read.
+ */
+export function pathForms(
+  value: string,
+  spec: ProtectedPaths,
+  cache: TargetCache = newTargetCache(),
+): string[] {
+  const r = reachable(value, spec, cache.links);
+  return "refuse" in r ? [] : r.paths;
+}
+
 /** What one path-like value reaches. */
 export interface PathReach {
   /** It is, or is inside, a protected path, a `.env*` file or a `consent.config.json`. */
@@ -477,6 +497,8 @@ export function findProtectedPath(
   );
   const { values, capped } = pathValues(params, names);
   let unchecked: { param: string; why: string } | undefined;
+  // The same value twice (1,000 copies of one path) is looked at once.
+  const seen = new Map<string, PathReach>();
   for (const { param, value } of values) {
     if (Buffer.byteLength(value) > MAX_PATH_BYTES) {
       unchecked ??= { param, why: "one is longer than 4,096 bytes" };
@@ -490,7 +512,8 @@ export function findProtectedPath(
       );
       if (named) return { param, what: named.label };
     }
-    const reach = pathReach(value, spec, cache);
+    let reach = seen.get(value);
+    if (!reach) seen.set(value, (reach = pathReach(value, spec, cache)));
     if (reach.refuse) return { param, what: "", unchecked: reach.refuse };
     if (reach.inside) return { param, what: reach.inside };
     if (
