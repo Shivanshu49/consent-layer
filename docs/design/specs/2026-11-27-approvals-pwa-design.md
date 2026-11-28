@@ -1,6 +1,6 @@
 # P2.1 Approvals PWA: design
 
-Status: approved 2026-11-27 (proposal plus four changes). Section 9 lists what reading Better Auth 1.7.28 changed; those are the builder's calls, flagged for review.
+Status: approved 2026-11-27 (proposal plus four changes). Section 9 lists what reading Better Auth 1.7.28 changed; those are the builder's calls, flagged for review. **Re-planned 2026-11-28 (section 11): the desktop browser views and tightens; approving and every other loosening operation happens on a trusted display (the terminal, then a paired phone).** Section 11 overrides sections 5.2, 5.4, 5.5 and 7 where they differ.
 
 ## 1. Intent
 
@@ -129,6 +129,8 @@ Session theft, an agent driving the user's browser (step-up; code-gated credenti
 Each one: green checks, diff, approval, commit.
 
 1. **P2.1a, passkey auth in the API:** owner user and Better Auth tables (migration), enrolment codes and `consent:enroll`, endpoint allowlist, session-to-approver in `TokenGuard`, CSRF and Host checks, step-up on the four loosening routes, rate limits, audit events, `session.key`, docs and threat model.
+   Items 2 to 7 below are superseded by section 11 (order: P2.1b2a, P2.1b, P2.1c, P2.1b2b; P2.1a2 and P2.1e moved to the backlog). Kept for the record.
+
 2. **P2.1a2, fallback:** password + TOTP sign-in and TOTP step-up, code-gated (see 9.4).
 3. **P2.1b, web shell:** **first task:** the Next.js forwarder authenticates to the API with a shared secret read from a `chmod 600` key file (like the other keys: distinct, a protected path, never the environment), so the API can tell its forwarded headers from anyone else's on loopback; until then the API trusts no forwarded header. Then forwarding, CSP and headers, login/enrol/step-up client, kill switch bar, tokens and motion, PWA manifest, Playwright (virtual authenticator) and axe.
 4. **P2.1b2, trusted display** (added after review, H3; before the inbox). Enrolment moves off the browser an agent may drive (second review, H2 bypass): the terminal shows a QR code and the user enrols in their phone's browser over the private tunnel, or, for security keys, the terminal runs the ceremony itself through libfido2. Approvals of risk 3 or `untrusted_content` provenance must be confirmed outside the browser; the API refuses them from a session. Two ways, to be designed: `pnpm consent:approve <id>` (approver key; prints the full preview, reason, provenance detail and risk in the terminal, then asks), and web push to a phone with Approve/Deny action buttons (web push, formerly P2.1f, moves here). Open questions for the design: the phone has to reach the API to act (the private tunnel, so phone access moves ahead), and a notification that shows the preview conflicts with "no parameter values on lock screens" (5.5). `CONSENT_BROWSER_APPROVALS=off` (already shipped, and the default) turns browser approvals off entirely; `on` opts in.
@@ -153,3 +155,45 @@ Exact versions, recorded with their maintenance status in AGENTS.md as each is a
 ## 10. Left to the builder
 
 Table and column names beyond Better Auth's required schema, exact rate-limit numbers within the ranges above, error texts, file layout inside `apps/api`.
+
+## 11. Re-plan (approved 2026-11-28): the desktop browser views and tightens
+
+The P2.1a reviews showed the desktop browser is not a trusted display (H3: an agent driving it can redirect a step-up to another action; H2 bypass: it can swap its own passkey in at enrolment). So:
+
+- **Desktop browser:** view and tighten only: inbox, timeline, audit verify, deny, cancel, kill switch on. Where Approve would go, it says `Approve in your terminal: pnpm consent:approve <id>` (or "on your phone" once paired).
+- **Approving and every other loosening operation** (kill switch off, confirm or reject a revision, confirm or revoke a gateway) happen on a trusted display only: the terminal with the approver key now, a paired phone next.
+
+This replaces "approvals of risk 3 or untrusted provenance outside the browser" (section 7, item 4): no approval comes from the desktop browser at all.
+
+**Order:** P2.1b2a CLI approvals, P2.1b web shell, P2.1c inbox and timeline, P2.1b2b phone. Each touches auth or approvals, so each gets an independent read-only review before it is pushed. **Moved to the backlog:** P2.1a2 (password + TOTP: it would only sign the desktop in for viewing and tightening, a code typed into that browser can be redirected like a tap, and `consent:enroll --reset` is the recovery), the revisions and gateways screens (P2.1e; the CLI does both), and libfido2 enrolment in the terminal.
+
+### 11.1 P2.1b2a: CLI approvals
+
+- `pnpm consent:approve` lists the actions waiting for approval; `pnpm consent:approve <id>` and `pnpm consent:deny <id>` show the full preview and ask. `pnpm consent:kill-switch [status|on|off]`, `pnpm consent:revisions [<id> [confirm|reject]]` (shows the diff, each item "now" or "on confirm"; confirms with the `content_hash` it showed), `pnpm consent:gateways [<id> confirm|revoke]`.
+- The preview: action, server and tool, agent, status and expiry, risk in words, provenance and its detail, reason, rule, decision, and every `params_preview` entry as `path: value`. Every key and value goes through `forTerminal()`; line breaks in a value are shown as `⏎`. Values that were cut (`…`, `…(+N more)`) and hidden fields (`[redacted]`) are counted and called out. A value with non-ASCII characters gets a second line with those characters as code points (`p<U+0430>ypal.com`), against look-alike addresses.
+- Confirming means typing the operation's word: `approve`, `deny`, `off`, `confirm`, `reject` or `revoke` (case and surrounding spaces ignored). Anything else, or stdin that is not a terminal, sends nothing. Ctrl-C or EOF at any prompt (also `consent:enroll`'s) sends nothing and exits 130. `kill-switch on` asks nothing. Every printed line and question goes through `forTerminal()`.
+- The API's refusal (expired, already decided elsewhere, kill switch on, unknown id) is printed, sanitised, with nothing changed and exit code 1. Uses the approver key (one-minute token per call), never a session; the API already audits `via: "token"`. No API changes.
+- **Protected commands** (added at approval): a built-in DENY in core `decide()`, right after the protected-path check (rule 1c, `rule_id: protected_command`), for calls to tools that run commands whose strings reference the Consent Layer CLIs (`consent:<anything>`, the CLI entry files), core's key helpers (`signServiceToken`, `approverSecretFile`, `readKeyFile`), or any protected path (`.env*`, `consent.config.json`, key and state files). Strings are normalised first (Unicode NFKC, invisible characters, case, backslash escapes, quotes, `$HOME`/`${HOME}`/`~`, globs), and base64-looking blobs are decoded and checked; a blob also counts as a value Consent Layer could not read (`needs_review`: ASK, or DENY when untrusted at risk >= 2). A bare `consent-layer` mention is `needs_review` too (the reason names it), not a DENY. Because it is in `decide()`, it applies in the API, in the gateway on every call, offline and in the re-check before a held action runs. Best-effort: a determined agent with raw shell access as the same OS user is still the Phase 5 isolation problem, and the threat model says so.
+
+### 11.2 P2.1b: web shell (view and tighten)
+
+- **First task:** the Next.js forwarder authenticates to the API with a sixth key, `~/.config/consent-layer/forwarder.key` (`CONSENT_FORWARDER_SECRET_FILE`: `chmod 600`, distinct, a protected path, never the environment). Next 16's `proxy.ts` forwards `/api/*` with a one-minute HMAC token; the API answers `401` to a bad one and ignores every `x-forwarded-*` header unless it verifies.
+- The same `proxy.ts` sets the per-request nonce CSP and the headers of 5.7 and checks the Host allowlist.
+- Sign-in and `/enroll` pages use the browser's own WebAuthn JSON methods (`PublicKeyCredential.parseRequestOptionsFromJSON`, `parseCreationOptionsFromJSON`, `toJSON()`), no client library. Desktop passkeys are channel `desktop`.
+- Shell with the kill switch bar: on in one tap, pending until the API answers, then "On · N held actions cancelled"; off says `pnpm consent:kill-switch off`.
+- Design and motion tokens (CSS custom properties), `app/manifest.ts`, Playwright (CDP virtual authenticator) and axe. New dependencies pinned and listed in AGENTS.md.
+
+### 11.3 P2.1c: inbox and timeline (view, deny, cancel)
+
+- Inbox as in 5.4, with Deny on the left and, in Approve's place (same size and position), the terminal command with a copy button, so the phone can put the real Approve there.
+- Timeline: `GET /actions` gains an `agent` filter and a cursor; staged actions with their undo countdown and Cancel; Verify audit log.
+
+### 11.4 P2.1b2b: the phone as the trusted display
+
+- **Reach:** Tailscale Serve, documented, plus `pnpm consent:phone check` (Serve points at the app, Funnel is off, the origins match). **One origin:** `CONSENT_WEB_ORIGINS` becomes the `ts.net` origin only and the desktop opens the same URL (Better Auth takes one RP ID, 9.1); desktop passkeys are enrolled again once.
+- **Phone enrolment:** `pnpm consent:enroll --phone` shows a QR code in the terminal; the phone's browser runs the ceremony, so no desktop browser touches it. Enrolments and passkeys carry a `channel` (`desktop` | `phone`).
+- **Device key:** a passkey enrolled on the phone does not prove a request came from the phone: synced passkeys (iCloud Keychain, Google Password Manager) and hybrid sign-in let an agent-driven desktop browser use it. So the phone's enrolment page also creates a non-extractable WebCrypto key (ECDSA P-256, in IndexedDB) and registers its public key with the passkey; the terminal shows its fingerprint and activates both together. A phone approval needs the passkey step-up **and** a device-key signature over the step-up challenge, operation, target and content hash. A missing or invalid device key: the phone shows "Re-pair this phone" and the approval is refused, never a passkey-only fallback. Re-pairing is `pnpm consent:enroll --phone` from the terminal. `pnpm consent:passkeys list` shows each passkey's channel and device-key fingerprint; revoke removes both.
+- **The phone's approval page fetches and renders the action itself** from the API, never data passed from the desktop.
+- **Step-up only for phone passkeys with their device key;** desktop passkeys never get one, and `CONSENT_BROWSER_APPROVALS` is removed.
+- **Web push** (`vapid.key`, a seventh key, like the others): "<agent> wants to run <action>", no parameter values; tapping opens `/approvals/<id>` on the phone; a hand-written service worker; no action buttons on the notification.
+- **Threat model:** closes the step-up redirect and the enrolment swap for phone passkeys. A swapped desktop passkey still views and tightens (it can read every preview and the audit log, and deny, cancel and stop): documented.
