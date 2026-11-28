@@ -166,6 +166,16 @@ Design: section 11 of `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **`consent:enroll`** shows the link only if it is exactly `<a CONSENT_WEB_ORIGINS origin>/enroll#<code>`, through `forTerminal()`.
 - **Backlog:** L3, an HMAC (not a plain sha256) for the params hash in `proposals.json`.
 
+## Agreed decisions (2026-11-28, P2.1b2a fifth review)
+
+- **Rule 1b, directories:** a directory that holds a secret protected path (keys, credentials, `~/.config/consent-layer`, which is protected itself) is DENY at any risk. One that holds only the config file, `state_dir` or `manifests_dir` (the project, where the docs put the config) stays readable, or the project could not be listed; writes to it stay DENY except through context params (`repo_path`, `cwd`, `workspace`, `project`). Protected paths carry `secret`, set by the gateway.
+- **Rule 1b, resolution:** both `path.resolve()` and kernel-style (symlink before `..`) forms; `~name`; `file:` only as `file:///` or `file:/`, no host, no `%2F`/`%5C`, else DENY; `/proc/<pid>/cwd|root|fd|map_files` and link loops unresolvable (read DENY, write ASK).
+- **Rule 1c:** line continuations joined; loading Consent Layer's code from a runtime is DENY (instead of naming helpers); reading a CLI entry file is allowed only for plain readers with nothing in the command that runs or keeps it.
+- **Trusted display:** `GET /actions/:id/params` (Bearer, approver) returns every held param; only known credential formats are masked; secrets files are shown with a warning; `--full` for no clipping. Logs, preview and audit keep their redaction.
+- **provenance_detail:** values only as fingerprints (first 3 chars, length, sha256 prefix). **Denied calls:** no content summary.
+- **Re-check before running:** unfinished checks never run an action and never call it forged; retried within the lease.
+- **`pnpm consent:doctor`** checks the recommended setup; read-only, prints names and modes, never values.
+
 | Package | Pinned              | Licence | Maintenance (checked 2026-11-28)                                                                                                                                       |
 | ------- | ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tsx`   | 4.23.15 (dev, core) | MIT     | Latest release (2026-09-20), first published 2015; already in the lockfile as a vite peer. Only loads the worker's TypeScript in core's own tests; dist never uses it. |
