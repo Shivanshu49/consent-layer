@@ -170,8 +170,8 @@ consent-layer/
 - [ ] Security-key enrolment in the terminal through libfido2, so no browser touches the ceremony at all. Moved out of P2.1 on 2026-11-28.
 - [ ] Rule 1c, H1b (P2.1b2a review): read and check the files a command names (`bash run.sh`, `./x`, `python x.py`; regular files up to 64 KB; unreadable or larger: `needs_review`), again just before a held action runs, since a file can change after approval.
 - [ ] Rule 1c, L3: a manifest flag `runs_commands: true`, so a tool that runs commands under another name (`tmux.send_keys`, `tasks.run_task`) gets rule 1c. Spec change.
+- [ ] Written content's sha256 in previews and the audit log can be checked against guesses for short content (a password): use an HMAC with a key the API holds instead, if that matters.
 - [ ] Rule 1c, L6: resolve paths asynchronously and time-boxed (today up to 200 synchronous realpath calls per call, on paths the agent chooses: a hung network mount stalls the gateway). Same for protected paths (rule 1b).
-- [ ] Rule 1b caps fail open: `findProtectedPath` checks at most 200 path values and 4 levels of nesting and skips the rest silently (found while fixing rule 1c's caps). Make it ask, like rule 1c.
 - [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today, risk comes from name inference, plus user-local manifests such as the demo's Gmail ones.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.

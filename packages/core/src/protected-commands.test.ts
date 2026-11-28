@@ -530,7 +530,9 @@ describe("rule 1c: commands that build text it cannot read", () => {
     ["echo pbafrag | tr a-z n-za-m", "tr with ranges"],
     ['eval "$x"', "eval"],
     ["printf %b '\\x63'", "printf %b"],
-    ["echo ${!name}", "${!var}"],
+    ["${!cmd} --run", "${!var}"],
+    ['echo "$(rev <<< tnesnoc)"', "rev"],
+    ['sudo -u x eval "$y"', "eval"],
   ])("asks about %s, naming the tool", (command, tool) => {
     const check = shell(command);
     expect(check.hit).toBeUndefined();
@@ -539,12 +541,18 @@ describe("rule 1c: commands that build text it cannot read", () => {
     );
   });
 
-  it.each(["git rev-parse HEAD", "tr -d '\\n' < a.txt", "base64 file.txt"])(
-    "leaves look-alikes alone: %s",
-    (command) => {
-      expect(shell(command)).toEqual({});
-    },
-  );
+  it.each([
+    "git rev-parse HEAD",
+    "tr -d '\\n' < a.txt",
+    "base64 file.txt",
+    'git commit -m "rev 2 of the parser"',
+    'git commit -m "fix; rev 2"',
+    "grep -rn eval src/",
+    "echo ${!name}",
+    "rg 'base64 -d' docs/",
+  ])("leaves look-alikes alone: %s", (command) => {
+    expect(shell(command)).toEqual({});
+  });
 });
 
 describe("rule 1c: distinctive names, and a mention is not a run", () => {
@@ -602,5 +610,82 @@ describe("decide: written text is asked about, at the write's own risk", () => {
       reason:
         '"content" writes text that runs a Consent Layer command, needs your review.',
     });
+  });
+});
+
+describe("rule 1c stays linear, and asks about what is too long to read", () => {
+  it("asks about a 1 MB command without reading it, in under 50 ms", () => {
+    const huge = "base64 ".repeat(150_000);
+    const start = performance.now();
+    const check = shell(huge);
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(check.review).toContain(
+      note("is longer than 64 KB, so Consent Layer did not read it"),
+    );
+  });
+
+  it("reads 60 KB of adversarial text in linear time", () => {
+    for (const unit of ["base64 ", "printf ", "tr -a ", "{a,b}", "x;"]) {
+      const text = unit.repeat(Math.floor(60_000 / unit.length));
+      const start = performance.now();
+      shell(text);
+      expect(performance.now() - start, unit).toBeLessThan(200);
+    }
+  });
+
+  it("asks about written content that is too long to read", () => {
+    expect(
+      checkProtectedCommand(
+        "filesystem.write_file",
+        { path: "big.txt", content: "x".repeat(70_000) },
+        spec,
+        2,
+      ).review,
+    ).toEqual([
+      '"content" is longer than 64 KB, so Consent Layer did not read it, needs your review',
+    ]);
+  });
+});
+
+describe("rule 1c follows cd, and node -e imports", () => {
+  it.each([
+    "cd apps/api/dist && cp approve.js /tmp/x.mjs && node /tmp/x.mjs approve 01J",
+    "cd apps/api/dist && node -e \"import('./approve.js')\" approve 01J",
+    "cd apps/api && node -p \"require('./dist/enroll.js')\"",
+    "node --eval \"import('/work/apps/api/dist/passkeys.js')\"",
+    "cd apps/api/dist; ln -s approve.js /tmp/a.js",
+  ])(
+    "denies running or copying a CLI entry file from where the command cds: %s",
+    (command) => {
+      expect(shell(command).hit?.what).toBe("runs a Consent Layer command");
+    },
+  );
+
+  it("leaves files of the same name elsewhere alone", () => {
+    expect(shell("cd other && cp approve.js x.js")).toEqual({});
+  });
+
+  it("denies a bare key file name once the command is in its directory", () => {
+    expect(
+      shell("cd ~/.config/consent-layer && cat service.key").hit?.what,
+    ).toBe("uses the gateway's own secret file");
+  });
+});
+
+describe("rule 1c: pagers and object keys", () => {
+  it("treats --pager like --pre: a search that runs a program is not a mention", () => {
+    expect(
+      shell("ack --pager='pnpm consent:approve 01J' foo").hit,
+    ).toBeDefined();
+  });
+
+  it("checks object keys as strings", () => {
+    expect(
+      checkProtectedCommand(
+        "shell.exec",
+        { command: "env", args: { "pnpm consent:approve 01J": "" } },
+        spec,
+      ).hit,
+    ).toBeDefined();
   });
 });

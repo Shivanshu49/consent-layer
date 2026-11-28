@@ -59,7 +59,7 @@
     "reversible": false,
     "external": true,
     "affects": ["data"],
-    "params_preview": ["owner", "repo", "branch", "path", "message", "content"],
+    "params_preview": ["owner", "repo", "branch", "path", "message"],
     "description": "Create or update a file on a branch."
   },
   {

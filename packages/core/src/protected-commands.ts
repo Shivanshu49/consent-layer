@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { basename, dirname, extname, resolve } from "node:path";
 import { runsCommands, tokenize } from "./manifest.js";
 import {
+  DISTINCTIVE_NAMES,
   type ProtectedPaths,
   findProtectedPath,
   isPathName,
@@ -18,6 +19,12 @@ const MAX_DEPTH = 4;
 const MAX_STRINGS = 200;
 const MAX_PATH_TOKENS = 200;
 const MAX_BRACE_VARIANTS = 64;
+/** A string longer than this is asked about without being read (no scan of it can be slow). */
+const MAX_SCAN = 64 * 1024;
+/** Braces are expanded only in strings up to this long (64 variants of each). */
+const MAX_BRACE_TEXT = 8 * 1024;
+/** All the text one call may make rule 1c read; past it, the rest is asked about. */
+const MAX_TOTAL_SCAN = 2 * 1024 * 1024;
 /** A param is a command by its last word (`shell_command`, `run_args`), never a prefix (`scriptId`). */
 const COMMAND_PARAM = new Set([
   "command", "commands", "cmd", "cmds", "cmdline", "script", "scripts", "args", "argv",
@@ -25,8 +32,6 @@ const COMMAND_PARAM = new Set([
 ]); // prettier-ignore
 const CLI_NAMES = new Set(["approve", "enroll", "passkeys"]);
 const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "bun", "deno"]);
-/** Key file names no other project is likely to use: matched alone. Others need their directory. */
-const DISTINCTIVE = new Set(["approver.key", "audit-checkpoints.log"]);
 /** A segment that only searches or reads history mentions a CLI name; it does not run it. */
 const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
 const GIT_READS = new Set([
@@ -44,17 +49,23 @@ const RUNS_LATER = new Set([
   ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".kshrc",
   ".cshrc", ".tcshrc", "config.fish",
 ]); // prettier-ignore
-/** Tools that build text a literal check cannot read. */
-const OBFUSCATION: [RegExp, string][] = [
-  [/\bbase64\b[^;&|]*\s(?:-d|--decode)\b/, "base64 -d"],
-  [/\bopenssl\b[^;&|]*\s-d\b/, "openssl -d"],
-  [/\bxxd\b[^;&|]*\s-r/, "xxd -r"],
-  [/(?:^|[\s;&|(])rev(?=$|[\s;&|)<])/, "rev"],
-  [/(?:^|[\s;&|(])tr\s+(?:-[a-z]+\s+)*\S*[a-z0-9]-[a-z0-9]/, "tr with ranges"],
-  [/(?:^|[\s;&|(])eval(?=$|\s)/, "eval"],
-  [/\bprintf\b[^;&|]*%b/, "printf %b"],
-  [/\$\{!/, "${!var}"],
-];
+/** Words before the command itself: `sudo -u x eval ...` runs `eval`. */
+const PREFIXES = new Set([
+  "sudo", "doas", "env", "nohup", "time", "exec", "command", "builtin", "nice", "xargs",
+  "stdbuf", "timeout", "then", "do", "else", "if", "while", "until", "!",
+]); // prettier-ignore
+/** Options of those prefixes that take a value (`sudo -u user`, `nice -n 10`, `env -u NAME`). */
+const OPTS_WITH_VALUE = new Set([
+  "-u",
+  "-g",
+  "-n",
+  "-c",
+  "-C",
+  "-D",
+  "-s",
+  "-k",
+  "-t",
+]);
 const CLI_SCRIPT = /consent:[a-z]/;
 const KEY_HELPERS = /signservicetoken|approversecretfile|readkeyfile/;
 const RUNS_CLI = "runs a Consent Layer command";
@@ -96,8 +107,11 @@ function walk(params: Record<string, unknown>) {
     else if (Array.isArray(value))
       for (const item of value) visit(item, depth + 1, param, isPath);
     else
-      for (const [key, item] of Object.entries(value as object))
+      for (const [key, item] of Object.entries(value as object)) {
+        // A key is a string too: `{ args: { "pnpm consent:approve": "" } }`.
+        visit(key, depth + 1, param, false);
         visit(item, depth + 1, param, isPathName(key));
+      }
   };
   for (const [param, value] of Object.entries(params))
     visit(value, 0, param, isPathName(param));
@@ -193,6 +207,143 @@ const globReaches = (segments: string[], target: string) => {
 const withoutExt = (name: string) =>
   extname(name) ? name.slice(0, -extname(name).length) : name;
 
+/**
+ * A small shell reader: the words of each command segment, quotes removed. Splits at unquoted
+ * `;`, `&`, `|`, `(`, `)` and line breaks; `$(...)` and backticks, also inside double quotes, are
+ * segments of their own. Linear in the length of the text.
+ */
+export function shellSegments(text: string): string[][] {
+  interface Frame {
+    words: string[];
+    word: string;
+    inWord: boolean;
+    dq: boolean;
+    until: ")" | "`" | "";
+  }
+  const segments: string[][] = [];
+  const stack: Frame[] = [];
+  const frame = (until: Frame["until"]): Frame => ({
+    words: [],
+    word: "",
+    inWord: false,
+    dq: false,
+    until,
+  });
+  let f = frame("");
+  const endWord = () => {
+    if (f.inWord) f.words.push(f.word);
+    f.word = "";
+    f.inWord = false;
+  };
+  const endSegment = () => {
+    endWord();
+    if (f.words.length) segments.push(f.words);
+    f.words = [];
+  };
+  const open = (until: Frame["until"]) => {
+    stack.push(f);
+    f = frame(until);
+  };
+  const close = () => {
+    endSegment();
+    f = stack.pop() ?? frame("");
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (f.dq) {
+      if (c === "\\" && i + 1 < text.length) f.word += text[++i];
+      else if (c === '"') f.dq = false;
+      else if (c === "$" && text[i + 1] === "(") {
+        i++;
+        open(")");
+      } else if (c === "`") open("`");
+      else f.word += c;
+      continue;
+    }
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      f.word += text.slice(i + 1, end < 0 ? text.length : end);
+      f.inWord = true;
+      i = end < 0 ? text.length : end;
+    } else if (c === '"') {
+      f.dq = true;
+      f.inWord = true;
+    } else if (c === "\\" && i + 1 < text.length) {
+      f.word += text[++i];
+      f.inWord = true;
+    } else if (c === "$" && text[i + 1] === "(") {
+      i++;
+      open(")");
+    } else if (c === "`") {
+      if (f.until === "`") close();
+      else open("`");
+    } else if (c === ")" && f.until === ")") close();
+    else if (c === "\n" || ";&|()".includes(c)) endSegment();
+    else if (/\s/.test(c)) endWord();
+    else {
+      f.word += c;
+      f.inWord = true;
+    }
+  }
+  endSegment();
+  while (stack.length) close();
+  return segments;
+}
+
+/** The command a segment runs, past assignments and prefixes such as `sudo -u x` or `env`. */
+function commandOf(
+  words: string[],
+): { cmd: string; raw: string; args: string[] } | undefined {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+      i++;
+      continue;
+    }
+    const name = basename(w);
+    if (!PREFIXES.has(name))
+      return { cmd: name, raw: w, args: words.slice(i + 1) };
+    i++;
+    while (i < words.length && words[i]!.startsWith("-"))
+      i += OPTS_WITH_VALUE.has(words[i]!) ? 2 : 1;
+    if (name === "timeout" && /^\d/.test(words[i] ?? "")) i++;
+  }
+  return undefined;
+}
+
+/** The tool a segment uses to build text a literal check cannot read, in command position only. */
+function obfuscationOf(words: string[]): string | undefined {
+  const c = commandOf(words);
+  if (!c) return undefined;
+  const { cmd, raw, args } = c;
+  if (raw.startsWith("${!")) return "${!var}";
+  switch (cmd) {
+    case "base64":
+      return args.some((a) => a === "--decode" || /^-[a-z]*d/i.test(a))
+        ? "base64 -d"
+        : undefined;
+    case "openssl":
+      return args.includes("-d") ? "openssl -d" : undefined;
+    case "xxd":
+      return args.some((a) => a.startsWith("-r")) ? "xxd -r" : undefined;
+    case "rev":
+      return "rev";
+    case "tr":
+      return args.some(
+        (a) => !a.startsWith("-") && /[a-z0-9]-[a-z0-9]/i.test(a),
+      )
+        ? "tr with ranges"
+        : undefined;
+    case "eval":
+      return "eval";
+    case "printf":
+      return args.some((a) => a.includes("%b")) ? "printf %b" : undefined;
+    default:
+      return undefined;
+  }
+}
+
 interface Context {
   spec?: ProtectedPaths;
   /** Substrings that name a protected path: absolute, from home, `dir/file`, a distinctive name. */
@@ -203,7 +354,11 @@ interface Context {
   cliAbsolute: string[];
   /** Protected paths outside the workspace (the keys): a path that holds one is asked about. */
   keys?: ProtectedPaths;
+  /** File names that, once a command has `cd`'d, may be a protected file or a CLI entry file. */
+  bareNames: Set<string>;
   pathTokens: number;
+  /** Characters read so far in this call (MAX_TOTAL_SCAN). */
+  scanned: number;
 }
 
 function context(spec?: ProtectedPaths): Context {
@@ -212,7 +367,9 @@ function context(spec?: ProtectedPaths): Context {
       needles: [],
       protectedAbsolute: [],
       cliAbsolute: [],
+      bareNames: new Set(),
       pathTokens: 0,
+      scanned: 0,
     };
   const home = resolve(spec.home_dir).toLowerCase();
   const base = resolve(spec.base_dir);
@@ -227,7 +384,7 @@ function context(spec?: ProtectedPaths): Context {
     if (path.startsWith(`${home}/`)) out.push([path.slice(home.length), what]);
     if (extname(path)) {
       out.push([`${basename(dirname(path))}/${name}`, what]);
-      if (DISTINCTIVE.has(name)) out.push([name, what]);
+      if (DISTINCTIVE_NAMES.has(name)) out.push([name, what]);
     }
     return out;
   });
@@ -248,14 +405,25 @@ function context(spec?: ProtectedPaths): Context {
       : undefined,
     cliAbsolute: cliFiles.map((f) => f.toLowerCase()),
     keys: outside.length ? { ...spec, paths: outside } : undefined,
+    bareNames: new Set(
+      [
+        ...protectedAbsolute.map((p) => p.path),
+        ...cliFiles.map((f) => f.toLowerCase()),
+      ]
+        .map((p) => basename(p))
+        .filter((name) => name !== ""),
+    ),
     pathTokens: 0,
+    scanned: 0,
   };
 }
 
 /** `grep ...`, `rg ...` (without a preprocessor), `git log|grep|show|diff|blame|commit ...`. */
 function isMention(words: string[]): boolean {
   const cmd = basename(words[0] ?? "");
-  if (SEARCHES.has(cmd)) return !words.some((w) => w.startsWith("--pre"));
+  // A preprocessor or pager runs a program: `rg --pre x`, `ack --pager x` is not a mention.
+  if (SEARCHES.has(cmd))
+    return !words.some((w) => w.startsWith("--pre") || w.startsWith("--pager"));
   return cmd === "git" && GIT_READS.has(words[1] ?? "");
 }
 
@@ -290,9 +458,16 @@ function runsLater(raw: string, spec?: ProtectedPaths): string | undefined {
   return undefined;
 }
 
+/** Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`. */
+const IMPORTS =
+  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+)\s*['"`]?([^'"`)\s;,]+)/g;
+const expandTilde = (path: string, home: string) =>
+  path === "~" || path.startsWith("~/") ? home + path.slice(1) : path;
+
 /**
  * Judges one string of a command-running call: a DENY (returned), or notes for review (added).
- * Checked per command segment (`;`, `&`, `|`, `(`, backticks), as written and normalised.
+ * Checked per command segment (`;`, `&`, `|`, `(`, backticks), as written and normalised, with
+ * relative paths resolved from where the command has `cd`'d to.
  */
 function judgeCommand(
   text: string,
@@ -300,18 +475,34 @@ function judgeCommand(
   ctx: Context,
   notes: Set<string>,
 ): string | undefined {
-  const { spec } = ctx;
-  const kept = clean(text);
-  const expanded = expandBraces(decoded(kept, spec?.home_dir));
-  if (expanded.capped)
-    notes.add(`${name} couldn't expand every {…}, needs your review`);
   const note = (what: string) =>
     notes.add(`${name} ${what}, needs your review`);
-  for (const form of [kept, ...expanded.variants]) {
+  if (text.length > MAX_SCAN) {
+    note("is longer than 64 KB, so Consent Layer did not read it");
+    return undefined;
+  }
+  const { spec } = ctx;
+  const kept = clean(text);
+  const plain = decoded(kept, spec?.home_dir);
+  const expanded =
+    plain.length <= MAX_BRACE_TEXT
+      ? expandBraces(plain)
+      : { variants: [plain], capped: /\{[^{}]*,[^{}]*\}/.test(plain) };
+  if (expanded.capped) note("couldn't expand every {…}");
+  const forms = [kept, ...expanded.variants];
+  ctx.scanned += forms.reduce((n, f) => n + f.length, 0);
+  if (ctx.scanned > MAX_TOTAL_SCAN) {
+    note("couldn't check every value (too much text)");
+    return undefined;
+  }
+  for (const words of shellSegments(kept)) {
+    const tool = obfuscationOf(words);
+    if (tool) note(`uses ${tool}, so Consent Layer can't read what it runs`);
+  }
+  for (const form of forms) {
     const lower = form.toLowerCase();
-    for (const [pattern, tool] of OBFUSCATION)
-      if (pattern.test(lower))
-        note(`uses ${tool}, so Consent Layer can't read what it runs`);
+    let cwd = spec ? resolve(spec.base_dir) : "/";
+    const cwds = new Set([cwd]);
     for (const segment of form.split(/[;&|()`\n]+/)) {
       const seg = segment.toLowerCase();
       const words = seg.trim().split(/\s+/).filter(Boolean);
@@ -337,6 +528,32 @@ function judgeCommand(
         if (later) note(`writes ${later}, which runs commands later`);
       }
       if (!spec) continue;
+      const plainWords = segment
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.replace(/['"]/g, ""));
+      if (plainWords[0] === "cd" || plainWords[0] === "pushd") {
+        const to = plainWords[1];
+        if (to !== "-") {
+          cwd = resolve(cwd, expandTilde(to ?? "~", spec.home_dir));
+          cwds.add(cwd);
+        }
+      }
+      const here: ProtectedPaths = { ...spec, base_dir: cwd };
+      // A bare name, once the command is in its directory: `cd ~/.config/consent-layer && cat
+      // service.key`, `cd apps/api/dist && cp approve.js /tmp`.
+      for (const word of plainWords) {
+        if (isPathLike(word) || !ctx.bareNames.has(word.toLowerCase()))
+          continue;
+        const absolute = resolve(cwd, word).toLowerCase();
+        const file = ctx.protectedAbsolute.find((p) => p.path === absolute);
+        if (file) return `uses ${file.label}`;
+        if (ctx.cliAbsolute.includes(absolute)) {
+          if (!mention) return RUNS_CLI;
+          note("mentions a Consent Layer command");
+        }
+      }
       for (const token of segment.split(/[\s=,<>]+/)) {
         if (!isPathLike(token)) continue;
         if (ctx.pathTokens >= MAX_PATH_TOKENS) {
@@ -344,20 +561,25 @@ function judgeCommand(
           break;
         }
         ctx.pathTokens++;
-        const hit = findProtectedPath({ path: token }, spec, 0);
+        const hit = findProtectedPath({ path: token }, here, 0);
         if (hit) return `uses ${hit.what}`;
-        if (ctx.cli && findProtectedPath({ path: token }, ctx.cli, 0)) {
+        if (
+          ctx.cli &&
+          findProtectedPath({ path: token }, { ...ctx.cli, base_dir: cwd }, 0)
+        ) {
           if (!mention) return RUNS_CLI;
           note("mentions a Consent Layer command");
         }
         if (ctx.keys) {
-          const holds = findProtectedPath({ path: token }, ctx.keys, 1);
+          const holds = findProtectedPath(
+            { path: token },
+            { ...ctx.keys, base_dir: cwd },
+            1,
+          );
           if (holds) note(`points at a directory that holds ${holds.what}`);
         }
         if (/[*?[]/.test(token)) {
-          const segments = resolve(spec.base_dir, token)
-            .toLowerCase()
-            .split("/");
+          const segments = resolve(cwd, token).toLowerCase().split("/");
           const reached = ctx.protectedAbsolute.find((p) =>
             globReaches(segments, p.path),
           );
@@ -367,11 +589,21 @@ function judgeCommand(
         }
       }
     }
+    // `node -e "import('./approve.js')"`, `node -p "require('./dist/enroll.js')"`.
+    if (ctx.cli && wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
+      for (const m of form.matchAll(IMPORTS))
+        for (const dir of cwds)
+          if (
+            findProtectedPath({ path: m[1]! }, { ...ctx.cli, base_dir: dir }, 0)
+          )
+            return RUNS_CLI;
     if (lower.includes("consent-layer"))
       note("mentions consent-layer (Consent Layer itself)");
   }
   return undefined;
 }
+
+const wordsOf = (text: string) => text.split(/[\s;&|()`]+/).filter(Boolean);
 
 /** Judges text a write would put in a file: literal mentions only (it does not run now). */
 function judgeContent(text: string, ctx: Context): string | undefined {
@@ -421,6 +653,12 @@ export function checkProtectedCommand(
     );
   for (const { param, value, isPath } of values) {
     const name = `"${param.slice(0, 64)}"`;
+    if (value.length > MAX_SCAN) {
+      notes.add(
+        `${name} is longer than 64 KB, so Consent Layer did not read it, needs your review`,
+      );
+      continue;
+    }
     if (writes) {
       const later = isPath ? runsLater(value, spec) : undefined;
       if (later)

@@ -148,14 +148,14 @@ A manifest in your own `manifests_dir` with the same `action` replaces the bundl
 
 ## Protected paths
 
-Built in, before every policy, and not configurable: a tool call is denied if any path-like parameter (`path`, `paths`, `file`, `filename`, `source`, `destination`, `target`, `dir`, …, also nested) points at:
+Built in, before every policy, and not configurable: a tool call is denied if any path-like parameter (`path`, `paths`, `file`, `filename`, `source`, `destination`, `target`, `dir`, …, also nested), or any other value that looks like a path whatever its parameter is called (it starts with `/`, `~/`, `./`, `../`, `file:` or a drive letter, or it is `.env*`, `consent.config.json` or a protected file's name; `uri`, `url` and `name` count; written content does not), points at:
 
 - a `.env*` file or directory, anywhere;
 - a `consent.config.json`, anywhere, and the gateway's own config file;
 - the gateway's `state_dir` and your `manifests_dir`;
 - the approver secret file (by default `~/.config/consent-layer/approver.key`).
 
-The path is resolved the way the OS would before comparing: relative to the folder that holds `consent.config.json`, `~` and `file://` expanded, `../` collapsed, symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded. Writes (risk 1 and up) are also refused on a directory that contains one of these paths, since moving or deleting it would reach them. A held action is checked again just before it runs, in case a path became a symlink meanwhile.
+The path is resolved the way the OS would before comparing: relative to the folder that holds `consent.config.json`, `~` and `file://` expanded, `../` collapsed, symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded. Writes (risk 1 and up) are also refused on a directory that contains one of these paths, since moving or deleting it would reach them. A bare `approver.key` or `audit-checkpoints.log` names that file wherever the call means it. A call with more than 1,000 such values, or nested deeper than 32, is denied: a read that cannot check all its paths does not run. A held action is checked again just before it runs, in case a path became a symlink meanwhile.
 
 This covers tools that take paths. Commands get a check of their own (next section), which is best-effort, so tools that run commands or code are still risk 3 by default and asked about every time: read the command before you approve it, because an approved `cat .env` that slipped past the check reads the file. See the [threat model](./THREAT_MODEL.md).
 
@@ -167,25 +167,25 @@ Built in, right after protected paths, and not configurable. **It is a net for l
 
 Denied (`protected_command`):
 
-- running a Consent Layer CLI: `consent:<anything>` (`pnpm consent:approve`, `npm run consent:enroll`, through `script -qc`, `expect`, `bash -c`, `echo ... | sh`), an entry file by where it is really installed (`apps/api/dist/approve.js`, however the path is written, with or without `.js`, by glob), or `approve`, `enroll` or `passkeys` given to `node`, `tsx`, `bun` or `deno` (`cd apps/api/dist && node approve.js`);
+- running a Consent Layer CLI: `consent:<anything>` (`pnpm consent:approve`, `npm run consent:enroll`, through `script -qc`, `expect`, `bash -c`, `echo ... | sh`), an entry file by where it is installed (`apps/api/dist/approve.js`): written absolute or relative, resolved from the directory the command has `cd`'d into, with or without `.js`, by glob, or loaded by `node -e`/`--eval`/`-p`/`--import` (`import('./approve.js')`, `require(...)`); or `approve`, `enroll` or `passkeys` given to `node`, `tsx`, `bun` or `deno`. A copy made by a program the agent wrote is not caught;
 - core's key helpers (`signServiceToken`, `approverSecretFile`, `readKeyFile`) outside a search;
-- any protected path: `.env*`, `consent.config.json`, the key files, the audit checkpoint log, `state_dir`, `manifests_dir`, by full path, from your home directory, as `consent-layer/service.key`, or, for the distinctive names `approver.key` and `audit-checkpoints.log`, by file name alone. A generic name such as `service.key` in another project is not matched.
+- any protected path: `.env*`, `consent.config.json`, the key files, the audit checkpoint log, `state_dir`, `manifests_dir`, by full path, from your home directory, as `consent-layer/service.key`, or, for the distinctive names `approver.key` and `audit-checkpoints.log`, by file name alone. A generic name such as `service.key` in another project is not matched, unless the command has `cd`'d into the key's directory (`cd ~/.config/consent-layer && cat service.key` is denied).
 
 Asked about instead (`needs_review`: ASK, or DENY when the call came from content the agent read at risk 2 or more; each reason names the parameter and what was found):
 
-- a search or log that only mentions a CLI name or a key helper: `grep`, `egrep`, `fgrep`, `rg` (without `--pre`), `ag`, `ack`, and `git log`, `grep`, `show`, `diff`, `blame`, `commit`, `status`. A key path is still denied there (`grep x ~/.config/consent-layer/approver.key` reads the key);
+- a search or log that only mentions a CLI name or a key helper: `grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack` (without `--pre` or `--pager`, which run a program), and `git log`, `grep`, `show`, `diff`, `blame`, `commit`, `status`. A key path is still denied there (`grep x ~/.config/consent-layer/approver.key` reads the key);
 - a path that holds a key or the state directory outside your workspace: `~`, `~/.config`, `tar czf - ~/.config`, `find ~/.config -name '*.key'`;
-- tools that build text a literal check cannot read: `base64 -d`, `openssl ... -d`, `xxd -r`, `rev`, `tr` with ranges, `eval`, `printf %b`, `${!var}`; and base64-looking blobs (decoded and checked too: a hit is denied);
+- tools that build text a literal check cannot read, when they are the command a segment runs (not inside a quoted argument or a search pattern; `sudo`, `env`, `xargs` and the like are looked past): `base64 -d`, `openssl ... -d`, `xxd -r`, `rev`, `tr` with ranges, `eval`, `printf %b`, `${!var}`; and base64-looking blobs (decoded and checked too: a hit is denied);
 - a bare `consent-layer` (`npx consent-layer`, a `@consent-layer/*` package), so an agent can still work in a Consent Layer checkout once you approve;
 - a shell redirect or `tee` into a file that runs commands later (below);
-- anything it could not check: more than 200 strings, nesting deeper than 4, more than 200 path words, or more than 64 brace expansions. Nothing is skipped silently.
+- anything it could not check: a string over 64 KB (asked about without being read), more than 200 strings (object keys count), nesting deeper than 4, more than 200 path words, more than 64 brace expansions (braces are expanded in strings up to 8 KB), or more than 2 MB of text in one call. Nothing is skipped silently, and no check takes more than linear time.
 
 **Writes.** A call that writes files (risk 1 or more, with a path parameter) is asked about when:
 
 - what it writes would reach Consent Layer: the same literal checks as above, on the content (`content`, `edits`, `files[].content`, ...), never denied, since editing docs or code that mention the CLIs is normal;
 - the file it writes runs commands later: `.git/hooks/*`, `package.json`, a `Makefile`, shell start-up files (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `config.fish`, ...), or a `.sh` file that is executable.
 
-The bundled filesystem and GitHub manifests show what a write puts in the file (`content`, `edits`, `files`) in the preview, clipped to 200 characters like every preview, so a script is never approved unseen. Previews are stored with the action and in the audit log, so that clipped text is kept too.
+**Written content is never stored or logged.** Previews, the gateway's log, the actions table and the audit log hold only its size and sha256 (`[content: 1234 bytes, sha256 …]`), whatever a manifest lists, and a denied write carries none anywhere. You see it when you approve: `pnpm consent:approve <id>` asks the API for it, decrypted from the held params, with secrets redacted (API keys, PEM blocks, JWTs, `_authToken=`, `password=`, `KEY=value` values, high-entropy tokens); a secrets file's content (`.env*`, keys, `.npmrc`, `~/.ssh`, ...) is never shown.
 
 **What it does not stop.** Anything that is not a literal mention: a word split across shell variables (`a=consent; pnpm $a:approve`), text built by a program the agent wrote, a script written now and run later by a command that does not name it (`bash run.sh` with a file written without the exec bit; reading the files a command names is in the backlog), a tool that runs commands under another name (`tmux.send_keys`), and any code the agent runs as you, which can read the approver key and sign its own tokens. Run agents as a separate OS user or in a container ([threat model](./THREAT_MODEL.md#recommended-setup)); Phase 5 makes that the default.
 

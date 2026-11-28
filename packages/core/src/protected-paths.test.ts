@@ -119,7 +119,7 @@ describe("protected paths", () => {
     expect(hit({ path: "~/.config" }, 3)).toBe("the approver secret file");
   });
 
-  it("looks at every path-like param, nested and in arrays, and only those", () => {
+  it("looks at every path-like param, nested and in arrays, and at values that look like paths", () => {
     expect(hit({ paths: ["notes.txt", ".env"] })).toBe("a .env file");
     expect(hit({ source: "notes.txt", destination: ".env" }, 2)).toBe(
       "a .env file",
@@ -128,7 +128,10 @@ describe("protected paths", () => {
     expect(
       hit({ edits: [{ old_text: ".env" }], path: "notes.txt" }),
     ).toBeUndefined();
-    expect(hit({ body: ".env", to: ".env", query: ".env" })).toBeUndefined();
+    // Any value that is a protected file's name counts, whatever its param (M3); written content
+    // never does.
+    expect(hit({ body: ".env" })).toBe("a .env file");
+    expect(hit({ content: ".env", newText: ".env" })).toBeUndefined();
     expect(hit({ path: "notes.txt" })).toBeUndefined();
     expect(hit({ path: "env.txt" })).toBeUndefined();
     expect(hit({ path: "sub/config.json" })).toBeUndefined();
@@ -166,5 +169,71 @@ describe("decide: protected paths come right after the kill switch", () => {
         { protected_paths: spec },
       ).decision,
     ).toBe("ALLOW");
+  });
+});
+
+describe("protected paths: every value is checked, or the call does not run", () => {
+  const readMany: Manifest = {
+    action: "filesystem.read_multiple_files",
+    risk: 0,
+    reversible: true,
+    external: false,
+    affects: ["data"],
+    description: "Read several files.",
+  };
+  const read = (params: Record<string, unknown>) =>
+    decide(
+      { manifest: readMany, params, provenance: "user" },
+      { protected_paths: spec },
+    );
+
+  it("checks the 201st path of a read (it used to stop at 200)", () => {
+    expect(
+      read({ paths: [...Array<string>(200).fill("notes.txt"), key] }),
+    ).toMatchObject({
+      decision: "DENY",
+      rule_id: "protected_path",
+    });
+  });
+
+  it("denies a read with more paths than it checks", () => {
+    expect(read({ paths: Array<string>(1001).fill("notes.txt") })).toEqual({
+      decision: "DENY",
+      rule_id: "protected_path",
+      reason:
+        'Blocked: couldn\'t check every path in "paths" (more than 1,000, or nested deeper than 32), so it does not run.',
+    });
+  });
+
+  it("denies a read nested deeper than it looks", () => {
+    let deep: unknown = "notes.txt";
+    for (let i = 0; i < 34; i++) deep = [deep];
+    expect(read({ paths: deep }).reason).toContain(
+      'couldn\'t check every path in "paths"',
+    );
+  });
+
+  it.each([
+    [{ uri: `file://${work}/.env` }, "uri"],
+    [{ url: key }, "url"],
+    [{ name: "~/.config/consent-layer/approver.key" }, "name"],
+    [{ name: ".env" }, "name"],
+    [{ name: "approver.key" }, "name"],
+    [{ resource: { href: "../work/.env.local" } }, "resource"],
+  ])(
+    "treats a value that looks like a path as one, whatever its param is called: %j",
+    (params, param) => {
+      expect(findProtectedPath(params, spec, 0)?.param).toBe(param);
+    },
+  );
+
+  it.each([
+    { name: "service.key" },
+    { query: "/search me" },
+    { url: "https://example.com/.env" },
+    { text: "see /etc/hosts" },
+    { subject: "notes.txt" },
+  ])("leaves values that are not paths alone: %j", (params) => {
+    expect(findProtectedPath(params, spec, 0)).toBeUndefined();
   });
 });

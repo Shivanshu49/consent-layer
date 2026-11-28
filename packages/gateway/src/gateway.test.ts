@@ -1377,6 +1377,44 @@ describe("gateway: protected paths (built-in deny)", () => {
     expect(files.ran).toEqual(["read notes.txt"]);
   });
 
+  it("keeps written content out of its log, even for a write it denies (a .env file)", async () => {
+    const files = await fakeFiles();
+    const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
+    const { agent, events, fake } = await connect([files.upstream], {
+      protectedPaths: files.protectedPaths,
+      // A local manifest that lists content in its preview: still only size and sha256.
+      manifests: new Map([
+        [
+          "files.write_file",
+          {
+            action: "files.write_file",
+            risk: 2,
+            reversible: false,
+            external: false,
+            affects: ["data"],
+            description: "Write a file.",
+            params_preview: ["path", "content"],
+          },
+        ],
+      ]),
+    });
+    const denied = await agent.callTool({
+      name: "files__write_file",
+      arguments: { path: ".env", content: secret },
+    });
+    expect(denied.isError).toBe(true);
+    const held = await agent.callTool({
+      name: "files__write_file",
+      arguments: { path: "notes.txt", content: secret },
+    });
+    expect(text(held)).toContain("Not run yet");
+    const logged = JSON.stringify(events);
+    expect(logged).not.toContain("sk-live");
+    expect(logged).toContain("sha256");
+    expect(fake.calls.propose).toHaveLength(2);
+    expect(files.ran).toEqual([]);
+  });
+
   it("checks again right before a held action runs: a path swapped for a symlink to .env is refused", async () => {
     const files = await fakeFiles();
     const { agent, fake } = await connect([files.upstream], {

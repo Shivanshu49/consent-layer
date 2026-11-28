@@ -183,11 +183,17 @@ describe("loadAllManifests", () => {
     expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
     expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
     expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
-    // What a write puts in a file is shown (clipped), so a script is never approved unseen.
-    expect(manifests.get("filesystem.write_file")?.params_preview).toContain(
-      "content",
-    );
-    expect(manifests.get("filesystem.edit_file")?.params_preview).toContain(
+    // Written content is never previewed, logged or audited: only its size and sha256 (core
+    // redactParams); the approval view shows it decrypted from the held params, redacted.
+    for (const action of [
+      "filesystem.write_file",
+      "filesystem.edit_file",
+      "github.create_or_update_file",
+    ])
+      expect(manifests.get(action)?.params_preview ?? []).not.toContain(
+        "content",
+      );
+    expect(manifests.get("filesystem.edit_file")?.params_preview).not.toContain(
       "edits",
     );
     expect(manifests.get("github.merge_pull_request")).toMatchObject({

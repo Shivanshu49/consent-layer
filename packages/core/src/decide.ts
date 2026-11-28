@@ -158,7 +158,9 @@ function evaluate(
       return {
         decision: "DENY",
         rule_id: "protected_path",
-        reason: `Blocked: "${hit.param.slice(0, 64)}" points at ${hit.what}, which agents may not read or change.`,
+        reason: hit.capped
+          ? `Blocked: couldn't check every path in "${hit.param.slice(0, 64)}" (more than 1,000, or nested deeper than 32), so it does not run.`
+          : `Blocked: "${hit.param.slice(0, 64)}" points at ${hit.what}, which agents may not read or change.`,
       };
     }
   }
