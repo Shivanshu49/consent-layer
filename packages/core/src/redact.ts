@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { type Manifest, tokenize } from "./manifest.js";
+import { isPathName } from "./protected-paths.js";
 
 export const REDACTED = "[redacted]";
 const MAX_STRING = 200;
@@ -47,7 +48,27 @@ export function contentSummary(value: unknown): string {
   return `[content: ${Buffer.byteLength(text)} bytes, sha256 ${createHash("sha256").update(text).digest("hex")}]`;
 }
 
-function clip(value: unknown, depth: number): unknown {
+/** On a write, the only text params a preview shows as text, besides its paths. */
+const WRITE_METADATA = new Set([
+  "message",
+  "branch",
+  "owner",
+  "repo",
+  "encoding",
+  "mode",
+]);
+
+/**
+ * Whether a write keeps `name`'s value as written: a path, a little metadata, or a number or
+ * boolean. Any other text could be what it writes (`text`, `data`, `body`): only its summary.
+ */
+const writeShows = (name: string, value: unknown) =>
+  isPathName(name) ||
+  WRITE_METADATA.has(name.toLowerCase()) ||
+  value === null ||
+  (typeof value !== "string" && typeof value !== "object");
+
+function clip(value: unknown, depth: number, write: boolean): unknown {
   if (typeof value === "string") {
     return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}…` : value;
   }
@@ -56,45 +77,74 @@ function clip(value: unknown, depth: number): unknown {
   if (Array.isArray(value)) {
     const items = value
       .slice(0, MAX_ITEMS)
-      .map((item) => clip(item, depth + 1));
+      .map((item) => clip(item, depth + 1, write));
     const hidden = value.length - MAX_ITEMS;
     return hidden > 0 ? [...items, `…(+${hidden} more)`] : items;
   }
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      isContentKey(key)
+      isContentKey(key) || (write && !writeShows(key, item))
         ? contentSummary(item)
         : looksSecret(key)
           ? REDACTED
-          : clip(item, depth + 1),
+          : clip(item, depth + 1, write),
     ]),
   );
+}
+
+/**
+ * Whether a write names a secrets file (`.env`, keys, `.npmrc`, `~/.ssh`, ...) anywhere under a
+ * path param. Past 1,000 values or 32 levels it says yes (fail closed: nothing is previewed).
+ */
+function writesSecretsFile(params: Record<string, unknown>): boolean {
+  let left = 1000;
+  const visit = (value: unknown, path: boolean, depth: number): boolean => {
+    if (--left < 0 || depth > 32) return true;
+    if (typeof value === "string") return path && isSecretPath(value);
+    if (Array.isArray(value))
+      return value.some((item) => visit(item, path, depth + 1));
+    if (!value || typeof value !== "object") return false;
+    // A path is a string under a path-named key, or in a list there (`files: [...]`).
+    return Object.entries(value).some(([key, item]) =>
+      visit(item, isPathName(key), depth + 1),
+    );
+  };
+  return visit(params, false, 0);
 }
 
 /**
  * Copy of tool-call params safe to log or show: only names in the manifest's params_preview keep
  * their value (clipped), credential-like names never do, and everything else is "[redacted]".
  * Written content (`content`, `edits`, `oldText`, ... at any depth) is always only its size and
- * sha256, whatever the manifest lists.
+ * sha256, whatever the manifest lists. On a write (risk >= 1 with a path param) so is every
+ * other text but its paths and a little metadata (`message`, `branch`, `owner`, `repo`,
+ * `encoding`, `mode`), and a write to a secrets file shows nothing at all.
  */
 export function redactParams(
   params: unknown,
-  manifest?: Pick<Manifest, "params_preview">,
+  manifest?: Pick<Manifest, "params_preview" | "risk">,
 ): Record<string, unknown> {
   if (params === undefined) return {};
   if (params === null || typeof params !== "object" || Array.isArray(params)) {
     return { "(params)": REDACTED };
   }
+  const entries = Object.entries(params);
+  const write =
+    (manifest?.risk ?? 0) >= 1 && entries.some(([name]) => isPathName(name));
+  if (write && writesSecretsFile(params as Record<string, unknown>))
+    return Object.fromEntries(entries.map(([name]) => [name, REDACTED]));
   const shown = new Set(manifest?.params_preview ?? []);
   return Object.fromEntries(
-    Object.entries(params).map(([name, value]) => [
+    entries.map(([name, value]) => [
       name,
       isContentKey(name)
         ? contentSummary(value)
-        : shown.has(name) && !looksSecret(name)
-          ? clip(value, 0)
-          : REDACTED,
+        : !shown.has(name) || looksSecret(name)
+          ? REDACTED
+          : write && !writeShows(name, value)
+            ? contentSummary(value)
+            : clip(value, 0, write),
     ]),
   );
 }

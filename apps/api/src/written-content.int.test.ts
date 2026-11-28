@@ -50,12 +50,15 @@ const stored = async () => {
 };
 
 describe("written content never reaches the actions table or the audit log", () => {
-  it("a denied .env write leaves no secret behind: only size and sha256", async () => {
+  it("a denied .env write leaves no secret behind: a secrets file previews nothing, not even a sha256", async () => {
     const res = await write(".env", SECRET);
     expect(res.decision).toBe("DENY");
     const kept = await stored();
     expect(kept).not.toContain("sk-live");
-    expect(kept).toMatch(/\[content: \d+ bytes, sha256 [0-9a-f]{64}\]/);
+    expect(kept).not.toMatch(/sha256/);
+    expect(kept).toContain(
+      '"params_preview":{"path":"[redacted]","content":"[redacted]"}',
+    );
     const [row] = (
       await t.sql.query<{ c: Buffer | null }>(
         "select params_ciphertext as c from actions where id = $1",
@@ -65,10 +68,12 @@ describe("written content never reaches the actions table or the audit log", () 
     expect(row?.c).toBeNull();
   });
 
-  it("a held write keeps its content only encrypted", async () => {
+  it("a held write keeps its content only encrypted: the preview has its size and sha256", async () => {
     const res = await write("notes.txt", SECRET);
     expect(res.status).toBe("pending_approval");
-    expect(await stored()).not.toContain("sk-live");
+    const kept = await stored();
+    expect(kept).not.toContain("sk-live");
+    expect(kept).toMatch(/\[content: \d+ bytes, sha256 [0-9a-f]{64}\]/);
   });
 });
 

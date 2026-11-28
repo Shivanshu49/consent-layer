@@ -50,6 +50,7 @@ describe("looksSecret", () => {
 
 describe("redactParams", () => {
   const manifest = {
+    risk: 0 as const,
     params_preview: ["to", "subject", "api_key", "cc", "options"],
   };
 
@@ -64,7 +65,9 @@ describe("redactParams", () => {
 
   it("redacts everything when there is no manifest or no params_preview", () => {
     expect(redactParams({ to: "a@x.com" })).toEqual({ to: REDACTED });
-    expect(redactParams({ to: "a@x.com" }, {})).toEqual({ to: REDACTED });
+    expect(redactParams({ to: "a@x.com" }, { risk: 0 })).toEqual({
+      to: REDACTED,
+    });
   });
 
   it("redacts credential-like names even when params_preview lists them", () => {
@@ -119,7 +122,10 @@ describe("written content never reaches a preview, a log or the audit log", () =
   const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
 
   it("summarises content keys as bytes and sha256, even when a manifest lists them", () => {
-    const manifest = { params_preview: ["path", "content", "edits", "files"] };
+    const manifest = {
+      risk: 0 as const,
+      params_preview: ["path", "content", "edits", "files"],
+    };
     const out = redactParams(
       {
         path: ".env",
@@ -144,7 +150,9 @@ describe("written content never reaches a preview, a log or the audit log", () =
   });
 
   it("summarises content params that are not in the preview too", () => {
-    expect(redactParams({ content: "x" }, { params_preview: [] })).toEqual({
+    expect(
+      redactParams({ content: "x" }, { risk: 0 as const, params_preview: [] }),
+    ).toEqual({
       content: `[content: 1 bytes, sha256 ${sha("x")}]`,
     });
   });
@@ -290,5 +298,102 @@ describe("showWrittenContent: the approval view of what a write puts on disk", (
     });
     expect(shown?.text).toHaveLength(8_000);
     expect(shown?.truncated).toBe(true);
+  });
+});
+
+describe("a write's preview shows its paths and a little metadata, nothing it could write", () => {
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const summary = (s: string) =>
+    `[content: ${Buffer.byteLength(s)} bytes, sha256 ${sha(s)}]`;
+  const secret = "sk-live-abc123SECRETVALUE";
+
+  it("summarises every other text param of a write, whatever the manifest lists", () => {
+    const out = redactParams(
+      {
+        path: "notes/todo.md",
+        text: secret,
+        message: "Update notes",
+        branch: "main",
+        owner: "me",
+        repo: "notes",
+        encoding: "utf8",
+        mode: "0644",
+        overwrite: true,
+        size: 3,
+        body: { data: secret },
+      },
+      {
+        risk: 2,
+        params_preview: [
+          "path",
+          "text",
+          "message",
+          "branch",
+          "owner",
+          "repo",
+          "encoding",
+          "mode",
+          "overwrite",
+          "size",
+          "body",
+        ],
+      },
+    );
+    expect(JSON.stringify(out)).not.toContain("sk-live");
+    expect(out).toEqual({
+      path: "notes/todo.md",
+      text: summary(secret),
+      message: "Update notes",
+      branch: "main",
+      owner: "me",
+      repo: "notes",
+      encoding: "utf8",
+      mode: "0644",
+      overwrite: true,
+      size: 3,
+      body: summary(JSON.stringify({ data: secret })),
+    });
+  });
+
+  it("summarises text nested next to a path too (files[].text)", () => {
+    expect(
+      redactParams(
+        { files: [{ path: "a.txt", text: secret, mode: "0644" }] },
+        { risk: 2, params_preview: ["files"] },
+      ),
+    ).toEqual({
+      files: [{ path: "a.txt", text: summary(secret), mode: "0644" }],
+    });
+  });
+
+  it("previews nothing at all for a write to a secrets file", () => {
+    for (const params of [
+      { path: "config/.env.local", content: secret, message: "x" },
+      { files: [{ path: "/home/u/.ssh/authorized_keys", content: secret }] },
+      { destination: "deploy/server.pem", source: "a.txt" },
+    ])
+      expect(
+        redactParams(params, {
+          risk: 1,
+          params_preview: ["path", "files", "destination", "source", "message"],
+        }),
+      ).toEqual(
+        Object.fromEntries(Object.keys(params).map((k) => [k, REDACTED])),
+      );
+  });
+
+  it("leaves calls that are not writes as they were", () => {
+    expect(
+      redactParams(
+        { path: "notes.txt", query: "budget" },
+        { risk: 0, params_preview: ["path", "query"] },
+      ),
+    ).toEqual({ path: "notes.txt", query: "budget" });
+    expect(
+      redactParams(
+        { to: "a@x.com", subject: "Hi" },
+        { risk: 2, params_preview: ["to", "subject"] },
+      ),
+    ).toEqual({ to: "a@x.com", subject: "Hi" });
   });
 });
