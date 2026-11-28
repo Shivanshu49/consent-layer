@@ -1,0 +1,332 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseKey } from "@consent-layer/core";
+import { describe, expect, it } from "vitest";
+import { loadEnv } from "./env.js";
+import { FILES, type SetupInput, setup } from "./setup.js";
+
+const KEYS = FILES.filter((f) => f.kind === "key").map((f) => f.name);
+const PASSWORDS = FILES.filter((f) => f.kind === "password").map((f) => f.name);
+
+/** A home of its own, with a `.env`; the key directory is `<home>/.config/consent-layer`. */
+function sandbox(dotenv = "") {
+  const home = mkdtempSync(join(tmpdir(), "consent-setup-"));
+  writeFileSync(join(home, ".env"), dotenv);
+  return {
+    home,
+    dir: join(home, ".config", "consent-layer"),
+    env: { XDG_CONFIG_HOME: join(home, ".config") },
+  };
+}
+type Sandbox = ReturnType<typeof sandbox>;
+
+async function run(t: Sandbox, extra: Partial<SetupInput> = {}) {
+  const lines: string[] = [];
+  const problems = await setup({
+    env: t.env,
+    home: t.home,
+    cwd: t.home,
+    print: (line) => lines.push(line),
+    ...extra,
+  });
+  return { problems, text: lines.join("\n") };
+}
+
+const read = (t: Sandbox, name: string) =>
+  readFileSync(join(t.dir, name), "utf8");
+const mode = (path: string) => statSync(path).mode & 0o777;
+/** Writes a file into the key directory as a user would, chmod 600. */
+function put(t: Sandbox, name: string, text: string) {
+  mkdirSync(t.dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(t.dir, name), text, { mode: 0o600 });
+}
+const snapshot = (t: Sandbox) =>
+  Object.fromEntries(FILES.map((f) => [f.name, read(t, f.name)]));
+
+describe("consent:setup", () => {
+  it("creates the directory and every file, chmod 600, in the format the API reads", async () => {
+    const t = sandbox("POSTGRES_PORT=5433\nPOSTGRES_USER=owner\n");
+    const { problems, text } = await run(t);
+    expect(problems).toBe(0);
+    expect(mode(t.dir)).toBe(0o700);
+    for (const f of FILES) {
+      expect(mode(join(t.dir, f.name))).toBe(0o600);
+      expect(read(t, f.name)).toMatch(/\n$/);
+      // Paths and names only: no value is ever printed.
+      expect(text).not.toContain(read(t, f.name).trim());
+    }
+    for (const name of KEYS) parseKey(name, read(t, name));
+    for (const name of PASSWORDS)
+      expect(read(t, name)).toMatch(/^[0-9a-f]{64}\n$/);
+    const values = [...KEYS, ...PASSWORDS].map((n) => read(t, n));
+    expect(new Set(values).size).toBe(values.length);
+    const owner = read(t, "postgres.password").trim();
+    const app = read(t, "postgres-app.password").trim();
+    expect(read(t, "migration-database.url")).toBe(
+      `postgres://owner:${owner}@127.0.0.1:5433/consent\n`,
+    );
+    expect(read(t, "database.url")).toBe(
+      `postgres://consent_app:${app}@127.0.0.1:5433/consent\n`,
+    );
+    // The API's own loader accepts every file, keys distinct, Redis password set.
+    const api = loadEnv({ ...t.env, REDIS_URL: "redis://127.0.0.1:6379" });
+    expect(api.databaseUrl).toBe(read(t, "database.url").trim());
+    expect(api.migrationDatabaseUrl).toBe(
+      read(t, "migration-database.url").trim(),
+    );
+    expect(new URL(api.redisUrl).password).toBe(
+      read(t, "redis.password").trim(),
+    );
+  });
+
+  it("never overwrites: a second run keeps every file as it was", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const { problems, text } = await run(t);
+    expect(problems).toBe(0);
+    expect(snapshot(t)).toEqual(before);
+    expect(text).not.toContain("created");
+  });
+
+  it("--rotate replaces one file and says what else must change", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const asked: string[] = [];
+    const { problems, text } = await run(t, {
+      rotate: "data.key",
+      ask: (q) => (asked.push(q), Promise.resolve(" Rotate ")),
+    });
+    expect(asked).toEqual([
+      'Type "rotate" to replace data.key (anything else keeps it): ',
+    ]);
+    expect(problems).toBe(0);
+    const after = snapshot(t);
+    expect(after["data.key"]).not.toBe(before["data.key"]);
+    parseKey("data.key", after["data.key"]);
+    expect({ ...after, "data.key": "" }).toEqual({
+      ...before,
+      "data.key": "",
+    });
+    expect(text).toMatch(/rotated data\.key .*can no longer run/);
+    expect(mode(join(t.dir, "data.key"))).toBe(0o600);
+  });
+
+  it("data.key and audit.key rotate only after a typed rotate; otherwise nothing happens", async () => {
+    for (const name of ["data.key", "audit.key"])
+      for (const ask of [undefined, () => Promise.resolve("y")]) {
+        const t = sandbox();
+        await run(t);
+        rmSync(join(t.dir, "session.key"));
+        const before = read(t, name);
+        const { problems, text } = await run(t, {
+          rotate: name,
+          ...(ask ? { ask } : {}),
+        });
+        expect(problems).toBe(1);
+        expect(text).toContain(
+          ask ? `${name} was not rotated` : `${name} needs a terminal`,
+        );
+        expect(read(t, name)).toBe(before);
+        // Not even a missing file is created.
+        expect(existsSync(join(t.dir, "session.key"))).toBe(false);
+      }
+  });
+
+  it("asks nothing to rotate the other files, or to create data.key", async () => {
+    const t = sandbox();
+    await run(t);
+    const ask = () => Promise.reject(new Error("asked"));
+    expect(await run(t, { rotate: "session.key", ask })).toMatchObject({
+      problems: 0,
+    });
+    rmSync(join(t.dir, "data.key"));
+    expect(await run(t, { rotate: "data.key", ask })).toMatchObject({
+      problems: 0,
+    });
+    parseKey("data.key", read(t, "data.key"));
+  });
+
+  it("rotating a Postgres password moves its URL to the new one", async () => {
+    const t = sandbox();
+    await run(t);
+    const migration = read(t, "migration-database.url");
+    const { text } = await run(t, { rotate: "postgres-app.password" });
+    const app = read(t, "postgres-app.password").trim();
+    expect(read(t, "database.url")).toBe(
+      `postgres://consent_app:${app}@127.0.0.1:5432/consent\n`,
+    );
+    expect(read(t, "migration-database.url")).toBe(migration);
+    expect(text).toContain("ALTER ROLE");
+    expect(text).not.toMatch(/kept\s+database\.url/);
+  });
+
+  it("leaves a socket URL alone when its password is rotated", async () => {
+    const t = sandbox();
+    const socket = "postgresql://consent_app@%2Frun%2Fpostgresql/consent\n";
+    put(t, "database.url", socket);
+    await run(t);
+    await run(t, { rotate: "postgres-app.password" });
+    expect(read(t, "database.url")).toBe(socket);
+  });
+
+  it("refuses an unknown --rotate name", async () => {
+    await expect(run(sandbox(), { rotate: "id_rsa" })).rejects.toThrow(
+      /--rotate takes one of: approver\.key/,
+    );
+  });
+
+  it("takes a missing Postgres password from a URL that already has one", async () => {
+    const t = sandbox();
+    put(
+      t,
+      "database.url",
+      "postgres://consent_app:old%2Fpass@127.0.0.1:5432/consent\n",
+    );
+    const { text } = await run(t);
+    expect(read(t, "postgres-app.password")).toBe("old/pass\n");
+    expect(text).toContain("taken from database.url");
+  });
+
+  it("reports a malformed or repeated file and leaves it untouched", async () => {
+    const t = sandbox();
+    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString(
+      "base64",
+    );
+    put(t, "approver.key", "not a key\n");
+    put(t, "audit.key", `${key}\n`);
+    put(t, "session.key", `${key}\n`);
+    put(t, "redis.password", "\n");
+    const { problems, text } = await run(t);
+    expect(problems).toBe(3);
+    expect(text).toMatch(/approver\.key .*--rotate approver\.key/);
+    expect(text).toMatch(/redis\.password .*is empty/);
+    expect(text).toMatch(/audit\.key and session\.key hold the same value/);
+    expect(read(t, "approver.key")).toBe("not a key\n");
+    expect(text).not.toContain(key);
+  });
+
+  it("builds no URL from names it cannot read", async () => {
+    const t = sandbox("POSTGRES_PORT=abc\n");
+    const { problems, text } = await run(t);
+    expect(text).toContain("POSTGRES_PORT");
+    expect(problems).toBe(3);
+    expect(existsSync(join(t.dir, "database.url"))).toBe(false);
+  });
+
+  describe("a directory where a file should be", () => {
+    const withDirectory = (files: string[] = []) => {
+      const t = sandbox();
+      const path = join(t.dir, "postgres.password");
+      mkdirSync(path, { recursive: true });
+      for (const f of files) writeFileSync(join(path, f), "");
+      return { t, path };
+    };
+
+    it("is removed if empty and you say yes", async () => {
+      const { t, path } = withDirectory();
+      const asked: string[] = [];
+      const { problems } = await run(t, {
+        ask: (q) => (asked.push(q), Promise.resolve("y")),
+      });
+      expect(asked[0]).toMatch(/postgres\.password is a directory/);
+      expect(problems).toBe(0);
+      expect(statSync(path).isFile()).toBe(true);
+      expect(mode(path)).toBe(0o600);
+    });
+
+    it("stays if you say no, or nobody can be asked", async () => {
+      for (const ask of [() => Promise.resolve("n"), undefined]) {
+        const { t, path } = withDirectory();
+        const { problems, text } = await run(t, ask ? { ask } : {});
+        expect(statSync(path).isDirectory()).toBe(true);
+        expect(text).toContain(`rmdir ${path}`);
+        // Its URL cannot be built either.
+        expect(problems).toBe(2);
+        expect(existsSync(join(t.dir, "migration-database.url"))).toBe(false);
+      }
+    });
+
+    it("is never removed if it has files in it", async () => {
+      const { t, path } = withDirectory(["something"]);
+      let asked = false;
+      const { text } = await run(t, {
+        ask: () => ((asked = true), Promise.resolve("y")),
+      });
+      expect(asked).toBe(false);
+      expect(text).toContain("not empty");
+      expect(existsSync(join(path, "something"))).toBe(true);
+    });
+  });
+
+  it("tightens an existing key directory to 700", async () => {
+    const t = sandbox();
+    mkdirSync(t.dir, { recursive: true });
+    chmodSync(t.dir, 0o755);
+    await run(t);
+    expect(mode(t.dir)).toBe(0o700);
+  });
+});
+
+describe("infra/check-secrets.sh (pnpm infra:up runs it before compose)", () => {
+  const script = fileURLToPath(
+    new URL("../../../infra/check-secrets.sh", import.meta.url),
+  );
+  const check = (t: Sandbox, env: Record<string, string> = {}) =>
+    spawnSync("sh", [script], {
+      cwd: t.home,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: t.home, ...env },
+      encoding: "utf8",
+    });
+
+  it("fails before setup, saying to run it", () => {
+    const r = check(sandbox());
+    expect(r.status).toBe(1);
+    expect(r.stderr.match(/run pnpm consent:setup first/g)).toHaveLength(3);
+  });
+
+  it("passes once setup has run", async () => {
+    const t = sandbox();
+    await run(t);
+    expect(check(t).status).toBe(0);
+  });
+
+  it("fails on a directory in a file's place", async () => {
+    const t = sandbox();
+    await run(t);
+    const redis = join(t.dir, "redis.password");
+    spawnSync("rm", [redis]);
+    mkdirSync(redis);
+    const r = check(t);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${redis} is a directory`);
+  });
+
+  it("looks where compose looks: CONSENT_CONFIG_DIR from the environment or .env", async () => {
+    const t = sandbox();
+    await run(t);
+    expect(
+      check(t, { CONSENT_CONFIG_DIR: join(t.home, "elsewhere") }).status,
+    ).toBe(1);
+    writeFileSync(
+      join(t.home, ".env"),
+      `CONSENT_CONFIG_DIR="${join(t.home, "elsewhere")}"\n`,
+    );
+    expect(check(t).stderr).toContain(
+      join(t.home, "elsewhere", "postgres.password"),
+    );
+  });
+});

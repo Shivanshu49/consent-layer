@@ -1,4 +1,10 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -233,6 +239,23 @@ describe("consent:doctor", () => {
         w.includes("not found (pass --config <path>)"),
       ),
     ).toBe(true);
+  });
+
+  it("calls a missing config info, not a warning, while no gateway has run there", () => {
+    const input = setup();
+    rmSync(join(input.cwd, "consent.config.json"));
+    const config = (found: Finding[]) =>
+      found.filter((f) => f.text.startsWith("consent.config.json"));
+    expect(config(doctor(input))).toEqual([
+      {
+        level: "info",
+        text: expect.stringContaining("no gateway has run here yet") as string,
+      },
+    ]);
+    // A gateway kept its id here: its config is gone or elsewhere.
+    mkdirSync(join(input.cwd, ".consent-layer"));
+    writeFileSync(join(input.cwd, ".consent-layer", "gateway-id"), "x\n");
+    expect(config(doctor(input))[0]?.level).toBe("warn");
   });
 
   it("prints every line through forTerminal", () => {

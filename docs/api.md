@@ -46,21 +46,21 @@ The API connects as a **runtime role** that owns nothing. It may read and write 
 ## Run it
 
 ```bash
+pnpm install && pnpm build
 cp .env.example .env          # names, ports and origins only: no secrets
-d=~/.config/consent-layer; mkdir -p "$d" && chmod 700 "$d"
-(umask 077
- for k in service approver audit session data; do openssl rand -base64 32 > "$d/$k.key"; done
- # Hex passwords need no escaping in a URL or redis.conf.
- for p in postgres postgres-app redis; do openssl rand -hex 32 > "$d/$p.password"; done
- echo "postgres://consent:$(cat "$d/postgres.password")@127.0.0.1:5432/consent" > "$d/migration-database.url"
- echo "postgres://consent_app:$(cat "$d/postgres-app.password")@127.0.0.1:5432/consent" > "$d/database.url")
+pnpm consent:setup            # step 1: the key directory and every key and credential file
 pnpm infra:up                 # Postgres + Redis (docker compose), passwords from those files
-pnpm build
 set -a; . ./.env; set +a
 node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 ```
 
-Coming from an older `.env` with `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `CONSENT_DATA_KEY`, `POSTGRES_PASSWORD` and `CONSENT_DB_APP_PASSWORD` in it: write each value to its file above (the Postgres volume keeps its passwords, so reuse them), delete those lines, and add a password for Redis (`pnpm infra:down && pnpm infra:up` applies it; Redis keeps its data).
+**Step 1, `pnpm consent:setup`,** creates the key directory (`chmod 700`, tightened if it exists) and each of the ten files above that is missing, `chmod 600`, in the format its reader expects: the five keys (32 random bytes, base64), the three passwords (32 random bytes, hex, so no escaping in a URL or `redis.conf`), and the two database URLs built from the Postgres passwords and `POSTGRES_USER`, `CONSENT_DB_APP_USER`, `POSTGRES_DB` and `POSTGRES_PORT` (from the environment, then `.env`, as compose reads them). It honours `$XDG_CONFIG_HOME` and every `CONSENT_*_FILE`, as the API does; compose reads only `CONSENT_CONFIG_DIR`, so if you move the files, point that at the same directory. It prints paths, never values, and ends with `pnpm consent:doctor`.
+
+- **It never overwrites a file.** An existing one is checked instead: a malformed key, an empty password, a URL that is not `postgres://`, or two files holding the same value is reported and left alone. `pnpm consent:setup --rotate <file name>` replaces one (atomically) and says what else has to change. `data.key` and `audit.key` first ask you to type `rotate`, since held actions and signed checkpoints depend on the old key; any other answer, or no terminal, and nothing at all changes. What else has to change: restarts, and for a Postgres password, setting it in Postgres too (the volume keeps the old one). A URL holding the old password gets the new one; a socket URL is left alone.
+- **A directory where a file should be** (docker creates one, owned by root, when a file it bind-mounts is missing) is reported. If it is empty, setup offers to remove it (`y`); with files in it, or without a terminal, it is never touched.
+- **`pnpm infra:up` refuses to start** until `postgres.password`, `postgres-app.password` and `redis.password` are regular files in `CONSENT_CONFIG_DIR` (`infra/check-secrets.sh`, which reads it from the environment or `.env` as compose does): "run pnpm consent:setup first".
+
+Coming from an older `.env` with `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `CONSENT_DATA_KEY`, `POSTGRES_PASSWORD` and `CONSENT_DB_APP_PASSWORD` in it: write the two URLs to `database.url` and `migration-database.url` and the data key to `data.key`, delete those lines, then run `pnpm consent:setup`. It takes each missing Postgres password from its URL, so the files match what the volume was created with, and adds a Redis password (`pnpm infra:down && pnpm infra:up` applies it; Redis keeps its data).
 
 | Variable                              | Default                                          | Meaning                                                                 |
 | ------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------- |

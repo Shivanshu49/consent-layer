@@ -117,7 +117,7 @@ function checkPrivate(
 }
 
 /** `KEY=value` lines of a dotenv file, `export` and quotes allowed. */
-function dotenv(text: string): Map<string, string> {
+export function dotenv(text: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(
@@ -238,11 +238,19 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
   try {
     raw = readFileSync(path, "utf8");
   } catch {
+    // Not asked for by --config, and no gateway has kept its state here: nothing to check yet.
+    const none =
+      !input.config && !stat(join(input.cwd, ".consent-layer", "gateway-id"));
     return [
-      {
-        level: "warn",
-        text: `consent.config.json ${path}: not found (pass --config <path>), so the tool servers were not checked`,
-      },
+      none
+        ? {
+            level: "info",
+            text: `consent.config.json ${path}: not there, and no gateway has run here yet; the tool servers are checked once you set one up (pass --config <path> if it is elsewhere)`,
+          }
+        : {
+            level: "warn",
+            text: `consent.config.json ${path}: not found (pass --config <path>), so the tool servers were not checked`,
+          },
     ];
   }
   const findings: Finding[] = [];
