@@ -85,6 +85,9 @@ const STATUS_FOR: Record<DecisionKind, ActionStatus> = {
   DENY: "denied",
 };
 const HELD: ActionStatus[] = ["staged", "pending_approval"];
+/** GET /agents lists at most this many. */
+const MAX_AGENTS = 200;
+
 /** Actions in these states no longer count towards limits. */
 const RELEASED: ActionStatus[] = ["denied", "cancelled", "expired"];
 const TERMINAL = ACTION_STATUSES.filter(isTerminal);
@@ -1092,6 +1095,7 @@ export class ActionsService {
     status: ActionStatus | undefined,
     limit: number,
     after?: string,
+    agent?: string,
   ): Promise<ActionView[]> {
     const rows = await this.db
       .select()
@@ -1099,12 +1103,27 @@ export class ActionsService {
       .where(
         and(
           status ? eq(actions.status, status) : undefined,
+          agent ? eq(actions.agent, agent) : undefined,
           after ? lt(actions.id, after) : undefined,
         ),
       )
       .orderBy(desc(actions.id))
       .limit(limit);
     return rows.map(view);
+  }
+
+  /** Every agent with an action, sorted, the first 200; `truncated` when there are more. */
+  async agents(): Promise<{ agents: string[]; truncated: boolean }> {
+    // ponytail: DISTINCT scans actions_agent_idx; a table of agents if this gets slow.
+    const rows = await this.db
+      .selectDistinct({ agent: actions.agent })
+      .from(actions)
+      .orderBy(actions.agent)
+      .limit(MAX_AGENTS + 1);
+    return {
+      agents: rows.slice(0, MAX_AGENTS).map((r) => r.agent),
+      truncated: rows.length > MAX_AGENTS,
+    };
   }
 
   /**

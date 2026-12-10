@@ -64,6 +64,13 @@
       "when": 1795836625452,
       "tag": "0008_enrollment_credential_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796930330573,
+      "tag": "0009_actions_agent_idx",
+      "breakpoints": true
     }
   ]
 }

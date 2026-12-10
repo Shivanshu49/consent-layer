@@ -35,6 +35,8 @@ import {
 
 const ListQuery = z.strictObject({
   status: z.enum(ACTION_STATUSES).optional(),
+  /** Exact match: one agent's actions. */
+  agent: z.string().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Newest first; `after` is the last id of the previous page (the next page is older). */
   after: Ulid.optional(),
@@ -122,8 +124,16 @@ export class ActionsController {
   @Scopes("approver")
   @Effect("none")
   list(@Query() query: unknown) {
-    const { status, limit, after } = parse(ListQuery, query);
-    return this.actions.list(status, limit, after);
+    const { status, limit, after, agent } = parse(ListQuery, query);
+    return this.actions.list(status, limit, after, agent);
+  }
+
+  /** Every agent that has an action, for the app's filter. */
+  @Get("agents")
+  @Scopes("approver")
+  @Effect("none")
+  agents() {
+    return this.actions.agents();
   }
 
   @Get("actions/:id")
