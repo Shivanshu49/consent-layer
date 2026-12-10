@@ -1,8 +1,21 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { connection } from "next/server";
 import type { ReactNode } from "react";
+import "./tokens.css";
+import "./globals.css";
 
-export const metadata: Metadata = { title: "Consent Layer" };
+export const metadata: Metadata = {
+  title: { default: "Consent Layer", template: "%s – Consent Layer" },
+  applicationName: "Consent Layer",
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f4f6f5" },
+    { media: "(prefers-color-scheme: dark)", color: "#14171c" },
+  ],
+  colorScheme: "light dark",
+};
 
 export default async function RootLayout({
   children,

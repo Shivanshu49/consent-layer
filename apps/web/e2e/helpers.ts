@@ -6,7 +6,8 @@ import {
   readKeyFile,
   signServiceToken,
 } from "@consent-layer/core/secrets";
-import { type Page, test as base } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { type Page, test as base, expect } from "@playwright/test";
 
 /** A port free on loopback right now. */
 export function freePort(): Promise<number> {
@@ -82,23 +83,104 @@ export function raw(
 type Window = { cspViolations: string[] };
 
 /**
- * Playwright's `test`, with every page recording CSP violations from its first script on: read
- * them with cspViolations(page).
+ * Playwright's `test`, with every page of the context (a second tab too) recording CSP
+ * violations from its first script on: read them with cspViolations(page).
  */
 export const test = base.extend({
-  page: async ({ page }, use) => {
-    await page.addInitScript(() => {
+  context: async ({ context }, use) => {
+    await context.addInitScript(() => {
       const w = window as unknown as Window;
       w.cspViolations = [];
       document.addEventListener("securitypolicyviolation", (e) =>
-        w.cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`),
+        w.cspViolations.push(
+          `${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`.trim(),
+        ),
       );
     });
-    await use(page);
+    await use(context);
   },
 });
 
 /** The violated directive and blocked URL of each CSP violation on the page so far. */
 export function cspViolations(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as Window).cspViolations);
+}
+
+/**
+ * A passkey authenticator in this page (Chrome DevTools Protocol): it answers at once, as a
+ * platform authenticator with a biometric that passes unless setVerified(false).
+ */
+export async function virtualAuthenticator(
+  page: Page,
+): Promise<{ setVerified(verified: boolean): Promise<void> }> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    },
+  );
+  return {
+    setVerified: async (isUserVerified) => {
+      await cdp.send("WebAuthn.setUserVerified", {
+        authenticatorId,
+        isUserVerified,
+      });
+    },
+  };
+}
+
+/** A new enrolment link, as `pnpm consent:enroll` gets it. */
+export async function enrolmentLink(): Promise<{ id: string; url: string }> {
+  const res = await approver("POST", "/enrollments");
+  expect(res.status).toBe(200);
+  return res.body as { id: string; url: string };
+}
+
+/** Adds a passkey in this page's authenticator and activates it, as the terminal would. */
+export async function enrolAndActivate(page: Page): Promise<void> {
+  const { id, url } = await enrolmentLink();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Passkey added" }),
+  ).toBeVisible();
+  expect((await approver("POST", `/enrollments/${id}/activate`)).status).toBe(
+    200,
+  );
+}
+
+/** Signs in with this page's authenticator and waits for the app. */
+export async function signIn(page: Page): Promise<void> {
+  await page.goto("/sign-in");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page).toHaveURL(/:\d+\/$/);
+}
+
+/** No WCAG 2.2 A/AA violation, in the light and the dark theme, once transitions are over. */
+export async function expectAccessible(page: Page): Promise<void> {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations().map((a) => a.finished)),
+    );
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(
+      violations.map(
+        (v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`,
+      ),
+      colorScheme,
+    ).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: null });
 }

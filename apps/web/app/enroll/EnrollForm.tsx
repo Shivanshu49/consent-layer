@@ -1,0 +1,165 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import * as z from "zod/mini";
+import { Button, buttonClass } from "../../components/Button";
+import { ApiError, api } from "../../lib/api";
+import { addPasskey, passkeyError } from "../../lib/passkey";
+import styles from "../auth.module.css";
+
+type State =
+  "loading" | "missing" | "incomplete" | "ready" | "pending" | "used" | "done";
+
+const CODE = /^[A-Za-z0-9_-]{43}$/;
+const Redeemed = z.object({ handle: z.string(), expires_at: z.string() });
+
+// The code is kept in memory only: the address bar and history keep just /enroll. A link pasted
+// into an open tab changes only the hash (no reload), so it is read again then. Without a hash,
+// the last one read stands (React runs effects twice in development).
+let link: { code: string | null; present: boolean } | undefined;
+function takeCode() {
+  const hash = window.location.hash.slice(1);
+  if (hash || !link) {
+    link = { code: CODE.test(hash) ? hash : null, present: hash !== "" };
+    if (window.location.hash || window.location.search)
+      window.history.replaceState(null, "", "/enroll");
+  }
+  return link;
+}
+
+export function EnrollForm() {
+  const [state, setState] = useState<State>("loading");
+  const [error, setError] = useState("");
+  const handle = useRef<string | null>(null);
+  const focusTarget = useRef<HTMLHeadingElement & HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    const read = () => {
+      const { code, present } = takeCode();
+      handle.current = null;
+      setError("");
+      setState(code ? "ready" : present ? "incomplete" : "missing");
+    };
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
+
+  // The button is gone in these states: move focus to what replaced it, so it is read out.
+  useEffect(() => {
+    if (state === "done" || state === "used") focusTarget.current?.focus();
+  }, [state]);
+
+  async function add() {
+    const code = link?.code;
+    if (!code) return;
+    setState("pending");
+    setError("");
+    try {
+      // The code is spent here, on the press, never on load: a preview or a second tab that
+      // opened the link and did nothing leaves it usable. The handle covers retries.
+      handle.current ??= (
+        await api("POST", "/enrollments/redeem", Redeemed, { code })
+      ).handle;
+      await addPasskey(handle.current);
+      setState("done");
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        err.code !== "FORWARDER_MISMATCH"
+      )
+        setState("used");
+      else {
+        setError(passkeyError(err));
+        setState("ready");
+      }
+    }
+  }
+
+  if (state === "done")
+    return (
+      <div className={`${styles.done} enter`}>
+        <div className={styles.added}>
+          <svg className={styles.check} viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="11" fill="currentColor" />
+            <path
+              d="m7 12.5 3.2 3.2L17 9"
+              fill="none"
+              stroke="var(--bg)"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <h1 ref={focusTarget} tabIndex={-1}>
+            Passkey added
+          </h1>
+        </div>
+        <p>
+          Go back to your terminal and type <code>activate</code> to turn it on.
+          You have 10 minutes. Then sign in here.
+        </p>
+        <Link className={buttonClass("secondary", true)} href="/sign-in">
+          Go to sign-in
+        </Link>
+      </div>
+    );
+
+  return (
+    <>
+      <div className={styles.stack}>
+        <h1>Add a passkey</h1>
+        {state === "missing" && (
+          <p className={styles.lead}>
+            To add a passkey, run <code>pnpm consent:enroll</code> in your
+            terminal and open the link it shows.
+          </p>
+        )}
+        {state === "incomplete" && (
+          <p className={styles.lead}>
+            This link is incomplete. Copy the whole link from your terminal and
+            open it again, or run <code>pnpm consent:enroll</code> for a new
+            one.
+          </p>
+        )}
+        {(state === "ready" || state === "pending" || state === "loading") && (
+          <p className={styles.lead}>
+            This adds a passkey for signing in to the approvals app. Use a
+            browser profile that no AI agent controls.
+          </p>
+        )}
+      </div>
+      {state === "loading" && (
+        <div className={styles.skeleton} aria-hidden="true" />
+      )}
+      {(state === "ready" || state === "pending") && (
+        <div className={styles.stack}>
+          <Button
+            block
+            pending={state === "pending"}
+            pendingLabel="Waiting for your passkey…"
+            onClick={() => void add()}
+          >
+            Add passkey
+          </Button>
+          <p role="alert" className={`${styles.error} enter`}>
+            {error}
+          </p>
+        </div>
+      )}
+      {state === "used" && (
+        <p
+          ref={focusTarget}
+          tabIndex={-1}
+          role="alert"
+          className={`${styles.error} enter`}
+        >
+          This link was used or has expired. Run{" "}
+          <code>pnpm consent:enroll</code> for a new one.
+        </p>
+      )}
+    </>
+  );
+}

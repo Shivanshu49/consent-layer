@@ -21,6 +21,7 @@
     "zod": "^4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.2",
     "@testcontainers/postgresql": "12.2.2",
     "@testcontainers/redis": "12.2.2",
