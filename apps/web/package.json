@@ -10,7 +10,8 @@
     "start": "NEXT_TELEMETRY_DISABLED=1 next start -H 127.0.0.1 -p 3000",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@consent-layer/core": "workspace:*",
@@ -20,6 +21,9 @@
     "zod": "^4"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@testcontainers/postgresql": "12.2.2",
+    "@testcontainers/redis": "12.2.2",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0"
   }

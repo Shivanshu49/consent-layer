@@ -12,6 +12,16 @@
       "dependsOn": ["^build", "build"],
       "cache": false,
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
+    },
+    "test:e2e": {
+      "dependsOn": ["^build", "build", "@consent-layer/api#build"],
+      "cache": false,
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "TESTCONTAINERS_*",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "CI"
+      ]
     }
   }
 }
