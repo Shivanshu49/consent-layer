@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
 
-const KEYS = ["approver", "service", "audit", "session", "data"];
+const KEYS = ["approver", "service", "audit", "session", "forwarder", "data"];
 const me = userInfo().username;
 const uid = process.getuid?.() ?? -1;
 
@@ -84,6 +84,9 @@ describe("consent:doctor", () => {
     ).toBe(true);
     expect(
       found.some((w) => /^approver key .*mode 644\): chmod 600/.test(w)),
+    ).toBe(true);
+    expect(
+      found.some((w) => /^forwarder key .*mode 644\): chmod 600/.test(w)),
     ).toBe(true);
     expect(
       found.some((w) => /^the database URL file|^database URL file/.test(w)),

@@ -1,15 +1,99 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import type {
+  IncomingHttpHeaders,
+  IncomingMessage,
+  ServerResponse,
+} from "node:http";
+import { signServiceToken } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import {
   AUTH_BODY_LIMIT,
   authLogLine,
   authMiddleware,
+  checkForwarded,
   authPathAllowed,
   hostAllowed,
   transportsValid,
 } from "./auth.js";
 
 const ORIGINS = ["http://localhost:3000"];
+const FORWARDER = randomBytes(32);
+const NOW = 1_800_000_000_000;
+const FORWARDED = ["x-forwarded-host", "x-forwarded-for", "x-forwarded-proto", "forwarded", "x-real-ip", "x-consent-forwarder"]; // prettier-ignore
+
+describe("checkForwarded (headers only the approvals app may set)", () => {
+  const check = (headers: IncomingHttpHeaders) => ({
+    result: checkForwarded(headers, FORWARDER, ORIGINS, NOW),
+    headers,
+  });
+  const spoofed = () => ({
+    host: "127.0.0.1:3001",
+    "x-forwarded-host": "evil.com",
+    "x-forwarded-for": "10.0.0.1",
+    "x-forwarded-proto": "https",
+    forwarded: "for=10.0.0.1;host=evil.com",
+    "x-real-ip": "10.0.0.1",
+  });
+
+  it("without a forwarder token, ignores every forwarded header: they are removed", () => {
+    const { result, headers } = check(spoofed());
+    expect(result).toBeUndefined();
+    for (const name of FORWARDED) expect(headers).not.toHaveProperty(name);
+    expect(headers.host).toBe("127.0.0.1:3001");
+  });
+
+  it("refuses a forwarder token that does not verify with 401", () => {
+    const bad = [
+      "junk",
+      "",
+      signServiceToken(randomBytes(32), "forwarder", NOW),
+      signServiceToken(FORWARDER, "forwarder", NOW - 61_000),
+      signServiceToken(FORWARDER, "gateway", NOW),
+      signServiceToken(FORWARDER, "approver", NOW),
+    ];
+    for (const token of bad) {
+      const { result, headers } = check({
+        ...spoofed(),
+        "x-forwarded-host": "localhost:3000",
+        "x-consent-forwarder": token,
+      });
+      expect(result, token).toEqual({
+        status: 401,
+        message: "Invalid forwarder token",
+      });
+      for (const name of FORWARDED) expect(headers).not.toHaveProperty(name);
+    }
+    const twice = signServiceToken(FORWARDER, "forwarder", NOW);
+    expect(
+      check({ "x-consent-forwarder": `${twice}, ${twice}` }).result?.status,
+    ).toBe(401);
+  });
+
+  it("with a valid token, checks the browser's host against the app's origins (421 otherwise)", () => {
+    const token = signServiceToken(FORWARDER, "forwarder", NOW);
+    for (const host of [
+      undefined,
+      "evil.com",
+      "localhost:3001",
+      "127.0.0.1:3000",
+      ["localhost:3000", "evil.com"],
+    ]) {
+      const headers: IncomingHttpHeaders = { "x-consent-forwarder": token };
+      if (host !== undefined) headers["x-forwarded-host"] = host;
+      expect(check(headers).result, String(host)).toEqual({
+        status: 421,
+        message: "Unknown host",
+      });
+    }
+    const { result, headers } = check({
+      ...spoofed(),
+      "x-forwarded-host": "localhost:3000",
+      "x-consent-forwarder": token,
+    });
+    expect(result).toBeUndefined();
+    for (const name of FORWARDED) expect(headers).not.toHaveProperty(name);
+  });
+});
 
 describe("hostAllowed (DNS rebinding)", () => {
   it("accepts loopback names on any port and the web origins' hostname", () => {
@@ -94,7 +178,7 @@ describe("authMiddleware (in front of every route)", () => {
       },
     };
     let nexted = false;
-    const middleware = authMiddleware(handler, ORIGINS);
+    const middleware = authMiddleware(handler, ORIGINS, FORWARDER);
     middleware(
       {
         url,
@@ -114,6 +198,25 @@ describe("authMiddleware (in front of every route)", () => {
     const r = run("/actions", neverCalled);
     expect(r.nexted()).toBe(true);
     expect(r.headers["cache-control"]).toBe("no-store");
+  });
+
+  it("checks the forwarder token before anything else, then the Host header", () => {
+    expect(
+      run("/actions", neverCalled, undefined, { "x-consent-forwarder": "junk" })
+        .res.statusCode,
+    ).toBe(401);
+    const forwarded = run("/actions", neverCalled, undefined, {
+      "x-consent-forwarder": signServiceToken(FORWARDER, "forwarder"),
+      "x-forwarded-host": "localhost:3000",
+    });
+    expect(forwarded.nexted()).toBe(true);
+    // A forwarded Host does not stand in for the request's own.
+    expect(
+      run("/actions", neverCalled, "evil.com", {
+        "x-consent-forwarder": signServiceToken(FORWARDER, "forwarder"),
+        "x-forwarded-host": "localhost:3000",
+      }).res.statusCode,
+    ).toBe(421);
   });
 
   it("refuses an unknown host and an unused auth endpoint", () => {

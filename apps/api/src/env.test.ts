@@ -28,6 +28,7 @@ const base = (): NodeJS.ProcessEnv => ({
   CONSENT_APPROVER_SECRET_FILE: keyFile(),
   CONSENT_AUDIT_KEY_FILE: keyFile(),
   CONSENT_SESSION_SECRET_FILE: keyFile(),
+  CONSENT_FORWARDER_SECRET_FILE: keyFile(),
 });
 
 describe("loadEnv", () => {
@@ -104,14 +105,14 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("five different keys");
+    ).toThrow("six different keys");
     expect(() =>
       loadEnv({
         ...base(),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("five different keys");
+    ).toThrow("six different keys");
   });
 
   it("reads the audit key only from a 0600 file, distinct from the other keys", () => {
@@ -129,7 +130,7 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_AUDIT_KEY_FILE: keyFile(same),
       }),
-    ).toThrow("five different keys");
+    ).toThrow("six different keys");
   });
 
   it("reads the browser session key only from a 0600 file, distinct from the other keys", () => {
@@ -150,7 +151,34 @@ describe("loadEnv", () => {
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
         CONSENT_SESSION_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("five different keys");
+    ).toThrow("six different keys");
+  });
+
+  it("reads the forwarder key only from a 0600 file, distinct from the other keys", () => {
+    expect(loadEnv(base()).forwarderSecret).toHaveLength(32);
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_FORWARDER_SECRET: key() }),
+    ).toThrow("must not be set in the environment");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_FORWARDER_SECRET_FILE: keyFile(key(), 0o640),
+      }),
+    ).toThrow("chmod 600");
+    const same = key();
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_SESSION_SECRET_FILE: keyFile(same),
+        CONSENT_FORWARDER_SECRET_FILE: keyFile(same),
+      }),
+    ).toThrow("six different keys");
+  });
+
+  it("says how to create a missing forwarder key", () => {
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_FORWARDER_SECRET_FILE: missing }),
+    ).toThrowError(/^forwarder\.key is missing\. Run pnpm consent:setup\.$/);
   });
 
   it("refuses browser approvals unless CONSENT_BROWSER_APPROVALS=on (fail closed), and anything else", () => {

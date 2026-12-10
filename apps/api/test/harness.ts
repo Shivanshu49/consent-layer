@@ -141,6 +141,7 @@ export async function startTestApi({
     approverSecret: randomBytes(32),
     auditKey: randomBytes(32),
     sessionSecret: randomBytes(32),
+    forwarderSecret: randomBytes(32),
     webOrigins: [WEB_ORIGIN],
     rpId: "localhost",
     browserApprovals: true,

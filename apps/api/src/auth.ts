@@ -1,4 +1,8 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type {
+  IncomingHttpHeaders,
+  IncomingMessage,
+  ServerResponse,
+} from "node:http";
 import { passkey } from "@better-auth/passkey";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -9,6 +13,7 @@ import {
 } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import { desc, notInArray } from "drizzle-orm";
+import { matchWebOrigin, verifyServiceToken } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, OWNER_ID, authSchema, authVerification } from "./db.js";
@@ -65,6 +70,36 @@ export function hostAllowed(
   );
 }
 
+/** Headers that say where a request came from, which anyone on loopback can set. */
+const FORWARDED =
+  /^(?:x-forwarded-.*|forwarded|x-real-ip|x-consent-forwarder)$/;
+
+/**
+ * The approvals app forwards the browser's requests with a one-minute token signed with the
+ * forwarder key (`x-consent-forwarder`). A request carrying one that does not verify is refused
+ * (401). With a valid one, the browser's own host (`x-forwarded-host`, set by the app's proxy)
+ * must be an origin of the app (421 otherwise), so the origin check also covers the host the
+ * browser used. Every forwarded header is then removed, verified or not, so nothing after this
+ * (Better Auth, the routes) can read one.
+ */
+export function checkForwarded(
+  headers: IncomingHttpHeaders,
+  secret: Buffer,
+  webOrigins: readonly string[],
+  now = Date.now(),
+): { status: 401 | 421; message: string } | undefined {
+  const token = headers["x-consent-forwarder"];
+  const host = headers["x-forwarded-host"];
+  for (const name of Object.keys(headers))
+    if (FORWARDED.test(name)) delete headers[name];
+  if (token === undefined) return undefined;
+  if (!verifyServiceToken(secret, token, "forwarder", now))
+    return { status: 401, message: "Invalid forwarder token" };
+  return typeof host === "string" && matchWebOrigin(host, webOrigins)
+    ? undefined
+    : { status: 421, message: "Unknown host" };
+}
+
 /**
  * The Better Auth endpoints the approvals app uses. Everything else (sign-up, account changes,
  * passkey deletion, and whatever a library upgrade adds) is a 404: an agent driving a signed-in
@@ -104,15 +139,19 @@ const reply = (res: ServerResponse, status: number, message: string) => {
 };
 
 /**
- * In front of every route: the Host check, `Cache-Control: no-store`, and the allowlisted Better
- * Auth endpoints, served before the JSON body parser (Better Auth reads its own bodies). A
- * Better Auth failure answers 503; it must never become an unhandled rejection that ends the API.
+ * In front of every route: the forwarder check, the Host check, `Cache-Control: no-store`, and
+ * the allowlisted Better Auth endpoints, served before the JSON body parser (Better Auth reads its
+ * own bodies). A Better Auth failure answers 503; it must never become an unhandled rejection that
+ * ends the API.
  */
 export function authMiddleware(
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>,
   webOrigins: readonly string[],
+  forwarderSecret: Buffer,
 ) {
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const forwarded = checkForwarded(req.headers, forwarderSecret, webOrigins);
+    if (forwarded) return reply(res, forwarded.status, forwarded.message);
     if (!hostAllowed(req.headers.host, webOrigins))
       return reply(res, 421, "Unknown host");
     // Nothing the API answers (actions, the audit log, sessions) belongs in a cache.
@@ -251,7 +290,8 @@ export function createAuth(
     advanced: {
       useSecureCookies: true,
       cookiePrefix: "consent",
-      // Never read X-Forwarded-For: nothing trusted forwards to the API yet (see docs/api.md).
+      // Never read X-Forwarded-For: checkForwarded removes it before Better Auth sees a request,
+      // and nothing here is keyed by address (see docs/api.md).
       ipAddress: { disableIpTracking: true },
     },
     hooks: {

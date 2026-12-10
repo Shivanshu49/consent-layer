@@ -18,6 +18,7 @@ import {
   auditKeyFile,
   canonicalJson,
   credentialFile,
+  forwarderSecretFile,
   keyDirectory,
   readSecretFile,
   secretsInConfig,
@@ -328,6 +329,10 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
     {
       path: sessionSecretFile(env, home),
       label: "the browser session key file",
+    },
+    {
+      path: forwarderSecretFile(env, home),
+      label: "the approvals app's forwarder key file",
     },
     // The database URLs, the Redis and Postgres passwords, the data key.
     ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({

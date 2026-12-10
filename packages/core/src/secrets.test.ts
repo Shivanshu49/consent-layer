@@ -9,6 +9,7 @@ import {
   auditAnchorFile,
   auditKeyFile,
   CredentialFileName,
+  forwarderSecretFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
   loadServiceSecret,
@@ -70,6 +71,16 @@ describe("service token", () => {
     expect(
       verifyServiceToken(secret, token, "gateway", now + SERVICE_TOKEN_TTL_MS),
     ).toBe(false);
+  });
+
+  it("keeps forwarder tokens apart from gateway and approver tokens, even with one secret", () => {
+    const forwarder = signServiceToken(secret, "forwarder", now);
+    expect(verifyServiceToken(secret, forwarder, "forwarder", now)).toBe(true);
+    for (const scope of ["gateway", "approver"] as const) {
+      expect(verifyServiceToken(secret, forwarder, scope, now)).toBe(false);
+      const other = signServiceToken(secret, scope, now);
+      expect(verifyServiceToken(secret, other, "forwarder", now)).toBe(false);
+    }
   });
 
   it("rejects another secret, tampering and junk", () => {
@@ -196,6 +207,12 @@ describe("approver secret file", () => {
     expect(
       sessionSecretFile({ CONSENT_SESSION_SECRET_FILE: "/s" }, "/home/u"),
     ).toBe("/s");
+    expect(forwarderSecretFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/forwarder.key",
+    );
+    expect(
+      forwarderSecretFile({ CONSENT_FORWARDER_SECRET_FILE: "/f" }, "/home/u"),
+    ).toBe("/f");
   });
 
   it("reads a 0600 key file and refuses one others can read", () => {

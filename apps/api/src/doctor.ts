@@ -15,6 +15,7 @@ import {
   auditAnchorFile,
   auditKeyFile,
   credentialFile,
+  forwarderSecretFile,
   forTerminal,
   keyDirectory,
   looksSecret,
@@ -338,6 +339,7 @@ export function doctor(input: DoctorInput): Finding[] {
     ["gateway key", serviceSecretFile(env, home), false],
     ["audit key", auditKeyFile(env, home), false],
     ["session key", sessionSecretFile(env, home), false],
+    ["forwarder key", forwarderSecretFile(env, home), false],
     ["audit checkpoint log", auditAnchorFile(env, home), true],
     ...Object.entries(CREDENTIAL_FILES).map(
       ([kind, [, , label]]): [string, string, boolean] => [
