@@ -20,7 +20,8 @@
         "DOCKER_HOST",
         "TESTCONTAINERS_*",
         "PLAYWRIGHT_BROWSERS_PATH",
-        "CI"
+        "CI",
+        "SCREENSHOT_DIR"
       ]
     }
   }

@@ -182,6 +182,7 @@ This replaces "approvals of risk 3 or untrusted provenance outside the browser" 
 - Sign-in and `/enroll` pages use the browser's own WebAuthn JSON methods (`PublicKeyCredential.parseRequestOptionsFromJSON`, `parseCreationOptionsFromJSON`, `toJSON()`), no client library. Desktop passkeys are channel `desktop`.
 - Shell with the kill switch bar: on in one tap, pending until the API answers, then "On · N held actions cancelled"; off says `pnpm consent:kill-switch off`.
 - Design and motion tokens (CSS custom properties), `app/manifest.ts`, Playwright (CDP virtual authenticator) and axe. New dependencies pinned and listed in AGENTS.md.
+- **Builder's calls (P2.1b, 2026-12-10):** the API reads one forwarded header, `x-forwarded-host`, and only once the forwarder token verifies; the app forwards a header allowlist, never `Authorization`; session cookies do not require the forwarder (a local process could send them through the app anyway); the enrolment code is redeemed on the press; no service worker until web push (P2.1b2b); system fonts and inline icons; `zod/mini` in the browser (jitless, for the CSP); a skip link is the first Tab stop and "Stop everything" the second; no `channel` column yet: every passkey is a desktop one until P2.1b2b's migration adds it.
 
 ### 11.3 P2.1c: inbox and timeline (view, deny, cancel)
 

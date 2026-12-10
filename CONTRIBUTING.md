@@ -45,7 +45,13 @@ pnpm --filter @consent-layer/web exec playwright install chromium
 pnpm test:e2e
 ```
 
-A failed test leaves a trace in `apps/web/test-results/` (`pnpm --filter @consent-layer/web exec playwright show-trace <file>`). Turbo also passes `PLAYWRIGHT_BROWSERS_PATH` and `CI` through to this task.
+A failed test leaves a trace in `apps/web/test-results/` (`pnpm --filter @consent-layer/web exec playwright show-trace <file>`). Turbo also passes `PLAYWRIGHT_BROWSERS_PATH`, `CI` and `SCREENSHOT_DIR` through to this task.
+
+To review a UI change, take screenshots of every state of every screen (light and dark, 390 and 1280 px wide, with and without reduced motion) into a folder outside the repo:
+
+```bash
+SCREENSHOT_DIR=/tmp/consent-shots pnpm test:e2e -- screenshots
+```
 
 ## Database migrations
 
