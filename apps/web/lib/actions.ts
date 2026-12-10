@@ -1,0 +1,217 @@
+import { forTerminal } from "@consent-layer/core/terminal";
+import * as z from "zod/mini";
+// Sets Zod's jitless mode (the CSP blocks its eval probe) before any schema here parses.
+import "./api";
+
+/** The API's ids: a command the person pastes into their shell carries only one of these. */
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** Longest text shown, in characters, for each kind of field the API sends. */
+export const CAP = {
+  name: 200,
+  value: 400,
+  reason: 600,
+  message: 300,
+} as const;
+
+/** An action as GET /actions sends it (never params). */
+export const ActionSchema = z.looseObject({
+  id: z.string().check(z.regex(ULID)),
+  agent: z.string(),
+  server: z.string(),
+  tool: z.string(),
+  action: z.string(),
+  risk: z.int().check(z.gte(0), z.lte(3)),
+  provenance: z.string(),
+  provenance_detail: z.nullable(z.string()),
+  decision: z.string(),
+  rule_id: z.string(),
+  reason: z.string(),
+  status: z.string(),
+  status_reason: z.nullable(z.string()),
+  params_preview: z.unknown(),
+  created_at: z.nullable(z.string()),
+  execute_at: z.nullable(z.string()),
+  expires_at: z.nullable(z.string()),
+});
+export type Action = z.infer<typeof ActionSchema>;
+export const ActionListSchema = z.array(ActionSchema);
+
+// U+2028 and U+2029 are built with fromCharCode: written raw inside a regex literal, they end it.
+const LINE_BREAK = new RegExp(
+  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
+  "g",
+);
+
+/**
+ * Text from the API made safe to show: line breaks as ⏎, then core's forTerminal (escape
+ * sequences, control characters and bidi controls removed, cut to `max` with an ellipsis). React
+ * renders it as a text node; it never becomes HTML or an attribute.
+ */
+export const plain = (text: string, max: number): string =>
+  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
+
+const REDACTED = "[redacted]";
+const MORE = /^…\(\+(\d+) more\)$/;
+/** Anything past `~`: outside ASCII (control characters are removed by plain() anyway). */
+const NON_ASCII = /[\u007f-\u{10ffff}]/u;
+const MAX_ROWS = 50;
+const MAX_DEPTH = 32;
+const LABELS = new Map([
+  ["to", "Recipient"],
+  ["cc", "Cc"],
+  ["bcc", "Bcc"],
+  ["subject", "Subject"],
+  ["attachments", "Attachments"],
+  ["channel", "Channel"],
+  ["path", "Path"],
+  ["amount", "Amount"],
+]);
+
+export interface PreviewRow {
+  label: string;
+  value: string;
+  /**
+   * The value as the API sent it has a character outside ASCII (a look-alike letter, say). The
+   * API's own cut markers (a trailing `…`, `…(+N more)`) do not count: a typed trailing `…` looks
+   * the same, and the terminal spells it out.
+   */
+  nonAscii: boolean;
+}
+export interface Preview {
+  rows: PreviewRow[];
+  /** `[redacted]` values: never shown. */
+  hidden: number;
+  /** Values the API cut (`…`, `…(+N more)`). */
+  cut: number;
+  /** Rows past the first MAX_ROWS. */
+  more: number;
+  /** Nothing to show: the tool has no manifest. */
+  noManifest: boolean;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+function flatten(
+  value: unknown,
+  path: string,
+  depth: number,
+  out: [string, unknown][],
+) {
+  if (Array.isArray(value) && depth < MAX_DEPTH && value.length > 0)
+    value.forEach((item, i) => flatten(item, `${path}[${i}]`, depth + 1, out));
+  else if (isObject(value) && depth < MAX_DEPTH && Object.keys(value).length)
+    for (const [key, item] of Object.entries(value))
+      flatten(item, path ? `${path}.${key}` : key, depth + 1, out);
+  else out.push([path, value]);
+}
+
+/** `to` is Recipient, `to[0]` Recipient 1; anything else keeps its path. */
+function labelFor(path: string): string {
+  const key = /^[^.[]*/.exec(path)?.[0] ?? path;
+  const label = LABELS.get(key);
+  if (!label) return path;
+  if (path === key) return label;
+  const item = /^\[(\d+)\]$/.exec(path.slice(key.length));
+  return item ? `${label} ${Number(item[1]) + 1}` : path;
+}
+
+/**
+ * The rows of an action's preview table (the manifest's `params_preview`, already redacted by
+ * the API), with what it could not show counted: hidden fields, cut values, rows past 50.
+ */
+export function previewRows(preview: unknown): Preview {
+  const leaves: [string, unknown][] = [];
+  let attachments: number | undefined;
+  if (isObject(preview))
+    for (const [key, value] of Object.entries(preview)) {
+      if (key === "attachments" && Array.isArray(value))
+        attachments = value.reduce<number>((n, item) => {
+          const more = typeof item === "string" ? MORE.exec(item) : null;
+          return n + (more ? Number(more[1]) : 1);
+        }, 0);
+      else flatten(value, key, 1, leaves);
+    }
+  else if (preview !== null && preview !== undefined)
+    flatten(preview, "", 0, leaves);
+
+  const all: PreviewRow[] = [];
+  let hidden = 0;
+  let cut = 0;
+  for (const [path, value] of leaves) {
+    const text =
+      typeof value === "string"
+        ? value
+        : value !== null && typeof value === "object"
+          ? JSON.stringify(value)
+          : String(value);
+    if (text === REDACTED) {
+      hidden++;
+      continue;
+    }
+    if (text.endsWith("…") || MORE.test(text)) cut++;
+    all.push({
+      label: plain(labelFor(path), CAP.name),
+      value: plain(text, CAP.value),
+      nonAscii: !MORE.test(text) && NON_ASCII.test(text.replace(/…$/, "")),
+    });
+  }
+  if (attachments !== undefined)
+    all.push({
+      label: "Attachments",
+      value: String(attachments),
+      nonAscii: false,
+    });
+  const onlyParams =
+    isObject(preview) &&
+    Object.keys(preview).length === 1 &&
+    preview["(params)"] === REDACTED;
+  return {
+    rows: all.slice(0, MAX_ROWS),
+    hidden,
+    cut,
+    more: Math.max(0, all.length - MAX_ROWS),
+    noManifest: onlyParams || (all.length === 0 && hidden === 0),
+  };
+}
+
+/** Time left as m:ss, or h:mm:ss from an hour, rounded up to the second; never negative. */
+export function countdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
+}
+
+const MARKS = [
+  [0, "end"],
+  [60_000, "1 minute"],
+  [300_000, "5 minutes"],
+] as const;
+
+/**
+ * The point a countdown passed between two ticks (time left before and now), for screen readers:
+ * the lowest of zero, 1 minute and 5 minutes, so a long jump says only the latest.
+ */
+export function crossing(
+  before: number,
+  now: number,
+): "5 minutes" | "1 minute" | "end" | undefined {
+  return MARKS.find(([mark]) => before > mark && mark >= now)?.[1];
+}
+
+/** Deny is the standout when content the agent read asked, or a value needs review. */
+export const denyFirst = (a: Pick<Action, "provenance" | "rule_id">) =>
+  a.provenance === "untrusted_content" ||
+  a.rule_id === "needs_review" ||
+  a.rule_id === "gateway_review";
+
+/** The command that approves an action in the terminal. Only a ULID goes into it. */
+export function approveCommand(id: string): string {
+  if (!ULID.test(id)) throw new Error("not an action id");
+  return `pnpm consent:approve ${id}`;
+}

@@ -8,6 +8,7 @@ import {
   api,
 } from "../lib/api";
 import { Button } from "./Button";
+import { CopyCommand } from "./CopyCommand";
 import styles from "./KillSwitchBar.module.css";
 import { LiveRegion } from "./LiveRegion";
 
@@ -105,7 +106,6 @@ export function KillSwitchBar() {
   const [pending, setPending] = useState(false);
   const [alert, setAlert] = useState<ReactNode>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [copied, setCopied] = useState("");
   const current = useRef<View>(view);
   const pendingRef = useRef(false);
   // Taps finished so far. A check sent before the last one finished may have read the API before
@@ -217,15 +217,6 @@ export function KillSwitchBar() {
     }
   }
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(OFF_COMMAND);
-      setCopied("Copied");
-    } catch {
-      setCopied("Couldn't copy: select the command");
-    }
-  }
-
   // Stop everything is there while the first check runs too (turning on only tightens), in the
   // same place in the tree, so a button with focus keeps it when the check answers.
   return (
@@ -250,9 +241,7 @@ export function KillSwitchBar() {
           </p>
           <div className={styles.command}>
             <code>{OFF_COMMAND}</code>
-            <Button variant="secondary" onClick={() => void copy()}>
-              {copied || "Copy command"}
-            </Button>
+            <CopyCommand command={OFF_COMMAND} />
           </div>
         </div>
       ) : (

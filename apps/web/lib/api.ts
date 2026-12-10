@@ -36,7 +36,6 @@ export const FORWARDER_MISMATCH =
   "The app and the API have different forwarder keys. Restart the approvals app.";
 const UNREACHABLE =
   "Couldn't reach Consent Layer. Check that the API is running, then try again.";
-const TIMED_OUT = "Consent Layer didn't answer within 10 seconds. Try again.";
 const UNREADABLE =
   "Consent Layer sent a reply this page can't read. Reload the page and try again.";
 const TIMEOUT_MS = 10_000;
@@ -57,17 +56,17 @@ function generic(status: number): string {
 const cut = (text: string) =>
   text.length > MAX_REASON ? `${text.slice(0, MAX_REASON - 1)}…` : text;
 
-const lost = (err: unknown) =>
+const lost = (err: unknown, timeoutMs: number) =>
   new ApiError(
     0,
     err instanceof DOMException && err.name === "TimeoutError"
-      ? TIMED_OUT
+      ? `Consent Layer didn't answer within ${timeoutMs / 1000} seconds. Try again.`
       : UNREACHABLE,
   );
 
 /**
  * A call to the API through the app (`/api<path>`). Resolves only with a 2xx reply that passes
- * `schema`; anything else (unreachable, 10 s timeout, an error status, a reply that does not
+ * `schema`; anything else (unreachable, a timeout (10 s unless `timeoutMs` says otherwise), an error status, a reply that does not
  * parse) throws ApiError. Never optimistic: show a new state only once this resolves.
  */
 export async function api<T>(
@@ -75,6 +74,7 @@ export async function api<T>(
   path: string,
   schema: z.ZodMiniType<T>,
   body?: unknown,
+  { timeoutMs = TIMEOUT_MS }: { timeoutMs?: number } = {},
 ): Promise<T> {
   let text: string;
   let res: Response;
@@ -91,11 +91,11 @@ export async function api<T>(
               "x-consent-csrf": "1",
             },
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     text = await res.text();
   } catch (err) {
-    throw lost(err);
+    throw lost(err, timeoutMs);
   }
   let data: unknown;
   try {

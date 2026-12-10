@@ -33,6 +33,7 @@
   grid-template-areas:
     "brand signout"
     "bar bar"
+    "nav nav"
     "alert alert";
   align-items: center;
   gap: var(--space-3) var(--space-4);
@@ -60,6 +61,35 @@
 
 .barArea {
   grid-area: bar;
+}
+
+.nav {
+  grid-area: nav;
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The current page: bold and underlined, not colour alone. */
+.page {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+  margin-bottom: -1px;
+}
+.page[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .page:hover:not([aria-current="page"]) {
+    color: var(--ink);
+  }
 }
 
 .alert {

@@ -110,6 +110,22 @@ describe("api", () => {
     expect(timeout).toHaveBeenCalledWith(10_000);
   });
 
+  it("takes a longer timeout for a slow call, and says how long it waited", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    stub(() => Promise.reject(new DOMException("timed out", "TimeoutError")));
+    expect(
+      await failure(
+        api("GET", "/audit/verify", z.unknown(), undefined, {
+          timeoutMs: 60_000,
+        }),
+      ),
+    ).toMatchObject({
+      status: 0,
+      reason: "Consent Layer didn't answer within 60 seconds. Try again.",
+    });
+    expect(timeout).toHaveBeenCalledWith(60_000);
+  });
+
   it("passes on the API's own message (cut at 300 characters) and its code", async () => {
     stub(() =>
       Promise.resolve(

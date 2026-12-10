@@ -1,0 +1,214 @@
+.inbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 44rem;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.count {
+  color: var(--muted);
+}
+
+.alert {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.alert:empty {
+  display: none;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.skeleton {
+  height: 20rem;
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}
+
+/* The one action in focus: the screen's only bordered block. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  min-width: 0;
+}
+
+.cardHead {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-1) var(--space-4);
+}
+
+.name {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.who {
+  grid-column: 1;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.expiry {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.why summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.why[open] summary {
+  margin-bottom: var(--space-2);
+}
+
+.expired {
+  font-weight: 600;
+}
+
+/* Stays in view at the bottom of the screen while a long card scrolls. */
+.decide {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0 calc(-1 * var(--space-5)) calc(-1 * var(--space-5));
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  background: var(--bg);
+}
+
+/* The command on a line of its own: never cut, wrapped only where it must on a phone. */
+.command code {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-8) 0;
+}
+.empty p {
+  color: var(--muted);
+}
+
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.queue h2 {
+  font-size: var(--text-base);
+}
+.queue ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.queue li {
+  border-bottom: 1px solid var(--line);
+}
+
+.queued {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.queuedAction {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.queuedMeta {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) and (pointer: fine) {
+  .queued:hover {
+    background: var(--hover-wash);
+  }
+}
+
+.more {
+  color: var(--muted);
+}
+
+@media (max-width: 30rem) {
+  .card {
+    padding: var(--space-4);
+  }
+  .decide {
+    margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+    padding: var(--space-3) var(--space-4) var(--space-4);
+  }
+  .cardHead {
+    grid-template-columns: 1fr;
+  }
+  .expiry {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}

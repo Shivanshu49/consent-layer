@@ -1,6 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import * as z from "zod/mini";
 import { ApiError, SessionSchema, api } from "../lib/api";
@@ -9,12 +10,18 @@ import { Button } from "./Button";
 import { KillSwitchBar } from "./KillSwitchBar";
 import { Mark } from "./SignedOut";
 
+const PAGES = [
+  ["/", "Inbox"],
+  ["/timeline", "Timeline"],
+] as const;
+
 /**
  * Every signed-in page: the name, the kill switch and Sign out on top. Without a session it sends
  * you to sign in. The API decides what a session may do; this only keeps the screens tidy.
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const path = usePathname();
   const [signedIn, setSignedIn] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
@@ -59,6 +66,21 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className={styles.skeleton} aria-hidden="true" />
           )}
         </div>
+        {signedIn && (
+          // After the kill switch in the page order, so Stop everything stays the second Tab stop.
+          <nav aria-label="Pages" className={styles.nav}>
+            {PAGES.map(([href, name]) => (
+              <Link
+                key={href}
+                href={href}
+                className={styles.page}
+                aria-current={path === href ? "page" : undefined}
+              >
+                {name}
+              </Link>
+            ))}
+          </nav>
+        )}
         {signedIn && (
           <Button
             variant="quiet"

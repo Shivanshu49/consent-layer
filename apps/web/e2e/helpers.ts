@@ -1,6 +1,7 @@
 import { type IncomingHttpHeaders, request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type TokenScope,
@@ -8,7 +9,12 @@ import {
   signServiceToken,
 } from "@consent-layer/core/secrets";
 import AxeBuilder from "@axe-core/playwright";
-import { type Page, test as base, expect } from "@playwright/test";
+import {
+  type Browser,
+  type Page,
+  test as base,
+  expect,
+} from "@playwright/test";
 
 /** A port free on loopback right now. */
 export function freePort(): Promise<number> {
@@ -184,6 +190,32 @@ export async function signIn(page: Page): Promise<void> {
   await expect(page).toHaveURL(/:\d+\/$/);
 }
 
+/** Where a spec keeps its signed-in session's cookies, per run. */
+export const sessionFile = (name: string) =>
+  join(tmpdir(), `consent-e2e-${name}-${process.env.E2E_WEB_PORT}.json`);
+
+/** Enrols and activates a passkey in a fresh context, signs in, and saves its cookies to `file`. */
+export async function saveSignedInSession(
+  browser: Browser,
+  file: string,
+): Promise<void> {
+  const context = await browser.newContext({
+    storageState: { cookies: [], origins: [] },
+  });
+  const page = await context.newPage();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await context.storageState({ path: file });
+  await context.close();
+}
+
+/** Turns the kill switch on and off again: every held action is cancelled, the inbox is empty. */
+export async function clearHeld(): Promise<void> {
+  for (const on of [true, false])
+    expect((await approver("POST", "/kill-switch", { on })).status).toBe(200);
+}
+
 /** No WCAG 2.2 A/AA violation, in the light and the dark theme, once transitions are over. */
 export async function expectAccessible(page: Page): Promise<void> {
   for (const colorScheme of ["light", "dark"] as const) {
@@ -217,28 +249,46 @@ export function ulid(): string {
 
 const GATEWAY_ID = ulid();
 
-/** A risk-3 call proposed by a gateway: the API holds it for approval (ASK). */
-export async function proposeHeld(): Promise<string> {
+export interface HeldOptions {
+  agent?: string;
+  /** Unique per call (the API treats an identical held call as the same action). */
+  params?: Record<string, unknown>;
+  /** The manifest's params_preview: every other param shows as hidden. */
+  preview?: string[];
+  provenance?: "user" | "agent" | "untrusted_content";
+  provenance_detail?: string;
+  /** 3 by default; content the agent read at risk 3 is denied outright, so use 2 for that. */
+  risk?: 2 | 3;
+}
+
+/**
+ * A call proposed by a gateway that the API holds for approval (ASK): by default a risk-3
+ * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`.
+ */
+export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
   const id = ulid();
   const res = await gateway("POST", "/actions", {
     id,
     gateway_id: GATEWAY_ID,
-    agent: "e2e-agent",
+    agent: over.agent ?? "e2e-agent",
     server: "mail",
     tool: "send_email",
     manifest: {
       action: "mail.send",
-      risk: 3,
+      risk: over.risk ?? 3,
       reversible: false,
       external: true,
       affects: ["people"],
-      params_preview: ["to"],
+      params_preview: over.preview ?? ["to"],
       description: "Send an email.",
     },
     manifest_source: "local",
     // Each call its own: the API treats an identical held call as the same action.
-    params: { to: "bob@example.com", subject: `Hi ${id}` },
-    provenance: "agent",
+    params: over.params ?? { to: "bob@example.com", subject: `Hi ${id}` },
+    provenance: over.provenance ?? "agent",
+    ...(over.provenance_detail
+      ? { provenance_detail: over.provenance_detail }
+      : {}),
     kill_switch: false,
     protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
   });

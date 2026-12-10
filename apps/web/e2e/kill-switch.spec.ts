@@ -1,5 +1,3 @@
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import {
   approver,
@@ -7,15 +5,14 @@ import {
   enrolAndActivate,
   expectAccessible,
   proposeHeld,
+  saveSignedInSession,
+  sessionFile,
   signIn,
   test,
   virtualAuthenticator,
 } from "./helpers";
 
-const SESSION = join(
-  tmpdir(),
-  `consent-e2e-session-${process.env.E2E_WEB_PORT}.json`,
-);
+const SESSION = sessionFile("kill-switch");
 const bar = (page: Page) => page.getByRole("region", { name: "Kill switch" });
 const stop = (page: Page) =>
   page.getByRole("button", { name: "Stop everything" });
@@ -43,18 +40,7 @@ test("signed out, the app sends you to sign in", async ({ page }) => {
 test.describe("signed in", () => {
   test.use({ storageState: SESSION });
 
-  test.beforeAll(async ({ browser }) => {
-    // test.use() above applies here too: start from no session, explicitly.
-    const context = await browser.newContext({
-      storageState: { cookies: [], origins: [] },
-    });
-    const page = await context.newPage();
-    await virtualAuthenticator(page);
-    await enrolAndActivate(page);
-    await signIn(page);
-    await context.storageState({ path: SESSION });
-    await context.close();
-  });
+  test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
 
   test.beforeEach(async () => {
     expect((await approver("POST", "/kill-switch", { on: false })).status).toBe(
@@ -68,14 +54,7 @@ test.describe("signed in", () => {
   }) => {
     await proposeHeld();
     await page.goto("/");
-    await expect(
-      page.getByRole("heading", { name: "Approvals" }),
-    ).toBeVisible();
-    await expect(
-      page.getByText(
-        "To see and approve waiting actions, run pnpm consent:approve in your terminal.",
-      ),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
     await expectWordsAndIcon(page, "Kill switch off");
     const button = stop(page);
     expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);

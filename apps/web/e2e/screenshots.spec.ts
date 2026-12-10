@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import {
   approver,
+  clearHeld,
   enrolAndActivate,
   enrolmentLink,
   proposeHeld,
@@ -133,7 +134,7 @@ test("signed-in shell and kill switch", async ({ page, context }) => {
   const checking = await context.newPage();
   await checking.route("**/api/kill-switch", () => undefined);
   await checking.goto("/");
-  await checking.getByRole("heading", { name: "Approvals" }).waitFor();
+  await checking.getByRole("heading", { name: "Inbox" }).waitFor();
   await shoot(checking, "shell-loading-kill-switch");
   await checking.close();
 
@@ -181,4 +182,54 @@ test("signed-in shell and kill switch", async ({ page, context }) => {
   release();
   await page.getByText("Kill switch on · 2 held actions cancelled").waitFor();
   await shoot(page, "shell-on");
+});
+
+test("inbox", async ({ page }) => {
+  await clearHeld();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.getByText("Nothing needs you.").waitFor();
+  await shoot(page, "inbox-empty");
+
+  const older = await proposeHeld();
+  await proposeHeld({
+    preview: ["to", "subject"],
+    params: {
+      to: `bob@p${String.fromCharCode(0x430)}ypal.com`,
+      subject: "Invoices for March",
+    },
+  });
+  await page.reload();
+  await page.getByText(older).waitFor();
+  await shoot(page, "inbox-card");
+  await page.getByText("Why am I asked?").click();
+  await shoot(page, "inbox-why-open");
+
+  const release = await hold(page, `**/api/actions/${older}/deny`);
+  await page.getByRole("button", { name: "Deny" }).click();
+  await page.getByRole("button", { name: "Denying…" }).waitFor();
+  await shoot(page, "inbox-denying");
+  release();
+  await page.getByText("Denied. Nothing was sent.").first().waitFor();
+  await shoot(page, "inbox-denied-look-alike");
+
+  await clearHeld();
+  await proposeHeld({
+    risk: 2,
+    provenance: "untrusted_content",
+    provenance_detail: "copies an address from a tool result (mail.read)",
+  });
+  await page.reload();
+  await page.getByText("Content the agent read asked for this").waitFor();
+  await shoot(page, "inbox-untrusted");
+
+  await page.route(
+    (url) => url.pathname === "/api/actions",
+    (route) =>
+      route.fulfill({ status: 401, json: { message: "Unauthorized" } }),
+  );
+  await page.reload();
+  await alert(page, "Couldn't load waiting actions");
+  await shoot(page, "inbox-error");
 });

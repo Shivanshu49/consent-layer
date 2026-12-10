@@ -7,6 +7,7 @@
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
+  ASKED_BY_WORDS,
   EMPTY_POLICY_SET,
   EffectivePoliciesSchema,
   KillSwitchResponseSchema,
@@ -15,7 +16,9 @@ import {
   type PolicySet,
   type PolicySetDiff,
   REDACTED,
+  RISK_WORDS,
   type RevisionView,
+  STATUS_WORDS,
   RevisionViewSchema,
   Ulid,
   approverSecretFile,
@@ -84,31 +87,6 @@ const GatewayShownSchema = z.object({
 });
 type GatewayShown = z.infer<typeof GatewayShownSchema>;
 
-// Maps, never plain objects: a stored value such as "constructor" must not find a word.
-const RISK = new Map([
-  [0, "read-only"],
-  [1, "draft or local only"],
-  [2, "writes, sends or posts"],
-  [3, "deletes, pays, shares, changes access or runs commands"],
-]);
-const ASKED_BY = new Map([
-  ["user", "you"],
-  ["agent", "the agent"],
-  ["untrusted_content", "content the agent read (an email, page or file), not you"],
-  ["unknown", "unknown (no provenance tracking)"],
-]); // prettier-ignore
-const STATUS = new Map([
-  ["proposed", "proposed"],
-  ["pending_approval", "waiting for approval"],
-  ["approved", "approved"],
-  ["staged", "scheduled"],
-  ["executing", "running"],
-  ["done", "done"],
-  ["failed", "failed"],
-  ["cancelled", "cancelled"],
-  ["denied", "denied"],
-  ["expired", "expired"],
-]);
 const MAX_PARAM_LINES = 200;
 /** Without --full: longest value or line shown, in characters. */
 const VALUE_CLIP = 400;
@@ -126,7 +104,7 @@ const LINE_BREAK = new RegExp(
 /** Line breaks shown as ⏎ (forTerminal would drop them and run the words together), then made safe. */
 const safe = (text: string, max?: number) =>
   forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
-const words = <K>(map: Map<K, string>, key: K) =>
+const words = <K>(map: ReadonlyMap<K, string>, key: K) =>
   map.get(key) ?? safe(String(key));
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString() : "unknown";
@@ -205,7 +183,7 @@ function describePreview(preview: unknown): string[] {
 
 /** Who asked, why, and what was decided: everything but the params. */
 function describeHeader(a: ActionShown): string[] {
-  let status = words(STATUS, a.status);
+  let status = words(STATUS_WORDS, a.status);
   if (a.status === "pending_approval" && a.expires_at)
     status += `, expires ${when(a.expires_at)}`;
   if (a.status === "staged" && a.execute_at)
@@ -218,8 +196,8 @@ function describeHeader(a: ActionShown): string[] {
     ),
     row("Agent", safe(a.agent)),
     row("Status", status),
-    row("Risk", `${a.risk} · ${words(RISK, a.risk)}`),
-    row("Asked by", words(ASKED_BY, a.provenance)),
+    row("Risk", `${a.risk} · ${words(RISK_WORDS, a.risk)}`),
+    row("Asked by", words(ASKED_BY_WORDS, a.provenance)),
     ...(a.provenance_detail ? [row("", safe(a.provenance_detail, 600))] : []),
     row("Why", safe(a.reason, 600)),
     row("Rule", safe(a.rule_id)),
@@ -393,7 +371,7 @@ async function listPending(
   }
   for (const a of actions)
     io.print(
-      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY, a.provenance)}  expires ${when(a.expires_at)}`,
+      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  expires ${when(a.expires_at)}`,
     );
   io.print(`Review one with: pnpm consent:${op} <id>`);
   const last = actions.at(-1);
@@ -413,7 +391,7 @@ async function decideAction(
   const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
   if (a.status !== "pending_approval") {
     for (const line of describeAction(a)) io.print(line);
-    io.print(`Nothing to ${op}: it is ${words(STATUS, a.status)}.`);
+    io.print(`Nothing to ${op}: it is ${words(STATUS_WORDS, a.status)}.`);
     return 1;
   }
   for (const line of describeHeader(a)) io.print(line);

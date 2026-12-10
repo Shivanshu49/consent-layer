@@ -1,0 +1,108 @@
+.facts,
+.why {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.facts > div,
+.why > div {
+  display: grid;
+  grid-template-columns: 8.5rem 1fr;
+  gap: var(--space-3);
+}
+
+.facts dt,
+.why dt {
+  color: var(--muted);
+}
+
+.facts dd,
+.why dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.why code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.untrusted {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.table caption {
+  text-align: left;
+  font-weight: 600;
+  padding-bottom: var(--space-2);
+}
+
+.table th,
+.table td {
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+
+/* Values line up with the Risk and Asked by values above (8.5rem column plus its gap). */
+.table th {
+  width: calc(8.5rem + var(--space-3));
+  padding-right: var(--space-3);
+  color: var(--muted);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.value {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Words and an icon under the value: a look-alike letter must not pass unnoticed. */
+.marker {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 30rem) {
+  .facts > div,
+  .why > div {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .table th {
+    width: calc(6.5rem + var(--space-3));
+  }
+}
