@@ -64,8 +64,10 @@ export function Inbox() {
   const settled = useRef(new Set<string>());
   const denyingRef = useRef(false);
   const focusNext = useRef(false);
+  const focusAlert = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const emptyRef = useRef<HTMLHeadingElement>(null);
+  const alertRef = useRef<HTMLParagraphElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -94,6 +96,12 @@ export function Inbox() {
     (headingRef.current ?? emptyRef.current)?.focus();
   }, [list, chosen]);
 
+  useEffect(() => {
+    if (!focusAlert.current || !denyError) return;
+    focusAlert.current = false;
+    alertRef.current?.focus();
+  }, [denyError]);
+
   async function deny(action: Action) {
     // Two clicks in one task both run before React re-renders the button as pending.
     if (denyingRef.current) return;
@@ -113,6 +121,9 @@ export function Inbox() {
       setDenyError(
         `Couldn't deny ${plain(action.action, CAP.name)}. ${reasonOf(err)}`,
       );
+      // The card may be gone after the next read: keep focus on what happened (once rendered:
+      // an empty alert is display: none and cannot take focus).
+      focusAlert.current = true;
       refresh();
     } finally {
       denyingRef.current = false;
@@ -132,7 +143,12 @@ export function Inbox() {
           <p className={styles.count}>{list.length} waiting</p>
         )}
       </div>
-      <p role="alert" className={`${styles.alert} enter`}>
+      <p
+        role="alert"
+        ref={alertRef}
+        tabIndex={-1}
+        className={`${styles.alert} enter`}
+      >
         {alert}
       </p>
       {notice && (

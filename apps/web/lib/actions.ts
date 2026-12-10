@@ -215,3 +215,35 @@ export function approveCommand(id: string): string {
   if (!ULID.test(id)) throw new Error("not an action id");
   return `pnpm consent:approve ${id}`;
 }
+
+/** GET /agents: the first 200 agents, sorted, and whether there are more. */
+export const AgentsSchema = z.object({
+  agents: z.array(z.string()),
+  truncated: z.boolean(),
+});
+
+/** GET /audit/verify. */
+export const VerifyReportSchema = z.looseObject({
+  valid: z.boolean(),
+  events: z.int(),
+  checkpoints: z.int(),
+  first_broken: z.nullable(
+    z.looseObject({ seq: z.int(), problem: z.string() }),
+  ),
+  problems: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+export type VerifyReport = z.infer<typeof VerifyReportSchema>;
+
+/**
+ * A fresh read of the newest page, merged with the older pages already loaded: the new page
+ * first, then every loaded row older than its oldest. Ids are ULIDs, so they sort by time.
+ */
+export function mergeFirstPage<T extends { id: string }>(
+  first: T[],
+  loaded: T[],
+): T[] {
+  const oldest = first.at(-1)?.id;
+  if (oldest === undefined) return [];
+  return [...first, ...loaded.filter((r) => r.id < oldest)];
+}

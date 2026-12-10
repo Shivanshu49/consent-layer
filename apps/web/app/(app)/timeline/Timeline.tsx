@@ -1,0 +1,552 @@
+"use client";
+
+import { STATUS_WORDS } from "@consent-layer/core/action-words";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  PreviewTable,
+  RiskAndSource,
+  WarnIcon,
+  WhyAsked,
+} from "../../../components/ActionPreview";
+import { Button } from "../../../components/Button";
+import { Countdown } from "../../../components/Countdown";
+import { LiveRegion } from "../../../components/LiveRegion";
+import { StatusIcon } from "../../../components/StatusIcon";
+import {
+  type Action,
+  ActionListSchema,
+  ActionSchema,
+  AgentsSchema,
+  CAP,
+  type VerifyReport,
+  VerifyReportSchema,
+  mergeFirstPage,
+  plain,
+} from "../../../lib/actions";
+import { ApiError, api } from "../../../lib/api";
+import { usePolling } from "../../../lib/use-polling";
+import styles from "./Timeline.module.css";
+
+const PAGE = 50;
+const CANCELLED = "Cancelled before it ran.";
+/** An agent's name in the filter: short enough that one long name cannot stretch the control. */
+const OPTION_MAX = 60;
+/** Audit problems and warnings listed; the rest are counted. */
+const MAX_LISTED = 20;
+
+const reasonOf = (err: unknown) =>
+  err instanceof ApiError ? err.reason : "Reload the page to try again.";
+
+function whenOf(iso: string | null): string {
+  const time = iso ? new Date(iso) : null;
+  return time && !Number.isNaN(time.getTime())
+    ? time.toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "an unknown time";
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+const CheckIcon = () => (
+  <svg className={styles.icon} viewBox="0 0 20 20" aria-hidden="true">
+    <path
+      d="m4 10.5 4 4 8-9"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+type Focus =
+  { to: "name" | "status"; id: string } | { to: "end" } | { to: "alert" };
+
+/**
+ * Every action, newest first, 50 at a time. Staged actions count down to their run and can be
+ * cancelled; waiting ones point to the inbox. Nothing is shown as done until the API says so.
+ */
+export function Timeline() {
+  const [rows, setRows] = useState<Action[] | null>(null);
+  const [end, setEnd] = useState(false);
+  const [agents, setAgents] = useState<{
+    agents: string[];
+    truncated: boolean;
+  } | null>(null);
+  const [agent, setAgent] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [agentsError, setAgentsError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState<ReadonlySet<string>>(new Set());
+  const [announcement, setAnnouncement] = useState("");
+
+  // The agent shown, read by every request (a handler sets it before the next render).
+  const agentRef = useRef<string | null>(null);
+  // Bumped when the agent changes: a reply for the one before is dropped.
+  const generation = useRef(0);
+  // The next first page read is the first for this agent: it decides whether there is more.
+  const fresh = useRef(true);
+  // Cancel replies: they win over a read that left before the cancel landed, until a read agrees.
+  const settled = useRef(new Map<string, Action>());
+  const busy = useRef({ older: false, cancel: false, agents: false });
+  const focus = useRef<Focus | null>(null);
+  const names = useRef(new Map<string, HTMLElement>());
+  const statuses = useRef(new Map<string, HTMLElement>());
+  const endRef = useRef<HTMLParagraphElement>(null);
+  const alertRef = useRef<HTMLParagraphElement>(null);
+
+  const query = (after?: string) => {
+    const q = new URLSearchParams({ limit: String(PAGE) });
+    if (agentRef.current) q.set("agent", agentRef.current);
+    if (after) q.set("after", after);
+    return `/actions?${q.toString()}`;
+  };
+
+  const overlay = (list: Action[]) =>
+    list.map((a) => {
+      const reply = settled.current.get(a.id);
+      if (!reply) return a;
+      if (reply.status !== a.status) return reply;
+      settled.current.delete(a.id);
+      return a;
+    });
+
+  const load = useCallback(async () => {
+    const mine = generation.current;
+    try {
+      const page = await api("GET", query(), ActionListSchema);
+      if (mine !== generation.current) return;
+      const first = overlay(page);
+      setRows((current) => mergeFirstPage(first, current ?? []));
+      if (fresh.current) {
+        fresh.current = false;
+        setEnd(page.length < PAGE);
+      }
+      setLoadError("");
+    } catch (err) {
+      if (mine === generation.current)
+        setLoadError(`Couldn't load the timeline. ${reasonOf(err)}`);
+    }
+  }, []);
+  const refresh = usePolling(load);
+
+  // On load and when the filter gets focus, not on every poll: it scans an index.
+  const loadAgents = useCallback(async () => {
+    if (busy.current.agents) return;
+    busy.current.agents = true;
+    try {
+      setAgents(await api("GET", "/agents", AgentsSchema));
+      setAgentsError("");
+    } catch (err) {
+      setAgentsError(`Couldn't load the list of agents. ${reasonOf(err)}`);
+    } finally {
+      busy.current.agents = false;
+    }
+  }, []);
+  useEffect(() => {
+    void loadAgents();
+  }, [loadAgents]);
+
+  useEffect(() => {
+    const target = focus.current;
+    if (!target) return;
+    focus.current = null;
+    if (target.to === "end") endRef.current?.focus();
+    else if (target.to === "alert") alertRef.current?.focus();
+    else
+      (target.to === "name" ? names : statuses).current.get(target.id)?.focus();
+  }, [rows, end, cancelled, actionError]);
+
+  const options =
+    agent !== null && !agents?.agents.includes(agent)
+      ? [agent, ...(agents?.agents ?? [])]
+      : (agents?.agents ?? []);
+
+  function choose(value: string) {
+    const next = value === "" ? null : (options[Number(value)] ?? null);
+    agentRef.current = next;
+    generation.current += 1;
+    fresh.current = true;
+    setAgent(next);
+    setRows(null);
+    setEnd(false);
+    setLoadError("");
+    setActionError("");
+    refresh();
+  }
+
+  async function showOlder() {
+    const last = rows?.at(-1);
+    if (busy.current.older || !last) return;
+    busy.current.older = true;
+    setLoadingOlder(true);
+    setActionError("");
+    const mine = generation.current;
+    try {
+      const page = overlay(await api("GET", query(last.id), ActionListSchema));
+      if (mine !== generation.current) return;
+      focus.current = page[0] ? { to: "name", id: page[0].id } : { to: "end" };
+      setRows((current) => {
+        const have = new Set(current?.map((a) => a.id));
+        return [...(current ?? []), ...page.filter((a) => !have.has(a.id))];
+      });
+      setEnd(page.length < PAGE);
+    } catch (err) {
+      setActionError(`Couldn't load older actions. ${reasonOf(err)}`);
+    } finally {
+      busy.current.older = false;
+      setLoadingOlder(false);
+    }
+  }
+
+  async function cancel(action: Action) {
+    // Two clicks in one task both run before React re-renders the button as pending.
+    if (busy.current.cancel) return;
+    busy.current.cancel = true;
+    setCancelling(action.id);
+    setActionError("");
+    try {
+      const reply = await api(
+        "POST",
+        `/actions/${action.id}/cancel`,
+        ActionSchema,
+      );
+      settled.current.set(reply.id, reply);
+      focus.current = { to: "status", id: reply.id };
+      setCancelled((ids) => new Set(ids).add(reply.id));
+      setRows(
+        (current) =>
+          current?.map((a) => (a.id === reply.id ? reply : a)) ?? null,
+      );
+    } catch (err) {
+      setActionError(
+        `Couldn't cancel ${plain(action.action, CAP.name)}. ${reasonOf(err)}`,
+      );
+      // The row may lose its Cancel button on the next read: keep focus on what happened (once
+      // rendered: an empty alert is display: none and cannot take focus).
+      focus.current = { to: "alert" };
+      refresh();
+    } finally {
+      busy.current.cancel = false;
+      setCancelling(null);
+    }
+  }
+
+  const announce = useCallback((text: string) => setAnnouncement(text), []);
+  const alert = [actionError, loadError, agentsError].filter(Boolean).join(" ");
+  const selected = agent === null ? "" : String(options.indexOf(agent));
+
+  return (
+    <div className={styles.timeline}>
+      <h1>Timeline</h1>
+      <div className={styles.tools}>
+        <div className={styles.field}>
+          <label htmlFor="agent-filter">Agent</label>
+          <select
+            id="agent-filter"
+            className={styles.select}
+            value={selected}
+            onChange={(event) => choose(event.target.value)}
+            onFocus={() => void loadAgents()}
+            aria-describedby={agents?.truncated ? "agents-cut" : undefined}
+          >
+            <option value="">All agents</option>
+            {/* The value is the index: no attribute is built from API text. */}
+            {options.map((name, i) => (
+              <option key={i} value={String(i)}>
+                {plain(name, OPTION_MAX)}
+              </option>
+            ))}
+          </select>
+          {agents?.truncated && (
+            <p id="agents-cut" className={styles.hint}>
+              More agents exist. Showing the first 200.
+            </p>
+          )}
+        </div>
+        <AuditCheck />
+      </div>
+      <p
+        role="alert"
+        ref={alertRef}
+        tabIndex={-1}
+        className={`${styles.alert} enter`}
+      >
+        {alert}
+      </p>
+      {rows === null ? (
+        !loadError && (
+          <div className={styles.skeleton}>
+            <p className="sr-only">Loading the timeline…</p>
+          </div>
+        )
+      ) : rows.length === 0 ? (
+        <div className={`${styles.empty} enter`}>
+          <h2>
+            {agent === null
+              ? "Nothing here yet."
+              : "No actions from this agent."}
+          </h2>
+          <p>Every action an agent asks for shows up here.</p>
+        </div>
+      ) : (
+        <>
+          <ol aria-label="Actions" className={styles.list}>
+            {rows.map((a) => (
+              <Row
+                key={a.id}
+                action={a}
+                cancelledHere={cancelled.has(a.id) && a.status === "cancelled"}
+                cancelling={cancelling === a.id}
+                onCancel={() => void cancel(a)}
+                onDue={refresh}
+                announce={announce}
+                nameRef={(el) => {
+                  if (el) names.current.set(a.id, el);
+                  else names.current.delete(a.id);
+                }}
+                statusRef={(el) => {
+                  if (el) statuses.current.set(a.id, el);
+                  else statuses.current.delete(a.id);
+                }}
+              />
+            ))}
+          </ol>
+          {end ? (
+            <p ref={endRef} tabIndex={-1} className={styles.end}>
+              That&apos;s everything.
+            </p>
+          ) : (
+            <div>
+              <Button
+                variant="secondary"
+                pending={loadingOlder}
+                pendingLabel="Loading…"
+                onClick={() => void showOlder()}
+              >
+                Show older
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      <LiveRegion message={announcement} />
+    </div>
+  );
+}
+
+function Row({
+  action,
+  cancelledHere,
+  cancelling,
+  onCancel,
+  onDue,
+  announce,
+  nameRef,
+  statusRef,
+}: {
+  action: Action;
+  cancelledHere: boolean;
+  cancelling: boolean;
+  onCancel: () => void;
+  onDue: () => void;
+  announce: (text: string) => void;
+  nameRef: (el: HTMLElement | null) => void;
+  statusRef: (el: HTMLElement | null) => void;
+}) {
+  const name = plain(action.action, CAP.name);
+  const when = whenOf(action.created_at);
+  const words =
+    STATUS_WORDS.get(action.status) ?? plain(action.status, CAP.name);
+  return (
+    <li className={styles.row}>
+      <p ref={statusRef} tabIndex={-1} className={styles.status}>
+        <StatusIcon status={action.status} className={styles.icon} />
+        {cancelledHere ? CANCELLED : words}
+      </p>
+      <div className={styles.what}>
+        <p ref={nameRef} tabIndex={-1} className={styles.name}>
+          {name}
+        </p>
+        <p className={styles.meta}>
+          {plain(action.agent, CAP.name)}, {when}
+        </p>
+      </div>
+      {action.status === "staged" && action.execute_at && (
+        <div className={styles.side}>
+          <span className={styles.countdown}>
+            <Countdown
+              to={action.execute_at}
+              running="Runs in"
+              ended="Due now"
+              spokenEnd={`${name} is due now.`}
+              label={name}
+              announce={announce}
+              onEnd={onDue}
+            />
+          </span>
+          <Button
+            variant="secondary"
+            pending={cancelling}
+            pendingLabel="Cancelling…"
+            onClick={onCancel}
+          >
+            Cancel<span className="sr-only"> {name}</span>
+          </Button>
+        </div>
+      )}
+      {action.status === "pending_approval" && (
+        <div className={styles.side}>
+          <Link href="/" className={styles.inboxLink}>
+            Waiting for you in the inbox
+          </Link>
+        </div>
+      )}
+      <details className={styles.details}>
+        <summary>
+          Details
+          <span className="sr-only">
+            {" "}
+            of {name}, {when}
+          </span>
+        </summary>
+        <div className={styles.detailsBody}>
+          <RiskAndSource action={action} />
+          <PreviewTable action={action} />
+          <WhyAsked action={action} record />
+        </div>
+      </details>
+    </li>
+  );
+}
+
+/** "Verify audit log": recomputes the hash chain and the signed checkpoints (can take a while). */
+function AuditCheck() {
+  const [pending, setPending] = useState(false);
+  const [report, setReport] = useState<VerifyReport | null>(null);
+  const [error, setError] = useState("");
+  const result = useRef<HTMLElement | null>(null);
+  const busy = useRef(false);
+  const moveFocus = useRef(false);
+
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    result.current?.focus();
+  }, [report, error]);
+
+  async function check() {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setReport(null);
+    setError("");
+    try {
+      setReport(
+        await api("GET", "/audit/verify", VerifyReportSchema, undefined, {
+          timeoutMs: 60_000,
+        }),
+      );
+    } catch (err) {
+      setError(`Couldn't check the audit log. ${reasonOf(err)}`);
+    } finally {
+      moveFocus.current = true;
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  const listed = (items: string[]) => (
+    <>
+      <ul className={styles.problems}>
+        {items.slice(0, MAX_LISTED).map((item, i) => (
+          <li key={i}>{plain(item, CAP.message)}</li>
+        ))}
+      </ul>
+      {items.length > MAX_LISTED && <p>and {items.length - MAX_LISTED} more</p>}
+    </>
+  );
+
+  return (
+    // display: contents: the button sits beside the filter, the result on a full row below both.
+    <div className={styles.audit}>
+      <div className={styles.auditButton}>
+        <Button
+          variant="secondary"
+          pending={pending}
+          pendingLabel="Verifying…"
+          onClick={() => void check()}
+        >
+          Verify audit log
+        </Button>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          ref={(el) => {
+            result.current = el;
+          }}
+          tabIndex={-1}
+          className={`${styles.alert} ${styles.result} enter`}
+        >
+          {error}
+        </p>
+      )}
+      {report?.valid && (
+        <div className={`${styles.intact} ${styles.result} enter`}>
+          <p
+            ref={(el) => {
+              result.current = el;
+            }}
+            tabIndex={-1}
+            className={styles.intactHead}
+          >
+            <CheckIcon />
+            Audit log intact · {plural(report.events, "event")} ·{" "}
+            {plural(report.checkpoints, "signed checkpoint")}
+          </p>
+          {report.warnings.length > 0 && (
+            <>
+              <p>Worth knowing (not signs of tampering):</p>
+              {listed(report.warnings)}
+            </>
+          )}
+        </div>
+      )}
+      {report && !report.valid && (
+        <div
+          role="alert"
+          ref={(el) => {
+            result.current = el;
+          }}
+          tabIndex={-1}
+          className={`${styles.failed} ${styles.result} enter`}
+        >
+          <p className={styles.failedHead}>
+            <WarnIcon className={styles.icon} />
+            The audit log failed its check.
+          </p>
+          {report.first_broken && (
+            <p>
+              First broken link: event {report.first_broken.seq}:{" "}
+              {plain(report.first_broken.problem, CAP.message)}
+            </p>
+          )}
+          {report.problems.length > 0 && listed(report.problems)}
+          {report.warnings.length > 0 && listed(report.warnings)}
+          <p>
+            Events were changed or removed outside Consent Layer. Leave the
+            database as it is (it is the evidence) and check who else can reach
+            it.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

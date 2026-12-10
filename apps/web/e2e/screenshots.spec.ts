@@ -1,10 +1,11 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   approver,
   clearHeld,
   enrolAndActivate,
   enrolmentLink,
   proposeHeld,
+  proposeStaged,
   signIn,
   test,
   virtualAuthenticator,
@@ -232,4 +233,79 @@ test("inbox", async ({ page }) => {
   await page.reload();
   await alert(page, "Couldn't load waiting actions");
   await shoot(page, "inbox-error");
+});
+
+test("timeline", async ({ page }) => {
+  await clearHeld();
+  // First: it confirms this run's gateway, which lifts its rate limit.
+  const cancelMe = await proposeStaged({ agent: "research-agent" });
+  const denied = await proposeHeld({ agent: "mail-agent" });
+  expect((await approver("POST", `/actions/${denied}/deny`)).status).toBe(200);
+  await proposeHeld({ agent: "mail-agent" });
+  await proposeStaged({ agent: "research-agent" });
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.goto("/timeline");
+  const rows = page
+    .getByRole("list", { name: "Actions" })
+    .getByRole("listitem");
+  await rows.first().waitFor();
+  await shoot(page, "timeline-list");
+
+  await rows.first().getByText("Details").click();
+  await shoot(page, "timeline-details-open");
+  await rows.first().getByText("Details").click();
+
+  const row = rows.filter({ hasText: "research-agent" }).last();
+  const release = await hold(page, `**/api/actions/${cancelMe.id}/cancel`);
+  await row.getByRole("button", { name: /^Cancel/ }).click();
+  await row.getByRole("button", { name: "Cancelling…" }).waitFor();
+  await shoot(page, "timeline-cancelling");
+  release();
+  await row.getByText("Cancelled before it ran.").waitFor();
+  await shoot(page, "timeline-cancelled");
+
+  await page.getByRole("button", { name: "Verify audit log" }).click();
+  await page.getByText(/^Audit log intact/).waitFor();
+  await shoot(page, "timeline-verify-ok");
+
+  await page.route("**/api/audit/verify", (route) =>
+    route.fulfill({
+      json: {
+        valid: false,
+        events: 40,
+        head: null,
+        checkpoints: 0,
+        first_broken: {
+          seq: 7,
+          id: null,
+          problem: "hash does not match the event's content (edited)",
+        },
+        problems: Array.from(
+          { length: 23 },
+          (_, i) =>
+            `checkpoint at event ${(i + 1) * 100} is missing (truncation)`,
+        ),
+        warnings: [],
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Verify audit log" }).click();
+  await alert(page, "The audit log failed its check.");
+  await shoot(page, "timeline-verify-failed");
+
+  await page.unroute("**/api/audit/verify");
+  await page.route(
+    (url) => url.pathname === "/api/agents",
+    (route) =>
+      route.fulfill({
+        json: { agents: ["mail-agent", "research-agent"], truncated: true },
+      }),
+  );
+  await page.reload();
+  await page.getByText("More agents exist.").waitFor();
+  await page.getByLabel("Agent").selectOption({ label: "mail-agent" });
+  await rows.first().waitFor();
+  await shoot(page, "timeline-filtered-cut");
 });

@@ -266,15 +266,68 @@ export interface HeldOptions {
  * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`.
  */
 export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
+  const res = await propose("mail", over);
+  expect(res).toMatchObject({ decision: "ASK", status: "pending_approval" });
+  return res.id;
+}
+
+let delaySends: Promise<void> | undefined;
+
+/**
+ * Uploads a revision with one delay policy (`gmail.send`, 120 s undo window) and confirms it with
+ * the approver key, once per run. It also confirms this run's gateway, which lifts the tight rate
+ * limit on an unconfirmed gateway's proposals (20 a minute).
+ */
+export function confirmDelayPolicy(): Promise<void> {
+  delaySends ??= (async () => {
+    const up = await gateway("POST", "/policies/revisions", {
+      gateway_id: GATEWAY_ID,
+      policies: [
+        { id: "undo-sends", effect: "delay", action: "gmail.send", when: [] },
+      ],
+      limits: [],
+    });
+    expect(up.status).toBe(200);
+    const revision = up.body as {
+      id: string;
+      status: string;
+      content_hash: string;
+    };
+    if (revision.status === "pending") {
+      const confirm = await approver(
+        "POST",
+        `/policies/revisions/${revision.id}/confirm`,
+        { content_hash: revision.content_hash },
+      );
+      expect(confirm.status).toBe(200);
+    }
+  })();
+  return delaySends;
+}
+
+/** A `gmail.send` (risk 2) from the agent: staged behind the delay policy, Cancel-able. */
+export async function proposeStaged(
+  over: Pick<HeldOptions, "agent"> = {},
+): Promise<{ id: string; execute_at: string }> {
+  await confirmDelayPolicy();
+  const res = await propose("gmail", { ...over, risk: 2 });
+  expect(res).toMatchObject({ decision: "DELAY", status: "staged" });
+  return { id: res.id, execute_at: res.execute_at ?? "" };
+}
+
+async function propose(
+  server: "mail" | "gmail",
+  over: HeldOptions,
+): Promise<{ id: string; execute_at?: string }> {
   const id = ulid();
   const res = await gateway("POST", "/actions", {
     id,
     gateway_id: GATEWAY_ID,
     agent: over.agent ?? "e2e-agent",
-    server: "mail",
+    server,
     tool: "send_email",
     manifest: {
-      action: "mail.send",
+      action: `${server}.send`,
       risk: over.risk ?? 3,
       reversible: false,
       external: true,
@@ -293,9 +346,5 @@ export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
     protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
   });
   expect(res.status).toBe(200);
-  expect(res.body).toMatchObject({
-    decision: "ASK",
-    status: "pending_approval",
-  });
-  return (res.body as { id: string }).id;
+  return res.body as { id: string; execute_at?: string };
 }

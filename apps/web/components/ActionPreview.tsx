@@ -103,7 +103,14 @@ export function PreviewTable({ action }: { action: Action }) {
 }
 
 /** Why Consent Layer asks: its reason, the provenance detail, the rule and the decision. */
-export function WhyAsked({ action }: { action: Action }) {
+/** Why the action was held; with `record`, also where it stands now and its id (timeline). */
+export function WhyAsked({
+  action,
+  record = false,
+}: {
+  action: Action;
+  record?: boolean;
+}) {
   return (
     <dl className={styles.why}>
       <div>
@@ -126,6 +133,20 @@ export function WhyAsked({ action }: { action: Action }) {
         <dt>Decision</dt>
         <dd>{plain(action.decision, CAP.name)}</dd>
       </div>
+      {record && action.status_reason && (
+        <div>
+          <dt>Status note</dt>
+          <dd>{plain(action.status_reason, CAP.reason)}</dd>
+        </div>
+      )}
+      {record && (
+        <div>
+          <dt>Action id</dt>
+          <dd>
+            <code>{action.id}</code>
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }

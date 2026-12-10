@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   ActionSchema,
+  AgentsSchema,
+  VerifyReportSchema,
   approveCommand,
   countdown,
   crossing,
   denyFirst,
+  mergeFirstPage,
   plain,
   previewRows,
 } from "./actions";
@@ -210,5 +213,55 @@ describe("denyFirst", () => {
     expect(denyFirst({ provenance: "agent", rule_id: "risk_tier" })).toBe(
       false,
     );
+  });
+});
+
+describe("mergeFirstPage", () => {
+  const a = (id: string, status = "staged") => ({ id, status });
+
+  it("puts the newest page first and keeps the older pages already loaded below it", () => {
+    // Loaded: D C | B A (two pages of two). F and E arrived since: the new first page is F E D C.
+    const loaded = [a("D"), a("C"), a("B"), a("A")];
+    expect(
+      mergeFirstPage([a("F"), a("E"), a("D"), a("C")], loaded).map((r) => r.id),
+    ).toEqual(["F", "E", "D", "C", "B", "A"]);
+  });
+
+  it("takes each row's new state from the first page", () => {
+    expect(
+      mergeFirstPage([a("B", "cancelled"), a("A")], [a("B"), a("A")]),
+    ).toEqual([a("B", "cancelled"), a("A")]);
+  });
+
+  it("is empty when the first page is", () => {
+    expect(mergeFirstPage([], [a("A")])).toEqual([]);
+  });
+});
+
+describe("AgentsSchema and VerifyReportSchema", () => {
+  it("read GET /agents", () => {
+    expect(AgentsSchema.parse({ agents: ["a", "b"], truncated: true })).toEqual(
+      { agents: ["a", "b"], truncated: true },
+    );
+    expect(() => AgentsSchema.parse({ agents: ["a"] })).toThrow();
+  });
+
+  it("read GET /audit/verify, broken or not", () => {
+    const report = {
+      valid: false,
+      events: 12,
+      head: { seq: 12, hash: "h" },
+      checkpoints: 1,
+      first_broken: { seq: 4, id: null, problem: "hash does not match" },
+      problems: ["p"],
+      warnings: [],
+    };
+    expect(VerifyReportSchema.parse(report)).toMatchObject(report);
+    expect(
+      VerifyReportSchema.parse({ ...report, valid: true, first_broken: null }),
+    ).toMatchObject({ first_broken: null });
+    expect(() =>
+      VerifyReportSchema.parse({ ...report, problems: [1] }),
+    ).toThrow();
   });
 });

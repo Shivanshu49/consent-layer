@@ -230,6 +230,7 @@ test("a deny the API refuses shows why, and nothing says Denied", async ({
   expect((await approver("POST", `/actions/${id}/approve`)).status).toBe(200);
   await deny(page).click();
   await expect(alert(page, "Couldn't deny mail.send.")).toBeVisible();
+  await expect(alert(page, "Couldn't deny mail.send.")).toBeFocused();
   await expect(page.getByText(DENIED)).toHaveCount(0);
   // The list was read again: it is no longer waiting.
   await expect(
