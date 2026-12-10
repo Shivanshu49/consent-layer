@@ -33,11 +33,11 @@
   "devDependencies": {
     "@nestjs/testing": "^12.6.2",
     "@swc/core": "^1.16.22",
-    "@testcontainers/postgresql": "^12",
-    "@testcontainers/redis": "^12",
+    "@testcontainers/postgresql": "12.2.2",
+    "@testcontainers/redis": "12.2.2",
     "@types/pg": "^8",
     "drizzle-kit": "^0.31",
-    "testcontainers": "^12",
+    "testcontainers": "12.2.2",
     "unplugin-swc": "^2.0.0"
   }
 }

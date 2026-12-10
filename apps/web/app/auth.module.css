@@ -1,0 +1,59 @@
+.lead {
+  color: var(--muted);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* Always in the page, so screen readers announce what is put in it. */
+.error {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+}
+.error:empty {
+  display: none;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+
+.skeleton {
+  height: var(--decision-height);
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}
+
+.done {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.added {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.check {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  color: var(--accent);
+}
+
+.notice {
+  font-weight: 600;
+}
+.notice:empty {
+  display: none;
+}

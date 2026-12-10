@@ -13,11 +13,11 @@ import {
   Ulid,
   approverSecretFile,
   forTerminal,
+  parseWebOrigins,
   readKeyFile,
 } from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
-import { parseWebOrigins } from "./env.js";
 import { knownProvider } from "./passkey-providers.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 

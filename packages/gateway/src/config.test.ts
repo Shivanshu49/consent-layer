@@ -554,6 +554,7 @@ describe("approver secret and protected paths", () => {
       "/home/u/.config/consent-layer/audit.key",
       "/home/u/.config/consent-layer/audit-checkpoints.log",
       "/home/u/.config/consent-layer/session.key",
+      "/home/u/.config/consent-layer/forwarder.key",
       "/home/u/.config/consent-layer/database.url",
       "/home/u/.config/consent-layer/migration-database.url",
       "/home/u/.config/consent-layer/redis.password",

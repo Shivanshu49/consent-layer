@@ -6,14 +6,15 @@ import {
   auditAnchorFile,
   auditKeyFile,
   credentialFile,
+  forwarderSecretFile,
   loadServiceSecret,
   parseKey,
+  parseWebOrigins,
   readKeyFile,
   readSecretFile,
   sessionSecretFile,
 } from "@consent-layer/core";
 import { existsSync } from "node:fs";
-import { isIP } from "node:net";
 import { z } from "zod";
 
 const Url = (protocols: RegExp) => z.url({ protocol: protocols });
@@ -46,54 +47,6 @@ const EnvSchema = z.object({
   CONSENT_BROWSER_APPROVALS: z.enum(["on", "off"]).default("off"),
 });
 
-/**
- * The approvals app's origins (`CONSENT_WEB_ORIGINS`, comma-separated). A passkey is bound to one
- * RP ID, a hostname that is never an IP address, so every origin shares one hostname. Plain http
- * only on localhost, which browsers treat as a secure context.
- */
-export function parseWebOrigins(value: string | undefined): {
-  webOrigins: string[];
-  rpId: string;
-} {
-  const raw = (value ?? "http://localhost:3000")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (raw.length === 0)
-    throw new Error("CONSENT_WEB_ORIGINS must list at least one origin");
-  const urls = raw.map((origin) => {
-    let url: URL;
-    try {
-      url = new URL(origin);
-    } catch {
-      throw new Error("CONSENT_WEB_ORIGINS: each entry must be a URL");
-    }
-    if (url.pathname !== "/" || url.search || url.hash || url.username)
-      throw new Error(
-        "CONSENT_WEB_ORIGINS: each entry must be an origin (scheme, host, port), without a path",
-      );
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    if (isIP(host))
-      throw new Error(
-        "CONSENT_WEB_ORIGINS: the hostname must be a name, not an IP address (passkeys need one); use localhost",
-      );
-    if (
-      url.protocol !== "https:" &&
-      !(url.protocol === "http:" && host === "localhost")
-    )
-      throw new Error(
-        "CONSENT_WEB_ORIGINS: use https (plain http only for localhost)",
-      );
-    return url;
-  });
-  const hosts = new Set(urls.map((u) => u.hostname));
-  if (hosts.size !== 1)
-    throw new Error(
-      "CONSENT_WEB_ORIGINS: all origins must share one hostname (a passkey is bound to one)",
-    );
-  return { webOrigins: urls.map((u) => u.origin), rpId: urls[0]!.hostname };
-}
-
 export interface ApiEnv {
   /** From its chmod 600 file (CONSENT_DATABASE_URL_FILE). */
   databaseUrl: string;
@@ -113,6 +66,8 @@ export interface ApiEnv {
   auditAnchorFile: string;
   /** Signs the approvals app's session cookies (Better Auth's secret). Read from a 0600 file. */
   sessionSecret: Buffer;
+  /** The approvals app signs what it forwards with it (x-consent-forwarder). Read from a 0600 file. */
+  forwarderSecret: Buffer;
   /** Where the approvals app is served; drives CSRF and Host checks and the passkey RP ID. */
   webOrigins: string[];
   /** The passkey relying party: the web origins' shared hostname. */
@@ -253,16 +208,29 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     "CONSENT_SESSION_SECRET_FILE",
     sessionSecretFile(env),
   );
+  if (env.CONSENT_FORWARDER_SECRET !== undefined)
+    throw new Error(
+      "CONSENT_FORWARDER_SECRET must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_FORWARDER_SECRET_FILE)",
+    );
+  // New in P2.1b: an install from before it has no such file yet, so say how to make one.
+  const forwarderFile = forwarderSecretFile(env);
+  if (!existsSync(forwarderFile))
+    throw new Error("forwarder.key is missing. Run pnpm consent:setup.");
+  const forwarderSecret = readKeyFile(
+    "CONSENT_FORWARDER_SECRET_FILE",
+    forwarderFile,
+  );
   const keys = [
     dataKey,
     serviceSecret,
     approverSecret,
     auditKey,
     sessionSecret,
+    forwarderSecret,
   ];
   if (new Set(keys.map((k) => k.toString("base64"))).size !== keys.length)
     throw new Error(
-      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key and the session key must be five different keys",
+      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key, the session key and the forwarder key must be six different keys",
     );
   // Better Auth turns telemetry on from this variable even when its options say off.
   if (/^(1|true|yes|on)$/i.test(env.BETTER_AUTH_TELEMETRY?.trim() ?? ""))
@@ -289,6 +257,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     auditKey,
     auditAnchorFile: auditAnchorFile(env),
     sessionSecret,
+    forwarderSecret,
     webOrigins,
     rpId,
     browserApprovals: result.data.CONSENT_BROWSER_APPROVALS === "on",

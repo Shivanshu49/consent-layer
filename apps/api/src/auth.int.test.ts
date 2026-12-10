@@ -1,3 +1,4 @@
+import { signServiceToken } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Browser, codeOf, withHost } from "../test/browser.js";
 import { type TestApi, startTestApi } from "../test/harness.js";
@@ -713,6 +714,57 @@ describe("failed sign-ins (no lock-out)", () => {
       "select ip_address from auth_session",
     );
     expect(rows.map((r) => r.ip_address)).not.toContain("203.0.113.9");
+  });
+});
+
+describe("the approvals app's forwarder", () => {
+  it("signs in through a verified forwarder; a bad token is 401, a forwarded foreign host 421", async () => {
+    const { key } = await enrolled();
+    const browser = new Browser(t.base);
+    const forwarded = (host = "localhost:3000") => ({
+      headers: {
+        "x-consent-forwarder": signServiceToken(
+          t.env.forwarderSecret,
+          "forwarder",
+        ),
+        "x-forwarded-host": host,
+      },
+    });
+    const options = await browser.fetch(
+      "GET",
+      "/auth/passkey/generate-authenticate-options",
+      undefined,
+      forwarded(),
+    );
+    expect(options.status).toBe(200);
+    const reply = await browser.fetch(
+      "POST",
+      "/auth/passkey/verify-authentication",
+      {
+        response: key.assert(
+          options.body as Parameters<SoftAuthenticator["assert"]>[0],
+          browser.origin,
+        ),
+      },
+      forwarded(),
+    );
+    expect(reply.status).toBe(200);
+    expect((await browser.fetch("GET", "/kill-switch")).status).toBe(200);
+    const junk = await browser.fetch("GET", "/kill-switch", undefined, {
+      headers: { "x-consent-forwarder": "junk" },
+    });
+    expect(junk.status).toBe(401);
+    expect(junk.body).toEqual({ message: "Invalid forwarder token" });
+    expect(
+      (
+        await browser.fetch(
+          "GET",
+          "/kill-switch",
+          undefined,
+          forwarded("evil.com"),
+        )
+      ).status,
+    ).toBe(421);
   });
 });
 

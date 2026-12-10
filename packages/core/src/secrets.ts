@@ -99,6 +99,20 @@ export function sessionSecretFile(
 }
 
 /**
+ * Where the forwarder key lives by default: the approvals app signs the requests it forwards to
+ * the API with it, so the API can tell them from anyone else's on loopback.
+ * `CONSENT_FORWARDER_SECRET_FILE` overrides it.
+ */
+export function forwarderSecretFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return (
+    env.CONSENT_FORWARDER_SECRET_FILE ?? keyFile(env, home, "forwarder.key")
+  );
+}
+
+/**
  * Credentials besides the keys, each in its own chmod 600 file like them, never in an .env file
  * an agent can read: `[variable that moves it, default file name, label]`. The API reads the
  * first four; docker compose (`pnpm infra:up`) the last two. All are protected paths.
@@ -124,9 +138,9 @@ export function credentialFile(
 }
 
 /**
- * Consent Layer's own files in the key directory, by default name: the five keys, every credential
- * file, the audit checkpoint log, and the keys still to come (the forwarder's, web push's). No
- * tool server is ever handed one.
+ * Consent Layer's own files in the key directory, by default name: the six keys, every credential
+ * file, the audit checkpoint log, and web push's key still to come. No tool server is ever handed
+ * one.
  */
 export const RESERVED_FILE_NAMES: readonly string[] = [
   "approver.key",
@@ -331,18 +345,23 @@ export function readSecretFile(
  * secret, and the gateway never holds the approver's.
  */
 export type TokenScope = "gateway" | "approver";
+/**
+ * What a token can speak for: a scope, or `forwarder`, the approvals app vouching for the headers
+ * of a request it forwards. A forwarder token is never a scope: no route accepts one.
+ */
+export type TokenSubject = TokenScope | "forwarder";
 
 /** Tokens live one minute; the API tolerates 30 s of clock skew. */
 export const SERVICE_TOKEN_TTL_MS = 60_000;
 const MAX_SKEW_MS = 30_000;
 const Claims = z.strictObject({
-  sub: z.enum(["gateway", "approver"]),
+  sub: z.enum(["gateway", "approver", "forwarder"]),
   iat: z.int(),
   exp: z.int(),
 });
 
 // The scope is in the MAC input too: a token never verifies for the other scope, whatever the key.
-const mac = (secret: Buffer, scope: TokenScope, payload: string) =>
+const mac = (secret: Buffer, scope: TokenSubject, payload: string) =>
   createHmac("sha256", secret)
     .update(`consent-layer/token/v1/${scope}\n${payload}`)
     .digest("base64url");
@@ -350,7 +369,7 @@ const mac = (secret: Buffer, scope: TokenScope, payload: string) =>
 /** Short-lived HMAC-SHA256 token, `<claims>.<mac>` in base64url, for `Authorization: Bearer`. */
 export function signServiceToken(
   secret: Buffer,
-  scope: TokenScope,
+  scope: TokenSubject,
   now = Date.now(),
 ): string {
   const payload = Buffer.from(
@@ -366,7 +385,7 @@ export function signServiceToken(
 export function verifyServiceToken(
   secret: Buffer,
   token: unknown,
-  scope: TokenScope,
+  scope: TokenSubject,
   now = Date.now(),
 ): boolean {
   if (typeof token !== "string" || token.length > 512) return false;

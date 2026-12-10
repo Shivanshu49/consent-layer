@@ -8,6 +8,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./secrets": {
+      "types": "./dist/secrets.d.ts",
+      "default": "./dist/secrets.js"
+    },
+    "./web-origins": {
+      "types": "./dist/web-origins.d.ts",
+      "default": "./dist/web-origins.js"
     }
   },
   "files": [

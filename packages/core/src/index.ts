@@ -10,4 +10,5 @@ export * from "./api.js";
 export * from "./lifecycle.js";
 export * from "./secrets.js";
 export * from "./terminal.js";
+export * from "./web-origins.js";
 export * from "./protected-checks.js";

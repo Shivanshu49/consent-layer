@@ -36,6 +36,23 @@ Without Ryuk, containers of a run that is killed midway are not removed: `podman
 
 Turbo passes only `DOCKER_HOST` and `TESTCONTAINERS_*` through to the integration task.
 
+## End-to-end tests
+
+`pnpm test:e2e` builds the API and the approvals app, then starts throwaway Postgres and Redis containers (as above, so the same Docker or Podman setup), a key directory of their own, the API and `next start`, all on loopback, and runs the Playwright specs in `apps/web/e2e/` in Chromium. Download Playwright's Chromium once first:
+
+```bash
+pnpm --filter @consent-layer/web exec playwright install chromium
+pnpm test:e2e
+```
+
+A failed test leaves a trace in `apps/web/test-results/` (`pnpm --filter @consent-layer/web exec playwright show-trace <file>`). Turbo also passes `PLAYWRIGHT_BROWSERS_PATH`, `CI` and `SCREENSHOT_DIR` through to this task.
+
+To review a UI change, take screenshots of every state of every screen (light and dark, 390 and 1280 px wide, with and without reduced motion) into a folder outside the repo:
+
+```bash
+SCREENSHOT_DIR=/tmp/consent-shots pnpm test:e2e -- screenshots
+```
+
 ## Database migrations
 
 The schema lives in `apps/api/src/db.ts` (Drizzle). After changing it:

@@ -1,0 +1,94 @@
+/* Off screen until it has keyboard focus; no motion, it is passed through often. */
+.skip {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 600;
+  transform: translateY(calc(-100% - var(--space-4)));
+}
+.skip:focus {
+  transform: none;
+}
+
+.header,
+.main {
+  width: 100%;
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 0 var(--space-5);
+}
+
+.header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "brand signout"
+    "bar bar"
+    "alert alert";
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  padding-top: var(--space-4);
+}
+
+.brand {
+  grid-area: brand;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
+/* After the bar in the page order (Tab reaches the kill switch first), top right on screen. */
+.signOut {
+  grid-area: signout;
+}
+
+.barArea {
+  grid-area: bar;
+}
+
+.alert {
+  grid-area: alert;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+}
+.alert:empty {
+  display: none;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-10);
+  padding-bottom: var(--space-12);
+}
+
+.skeleton {
+  height: var(--decision-height);
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}
+
+.mainSkeleton {
+  height: 6rem;
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}

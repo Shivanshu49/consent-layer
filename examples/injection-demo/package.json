@@ -16,9 +16,9 @@
     "@consent-layer/core": "workspace:^",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "@testcontainers/postgresql": "^12",
-    "@testcontainers/redis": "^12",
-    "testcontainers": "^12",
+    "@testcontainers/postgresql": "12.2.2",
+    "@testcontainers/redis": "12.2.2",
+    "testcontainers": "12.2.2",
     "zod": "^4"
   },
   "devDependencies": {

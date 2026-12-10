@@ -32,3 +32,6 @@ jobs:
       # Testcontainers: Postgres + Redis on the runner's Docker.
       - run: pnpm test:integration
       - run: pnpm build
+      # Playwright against the real API and the built app (Testcontainers again).
+      - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
+      - run: pnpm test:e2e

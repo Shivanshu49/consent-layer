@@ -72,6 +72,7 @@ Then point your agent's MCP config at the Consent Layer gateway instead of the t
 1. **Keys and credentials:** `pnpm install && pnpm build && cp .env.example .env && pnpm consent:setup`. It creates `~/.config/consent-layer` (`chmod 700`) and every key, password and database URL the API, the gateway and `pnpm infra:up` read, each `chmod 600`. It never overwrites a file (`--rotate <name>` replaces one), never prints a value, and ends with `pnpm consent:doctor`.
 2. **Postgres and Redis:** `pnpm infra:up`. It refuses to start until step 1 has run.
 3. **The API:** [docs/api.md, "Run it"](./docs/api.md#run-it).
+4. **The approvals app:** `set -a; . ./.env; set +a; pnpm --filter @consent-layer/web start`, then open `http://localhost:3000` (not `127.0.0.1`: passkeys need the name) and add a passkey with `pnpm consent:enroll`. It shows the kill switch and turns it on in one tap; you approve in your terminal (`pnpm consent:approve`). See [docs/api.md, "The approvals app"](./docs/api.md#the-approvals-app).
 
 **See it now:** the [injection demo](./examples/injection-demo) runs an agent against a poisoned email twice, once straight to the tool (the email goes out) and once through Consent Layer (held, nothing sent): `pnpm install && pnpm build && pnpm demo`.
 

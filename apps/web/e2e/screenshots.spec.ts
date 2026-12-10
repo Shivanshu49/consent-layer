@@ -1,0 +1,184 @@
+import type { Page } from "@playwright/test";
+import {
+  approver,
+  enrolAndActivate,
+  enrolmentLink,
+  proposeHeld,
+  signIn,
+  test,
+  virtualAuthenticator,
+} from "./helpers";
+
+// Every state of every screen, for review: light and dark, phone and desktop width, with and
+// without reduced motion. Runs only with SCREENSHOT_DIR set (a folder outside the repo):
+//   SCREENSHOT_DIR=/tmp/shots pnpm test:e2e -- screenshots
+const DIR = process.env.SCREENSHOT_DIR;
+test.skip(!DIR, "set SCREENSHOT_DIR to take screenshots");
+test.describe.configure({ timeout: 180_000 });
+
+const SIZES = {
+  mobile: { width: 390, height: 844 },
+  desktop: { width: 1280, height: 800 },
+} as const;
+
+async function shoot(page: Page, name: string) {
+  await page.mouse.move(0, 0);
+  for (const reducedMotion of ["no-preference", "reduce"] as const)
+    for (const [size, viewport] of Object.entries(SIZES))
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme, reducedMotion });
+        await page.evaluate(() =>
+          Promise.all(document.getAnimations().map((a) => a.finished)),
+        );
+        const motion = reducedMotion === "reduce" ? "-reduced-motion" : "";
+        await page.screenshot({
+          path: `${DIR}/${name}-${size}-${colorScheme}${motion}.png`,
+        });
+      }
+  await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+}
+
+/** Holds matching requests until the returned function is called: the pending state. */
+async function hold(page: Page, pattern: string, method = "POST") {
+  let release = () => {};
+  await page.route(pattern, async (route) => {
+    if (route.request().method() !== method) return route.continue();
+    await new Promise<void>((resolve) => (release = resolve));
+    await route.continue().catch(() => undefined);
+  });
+  return () => release();
+}
+
+const alert = (page: Page, text: string) =>
+  page.getByRole("alert").filter({ hasText: text }).waitFor();
+
+test("sign-in", async ({ page }) => {
+  const auth = await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await page.goto("/sign-in");
+  await shoot(page, "sign-in-idle");
+
+  await auth.setVerified(false);
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await alert(page, "Cancelled");
+  await shoot(page, "sign-in-error");
+
+  await auth.setVerified(true);
+  const release = await hold(page, "**/api/auth/passkey/verify-authentication");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await page
+    .getByRole("button", { name: "Waiting for your passkey…" })
+    .waitFor();
+  await shoot(page, "sign-in-pending");
+  release();
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByText("Signed out.").waitFor();
+  await shoot(page, "sign-in-signed-out");
+});
+
+test("enrolment", async ({ page, context }) => {
+  await page.goto("/enroll");
+  await shoot(page, "enroll-no-code");
+  await page.goto("/enroll#short");
+  await shoot(page, "enroll-incomplete-code");
+
+  // The server's HTML alone, before the page's script runs.
+  const loading = await context.newPage();
+  await loading.route("**/_next/static/chunks/*.js", (route) => route.abort());
+  await loading.goto("/enroll");
+  await shoot(loading, "enroll-loading");
+  await loading.close();
+
+  const auth = await virtualAuthenticator(page);
+  const { url } = await enrolmentLink();
+  await page.goto(url);
+  await shoot(page, "enroll-idle");
+
+  await auth.setVerified(false);
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await alert(page, "Cancelled");
+  await shoot(page, "enroll-error");
+
+  await auth.setVerified(true);
+  const release = await hold(page, "**/api/auth/passkey/verify-registration");
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await page
+    .getByRole("button", { name: "Waiting for your passkey…" })
+    .waitFor();
+  await shoot(page, "enroll-pending");
+  release();
+  await page.getByRole("heading", { name: "Passkey added" }).waitFor();
+  await shoot(page, "enroll-success");
+
+  await page.goto(url);
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await alert(page, "This link was used or has expired");
+  await shoot(page, "enroll-used-link");
+});
+
+test("signed-in shell and kill switch", async ({ page, context }) => {
+  await approver("POST", "/kill-switch", { on: false });
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+
+  // Checking the session, then checking the kill switch: both never answer.
+  const session = await context.newPage();
+  await session.route("**/api/auth/get-session", () => undefined);
+  await session.goto("/");
+  await shoot(session, "shell-loading-session");
+  await session.close();
+  const checking = await context.newPage();
+  await checking.route("**/api/kill-switch", () => undefined);
+  await checking.goto("/");
+  await checking.getByRole("heading", { name: "Approvals" }).waitFor();
+  await shoot(checking, "shell-loading-kill-switch");
+  await checking.close();
+
+  const broken = await context.newPage();
+  await broken.route("**/api/kill-switch", (route) =>
+    route.request().method() === "GET" ? route.abort() : route.continue(),
+  );
+  await broken.goto("/");
+  await broken.getByText("Kill switch: couldn't check").waitFor();
+  await shoot(broken, "shell-error-couldnt-check");
+  await broken.close();
+
+  await page.goto("/");
+  await page.getByText("Kill switch off").waitFor();
+  await shoot(page, "shell-off");
+  await page.keyboard.press("Tab");
+  await shoot(page, "shell-skip-link-focused");
+
+  await page.route("**/api/kill-switch", (route) =>
+    route.request().method() === "POST" ? route.abort() : route.continue(),
+  );
+  await page.getByRole("button", { name: "Stop everything" }).click();
+  await alert(page, "Couldn't turn the kill switch on");
+  await shoot(page, "shell-error-tap-failed");
+  await page.unroute("**/api/kill-switch");
+
+  await page.reload();
+  await page.route("**/api/kill-switch", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 401, json: { message: "Unauthorized" } })
+      : route.continue(),
+  );
+  await page.getByRole("button", { name: "Stop everything" }).click();
+  await alert(page, "Your session ended");
+  await shoot(page, "shell-session-ended");
+  await page.unroute("**/api/kill-switch");
+
+  await proposeHeld();
+  await proposeHeld();
+  await page.reload();
+  const release = await hold(page, "**/api/kill-switch");
+  await page.getByRole("button", { name: "Stop everything" }).click();
+  await page.getByRole("button", { name: "Stopping…" }).waitFor();
+  await shoot(page, "shell-pending");
+  release();
+  await page.getByText("Kill switch on · 2 held actions cancelled").waitFor();
+  await shoot(page, "shell-on");
+});

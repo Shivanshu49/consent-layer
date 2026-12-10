@@ -69,6 +69,10 @@ describe("consent:setup", () => {
       // Paths and names only: no value is ever printed.
       expect(text).not.toContain(read(t, f.name).trim());
     }
+    expect(KEYS).toEqual([
+      ...["approver.key", "service.key", "audit.key", "session.key"],
+      ...["forwarder.key", "data.key"],
+    ]);
     for (const name of KEYS) parseKey(name, read(t, name));
     expect(readdirSync(t.dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     for (const name of PASSWORDS)

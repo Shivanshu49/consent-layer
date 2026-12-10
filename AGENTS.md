@@ -189,3 +189,32 @@ Design: section 11 of `docs/design/specs/2026-11-27-approvals-pwa-design.md`.
 - **`readSecretFile`** refuses a file not owned by you (like ssh), everywhere. Setup checks existing files with it.
 - **Setup writes** via a hidden temp file (`.<name>.<pid>.<hex>.tmp`, `wx`, fsync), then `link` (new) or `rename` (rotation). Stale temp files matching its own names, and yours, are removed at start.
 - **Remote (`url`) servers take no credentials** until the backlog item: the schema says so plainly.
+
+## Agreed decisions (2026-12-10, P2.1b)
+
+Plan: `docs/design/plans/2026-12-10-p2.1b-web-shell.md`.
+
+- **Forwarder:** `forwarder.key` is the sixth key (`CONSENT_FORWARDER_SECRET_FILE`, `chmod 600`, distinct, protected, never from the environment; the API and the app refuse to start without it: "forwarder.key is missing. Run pnpm consent:setup."). The app signs each forwarded request with a one-minute HMAC token (`x-consent-forwarder`); the API answers `401` to a bad one, reads `x-forwarded-host` only after it verifies (checked against `CONSENT_WEB_ORIGINS`) and strips every other forwarded header. Nothing is keyed by address. Session cookies do not require the forwarder.
+- **`proxy.ts`:** Host allowlist (`421`); a fresh nonce CSP per request (`'self'`, nonce + `'strict-dynamic'`, no `unsafe-*` in production), incoming `x-nonce`/`content-security-policy` dropped first; `Cache-Control: no-store`, `X-Frame-Options: DENY` and the other headers on every response (every path but `/_next/static` and `/_next/image`, which skip it); `/api/*` forwarded to the API's own address only (path and query set on a copy, else `400`), with a header allowlist (never `Authorization`), bodies at most 128 KB with a `Content-Length` (`413`, `411`); `503` when not configured. The app listens on `127.0.0.1`; `CONSENT_API_URL` must be `http://127.0.0.1:<port>`.
+- **Client:** system fonts, inline SVG icons, no CDN, no third-party script. The browser's own WebAuthn JSON methods; `zod/mini` with `z.config({ jitless: true })` (Zod's eval probe breaks the CSP); no other client library. About 150 KB gzip first-load JS per page, almost all Next and React.
+- **Copy:** every error says what happened and what to do next; the API's messages are plain text, cut at 300 characters. The enrolment code is redeemed on the press and the hash cleared once the page has loaded (the browser's history can keep the full link; the code is single-use and lasts 10 minutes); success says to go back to the terminal and type `activate`.
+- **Kill switch bar:** on in one tap ("Stop everything"), pending until the API answers, never optimistic; off is never a button, only `pnpm consent:kill-switch off` with a copy button. Polls every 5 s while visible. At least 44 px, icon plus text in every state. A skip link is the first Tab stop, "Stop everything" the second.
+- **Session gate in the client:** the API is the boundary; the gate only routes.
+- **No service worker** until web push (P2.1b2b); no offline cache. **No `channel` column** until P2.1b2b: every passkey is a desktop one.
+- **`pnpm test:e2e`:** Playwright (Chromium, CDP virtual authenticator) against the real API, Postgres, Redis (Testcontainers) and `next start`; axe (WCAG 2.2 AA) in light and dark; any CSP violation fails a test. Its own tier, in CI after `test:integration`; `pnpm test` still needs no services. `SCREENSHOT_DIR=<dir>` takes every state's screenshots (light and dark, phone and desktop, reduced motion); never committed.
+
+| Package                | Pinned                       | Licence    | Maintenance (checked 2026-12-10)                                                                                                       |
+| ---------------------- | ---------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `@playwright/test`     | 1.65.2 (dev, web)            | Apache-2.0 | Microsoft, monthly releases (1.65.2 on 2026-12-01), first published 2020. Upgrade with its Chromium (`playwright install`).            |
+| `@axe-core/playwright` | 4.14.1 (dev, web)            | MPL-2.0    | Deque Systems, the axe-core team (4.14.1 on 2026-11-24), first published 2021. Used unmodified, in tests only.                         |
+| `testcontainers`       | 12.2.2 (dev, web, api, demo) | MIT        | The Testcontainers project (Docker, Inc.), one npm publisher; 12.2.2 on 2026-11-19, first published 2018. Now an exact pin everywhere. |
+
+## Agreed decisions (2026-12-11, P2.1b review)
+
+An independent review found no high or medium issues. Fixed before the push:
+
+- **Kill switch bar:** a counter that each tap increments when it finishes; a status check sent before the last tap finished is ignored. "Stop everything" (icon and text) is there while the first check runs too, still the second Tab stop. A check that turns the bar on while "Stop everything" has focus moves focus to the status text. `stopEverything` returns at once while a tap is on its way. Each has an e2e test.
+- **The app's `503`** says only "The approvals app is not configured. Run pnpm consent:doctor."; the reason (it can name a key file's path) goes to the log only.
+- **`CONSENT_API_URL`** accepts only `http://127.0.0.1:<port>`.
+- **`images: { unoptimized: true }`**: `/_next/image` skips `proxy.ts`, so it answers `404`. docs/api.md lists the exact headers the API receives through the app, the paths that skip the proxy, and what the forwarded host is used for (refusing a host that is not an app origin, nothing else).
+- **Enrolment code:** removed from the address bar once the page has loaded; the browser's history can keep the full link (single-use, 10 minutes). Backlog: enrolment by pasted code instead of a link fragment.

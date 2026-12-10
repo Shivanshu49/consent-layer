@@ -1,0 +1,28 @@
+.page {
+  min-height: 100dvh;
+  display: flex;
+  justify-content: center;
+  padding: clamp(var(--space-10), 16vh, 9rem) var(--space-5) var(--space-12);
+}
+
+.column {
+  width: 100%;
+  max-width: var(--column);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  margin-bottom: var(--space-4);
+}
+
+.mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}

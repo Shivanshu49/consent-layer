@@ -196,7 +196,7 @@ export async function createApi(
     { logger: logLevels },
   );
   const authHandler = toNodeHandler(auth);
-  app.use(authMiddleware(authHandler, env.webOrigins));
+  app.use(authMiddleware(authHandler, env.webOrigins, env.forwarderSecret));
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });
   app.use(bodyErrorHandler);
