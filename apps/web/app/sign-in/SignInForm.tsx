@@ -11,6 +11,15 @@ export function SignInForm() {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Back from Sign out: say so once, and keep the address plain.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("signed-out")) {
+      setNotice("Signed out.");
+      window.history.replaceState(null, "", "/sign-in");
+    }
+  }, []);
 
   // Signed in already: straight to the app. Any failure here just leaves the button.
   useEffect(() => {
@@ -35,6 +44,9 @@ export function SignInForm() {
 
   return (
     <>
+      <p role="status" className={styles.notice}>
+        {notice}
+      </p>
       <div className={styles.stack}>
         <h1>Sign in</h1>
         <p className={styles.lead}>

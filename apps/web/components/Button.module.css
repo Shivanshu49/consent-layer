@@ -43,8 +43,22 @@
   border-color: var(--danger);
 }
 
+.quiet {
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  background: transparent;
+  color: var(--ink);
+  font-weight: 500;
+}
+
 .block {
   width: 100%;
+}
+
+.button svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -52,7 +66,8 @@
     background: var(--accent-hover);
   }
   .secondary:hover:not([aria-disabled="true"]),
-  .danger:hover:not([aria-disabled="true"]) {
+  .danger:hover:not([aria-disabled="true"]),
+  .quiet:hover:not([aria-disabled="true"]) {
     background: var(--hover-wash);
   }
 }

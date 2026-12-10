@@ -50,3 +50,10 @@
   flex: none;
   color: var(--accent);
 }
+
+.notice {
+  font-weight: 600;
+}
+.notice:empty {
+  display: none;
+}

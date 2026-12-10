@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as z from "zod/mini";
-import { ApiError, FORWARDER_MISMATCH, SessionSchema, api } from "./api";
+import { KillSwitchResponseSchema } from "@consent-layer/core";
+import {
+  ApiError,
+  FORWARDER_MISMATCH,
+  KillSwitchResultSchema,
+  KillSwitchStatusSchema,
+  SessionSchema,
+  api,
+} from "./api";
 
 const reply = (status: number, body: string, type = "application/json") =>
   new Response(body, { status, headers: { "content-type": type } });
@@ -155,5 +163,32 @@ describe("api", () => {
         reason,
       });
     }
+  });
+});
+
+describe("the kill switch schemas", () => {
+  // The browser cannot import core (it pulls in Node modules), so it keeps a copy.
+  it("match core's KillSwitchResponseSchema field for field", () => {
+    const sample = { kill_switch: true, cancelled: 1, failed: 0 };
+    expect(KillSwitchResultSchema.parse(sample)).toEqual(
+      KillSwitchResponseSchema.parse(sample),
+    );
+    expect(Object.keys(KillSwitchResultSchema.def.shape).sort()).toEqual(
+      Object.keys(KillSwitchResponseSchema.shape).sort(),
+    );
+    for (const bad of [
+      { ...sample, cancelled: 1.5 },
+      { ...sample, extra: 1 },
+      { kill_switch: true },
+    ]) {
+      expect(KillSwitchResultSchema.safeParse(bad).success).toBe(false);
+      expect(KillSwitchResponseSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(KillSwitchStatusSchema.parse({ kill_switch: false })).toEqual({
+      kill_switch: false,
+    });
+    expect(KillSwitchStatusSchema.safeParse({ kill_switch: 1 }).success).toBe(
+      false,
+    );
   });
 });

@@ -1,7 +1,7 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import styles from "./Button.module.css";
 
-export type Variant = "primary" | "secondary" | "danger";
+export type Variant = "primary" | "secondary" | "danger" | "quiet";
 
 /** The classes of a button, for a link that looks like one. */
 export function buttonClass(variant: Variant, block = false): string {
@@ -15,6 +15,8 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "disabled"> & {
   /** Waiting on the API or the passkey: clicks are ignored, focus stays, the label says so. */
   pending?: boolean;
   pendingLabel?: string;
+  /** An inline SVG (aria-hidden), shown in every state next to the label. */
+  icon?: ReactNode;
 };
 
 /**
@@ -26,6 +28,7 @@ export function Button({
   block = false,
   pending = false,
   pendingLabel,
+  icon,
   type = "button",
   className,
   onClick,
@@ -44,6 +47,7 @@ export function Button({
         else onClick?.(event);
       }}
     >
+      {icon}
       {pending && pendingLabel ? pendingLabel : children}
     </button>
   );

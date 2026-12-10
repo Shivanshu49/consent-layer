@@ -1,0 +1,89 @@
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+}
+
+/* On: red outline and wash, an octagon and the words "Kill switch on". */
+.on {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.status strong {
+  font-weight: 600;
+}
+
+/* Level with the first line of text (24 px line, 20 px icon). */
+.icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.offIcon {
+  color: var(--muted);
+}
+
+.onIcon {
+  color: var(--danger);
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.on .note {
+  color: var(--ink);
+}
+
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.command code {
+  user-select: all;
+}
+
+.alert {
+  flex-basis: 100%;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+}
+.alert:empty {
+  display: none;
+}
+
+.skeleton {
+  flex: 1;
+  height: var(--decision-height);
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}

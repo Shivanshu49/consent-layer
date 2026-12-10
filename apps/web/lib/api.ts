@@ -21,6 +21,17 @@ export const SessionSchema = z.nullable(
   z.object({ user: z.object({ id: z.string() }) }),
 );
 
+/** GET /kill-switch. */
+export const KillSwitchStatusSchema = z.strictObject({
+  kill_switch: z.boolean(),
+});
+/** POST /kill-switch: a copy of core's KillSwitchResponseSchema (core's api.ts needs Node). */
+export const KillSwitchResultSchema = z.strictObject({
+  kill_switch: z.boolean(),
+  cancelled: z.int(),
+  failed: z.int(),
+});
+
 export const FORWARDER_MISMATCH =
   "The app and the API have different forwarder keys. Restart the approvals app.";
 const UNREACHABLE =

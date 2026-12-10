@@ -11,7 +11,8 @@ test("pages carry a fresh nonce on every script and break no CSP rule", async ({
   });
   const nonces: string[] = [];
   for (let i = 0; i < 2; i += 1) {
-    const res = await page.goto("/");
+    // A page that stays put: `/` sends a signed-out visitor on to /sign-in.
+    const res = await page.goto("/sign-in");
     const headers = res?.headers() ?? {};
     const nonce = /'nonce-([^']+)'/.exec(
       headers["content-security-policy"] ?? "",
@@ -28,11 +29,14 @@ test("pages carry a fresh nonce on every script and break no CSP rule", async ({
     });
     expect(headers["strict-transport-security"]).toBeUndefined();
     expect(headers["x-powered-by"]).toBeUndefined();
-    const scripts = await page.$$eval("script", (all) =>
-      all.map((s) => s.nonce),
-    );
-    expect(scripts.length).toBeGreaterThan(0);
-    for (const value of scripts) expect(value).toBe(nonce);
+    // Every script the server sent carries this request's nonce. Scripts Next's runtime adds
+    // later have none and need none: 'strict-dynamic' trusts what a trusted script loads.
+    const tags = (await res?.text())?.match(/<script\b[^>]*>/g) ?? [];
+    expect(tags.length).toBeGreaterThan(0);
+    for (const tag of tags) expect(tag).toContain(` nonce="${nonce}"`);
+    await expect(
+      page.getByRole("button", { name: "Sign in with a passkey" }),
+    ).toBeVisible();
     expect(await cspViolations(page)).toEqual([]);
   }
   expect(nonces[0]).not.toBe(nonces[1]);

@@ -1,4 +1,5 @@
 import { type IncomingHttpHeaders, request } from "node:http";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import {
@@ -33,7 +34,25 @@ export function token(scope: TokenScope): string {
 }
 
 /** Straight to the API with the approver key, as `pnpm consent:*` does. */
-export async function approver(
+export function approver(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: unknown }> {
+  return bearer("approver", method, path, body);
+}
+
+/** Straight to the API with the gateway key, as the gateway does. */
+export function gateway(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: unknown }> {
+  return bearer("gateway", method, path, body);
+}
+
+async function bearer(
+  scope: TokenScope,
   method: "GET" | "POST",
   path: string,
   body?: unknown,
@@ -41,7 +60,7 @@ export async function approver(
   const res = await fetch(`${process.env.E2E_API_URL}${path}`, {
     method,
     headers: {
-      authorization: `Bearer ${token("approver")}`,
+      authorization: `Bearer ${token(scope)}`,
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -183,4 +202,50 @@ export async function expectAccessible(page: Page): Promise<void> {
     ).toEqual([]);
   }
   await page.emulateMedia({ colorScheme: null });
+}
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/** A ULID (the API's id format): 10 characters of time, 16 random. */
+export function ulid(): string {
+  let time = "";
+  for (let t = Date.now(), i = 0; i < 10; i += 1, t = Math.floor(t / 32))
+    time = CROCKFORD[t % 32] + time;
+  let random = "";
+  for (const byte of randomBytes(16)) random += CROCKFORD[byte % 32];
+  return time + random;
+}
+
+const GATEWAY_ID = ulid();
+
+/** A risk-3 call proposed by a gateway: the API holds it for approval (ASK). */
+export async function proposeHeld(): Promise<string> {
+  const id = ulid();
+  const res = await gateway("POST", "/actions", {
+    id,
+    gateway_id: GATEWAY_ID,
+    agent: "e2e-agent",
+    server: "mail",
+    tool: "send_email",
+    manifest: {
+      action: "mail.send",
+      risk: 3,
+      reversible: false,
+      external: true,
+      affects: ["people"],
+      params_preview: ["to"],
+      description: "Send an email.",
+    },
+    manifest_source: "local",
+    // Each call its own: the API treats an identical held call as the same action.
+    params: { to: "bob@example.com", subject: `Hi ${id}` },
+    provenance: "agent",
+    kill_switch: false,
+    protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
+  });
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({
+    decision: "ASK",
+    status: "pending_approval",
+  });
+  return (res.body as { id: string }).id;
 }
