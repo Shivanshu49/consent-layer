@@ -5,9 +5,16 @@ import { useCallback, useEffect, useRef } from "react";
 const POLL_MS = 5_000;
 
 /**
+ * Fired on `window` when the kill switch bar sees the switch change (a tap, or a check that found
+ * it changed): what every page shows may be out of date, so every poll reads again at once.
+ */
+export const KILL_SWITCH_CHANGED = "consent:kill-switch-changed";
+
+/**
  * Runs `load` now, then `ms` after each run finishes while the page is visible, and again when it
- * becomes visible. Returns `refresh`, which runs it at once (or right after a run in progress).
- * `load` handles its own errors; one that throws anyway is ignored until the next run.
+ * becomes visible or the kill switch changes (KILL_SWITCH_CHANGED). Returns `refresh`, which runs
+ * it at once (or right after a run in progress). `load` handles its own errors; one that throws
+ * anyway is ignored until the next run.
  */
 export function usePolling(
   load: () => Promise<void>,
@@ -50,12 +57,15 @@ export function usePolling(
       if (document.visibilityState === "visible") void run();
     };
     refreshRef.current = () => void run();
+    const onChanged = () => void run();
     void run();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(KILL_SWITCH_CHANGED, onChanged);
     return () => {
       stopped = true;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(KILL_SWITCH_CHANGED, onChanged);
     };
   }, [ms]);
 

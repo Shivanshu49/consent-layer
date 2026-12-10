@@ -188,6 +188,7 @@ This replaces "approvals of risk 3 or untrusted provenance outside the browser" 
 
 - Inbox as in 5.4, with Deny on the left and, in Approve's place (same size and position), the terminal command with a copy button, so the phone can put the real Approve there.
 - Timeline: `GET /actions` gains an `agent` filter and a cursor; staged actions with their undo countdown and Cancel; Verify audit log.
+- **Builder's calls (P2.1c, 2026-12-11; plan `docs/design/plans/2026-12-11-p2.1c-inbox-timeline.md`):** Approve's slot holds "Copy approve command" and the full command sits on the line above (it does not fit half a phone card); `GET /agents` (first 200, `truncated`) feeds the filter, with an `(agent, id)` index; the inbox shows the oldest waiting action first, at most 200; any character outside ASCII in a preview value gets "Contains non-Latin letters. Check it in the terminal."; written content shows as its summary, and the browser never reads params or content; the words for risk, provenance and status move to core (`action-words.ts`); Cancel is for staged rows, a waiting row links to the inbox; Deny is filled with the primary colour (never red) when content the agent read asked or a value needs review, red being kept for errors and the kill switch.
 
 ### 11.4 P2.1b2b: the phone as the trusted display
 

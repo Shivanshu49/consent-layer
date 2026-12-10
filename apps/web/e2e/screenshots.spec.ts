@@ -309,3 +309,17 @@ test("timeline", async ({ page }) => {
   await rows.first().waitFor();
   await shoot(page, "timeline-filtered-cut");
 });
+
+test("inbox expired", async ({ page }) => {
+  await clearHeld();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.clock.install();
+  await proposeHeld();
+  await page.goto("/");
+  await page.getByText("Expires in").waitFor();
+  await page.clock.fastForward(3_600_000 + 1_000);
+  await page.getByText("Expired. Nothing was run.").waitFor();
+  await shoot(page, "inbox-expired");
+});

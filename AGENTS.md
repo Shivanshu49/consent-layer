@@ -218,3 +218,19 @@ An independent review found no high or medium issues. Fixed before the push:
 - **`CONSENT_API_URL`** accepts only `http://127.0.0.1:<port>`.
 - **`images: { unoptimized: true }`**: `/_next/image` skips `proxy.ts`, so it answers `404`. docs/api.md lists the exact headers the API receives through the app, the paths that skip the proxy, and what the forwarded host is used for (refusing a host that is not an app origin, nothing else).
 - **Enrolment code:** removed from the address bar once the page has loaded; the browser's history can keep the full link (single-use, 10 minutes). Backlog: enrolment by pasted code instead of a link fragment.
+
+## Agreed decisions (2026-12-11, P2.1c)
+
+Plan: `docs/design/plans/2026-12-11-p2.1c-inbox-timeline.md`.
+
+- **The browser views and tightens.** The app calls `GET /actions`, `GET /agents`, `GET /audit/verify`, `POST /actions/:id/deny` and `POST /actions/:id/cancel`, plus P2.1b's sign-in, session and kill switch calls. Never approve, step-up, `GET /actions/:id/params` or `/content`.
+- **`GET /agents`** returns `{ agents, truncated }`: the first 200, sorted, `truncated` when there are more; the filter then says "More agents exist. Showing the first 200." `GET /actions?agent=` is an exact match, with an `(agent, id)` index (migration `0009`).
+- **Inbox:** the oldest waiting action in focus, the rest queued, at most 200. Deny always left; in Approve's place, the same size, "Copy approve command", with the full `pnpm consent:approve <id>` on the line above. The id goes into the command only if it is a ULID.
+- **Emphasis:** one of the two is filled with the primary colour: Deny when the provenance is `untrusted_content` or the rule is `needs_review` or `gateway_review`, the copy button otherwise; the other is outlined and neutral. Red is kept for errors and the kill switch.
+- **Text from the API:** `plain()` (line breaks as `⏎`, then core `forTerminal()`), rendered as a text node, never HTML or an attribute (filter options are valued by index; status lookups use Maps). Caps: names 200 (the filter 60), preview values 400, reasons 600, messages and audit problems 300 (20 problems listed, then "and N more").
+- **Look-alikes:** a preview value with any character outside ASCII, as the API sent it, gets a warning icon and "Contains non-Latin letters. Check it in the terminal." The API's own cut markers (a trailing `…`, `…(+N more)`) do not count.
+- **Countdowns** (inbox "Expires in", timeline "Runs in") tick every second, hidden from screen readers, which hear them only at 5 minutes, 1 minute and the end, through the page's one polite live region; a jump past several announces the last one.
+- **No optimistic success:** "Denied. Nothing was sent." and "Cancelled before it ran." only from the API's 2xx reply; a denied id stays out of the inbox, and a cancel reply wins over an older read, until a read agrees. A refused deny or cancel shows the API's reason in `role="alert"`, which gets focus once rendered.
+- **Polling:** 5 s while visible, on `visibilitychange`, and at once when the kill switch bar sees the switch change (a tap, or a check that found it changed): it fires `consent:kill-switch-changed` on `window`, so "Stop everything" clears the inbox without waiting for a poll. The timeline pages by 50 with `after`, re-reads the first page and keeps the older pages loaded; `GET /agents` is read on load and when the filter gets focus. Changing the agent starts over and drops replies for the previous one.
+- **Words** for risk, provenance and status live in core (`action-words.ts`), shared by the CLI and the app; core exports the browser-safe subpaths `./terminal` and `./action-words`.
+- **E2E:** `confirmDelayPolicy()` uploads and confirms a delay policy for `gmail.send`, which also confirms the run's gateway (lifting the 20-a-minute limit on unconfirmed ones); `proposeStaged()` stages an action behind it.

@@ -344,6 +344,36 @@ test("hostile text is plain text, cut and clean; a look-alike letter is marked i
   expect(await cspViolations(page)).toEqual([]);
 });
 
+test("Stop everything clears the inbox at once, without waiting for the next read", async ({
+  page,
+}) => {
+  // Page time stands still: no poll runs by itself, so only the tap can make the inbox read again.
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1_000);
+  await proposeHeld();
+  await proposeHeld();
+  await page.goto("/");
+  await expect(page.getByText("2 waiting")).toBeVisible();
+  try {
+    await page.getByRole("button", { name: "Stop everything" }).click();
+    const status = page
+      .getByRole("region", { name: "Kill switch" })
+      .getByText("Kill switch on · 2 held actions cancelled");
+    await expect(status).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Nothing needs you." }),
+    ).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    // The bar keeps focus on what the tap did; the inbox does not take it.
+    await expect(status).toBeFocused();
+  } finally {
+    expect((await approver("POST", "/kill-switch", { on: false })).status).toBe(
+      200,
+    );
+  }
+});
+
 test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async ({
   page,
 }) => {
