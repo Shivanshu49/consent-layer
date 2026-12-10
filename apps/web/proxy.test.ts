@@ -159,16 +159,18 @@ describe("proxy", () => {
     );
   });
 
-  it("fails closed with 503 when the app is not configured, saying why", async () => {
+  it("fails closed with 503 when the app is not configured, without saying why (the log does)", async () => {
     const broken = createProxy(() => {
-      throw new Error("forwarder.key is missing. Run pnpm consent:setup.");
+      throw new Error(
+        "CONSENT_FORWARDER_SECRET_FILE: cannot read /home/someone/.config/consent-layer/forwarder.key",
+      );
     });
     for (const path of ["/", "/api/kill-switch"]) {
       const res = broken(request(path));
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({
         message:
-          "The approvals app is not configured: forwarder.key is missing. Run pnpm consent:setup.",
+          "The approvals app is not configured. Run pnpm consent:doctor.",
       });
     }
   });

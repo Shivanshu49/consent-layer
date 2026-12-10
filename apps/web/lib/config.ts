@@ -6,7 +6,7 @@ import { z } from "zod";
 export interface Config {
   /** `CONSENT_WEB_ORIGINS`, as the API parses it: the only hosts the app answers. */
   webOrigins: string[];
-  /** Where the API listens: plain http on loopback only, since cookies travel with each request. */
+  /** Where the API listens: plain http on 127.0.0.1 only, since cookies travel with each request. */
   apiUrl: URL;
   /** Signs the forwarder token on each request to the API (never sent to the browser). */
   forwarderKey: Buffer;
@@ -15,7 +15,8 @@ export interface Config {
 const ApiUrl = z
   .url({
     protocol: /^http$/,
-    hostname: /^(?:127\.0\.0\.1|\[::1\]|localhost)$/,
+    // Never a name such as localhost: what it resolves to is outside the app's control.
+    hostname: /^127\.0\.0\.1$/,
     error:
       "CONSENT_API_URL must be http://127.0.0.1:<port> (the API on this machine)",
   })

@@ -10,6 +10,9 @@ import {
   securityHeaders,
 } from "./lib/security";
 
+const NOT_CONFIGURED =
+  "The approvals app is not configured. Run pnpm consent:doctor.";
+
 const reply = (status: number, message: string, https = false) =>
   withHeaders(NextResponse.json({ message }, { status }), https);
 
@@ -29,11 +32,10 @@ export function createProxy(load: () => Config, now: () => number = Date.now) {
     let config: Config;
     try {
       config = load();
-    } catch (err) {
-      return reply(
-        503,
-        `The approvals app is not configured: ${err instanceof Error ? err.message : "unknown error"}`,
-      );
+    } catch {
+      // The reason (it can name a key file's path) is in the app's log only: this answer goes to
+      // any client, before the Host check.
+      return reply(503, NOT_CONFIGURED);
     }
     const origin = matchWebOrigin(req.headers.get("host"), config.webOrigins);
     if (!origin) return reply(421, "Unknown host");

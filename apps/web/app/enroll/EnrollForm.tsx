@@ -14,7 +14,8 @@ type State =
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const Redeemed = z.object({ handle: z.string(), expires_at: z.string() });
 
-// The code is kept in memory only: the address bar and history keep just /enroll. A link pasted
+// The code is kept in memory only: once the page has loaded the address bar and this tab's
+// history show just /enroll (the browser's global history can keep the full link). A link pasted
 // into an open tab changes only the hash (no reload), so it is read again then. Without a hash,
 // the last one read stands (React runs effects twice in development).
 let link: { code: string | null; present: boolean } | undefined;

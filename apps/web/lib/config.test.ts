@@ -23,12 +23,14 @@ describe("loadConfig", () => {
     expect(config.forwarderKey).toHaveLength(32);
   });
 
-  it("forwards only to an API on loopback, over plain http, with no path or credentials", () => {
-    for (const url of ["http://localhost:3001", "http://[::1]:3001"])
-      expect(loadConfig(env({ CONSENT_API_URL: url })).apiUrl.origin).toBe(
-        new URL(url).origin,
-      );
+  it("forwards only to an API on 127.0.0.1, over plain http, with no path or credentials", () => {
+    expect(
+      loadConfig(env({ CONSENT_API_URL: "http://127.0.0.1:4001" })).apiUrl
+        .origin,
+    ).toBe("http://127.0.0.1:4001");
     for (const url of [
+      "http://localhost:3001",
+      "http://[::1]:3001",
       "http://10.0.0.5:3001",
       "https://example.com",
       "https://127.0.0.1:3001",

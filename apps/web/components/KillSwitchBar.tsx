@@ -108,6 +108,10 @@ export function KillSwitchBar() {
   const [copied, setCopied] = useState("");
   const current = useRef<View>(view);
   const pendingRef = useRef(false);
+  // Taps finished so far. A check sent before the last one finished may have read the API before
+  // that tap reached it, so its answer is ignored.
+  const taps = useRef(0);
+  const barRef = useRef<HTMLElement>(null);
   const statusRef = useRef<HTMLSpanElement>(null);
   const focusStatus = useRef(false);
 
@@ -124,6 +128,9 @@ export function KillSwitchBar() {
       if (running || stopped) return;
       running = true;
       clearTimeout(timer);
+      const sentAfter = taps.current;
+      // A tap on its way, or one finished since this check was sent, decides what the bar shows.
+      const outdated = () => pendingRef.current || taps.current !== sentAfter;
       try {
         const { kill_switch } = await api(
           "GET",
@@ -131,16 +138,20 @@ export function KillSwitchBar() {
           KillSwitchStatusSchema,
         );
         const before = current.current.kind;
-        // A tap on its way decides what the bar shows; ON keeps the tap's counts.
-        if (!pendingRef.current && !(before === "on" && kill_switch)) {
-          if (before === "on" || before === "off")
+        // ON keeps the tap's counts.
+        if (!outdated() && !(before === "on" && kill_switch)) {
+          // Turning on removes Stop everything: if it had focus, the status text gets it (and
+          // is read out then, so no announcement as well).
+          if (kill_switch && barRef.current?.contains(document.activeElement))
+            focusStatus.current = true;
+          else if (before === "on" || before === "off")
             setAnnouncement(
               `The kill switch is now ${kill_switch ? "on" : "off"}.`,
             );
           show(kill_switch ? { kind: "on" } : { kind: "off" });
         }
       } catch (err) {
-        if (!pendingRef.current)
+        if (!outdated())
           show({
             kind: "unknown",
             reason:
@@ -166,7 +177,7 @@ export function KillSwitchBar() {
     };
   }, []);
 
-  // After a tap, focus goes to what the tap did, so it is read out.
+  // After a tap, or a check that removed the focused button, focus goes to the status text.
   useEffect(() => {
     if (focusStatus.current && view.kind === "on") {
       focusStatus.current = false;
@@ -175,6 +186,8 @@ export function KillSwitchBar() {
   }, [view]);
 
   async function stopEverything() {
+    // Two clicks in one task both run before React re-renders the button as pending.
+    if (pendingRef.current) return;
     pendingRef.current = true;
     setPending(true);
     setAlert(null);
@@ -198,6 +211,7 @@ export function KillSwitchBar() {
           : TAP_FAILED,
       );
     } finally {
+      taps.current += 1;
       pendingRef.current = false;
       setPending(false);
     }
@@ -212,17 +226,13 @@ export function KillSwitchBar() {
     }
   }
 
-  if (view.kind === "checking")
-    return (
-      <section aria-label="Kill switch" aria-busy="true" className={styles.bar}>
-        <div className={styles.skeleton} aria-hidden="true" />
-        <p className="sr-only">Checking the kill switch…</p>
-      </section>
-    );
-
+  // Stop everything is there while the first check runs too (turning on only tightens), in the
+  // same place in the tree, so a button with focus keeps it when the check answers.
   return (
     <section
+      ref={barRef}
       aria-label="Kill switch"
+      aria-busy={view.kind === "checking" || undefined}
       className={`${styles.bar} ${view.kind === "on" ? styles.on : ""}`}
     >
       {view.kind === "on" ? (
@@ -247,21 +257,27 @@ export function KillSwitchBar() {
         </div>
       ) : (
         <>
-          <div key={view.kind} className={`${styles.state} enter`}>
-            <p className={styles.status}>
-              <Icon kind={view.kind} />
-              <strong>
+          {view.kind === "checking" ? (
+            <div key="checking" className={styles.skeleton}>
+              <p className="sr-only">Checking the kill switch…</p>
+            </div>
+          ) : (
+            <div key={view.kind} className={`${styles.state} enter`}>
+              <p className={styles.status}>
+                <Icon kind={view.kind} />
+                <strong>
+                  {view.kind === "off"
+                    ? "Kill switch off"
+                    : "Kill switch: couldn't check"}
+                </strong>
+              </p>
+              <p className={styles.note}>
                 {view.kind === "off"
-                  ? "Kill switch off"
-                  : "Kill switch: couldn't check"}
-              </strong>
-            </p>
-            <p className={styles.note}>
-              {view.kind === "off"
-                ? "Stop everything blocks every agent action and cancels what is waiting."
-                : view.reason}
-            </p>
-          </div>
+                  ? "Stop everything blocks every agent action and cancels what is waiting."
+                  : view.reason}
+              </p>
+            </div>
+          )}
           <Button
             variant="danger"
             icon={<Icon kind="stop" />}

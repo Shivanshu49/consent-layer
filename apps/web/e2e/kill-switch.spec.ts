@@ -22,6 +22,13 @@ const stop = (page: Page) =>
 const TERMINAL_ON =
   "Couldn't turn the kill switch on. Try again, or run pnpm consent:kill-switch on in your terminal.";
 
+/** Page time stands still: a check runs only on load or when the test moves the clock. */
+async function pauseClock(page: Page) {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1_000);
+}
+
 /** Every state of the bar names itself in words and shows an icon, never colour alone. */
 async function expectWordsAndIcon(page: Page, words: string) {
   await expect(bar(page)).toContainText(words);
@@ -216,6 +223,115 @@ test.describe("signed in", () => {
     await expect(
       page.getByRole("button", { name: "Sign out" }),
     ).not.toBeFocused();
+  });
+
+  test("while the first check is on its way, Stop everything is there, second in Tab order", async ({
+    page,
+  }) => {
+    let release = () => {};
+    await page.route(
+      "**/api/kill-switch",
+      async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        await new Promise<void>((resolve) => (release = resolve));
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await page.goto("/");
+    await expect(bar(page)).toHaveAttribute("aria-busy", "true");
+    await expect(stop(page)).toBeVisible();
+    await expect(stop(page).locator("svg")).toHaveCount(1);
+    expect((await stop(page).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await expectAccessible(page);
+    await page.keyboard.press("Tab");
+    await expect(
+      page.getByRole("link", { name: "Skip to main content" }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(stop(page)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(":focus")).toHaveText(
+      "Kill switch on · Nothing was waiting",
+    );
+    await expect(bar(page)).not.toHaveAttribute("aria-busy");
+    release();
+  });
+
+  test("a check sent before a tap never undoes what the tap showed", async ({
+    page,
+  }) => {
+    await pauseClock(page);
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch off");
+    // The next check reads "off" from the API now; its answer reaches the page after the tap.
+    let read = () => {};
+    const readOff = new Promise<void>((resolve) => (read = resolve));
+    let release = () => {};
+    await page.route(
+      "**/api/kill-switch",
+      async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        const response = await route.fetch();
+        read();
+        await new Promise<void>((resolve) => (release = resolve));
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    await page.clock.runFor(5_000);
+    await readOff;
+    await stop(page).click();
+    await expect(page.locator(":focus")).toHaveText(
+      "Kill switch on · Nothing was waiting",
+    );
+    const late = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/kill-switch") &&
+        res.request().method() === "GET",
+    );
+    release();
+    await late;
+    // Nothing to wait for when the fix works: give the page time to (wrongly) act on it.
+    await page.waitForTimeout(500);
+    await expectWordsAndIcon(page, "Kill switch on");
+    await expect(
+      page.getByRole("status").filter({ hasText: "now off" }),
+    ).toHaveCount(0);
+  });
+
+  test("a check that finds the switch on moves focus from Stop everything to the status", async ({
+    page,
+  }) => {
+    await pauseClock(page);
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch off");
+    await stop(page).focus();
+    expect((await approver("POST", "/kill-switch", { on: true })).status).toBe(
+      200,
+    );
+    await page.clock.runFor(5_000);
+    await expect(page.locator(":focus")).toHaveText("Kill switch on");
+  });
+
+  test("two taps in the same instant send one request", async ({ page }) => {
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch off");
+    let posts = 0;
+    await page.route("**/api/kill-switch", (route) => {
+      if (route.request().method() === "POST") posts += 1;
+      return route.continue();
+    });
+    await stop(page).evaluate((button: HTMLElement) => {
+      button.click();
+      button.click();
+    });
+    await expect(page.locator(":focus")).toHaveText(
+      "Kill switch on · Nothing was waiting",
+    );
+    // A second request would have left with the first: give it time to show up.
+    await page.waitForTimeout(500);
+    expect(posts).toBe(1);
   });
 
   test("reduced motion turns the press scale off", async ({ page }) => {
