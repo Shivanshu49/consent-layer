@@ -1,6 +1,11 @@
 import { RevisionViewSchema } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { GATEWAY, type TestApi, startTestApi } from "../test/harness.js";
+import {
+  DELAY_SENDS,
+  GATEWAY,
+  type TestApi,
+  startTestApi,
+} from "../test/harness.js";
 import { type Io, run } from "./approve.js";
 import { approverClient } from "./approver-client.js";
 
@@ -102,6 +107,23 @@ describe("pnpm consent:approve / consent:deny against the API", () => {
     expect((await cli(["deny", id], "deny")).code).toBe(0);
     expect((await t.get(id)).status).toBe("denied");
     expect(await events("action.denied")).toEqual([
+      expect.objectContaining({ via: "token" }),
+    ]);
+  });
+
+  it("cancels a scheduled action on the typed word, audited as the approver key", async () => {
+    const { id } = await t.propose({ policies: [DELAY_SENDS] });
+    expect((await t.get(id)).status).toBe("staged");
+    expect((await cli(["cancel"])).lines.some((l) => l.startsWith(id))).toBe(
+      true,
+    );
+    expect((await cli(["cancel", id], "no")).code).toBe(1);
+    expect((await t.get(id)).status).toBe("staged");
+    const { code, lines } = await cli(["cancel", id], "cancel");
+    expect(code).toBe(0);
+    expect(lines).toContain("Cancelled: it will not run.");
+    expect((await t.get(id)).status).toBe("cancelled");
+    expect(await events("action.cancelled")).toEqual([
       expect.objectContaining({ via: "token" }),
     ]);
   });

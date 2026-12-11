@@ -22,6 +22,7 @@
     "consent:passkeys": "node apps/api/dist/passkeys.js",
     "consent:approve": "node apps/api/dist/approve.js approve",
     "consent:deny": "node apps/api/dist/approve.js deny",
+    "consent:cancel": "node apps/api/dist/approve.js cancel",
     "consent:kill-switch": "node apps/api/dist/approve.js kill-switch",
     "consent:revisions": "node apps/api/dist/approve.js revisions",
     "consent:gateways": "node apps/api/dist/approve.js gateways",

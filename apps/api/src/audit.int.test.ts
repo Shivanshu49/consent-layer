@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { appendFile, readFile, rm, stat } from "node:fs/promises";
+import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -462,6 +462,30 @@ describe("the anchor file: checkpoints outside the database", () => {
     expect(report.problems).toContain(
       "truncated: the checkpoint at seq 100 in the anchor file is missing from the database, and the chain ends at seq 95",
     );
+  });
+
+  it("fails the check when the anchor file is gone, or has a line it cannot read (P2.1c review, L5)", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100)); // a checkpoint at 100, in the database and the file
+    expect((await verify(t)).valid).toBe(true);
+    // What deleting the file after cutting off the newest events and checkpoints leaves behind.
+    const text = await readFile(t.env.auditAnchorFile, "utf8");
+    await rm(t.env.auditAnchorFile);
+    const gone = await verify(t);
+    expect(gone.valid).toBe(false);
+    expect(gone.problems).toEqual([
+      "the anchor file is missing although the database has checkpoints",
+    ]);
+    expect(gone.warnings).toEqual([]);
+    // Garbling a line instead hides that checkpoint just as well.
+    await writeFile(t.env.auditAnchorFile, `${text}not a checkpoint\n`, {
+      mode: 0o600,
+    });
+    const garbled = await verify(t);
+    expect(garbled.valid).toBe(false);
+    expect(garbled.problems).toEqual([
+      "1 unreadable line(s) in the anchor file",
+    ]);
   });
 
   it("flags an anchor line written without the audit key", async () => {

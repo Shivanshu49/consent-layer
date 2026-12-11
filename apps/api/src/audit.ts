@@ -457,12 +457,14 @@ export class AuditLog {
           `truncated: the checkpoint at seq ${a.seq} in the anchor file is missing from the database (checkpoints deleted)`,
         );
     }
+    // Problems, not warnings: cutting off the newest events and checkpoints and then deleting the
+    // anchor file, or garbling its lines, leaves exactly this behind.
     if (anchors.unreadable > 0)
-      warnings.push(
+      problems.push(
         `${anchors.unreadable} unreadable line(s) in the anchor file`,
       );
     if (this.anchorFile && !anchors.present && checkpoints.length > 0)
-      warnings.push(
+      problems.push(
         "the anchor file is missing although the database has checkpoints",
       );
     if (head && head.seq - lastSigned >= CHECKPOINT_EVERY_EVENTS)

@@ -45,6 +45,17 @@ const action = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** A scheduled action (a delay policy staged it), as GET /actions/:id sends it. */
+const staged = (over: Record<string, unknown> = {}) =>
+  action({
+    status: "staged",
+    decision: "DELAY",
+    rule_id: "delay-external",
+    expires_at: null,
+    execute_at: "2026-11-28T10:02:00.000Z",
+    ...over,
+  });
+
 const revision = (over: Record<string, unknown> = {}) => ({
   id: REV,
   status: "pending",
@@ -334,6 +345,7 @@ describe("confirming means typing the operation's word", () => {
     const prompts: [string[], Record<string, unknown>][] = [
       [["approve", ID], { [`GET /actions/${ID}`]: action() }],
       [["deny", ID], { [`GET /actions/${ID}`]: action() }],
+      [["cancel", ID], { [`GET /actions/${ID}`]: staged() }],
       [["kill-switch", "off"], { "GET /kill-switch": { kill_switch: true } }],
       [
         ["revisions", REV, "confirm"],
@@ -359,12 +371,54 @@ describe("confirming means typing the operation's word", () => {
   });
 
   it("asks nothing and sends nothing without a terminal", async () => {
-    const t = fake({ [`GET /actions/${ID}`]: action() }, ["approve"], false);
-    expect(await run(["approve", ID], t.io)).toBe(1);
+    for (const [argv, reply, word] of [
+      [["approve", ID], action(), "approve"],
+      [["cancel", ID], staged(), "cancel"],
+    ] as const) {
+      const t = fake({ [`GET /actions/${ID}`]: reply }, [word], false);
+      expect(await run([...argv], t.io), argv[0]).toBe(1);
+      expect(t.posts()).toEqual([]);
+      expect(t.lines).toContain(
+        "No terminal: nothing was sent. Run this in your own terminal.",
+      );
+    }
+  });
+
+  it("cancels a scheduled action on the word, and sends nothing on anything else", async () => {
+    const routes = {
+      [`GET /actions/${ID}`]: staged(),
+      [`POST /actions/${ID}/cancel`]: staged({ status: "cancelled" }),
+    };
+    const yes = fake(routes, ["cancel"]);
+    expect(await run(["cancel", ID], yes.io)).toBe(0);
+    expect(
+      yes.lines.some((l) => l.startsWith("Status      scheduled, runs")),
+    ).toBe(true);
+    expect(yes.posts()).toEqual([["POST", `/actions/${ID}/cancel`, undefined]]);
+    expect(yes.lines).toContain("Cancelled: it will not run.");
+
+    const no = fake(routes, ["deny"]);
+    expect(await run(["cancel", ID], no.io)).toBe(1);
+    expect(no.posts()).toEqual([]);
+    expect(
+      no.lines.some((l) =>
+        l.startsWith("Not cancelled. Nothing was sent: it still runs "),
+      ),
+    ).toBe(true);
+  });
+
+  it("cancels only a scheduled action, and points a waiting one to deny", async () => {
+    const t = fake({ [`GET /actions/${ID}`]: action() }, ["cancel"]);
+    expect(await run(["cancel", ID], t.io)).toBe(1);
     expect(t.posts()).toEqual([]);
-    expect(t.lines).toContain(
-      "No terminal: nothing was sent. Run this in your own terminal.",
-    );
+    expect(t.lines).toContain("Nothing to cancel: it is waiting for approval.");
+    expect(t.lines).toContain(`To stop it, deny it: pnpm consent:deny ${ID}`);
+    const done = fake({ [`GET /actions/${ID}`]: staged({ status: "done" }) }, [
+      "cancel",
+    ]);
+    expect(await run(["cancel", ID], done.io)).toBe(1);
+    expect(done.lines).toContain("Nothing to cancel: it is done.");
+    expect(done.posts()).toEqual([]);
   });
 
   it("denies on the word", async () => {
@@ -606,6 +660,13 @@ describe("consent:approve shows every param, decrypted by the API (H3)", () => {
     expect(
       await run(["deny", "--full", ID], fake(held({ a: 1 }), ["no"]).io),
     ).toBe(1);
+    expect(
+      await run(
+        ["cancel", ID, "--full"],
+        fake({ ...held({ a: 1 }), [`GET /actions/${ID}`]: staged() }, ["no"])
+          .io,
+      ),
+    ).toBe(1);
   });
 
   it.each(HOSTILE.map((h, i) => [i, h]))(
@@ -633,6 +694,18 @@ describe("consent:approve pages a long list", () => {
     expect(t.lines).toContain(
       `Showing 200; there may be more: pnpm consent:approve --after ${many[199]!.id}`,
     );
+  });
+
+  it("lists scheduled actions for cancel, with when each runs", async () => {
+    const t = fake({ "GET /actions?status=staged&limit=200": [staged()] });
+    expect(await run(["cancel"], t.io)).toBe(0);
+    expect(t.lines[0]).toMatch(
+      new RegExp(`^${ID}  mail.send_email  risk 2  .+  runs `),
+    );
+    expect(t.lines).toContain("Review one with: pnpm consent:cancel <id>");
+    const none = fake({ "GET /actions?status=staged&limit=200": [] });
+    expect(await run(["cancel"], none.io)).toBe(0);
+    expect(none.lines).toContain("Nothing is scheduled.");
   });
 
   it("asks for the page after an id", async () => {

@@ -1,6 +1,6 @@
 /**
- * The trusted display, in the terminal: `pnpm consent:approve | deny | kill-switch | revisions |
- * gateways`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
+ * revisions | gateways`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
@@ -40,6 +40,14 @@ export interface Io {
   interactive: boolean;
 }
 type Exit = 0 | 1 | 2 | typeof ABORTED_EXIT;
+/** approve and deny answer a waiting action; cancel undoes a scheduled one before it runs. */
+type Op = "approve" | "deny" | "cancel";
+/** The status each operation acts on. */
+const ACTS_ON: Record<Op, "pending_approval" | "staged"> = {
+  approve: "pending_approval",
+  deny: "pending_approval",
+  cancel: "staged",
+};
 
 const ActionShownSchema = z
   .object({
@@ -352,26 +360,26 @@ export const describeGateway = (g: GatewayShown): string[] => [
 
 const PAGE = 200;
 
-async function listPending(
-  io: Io,
-  op: "approve" | "deny",
-  after?: string,
-): Promise<Exit> {
+async function listHeld(io: Io, op: Op, after?: string): Promise<Exit> {
   const actions = z
     .array(ActionShownSchema)
     .parse(
       await io.call(
         "GET",
-        `/actions?status=pending_approval&limit=${PAGE}${after ? `&after=${after}` : ""}`,
+        `/actions?status=${ACTS_ON[op]}&limit=${PAGE}${after ? `&after=${after}` : ""}`,
       ),
     );
   if (actions.length === 0) {
-    io.print("Nothing is waiting for approval.");
+    io.print(
+      op === "cancel"
+        ? "Nothing is scheduled."
+        : "Nothing is waiting for approval.",
+    );
     return 0;
   }
   for (const a of actions)
     io.print(
-      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  expires ${when(a.expires_at)}`,
+      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  ${op === "cancel" ? `runs ${when(a.execute_at)}` : `expires ${when(a.expires_at)}`}`,
     );
   io.print(`Review one with: pnpm consent:${op} <id>`);
   const last = actions.at(-1);
@@ -384,14 +392,16 @@ async function listPending(
 
 async function decideAction(
   io: Io,
-  op: "approve" | "deny",
+  op: Op,
   id: string,
   full: boolean,
 ): Promise<Exit> {
   const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
-  if (a.status !== "pending_approval") {
+  if (a.status !== ACTS_ON[op]) {
     for (const line of describeAction(a)) io.print(line);
     io.print(`Nothing to ${op}: it is ${words(STATUS_WORDS, a.status)}.`);
+    if (op === "cancel" && a.status === "pending_approval")
+      io.print(`To stop it, deny it: pnpm consent:deny ${id}`);
     return 1;
   }
   for (const line of describeHeader(a)) io.print(line);
@@ -408,15 +418,23 @@ async function decideAction(
   const ok = await typed(
     io,
     op,
-    `Type "${op}" to ${op} it; anything else leaves it waiting: `,
-    op === "approve"
-      ? "Not approved. Nothing was sent."
-      : "Not denied. Nothing was sent.",
+    op === "cancel"
+      ? `Type "cancel" to cancel it; anything else leaves it scheduled: `
+      : `Type "${op}" to ${op} it; anything else leaves it waiting: `,
+    {
+      approve: "Not approved. Nothing was sent.",
+      deny: "Not denied. Nothing was sent.",
+      cancel: `Not cancelled. Nothing was sent: it still runs ${when(a.execute_at)}.`,
+    }[op],
   );
   if (!ok) return 1;
   await io.call("POST", `/actions/${id}/${op}`);
   io.print(
-    op === "approve" ? "Approved: it runs now." : "Denied: it will not run.",
+    {
+      approve: "Approved: it runs now.",
+      deny: "Denied: it will not run.",
+      cancel: "Cancelled: it will not run.",
+    }[op],
   );
   return 0;
 }
@@ -591,6 +609,7 @@ const USAGE = [
   "Usage:",
   "  pnpm consent:approve [<action id> [--full] | --after <action id>]",
   "  pnpm consent:deny [<action id> [--full] | --after <action id>]",
+  "  pnpm consent:cancel [<action id> [--full] | --after <action id>]",
   "  pnpm consent:kill-switch [status|on|off]",
   "  pnpm consent:revisions [<revision id> [confirm|reject]]",
   "  pnpm consent:gateways [<gateway id> confirm|revoke]",
@@ -599,19 +618,20 @@ const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
 
 /** The command `argv` names, or undefined for a usage error. Ids are checked before any call. */
 function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
-  // --full (approve and deny with an id only): nothing in the params is cut.
+  // --full (approve, deny and cancel with an id only): nothing in the params is cut.
   const full = argv.includes("--full");
   const [name, a, b, ...extra] = argv.filter((arg) => arg !== "--full");
   if (extra.length) return undefined;
-  if (full && !((name === "approve" || name === "deny") && isId(a) && !b))
-    return undefined;
+  const onAction = name === "approve" || name === "deny" || name === "cancel";
+  if (full && !(onAction && isId(a) && !b)) return undefined;
   switch (name) {
     case "approve":
     case "deny":
+    case "cancel":
       if (a === "--after")
-        return isId(b) ? (io) => listPending(io, name, b) : undefined;
+        return isId(b) ? (io) => listHeld(io, name, b) : undefined;
       if (b !== undefined) return undefined;
-      if (a === undefined) return (io) => listPending(io, name);
+      if (a === undefined) return (io) => listHeld(io, name);
       return isId(a) ? (io) => decideAction(io, name, a, full) : undefined;
     case "kill-switch":
       if (b !== undefined) return undefined;
