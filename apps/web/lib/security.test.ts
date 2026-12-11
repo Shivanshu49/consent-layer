@@ -60,6 +60,7 @@ describe("forwardHeaders", () => {
       "sec-fetch-site": "same-origin",
       "user-agent": "test",
       "x-consent-csrf": "1",
+      "x-consent-device": "key.1.signature",
       // Never forwarded: a client could set any of these.
       authorization: "Bearer approver-token",
       "x-forwarded-host": "evil.com",
@@ -80,6 +81,7 @@ describe("forwardHeaders", () => {
       "sec-fetch-site": "same-origin",
       "user-agent": "test",
       "x-consent-csrf": "1",
+      "x-consent-device": "key.1.signature",
       "x-consent-forwarder": "token",
     });
   });

@@ -4,9 +4,11 @@ import {
   clearHeld,
   enrolAndActivate,
   enrolmentLink,
+  pairPhone,
   phoneLink,
   proposeHeld,
   proposeStaged,
+  reportResult,
   signIn,
   test,
   virtualAuthenticator,
@@ -456,4 +458,81 @@ test("inbox expired", async ({ page }) => {
       .waitFor({ timeout: 1_000 });
   }).toPass();
   await shoot(page, "inbox-expired");
+});
+
+test("phone approval", async ({ page }) => {
+  await clearHeld();
+  const auth = await virtualAuthenticator(page);
+  await pairPhone(page);
+  const lines = () => page.getByText("Parameters (all of them").waitFor();
+  const id = await proposeHeld({
+    risk: 2,
+    params: {
+      to: `bob@p${String.fromCharCode(0x430)}ypal.com`,
+      subject: "Invoices for March",
+      body: "Hi Bob,\nthe invoices are attached.\n\nThanks",
+      note: "x".repeat(600),
+    },
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Review and approve" }).waitFor();
+  await shoot(page, "inbox-phone");
+
+  await page.goto(`/approvals/${id}`);
+  await lines();
+  await shoot(page, "approval");
+  await page.getByRole("button", { name: "Show everything" }).click();
+  await shoot(page, "approval-full");
+  await auth.setVerified(false);
+  await page.getByRole("button", { name: "Approve" }).click();
+  await alert(page, "Cancelled or timed out");
+  await shoot(page, "approval-cancelled");
+  await auth.setVerified(true);
+  const release = await hold(page, `**/api/actions/${id}/approve`);
+  await page.getByRole("button", { name: "Approve" }).click();
+  await page
+    .getByRole("button", { name: "Waiting for your passkey…" })
+    .waitFor();
+  await shoot(page, "approval-approving");
+  release();
+  await page.getByText("Approved. Running…").first().waitFor();
+  await shoot(page, "approval-approved");
+  await reportResult(id, "done");
+  await page.getByText("Done.", { exact: true }).first().waitFor();
+  await shoot(page, "approval-done");
+
+  const untrusted = await proposeHeld({
+    risk: 2,
+    provenance: "untrusted_content",
+    provenance_detail: "copies an address from a tool result (mail.read)",
+  });
+  await page.goto(`/approvals/${untrusted}`);
+  await lines();
+  await shoot(page, "approval-untrusted");
+  await page.getByRole("button", { name: "Deny" }).click();
+  await page.getByText("mail.send denied. Nothing was sent.").first().waitFor();
+  await shoot(page, "approval-denied");
+  await page.reload();
+  await page.getByText("No longer waiting.").waitFor();
+  await shoot(page, "approval-no-longer-waiting");
+
+  await page.goto("/approvals/not-an-id");
+  await page.getByText("This link isn't a Consent Layer action.").waitFor();
+  await shoot(page, "approval-not-an-action");
+
+  const third = await proposeHeld({ risk: 2 });
+  await page.clock.install({ time: new Date(Date.now() + 180_000) });
+  await page.goto(`/approvals/${third}`);
+  await alert(page, "Your phone's clock is more than 2 minutes off");
+  await shoot(page, "approval-clock");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const gone = indexedDB.deleteDatabase("consent-layer");
+        gone.onsuccess = gone.onerror = gone.onblocked = () => resolve();
+      }),
+  );
+  await page.reload();
+  await page.getByRole("heading", { name: "Re-pair this phone" }).waitFor();
+  await shoot(page, "approval-repair");
 });

@@ -327,13 +327,17 @@ export interface HeldOptions {
   provenance_detail?: string;
   /** 3 by default; content the agent read at risk 3 is denied outright, so use 2 for that. */
   risk?: 2 | 3;
+  /** The gateway's own rules could not read a value: the API holds the call (gateway_review). */
+  hold_for_review?: string;
 }
 
 /**
  * A call proposed by a gateway that the API holds for approval (ASK): by default a risk-3
- * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`.
+ * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`. The run's gateway
+ * is confirmed first, so a spec may propose more than 20 a minute.
  */
 export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
+  await confirmDelayPolicy();
   const res = await propose("mail", over);
   expect(res).toMatchObject({ decision: "ASK", status: "pending_approval" });
   return res.id;
@@ -343,7 +347,7 @@ let delaySends: Promise<void> | undefined;
 
 /**
  * Uploads a revision with one delay policy (`gmail.send`, 120 s undo window) and confirms it with
- * the approver key, once per run. It also confirms this run's gateway, which lifts the tight rate
+ * the approver key, once per worker. It also confirms this worker's gateway, which lifts the tight rate
  * limit on an unconfirmed gateway's proposals (20 a minute).
  */
 export function confirmDelayPolicy(): Promise<void> {
@@ -369,8 +373,27 @@ export function confirmDelayPolicy(): Promise<void> {
       );
       expect(confirm.status).toBe(200);
     }
+    // Directly too: after a failed test Playwright starts a new worker, whose new gateway id
+    // uploads rules already confirmed (nothing pending), so no revision confirms it.
+    expect(
+      (await approver("POST", `/gateways/${GATEWAY_ID}/confirm`)).status,
+    ).toBe(200);
   })();
   return delaySends;
+}
+
+/**
+ * A `gmail.send` the delay policy would stage, held for approval instead because the gateway's
+ * own rules could not read a value: rule `gateway_review`, a value that needs review.
+ */
+export async function proposeForReview(): Promise<string> {
+  await confirmDelayPolicy();
+  const res = await propose("gmail", {
+    risk: 2,
+    hold_for_review: "couldn't read to, needs your review",
+  });
+  expect(res).toMatchObject({ decision: "ASK", status: "pending_approval" });
+  return res.id;
 }
 
 /** A `gmail.send` (risk 2) from the agent: staged behind the delay policy, Cancel-able. */
@@ -381,6 +404,40 @@ export async function proposeStaged(
   const res = await propose("gmail", { ...over, risk: 2 });
   expect(res).toMatchObject({ decision: "DELAY", status: "staged" });
   return { id: res.id, execute_at: res.execute_at ?? "" };
+}
+
+/** What the gateway does with an approved action: claims it, then reports how running it went. */
+export async function reportResult(
+  id: string,
+  status: "done" | "failed",
+): Promise<void> {
+  const claim = await gateway("POST", "/executions/claim", {
+    gateway_id: GATEWAY_ID,
+    servers: ["mail", "gmail"],
+    wait_ms: 0,
+  });
+  expect(claim.status).toBe(200);
+  const res = await gateway("POST", `/actions/${id}/result`, {
+    gateway_id: GATEWAY_ID,
+    status,
+  });
+  expect(res.status).toBe(200);
+}
+
+export interface AuditEvent {
+  event_type: string;
+  action_id: string | null;
+  payload: Record<string, unknown>;
+}
+
+/** One agent's audit events, oldest first (give each test its own agent). */
+export async function auditOf(agent: string): Promise<AuditEvent[]> {
+  const res = await approver(
+    "GET",
+    `/audit?agent=${encodeURIComponent(agent)}&limit=500`,
+  );
+  expect(res.status).toBe(200);
+  return (res.body as { events: AuditEvent[] }).events;
 }
 
 async function propose(
@@ -410,6 +467,7 @@ async function propose(
     ...(over.provenance_detail
       ? { provenance_detail: over.provenance_detail }
       : {}),
+    ...(over.hold_for_review ? { hold_for_review: over.hold_for_review } : {}),
     kill_switch: false,
     protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
   });

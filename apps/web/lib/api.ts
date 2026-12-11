@@ -86,7 +86,10 @@ export async function api<T>(
   path: string,
   schema: z.ZodMiniType<T>,
   body?: unknown,
-  { timeoutMs = TIMEOUT_MS }: { timeoutMs?: number } = {},
+  {
+    timeoutMs = TIMEOUT_MS,
+    headers = {},
+  }: { timeoutMs?: number; headers?: Record<string, string> } = {},
 ): Promise<T> {
   let text: string;
   let res: Response;
@@ -96,11 +99,12 @@ export async function api<T>(
       cache: "no-store",
       headers:
         method === "GET"
-          ? { accept: "application/json" }
+          ? { accept: "application/json", ...headers }
           : {
               accept: "application/json",
               "content-type": "application/json",
               "x-consent-csrf": "1",
+              ...headers,
             },
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(timeoutMs),
@@ -137,3 +141,7 @@ export async function api<T>(
   if (!parsed.success) throw new ApiError(res.status, UNREADABLE);
   return parsed.data;
 }
+
+/** What went wrong, for a page's alert: the API's reason, or what to do when there is none. */
+export const reasonOf = (err: unknown) =>
+  err instanceof ApiError ? err.reason : "Reload the page to try again.";

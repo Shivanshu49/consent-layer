@@ -12,9 +12,11 @@ import {
   phoneCode,
 } from "../../lib/device";
 import {
-  addPasskey,
+  type Prepared,
   errorDetail,
   passkeyError,
+  prepareRegistration,
+  runPrepared,
   signInWithPasskey,
 } from "../../lib/passkey";
 import auth from "../auth.module.css";
@@ -107,6 +109,9 @@ export function PairForm() {
   const made = useRef<Awaited<ReturnType<typeof createDeviceKey>> | null>(null);
   const opened = useRef<z.infer<typeof Redeemed> | null>(null);
   const added = useRef(false);
+  // Kept after a cancelled passkey, at most PREPARED_FOR_MS: the retry asks for the passkey
+  // straight from the tap (see Prepared).
+  const prepared = useRef<Prepared | null>(null);
 
   useEffect(() => {
     const read = () => {
@@ -149,7 +154,7 @@ export function PairForm() {
       // Another link: nothing from the last one carries over.
       if (next !== code.current) {
         code.current = next;
-        made.current = opened.current = null;
+        made.current = opened.current = prepared.current = null;
         added.current = false;
       }
     }
@@ -166,7 +171,8 @@ export function PairForm() {
         device_key: made.current.publicKey,
       });
       if (!added.current) {
-        await addPasskey(opened.current.handle);
+        const { handle } = opened.current;
+        await runPrepared(prepared, () => prepareRegistration(handle));
         added.current = true;
       }
       await made.current.keep();

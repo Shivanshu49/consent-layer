@@ -50,7 +50,7 @@ export function securityHeaders(https: boolean): Record<string, string> {
  * API sees a session or nothing) and no forwarded header a client made up. `host` becomes the
  * API's `x-forwarded-host` (Next's rewrite sets it), which the API checks once the token verifies.
  */
-const FORWARDED = ["accept", "content-length", "content-type", "cookie", "host", "origin", "sec-fetch-site", "user-agent", "x-consent-csrf"]; // prettier-ignore
+const FORWARDED = ["accept", "content-length", "content-type", "cookie", "host", "origin", "sec-fetch-site", "user-agent", "x-consent-csrf", "x-consent-device"]; // prettier-ignore
 
 export function forwardHeaders(incoming: Headers, token: string): Headers {
   const out = new Headers();

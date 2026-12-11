@@ -244,6 +244,40 @@ test("a cancelled passkey says so; trying again reuses the same key and spends t
   ).toBe(await storedFingerprint(page));
 });
 
+test("user activation: a retry after a cancelled passkey asks for the passkey straight away, with no new options until a minute has passed", async ({
+  page,
+}) => {
+  const auth = await virtualAuthenticator(page);
+  await page.clock.install();
+  const options: string[] = [];
+  await page.route(
+    "**/api/auth/passkey/generate-register-options*",
+    (route) => {
+      options.push(route.request().url());
+      return route.continue();
+    },
+  );
+  const { url } = await phoneLink();
+  await page.goto(url);
+  await auth.setVerified(false);
+  await pairButton(page).click();
+  await expect(pageAlert(page)).toHaveText(
+    "Cancelled or timed out. Try again.",
+  );
+  await pairButton(page).click();
+  await expect(pageAlert(page)).toHaveText(
+    "Cancelled or timed out. Try again.",
+  );
+  expect(options).toHaveLength(1);
+  await page.clock.fastForward(61_000);
+  await auth.setVerified(true);
+  await pairButton(page).click();
+  await expect(
+    page.getByRole("heading", { name: "Type this code in your terminal" }),
+  ).toBeVisible();
+  expect(options).toHaveLength(2);
+});
+
 test("a browser that can't keep the key says so before anything is spent", async ({
   page,
 }) => {

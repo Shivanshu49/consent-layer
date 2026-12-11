@@ -1,14 +1,17 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
   approver,
+  auditOf,
   clearHeld,
   cspViolations,
   expectAccessible,
+  pairPhone,
   proposeHeld,
   saveSignedInSession,
   sessionFile,
   test,
   ulid,
+  virtualAuthenticator,
 } from "./helpers";
 
 // Written as code points, never typed raw: a raw bidi control or look-alike in source is a hazard.
@@ -173,7 +176,8 @@ test("Deny shows Denying… until the API answers, then Denied, and focus moves 
   page,
 }) => {
   await page.clock.install();
-  const first = await proposeHeld();
+  const agent = `inbox-desktop-${ulid()}`;
+  const first = await proposeHeld({ agent });
   const second = await proposeHeld();
   await page.goto("/");
   await expect(card(page)).toContainText(first);
@@ -216,6 +220,11 @@ test("Deny shows Denying… until the API answers, then Denied, and focus moves 
     card(page).getByRole("heading", { name: "mail.send" }),
   ).toBeFocused();
   expect((await action(first)).status).toBe("denied");
+  // A desktop has no device key: the deny is the session's.
+  expect(
+    (await auditOf(agent)).find((e) => e.event_type === "action.denied")
+      ?.payload,
+  ).toMatchObject({ via: "session" });
 
   releaseRead();
   // Nothing to wait for when it works: give the page time to (wrongly) act on the late read.
@@ -578,4 +587,42 @@ test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async (
     "aria-current",
     "page",
   );
+});
+
+test.describe("on a paired phone", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("Deny left, with the phone's proof; Review and approve in Approve's place, same size", async ({
+    page,
+  }) => {
+    await virtualAuthenticator(page);
+    await pairPhone(page);
+    const agent = `inbox-phone-${ulid()}`;
+    const id = await proposeHeld({ agent });
+    await page.goto("/");
+    const review = card(page).getByRole("link", { name: "Review and approve" });
+    await expect(review).toHaveAttribute("href", `/approvals/${id}`);
+    await expect(copy(page)).toHaveCount(0);
+    // Measured once the card's entrance is over: it moves both.
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations().map((a) => a.finished)),
+    );
+    const [d, r] = await Promise.all([
+      deny(page).boundingBox(),
+      review.boundingBox(),
+    ]);
+    expect(d!.x).toBeLessThan(r!.x);
+    expect(r!.y).toBe(d!.y);
+    expect(r!.width).toBe(d!.width);
+    expect(r!.height).toBe(d!.height);
+    await expectAccessible(page);
+
+    await deny(page).click();
+    await expect(page.getByText(DENIED, { exact: true }).first()).toBeVisible();
+    expect(
+      (await auditOf(agent)).find((e) => e.event_type === "action.denied")
+        ?.payload,
+    ).toMatchObject({ via: "device" });
+    expect(await cspViolations(page)).toEqual([]);
+  });
 });

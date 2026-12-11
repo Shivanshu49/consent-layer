@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { errorDetail, passkeyError, signInWithPasskey } from "./passkey";
+import {
+  errorDetail,
+  passkeyError,
+  type Prepared,
+  prepareRegistration,
+  runPrepared,
+  signInWithPasskey,
+} from "./passkey";
 
 describe("passkeyError", () => {
   it("says what happened with the passkey and what to do next", () => {
@@ -117,5 +124,92 @@ describe("errorDetail (the short reason under the message)", () => {
     expect(detail.startsWith("UnknownError: red ⏎ next a")).toBe(true);
     // eslint-disable-next-line no-control-regex -- control characters are what this looks for
     expect(detail).not.toMatch(/[\x00-\x1f\u202e]/);
+  });
+});
+
+describe("user activation: prepareRegistration's run() asks for the passkey before anything it awaits", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("fetches the options first; run() calls navigator.credentials.create at once", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        sent.push(url);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ challenge: "abc", user: { id: "u" } }),
+            { status: 200 },
+          ),
+        );
+      }),
+    );
+    const create = vi.fn(() => new Promise<never>(() => {}));
+    vi.stubGlobal("navigator", { credentials: { create, get: vi.fn() } });
+    vi.stubGlobal(
+      "PublicKeyCredential",
+      class {
+        static parseRequestOptionsFromJSON = (o: unknown) => o;
+        static parseCreationOptionsFromJSON = (o: unknown) => o;
+      },
+    );
+    const prepared = await prepareRegistration("handle-1");
+    expect(sent).toEqual([
+      "/api/auth/passkey/generate-register-options?context=handle-1",
+    ]);
+    expect(prepared.madeAt).toBeLessThanOrEqual(Date.now());
+    void prepared.run();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe("runPrepared: a cancelled passkey keeps the prepared ceremony for a minute", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const failing = (err: Error): Prepared => ({
+    madeAt: Date.now(),
+    run: () => Promise.reject(err),
+  });
+
+  it("keeps it after a NotAllowedError and runs it again without preparing", async () => {
+    const ref: { current: Prepared | null } = { current: null };
+    const cancelled = failing(new DOMException("no", "NotAllowedError"));
+    const prepare = vi.fn(() => Promise.resolve(cancelled));
+    await expect(runPrepared(ref, prepare)).rejects.toThrow("no");
+    expect(ref.current).toBe(cancelled);
+    await expect(runPrepared(ref, prepare)).rejects.toThrow("no");
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("prepares again once it is more than a minute old", async () => {
+    vi.useFakeTimers();
+    const ref: { current: Prepared | null } = { current: null };
+    const prepare = vi.fn(() =>
+      Promise.resolve(failing(new DOMException("no", "NotAllowedError"))),
+    );
+    await expect(runPrepared(ref, prepare)).rejects.toThrow();
+    vi.advanceTimersByTime(60_001);
+    await expect(runPrepared(ref, prepare)).rejects.toThrow();
+    expect(prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops it after any other error, and after it worked", async () => {
+    const ref: { current: Prepared | null } = { current: null };
+    await expect(
+      runPrepared(ref, () => Promise.resolve(failing(new Error("api")))),
+    ).rejects.toThrow("api");
+    expect(ref.current).toBeNull();
+    await runPrepared(ref, () =>
+      Promise.resolve({ madeAt: Date.now(), run: () => Promise.resolve() }),
+    );
+    expect(ref.current).toBeNull();
+  });
+
+  it("runs a kept one before anything it awaits", () => {
+    const run = vi.fn(() => new Promise<void>(() => {}));
+    const ref = { current: { madeAt: Date.now(), run } };
+    void runPrepared(ref, () => Promise.reject(new Error("not called")));
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

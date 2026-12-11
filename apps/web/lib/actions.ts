@@ -1,3 +1,4 @@
+import { STATUS_WORDS } from "@consent-layer/core/action-words";
 import * as z from "zod/mini";
 // Also sets Zod's jitless mode (the CSP blocks its eval probe) before any schema here parses.
 import { plain } from "./api";
@@ -37,6 +38,14 @@ export const ActionSchema = z.looseObject({
 });
 export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);
+
+/** GET /actions/:id/params: every held param, decrypted (a paired phone's request proof only). */
+export const ParamsSchema = z.object({
+  held: z.boolean(),
+  params: z.optional(z.unknown()),
+  secrets_files: z.optional(z.array(z.string())),
+});
+export type Params = z.infer<typeof ParamsSchema>;
 
 const REDACTED = "[redacted]";
 const MORE = /^…\(\+(\d+) more\)$/;
@@ -208,11 +217,24 @@ export function crossing(
   return MARKS.find(([mark]) => before > mark && mark >= now)?.[1];
 }
 
+/** What happened to an action no longer waiting: "Expired. Nothing was run." only from a read. */
+export function outcome(now: Action): string {
+  if (now.status === "expired") return "Expired. Nothing was run.";
+  const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
+  const why = now.status_reason
+    ? ` (${plain(now.status_reason, CAP.reason)})`
+    : "";
+  return `It is now ${words}${why}.`;
+}
+
 /** Deny is the standout when content the agent read asked, or a value needs review. */
 export const denyFirst = (a: Pick<Action, "provenance" | "rule_id">) =>
   a.provenance === "untrusted_content" ||
   a.rule_id === "needs_review" ||
   a.rule_id === "gateway_review";
+
+/** True for one of the API's action ids (a ULID). */
+export const isActionId = (id: string) => ULID.test(id);
 
 /** The command that approves an action in the terminal. Only a ULID goes into it. */
 export function approveCommand(id: string): string {

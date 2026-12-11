@@ -1,13 +1,13 @@
 "use client";
 
-import { STATUS_WORDS } from "@consent-layer/core/action-words";
+import Link from "next/link";
 import { type Ref, useCallback, useEffect, useRef, useState } from "react";
 import {
   PreviewTable,
   RiskAndSource,
   WhyAsked,
 } from "../../components/ActionPreview";
-import { Button } from "../../components/Button";
+import { Button, buttonClass } from "../../components/Button";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Countdown } from "../../components/Countdown";
 import { LiveRegion } from "../../components/LiveRegion";
@@ -19,9 +19,12 @@ import {
   CAP,
   approveCommand,
   denyFirst,
+  outcome,
   plain,
 } from "../../lib/actions";
-import { ApiError, api } from "../../lib/api";
+import { api, reasonOf } from "../../lib/api";
+import { deviceKey } from "../../lib/device";
+import { denyWithPhone } from "../../lib/phone-actions";
 import {
   KILL_SWITCH_CHANGED,
   type KillSwitchChange,
@@ -44,20 +47,9 @@ interface Shown {
 const first = (waiting: Action[]): Shown | null =>
   waiting[0] ? { action: waiting[0] } : null;
 
-const reasonOf = (err: unknown) =>
-  err instanceof ApiError ? err.reason : "Reload the page to try again.";
 const timeOf = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString() : "an unknown time";
 
-/** What happened to an action that left the list: "Expired. Nothing was run." only from a read. */
-function outcome(now: Action): string {
-  if (now.status === "expired") return "Expired. Nothing was run.";
-  const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
-  const why = now.status_reason
-    ? ` (${plain(now.status_reason, CAP.reason)})`
-    : "";
-  return `It is now ${words}${why}.`;
-}
 const UNCHECKED = "Couldn't check this action. Reload to see it.";
 
 const CheckIcon = () => (
@@ -75,10 +67,13 @@ const CheckIcon = () => (
 
 /**
  * What waits for you: one action in focus, the rest queued below, oldest first (they expire
- * first). From here you can deny; approving is in the terminal, so Approve's place holds the
- * command. Nothing is shown as done until the API says so.
+ * first). From here you can deny. Approving needs a trusted display: on a paired phone Approve's
+ * place opens the action's review page; elsewhere it holds the terminal command. Nothing is shown
+ * as done until the API says so.
  */
 export function Inbox() {
+  // A paired phone: this browser holds a device key. Unknown (null) shows the computer's card.
+  const [phone, setPhone] = useState<boolean | null>(null);
   const [list, setList] = useState<Action[] | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
   const [full, setFull] = useState(false);
@@ -179,6 +174,10 @@ export function Inbox() {
   const refresh = usePolling(load);
 
   useEffect(() => {
+    void deviceKey().then((key) => setPhone(key !== null));
+  }, []);
+
+  useEffect(() => {
     const onChange = (event: Event) => {
       killSwitchOn.current =
         (event as CustomEvent<KillSwitchChange>).detail?.on === true;
@@ -214,7 +213,8 @@ export function Inbox() {
     setDenyError("");
     setNotice("");
     try {
-      await api("POST", `/actions/${action.id}/deny`, ActionSchema);
+      // With a device key it carries the phone's proof, so the audit names the phone.
+      await denyWithPhone(action.id);
       settled.current.add(action.id);
       const rest = listRef.current.filter((a) => a.id !== action.id);
       setWaiting(rest);
@@ -272,6 +272,7 @@ export function Inbox() {
         <Card
           key={shown.action.id}
           shown={shown}
+          phone={phone === true}
           headingRef={headingRef}
           denying={denying === shown.action.id}
           blocked={denying !== null}
@@ -325,6 +326,7 @@ export function Inbox() {
 
 function Card({
   shown: { action, left },
+  phone,
   headingRef,
   denying,
   blocked,
@@ -335,6 +337,8 @@ function Card({
   announce,
 }: {
   shown: Shown;
+  /** On a paired phone, Approve's place opens the review page. */
+  phone: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   /** A deny of this action is on its way. */
   denying: boolean;
@@ -403,9 +407,11 @@ function Card({
         <p className={styles.expired}>Approval window closed.</p>
       ) : (
         <div className={styles.decide}>
-          <p className={styles.command}>
-            Approve in your terminal: <code>{command}</code>
-          </p>
+          {!phone && (
+            <p className={styles.command}>
+              Approve in your terminal: <code>{command}</code>
+            </p>
+          )}
           {/* Deny always left, Approve's place always right: same size on every card. One of the
               two is filled (primary): Deny when content the agent read asked or a value needs review.
               Red is kept for errors and the kill switch. */}
@@ -420,12 +426,21 @@ function Card({
             >
               Deny
             </Button>
-            <CopyCommand
-              command={command}
-              label="Copy approve command"
-              variant={first ? "secondary" : "primary"}
-              block
-            />
+            {phone ? (
+              <Link
+                href={`/approvals/${action.id}`}
+                className={buttonClass(first ? "secondary" : "primary", true)}
+              >
+                Review and approve
+              </Link>
+            ) : (
+              <CopyCommand
+                command={command}
+                label="Copy approve command"
+                variant={first ? "secondary" : "primary"}
+                block
+              />
+            )}
           </div>
         </div>
       )}
