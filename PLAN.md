@@ -193,6 +193,7 @@ consent-layer/
 - [ ] Enrolment by pasted code instead of a link fragment (P2.1b review): the page removes the code from the address bar once it has loaded, but the browser's history can keep the full link (the code is single-use and lasts 10 minutes).
 - [ ] `pnpm consent:audit acknowledge` (P2.1c review): approver-only, typed word, records the acknowledgement in the audit chain, for an anchor-file problem after a crash.
 - [ ] Timeline order by server insert sequence, not gateway ULID time (offline replays and clock skew can place rows inside already-loaded pages) (P2.1c re-check).
+- [ ] Turn off notifications in the app (P2.1b2b Task 7 review): a "Turn off notifications" button on the phone that unsubscribes the browser and deletes its subscription in the API, audited `push.unsubscribed` with reason `user`. Today notifications are turned off only in the browser's settings, and the API deletes the subscription when the push service answers 404 or 410 (`gone`).
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 
 > Targets and prices are working estimates; revise after launch data.

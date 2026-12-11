@@ -11,6 +11,7 @@ import { Button, buttonClass } from "../../components/Button";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Countdown } from "../../components/Countdown";
 import { LiveRegion } from "../../components/LiveRegion";
+import { Notifications } from "../../components/Notifications";
 import { StatusIcon } from "../../components/StatusIcon";
 import {
   type Action,
@@ -319,6 +320,7 @@ export function Inbox() {
           More are waiting: <code>pnpm consent:approve</code> lists them all.
         </p>
       )}
+      {phone === true && <Notifications />}
       <LiveRegion message={announcement.text} id={announcement.id} />
     </div>
   );

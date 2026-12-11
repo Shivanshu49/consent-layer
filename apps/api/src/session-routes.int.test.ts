@@ -365,6 +365,15 @@ const CASES: Case[] = [
     device: true,
   },
   {
+    route: "GET /push/subscriptions/mine",
+    call: () => [
+      "GET",
+      `/push/subscriptions/mine?endpoint_sha256=${"a".repeat(64)}`,
+    ],
+    session: "allowed",
+    device: true,
+  },
+  {
     route: "GET /push/waiting",
     call: () => ["GET", "/push/waiting"],
     session: "allowed",

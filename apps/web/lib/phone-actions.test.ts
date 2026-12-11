@@ -6,7 +6,10 @@ import {
   approveWithPhone,
   denyWithPhone,
   prepareApproval,
+  pushServerKey,
+  pushSubscribed,
   readParams,
+  subscribeToPush,
 } from "./phone-actions";
 
 const ID = "01KC0000000000000000000000";
@@ -144,5 +147,64 @@ describe("user activation: run() asks for the passkey before anything it awaits"
     void prepared.run();
     expect(get).toHaveBeenCalledTimes(1);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("web push", () => {
+  const ENDPOINT = "https://fcm.googleapis.com/fcm/send/x";
+
+  it("subscribing posts exactly { endpoint } with that request's proof", async () => {
+    const store = await paired();
+    const sent = answering({ ok: true });
+    await subscribeToPush(ENDPOINT, store);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toBe("/api/push/subscriptions");
+    expect(sent[0]!.init.method).toBe("POST");
+    expect(JSON.parse(sent[0]!.init.body as string)).toEqual({
+      endpoint: ENDPOINT,
+    });
+    expect(parseDeviceProof(header(sent[0]!.init) ?? undefined)).not.toBeNull();
+  });
+
+  it("without a device key it refuses with DEVICE_KEY before sending anything", async () => {
+    const sent = answering({ ok: true });
+    await expect(
+      subscribeToPush(ENDPOINT, memoryStore()),
+    ).rejects.toMatchObject({ code: "DEVICE_KEY" });
+    expect(sent).toEqual([]);
+  });
+
+  it("asking whether this endpoint is kept sends its sha256, never the endpoint, with that request's proof", async () => {
+    const store = await paired();
+    const sent = answering({ subscribed: true });
+    expect(await pushSubscribed(ENDPOINT, store)).toBe(true);
+    const hash = Buffer.from(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ENDPOINT)),
+    ).toString("hex");
+    expect(sent[0]!.url).toBe(
+      `/api/push/subscriptions/mine?endpoint_sha256=${hash}`,
+    );
+    expect(sent[0]!.url).not.toContain("googleapis");
+    expect(sent[0]!.init.method ?? "GET").toBe("GET");
+    expect(parseDeviceProof(header(sent[0]!.init) ?? undefined)).not.toBeNull();
+    answering({ subscribed: false });
+    expect(await pushSubscribed(ENDPOINT, store)).toBe(false);
+  });
+
+  it("asking without a device key refuses with DEVICE_KEY, nothing sent; a reply it can't read throws", async () => {
+    const sent = answering({ subscribed: true });
+    await expect(pushSubscribed(ENDPOINT, memoryStore())).rejects.toMatchObject(
+      { code: "DEVICE_KEY" },
+    );
+    expect(sent).toEqual([]);
+    answering({ subscribed: "yes" });
+    await expect(pushSubscribed(ENDPOINT, await paired())).rejects.toThrow();
+  });
+
+  it("the API's key comes back as the bytes the browser subscribes with", async () => {
+    const bytes = Uint8Array.from({ length: 65 }, (_, i) => (i * 7) % 256);
+    const sent = answering({ key: Buffer.from(bytes).toString("base64url") });
+    expect(await pushServerKey()).toEqual(bytes);
+    expect(sent[0]!.url).toBe("/api/push/key");
   });
 });

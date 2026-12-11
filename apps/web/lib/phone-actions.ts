@@ -110,6 +110,53 @@ export async function denyWithPhone(
   );
 }
 
+/** The API's VAPID public key, as the bytes `pushManager.subscribe` takes. */
+export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
+  const { key } = await api("GET", "/push/key", z.object({ key: z.string() }));
+  const binary = atob(key.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+/** Gives the API this phone's push endpoint, and nothing else, with its request proof. */
+export async function subscribeToPush(
+  endpoint: string,
+  store: KeyStore = browserStore,
+): Promise<void> {
+  if (!(await deviceKey(store))) throw noKey();
+  const path = "/push/subscriptions";
+  const body = { endpoint };
+  await api("POST", path, z.object({ ok: z.literal(true) }), body, {
+    headers: await proofHeaders("POST", path, body, store),
+  });
+}
+
+/**
+ * Whether the API still has this browser's push subscription. Sends the endpoint's sha256, never
+ * the endpoint (a URL ends up in logs and history), with this phone's request proof.
+ */
+export async function pushSubscribed(
+  endpoint: string,
+  store: KeyStore = browserStore,
+): Promise<boolean> {
+  if (!(await deviceKey(store))) throw noKey();
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(endpoint),
+  );
+  const hash = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const path = `/push/subscriptions/mine?endpoint_sha256=${hash}`;
+  const { subscribed } = await api(
+    "GET",
+    path,
+    z.object({ subscribed: z.boolean() }),
+    undefined,
+    { headers: await proofHeaders("GET", path, null, store) },
+  );
+  return subscribed;
+}
+
 /** Every held param of `id`, decrypted: only with this phone's request proof. */
 export async function readParams(
   id: string,

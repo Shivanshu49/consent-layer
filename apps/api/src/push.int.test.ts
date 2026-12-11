@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { forTerminal } from "@consent-layer/core";
@@ -180,7 +181,7 @@ describe("sending", () => {
 });
 
 describe("what is waiting", () => {
-  it("the count and the newest ask's id, agent and action, names cleaned and cut; only for the phone", async () => {
+  it("the count and the newest ask's id and agent (cleaned and cut), never its action; only for the phone", async () => {
     const phone = await pairPhone(t);
     const waiting = async () => {
       const reply = await phone.request("GET", "/push/waiting");
@@ -191,7 +192,7 @@ describe("what is waiting", () => {
     const first = await t.propose({ params: fresh() });
     expect(await waiting()).toEqual({
       waiting: 1,
-      newest: { id: first.id, agent: "test-agent", action: "gmail.send" },
+      newest: { id: first.id, agent: "test-agent" },
     });
 
     t.clock.advance(1_000);
@@ -203,7 +204,6 @@ describe("what is waiting", () => {
       newest: {
         id: second.id,
         agent: forTerminal(hostile, 60),
-        action: "gmail.send",
       },
     });
     for (const c of ["\u202e", "\x1b"])
@@ -387,6 +387,74 @@ describe("subscribing", () => {
     expect(log).toContain("push failed: 500");
     expect(log).toContain("push failed: TypeError");
     expect(log).not.toContain("endpoint-secret-123");
+  });
+});
+
+describe("is this browser's subscription kept", () => {
+  /** What the phone's page asks: its own endpoint, as a sha256 (an endpoint is never in a URL). */
+  const mine = (phone: Phone, endpoint = FCM) =>
+    phone.request(
+      "GET",
+      `/push/subscriptions/mine?endpoint_sha256=${createHash("sha256").update(endpoint).digest("hex")}`,
+    );
+  const subscribedOf = async (phone: Phone, endpoint = FCM) => {
+    const reply = await mine(phone, endpoint);
+    expect(reply.status).toBe(200);
+    expect(Object.keys(reply.body as object)).toEqual(["subscribed"]);
+    return (reply.body as { subscribed: boolean }).subscribed;
+  };
+
+  it("yes once kept, for that phone only; no after the push service says gone (410)", async () => {
+    const phone = await pairPhone(t);
+    expect(await subscribedOf(phone)).toBe(false);
+    expect((await subscribe(phone)).status).toBe(200);
+    expect(await subscribedOf(phone)).toBe(true);
+    expect(await subscribedOf(phone, `${FCM}-other`)).toBe(false);
+    // Another phone asking about the same endpoint: not its subscription.
+    expect(await subscribedOf(await pairPhone(t))).toBe(false);
+
+    answer = () => Promise.resolve({ status: 410 });
+    await t.propose({ params: fresh() });
+    await vi.waitFor(async () => expect(await subscriptions()).toEqual([]));
+    expect(await subscribedOf(phone)).toBe(false);
+  });
+
+  it("no once five newer ones dropped it (the five-limit)", async () => {
+    const phone = await pairPhone(t);
+    expect((await subscribe(phone)).status).toBe(200);
+    for (const i of [1, 2, 3, 4])
+      expect((await subscribe(phone, `${FCM}-${i}`)).status).toBe(200);
+    expect(await subscribedOf(phone)).toBe(true);
+    expect((await subscribe(phone, `${FCM}-5`)).status).toBe(200);
+    expect(await subscribedOf(phone)).toBe(false);
+    expect(await subscribedOf(phone, `${FCM}-5`)).toBe(true);
+  });
+
+  it("only a paired phone, only a sha256", async () => {
+    const phone = await pairPhone(t);
+    const { browser } = await signedInBrowser(t);
+    const hash = createHash("sha256").update(FCM).digest("hex");
+    const desktop = await browser.fetch(
+      "GET",
+      `/push/subscriptions/mine?endpoint_sha256=${hash}`,
+    );
+    expect(desktop.status).toBe(403);
+    expect(desktop.body).toMatchObject({ code: "DEVICE_KEY" });
+    expect(
+      (await t.user("GET", `/push/subscriptions/mine?endpoint_sha256=${hash}`))
+        .status,
+    ).toBe(400);
+    for (const query of [
+      "",
+      `?endpoint_sha256=${hash.toUpperCase()}`,
+      `?endpoint_sha256=${hash.slice(1)}`,
+      `?endpoint=${encodeURIComponent(FCM)}`,
+      `?endpoint_sha256=${hash}&endpoint=${encodeURIComponent(FCM)}`,
+    ])
+      expect(
+        (await phone.request("GET", `/push/subscriptions/mine${query}`)).status,
+        query,
+      ).toBe(400);
   });
 });
 

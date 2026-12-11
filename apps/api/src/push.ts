@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { forTerminal } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
@@ -29,10 +30,13 @@ export type PushTransport = (
 export const fetchTransport: PushTransport = (url, init) =>
   fetch(url, { ...init, redirect: "error" });
 
-/** What the phone's service worker shows: how many are waiting, and the newest one's names. */
+/**
+ * What the phone's notification says: how many are waiting and the newest one's agent (its id
+ * only to open it). Never the action: the lock screen shows the count and the agent.
+ */
 export interface Waiting {
   waiting: number;
-  newest: { id: string; agent: string; action: string } | null;
+  newest: { id: string; agent: string } | null;
 }
 
 /**
@@ -138,6 +142,21 @@ export class Push {
     });
   }
 
+  /** Whether this passkey's subscriptions include the endpoint with this sha256 (hex). */
+  async isSubscribed(
+    passkeyId: string,
+    endpointSha256: string,
+  ): Promise<boolean> {
+    const rows = await this.db
+      .select({ endpoint: pushSubscriptions.endpoint })
+      .from(pushSubscriptions)
+      .where(eq(pushSubscriptions.passkeyId, passkeyId));
+    return rows.some(
+      ({ endpoint }) =>
+        createHash("sha256").update(endpoint).digest("hex") === endpointSha256,
+    );
+  }
+
   /** A new ask is waiting: tell every active phone, in the background. Never throws. */
   notify(): void {
     this.send().catch((err: unknown) =>
@@ -231,7 +250,7 @@ export class Push {
       .from(actions)
       .where(PENDING);
     const [newest] = await this.db
-      .select({ id: actions.id, agent: actions.agent, action: actions.action })
+      .select({ id: actions.id, agent: actions.agent })
       .from(actions)
       .where(PENDING)
       .orderBy(desc(actions.createdAt), desc(actions.id))
@@ -239,11 +258,7 @@ export class Push {
     return {
       waiting: total?.n ?? 0,
       newest: newest
-        ? {
-            id: newest.id,
-            agent: forTerminal(newest.agent, 60),
-            action: forTerminal(newest.action, 80),
-          }
+        ? { id: newest.id, agent: forTerminal(newest.agent, 60) }
         : null,
     };
   }
