@@ -81,10 +81,16 @@ export function PreviewTable({ action }: { action: Action }) {
                 <th scope="row">{row.label}</th>
                 <td>
                   <span className={styles.value}>{row.value}</span>
-                  {row.nonAscii && (
+                  {row.unusual && (
                     <span className={styles.marker}>
                       <WarnIcon className={styles.icon} />
-                      Contains non-Latin letters. Check it in the terminal.
+                      Contains characters this page can&apos;t show. Check it in
+                      the terminal.
+                    </span>
+                  )}
+                  {row.note && (
+                    <span className={`${styles.note} ${styles.rowNote}`}>
+                      {row.note}
                     </span>
                   )}
                 </td>

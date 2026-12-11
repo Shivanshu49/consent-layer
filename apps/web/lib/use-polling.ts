@@ -6,9 +6,14 @@ const POLL_MS = 5_000;
 
 /**
  * Fired on `window` when the kill switch bar sees the switch change (a tap, or a check that found
- * it changed): what every page shows may be out of date, so every poll reads again at once.
+ * it changed): what every page shows may be out of date, so every poll reads again at once. A
+ * CustomEvent whose `detail` is a KillSwitchChange.
  */
 export const KILL_SWITCH_CHANGED = "consent:kill-switch-changed";
+export interface KillSwitchChange {
+  /** The kill switch as the bar now shows it. */
+  on: boolean;
+}
 
 /**
  * Runs `load` now, then `ms` after each run finishes while the page is visible, and again when it

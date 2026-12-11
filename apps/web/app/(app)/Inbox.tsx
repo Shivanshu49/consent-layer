@@ -1,5 +1,6 @@
 "use client";
 
+import { STATUS_WORDS } from "@consent-layer/core/action-words";
 import { type Ref, useCallback, useEffect, useRef, useState } from "react";
 import {
   PreviewTable,
@@ -10,6 +11,7 @@ import { Button } from "../../components/Button";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Countdown } from "../../components/Countdown";
 import { LiveRegion } from "../../components/LiveRegion";
+import { StatusIcon } from "../../components/StatusIcon";
 import {
   type Action,
   ActionListSchema,
@@ -20,17 +22,44 @@ import {
   plain,
 } from "../../lib/actions";
 import { ApiError, api } from "../../lib/api";
-import { usePolling } from "../../lib/use-polling";
+import {
+  KILL_SWITCH_CHANGED,
+  type KillSwitchChange,
+  usePolling,
+} from "../../lib/use-polling";
 import styles from "./Inbox.module.css";
 
 /** The most waiting actions one read lists; the terminal lists them all. */
 const MAX = 200;
-const DENIED = "Denied. Nothing was sent.";
+
+/**
+ * The action on the card. When it stops waiting (decided in the terminal, expired, cancelled) it
+ * stays there, with what a read of it said in `left`, until you move on.
+ */
+interface Shown {
+  action: Action;
+  left?: { now?: Action; error?: string };
+}
+const first = (waiting: Action[]): Shown | null =>
+  waiting[0] ? { action: waiting[0] } : null;
 
 const reasonOf = (err: unknown) =>
   err instanceof ApiError ? err.reason : "Reload the page to try again.";
 const timeOf = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString() : "an unknown time";
+
+/** What happened to an action that left the list: "Expired. Nothing was run." only from a read. */
+function outcome({ now, error }: NonNullable<Shown["left"]>): string {
+  if (now?.status === "expired") return "Expired. Nothing was run.";
+  if (now) {
+    const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
+    const why = now.status_reason
+      ? ` (${plain(now.status_reason, CAP.reason)})`
+      : "";
+    return `It is now ${words}${why}.`;
+  }
+  return `Couldn't check what happened to it. ${error ?? ""} The timeline shows it.`;
+}
 
 const CheckIcon = () => (
   <svg className={styles.icon} viewBox="0 0 20 20" aria-hidden="true">
@@ -52,49 +81,118 @@ const CheckIcon = () => (
  */
 export function Inbox() {
   const [list, setList] = useState<Action[] | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const [full, setFull] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [denyError, setDenyError] = useState("");
-  const [chosen, setChosen] = useState<string | null>(null);
   const [denying, setDenying] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  const [announcement, setAnnouncement] = useState("");
+  const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
+  // The list and the card as last set, for code that runs after an await.
+  const listRef = useRef<Action[]>([]);
+  const shownRef = useRef<Shown | null>(null);
   // Denied here: kept out of the list until the API stops listing them, so a read sent before
   // the deny landed cannot bring one back.
   const settled = useRef(new Set<string>());
-  const denyingRef = useRef(false);
+  // The action a deny is on its way for (one at a time).
+  const denyingRef = useRef<string | null>(null);
+  // As the kill switch bar last saw it: while it is on nothing waits, and nothing is kept.
+  const killSwitchOn = useRef(false);
   const focusNext = useRef(false);
   const focusAlert = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const emptyRef = useRef<HTMLHeadingElement>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
 
+  const show = useCallback((next: Shown | null) => {
+    shownRef.current = next;
+    setShown(next);
+  }, []);
+  const setWaiting = useCallback((next: Action[]) => {
+    listRef.current = next;
+    setList(next);
+  }, []);
+  // A new id each time: the same words twice are still read out twice.
+  const announce = useCallback(
+    (text: string) => setAnnouncement((a) => ({ text, id: a.id + 1 })),
+    [],
+  );
+
   const load = useCallback(async () => {
+    let rows: Action[];
+    let more: boolean;
     try {
-      const rows = await api(
+      rows = await api(
         "GET",
         `/actions?status=pending_approval&limit=${MAX}`,
         ActionListSchema,
       );
-      const listed = new Set(rows.map((a) => a.id));
-      for (const id of settled.current)
-        if (!listed.has(id)) settled.current.delete(id);
-      setList(rows.filter((a) => !settled.current.has(a.id)).reverse());
-      setFull(rows.length >= MAX);
-      setLoadError("");
+      // Exactly 200 (the most the API lists at once): one more read says whether more exist.
+      const last = rows.at(-1);
+      more =
+        rows.length === MAX &&
+        last !== undefined &&
+        (
+          await api(
+            "GET",
+            `/actions?status=pending_approval&limit=1&after=${last.id}`,
+            ActionListSchema,
+          )
+        ).length > 0;
     } catch (err) {
       setLoadError(`Couldn't load waiting actions. ${reasonOf(err)}`);
+      return;
     }
-  }, []);
-  const refresh = usePolling(load);
-  const announce = useCallback((text: string) => setAnnouncement(text), []);
+    const listed = new Set(rows.map((a) => a.id));
+    for (const id of settled.current)
+      if (!listed.has(id)) settled.current.delete(id);
+    const waiting = rows.filter((a) => !settled.current.has(a.id)).reverse();
+    setWaiting(waiting);
+    setFull(more);
+    setLoadError("");
 
-  // After a deny or a pick from the queue, focus goes to the card now in focus (or to the end).
+    const current = shownRef.current;
+    if (!current || killSwitchOn.current) return show(first(waiting));
+    if (current.left) return; // until you move on
+    const id = current.action.id;
+    const fresh = waiting.find((a) => a.id === id);
+    if (fresh) return show({ action: fresh });
+    // Denied here: deny() moves on by itself.
+    if (settled.current.has(id) || denyingRef.current === id) return;
+    // Gone from the list: past the 200 newest it still waits; otherwise the read says why.
+    let now: Action | undefined;
+    let error: string | undefined;
+    try {
+      now = await api("GET", `/actions/${id}`, ActionSchema);
+    } catch (err) {
+      error = reasonOf(err);
+    }
+    if (shownRef.current !== current || denyingRef.current === id) return;
+    if (now?.status === "pending_approval") return show({ action: now });
+    const left = { now, error };
+    show({ action: current.action, left });
+    announce(
+      `${plain(current.action.action, CAP.name)} is no longer waiting. ${outcome(left)}`,
+    );
+  }, [show, setWaiting, announce]);
+  const refresh = usePolling(load);
+
+  useEffect(() => {
+    const onChange = (event: Event) => {
+      killSwitchOn.current =
+        (event as CustomEvent<KillSwitchChange>).detail?.on === true;
+    };
+    window.addEventListener(KILL_SWITCH_CHANGED, onChange);
+    return () => window.removeEventListener(KILL_SWITCH_CHANGED, onChange);
+  }, []);
+
+  // After a deny, a pick from the queue or moving on, focus goes to the card now in focus (or to
+  // the end).
   useEffect(() => {
     if (!focusNext.current) return;
     focusNext.current = false;
     (headingRef.current ?? emptyRef.current)?.focus();
-  }, [list, chosen]);
+  }, [shown]);
 
   useEffect(() => {
     if (!focusAlert.current || !denyError) return;
@@ -102,37 +200,42 @@ export function Inbox() {
     alertRef.current?.focus();
   }, [denyError]);
 
+  const moveTo = (next: Shown | null) => {
+    focusNext.current = true;
+    show(next);
+  };
+
   async function deny(action: Action) {
     // Two clicks in one task both run before React re-renders the button as pending.
     if (denyingRef.current) return;
-    denyingRef.current = true;
+    denyingRef.current = action.id;
     setDenying(action.id);
     setDenyError("");
     setNotice("");
     try {
       await api("POST", `/actions/${action.id}/deny`, ActionSchema);
       settled.current.add(action.id);
-      focusNext.current = true;
-      setList((current) => current?.filter((a) => a.id !== action.id) ?? null);
-      setChosen(null);
-      setNotice(DENIED);
-      setAnnouncement(DENIED);
+      const rest = listRef.current.filter((a) => a.id !== action.id);
+      setWaiting(rest);
+      moveTo(first(rest));
+      const done = `${plain(action.action, CAP.name)} denied. Nothing was sent.`;
+      setNotice(done);
+      announce(done);
     } catch (err) {
       setDenyError(
         `Couldn't deny ${plain(action.action, CAP.name)}. ${reasonOf(err)}`,
       );
-      // The card may be gone after the next read: keep focus on what happened (once rendered:
+      // The card may change after the next read: keep focus on what happened (once rendered:
       // an empty alert is display: none and cannot take focus).
       focusAlert.current = true;
       refresh();
     } finally {
-      denyingRef.current = false;
+      denyingRef.current = null;
       setDenying(null);
     }
   }
 
-  const focused = list?.find((a) => a.id === chosen) ?? list?.[0];
-  const queue = list?.filter((a) => a !== focused) ?? [];
+  const queue = list?.filter((a) => a.id !== shown?.action.id) ?? [];
   const alert = [denyError, loadError].filter(Boolean).join(" ");
 
   return (
@@ -163,14 +266,16 @@ export function Inbox() {
             <p className="sr-only">Loading waiting actions…</p>
           </div>
         )
-      ) : focused ? (
+      ) : shown ? (
         <Card
-          key={focused.id}
-          action={focused}
+          key={shown.action.id}
+          shown={shown}
           headingRef={headingRef}
-          denying={denying === focused.id}
-          onDeny={() => void deny(focused)}
+          denying={denying === shown.action.id}
+          onDeny={() => void deny(shown.action)}
           onExpired={refresh}
+          onNext={() => moveTo(first(list))}
+          hasNext={list.length > 0}
           announce={announce}
         />
       ) : (
@@ -190,10 +295,7 @@ export function Inbox() {
                 <button
                   type="button"
                   className={styles.queued}
-                  onClick={() => {
-                    focusNext.current = true;
-                    setChosen(a.id);
-                  }}
+                  onClick={() => moveTo({ action: a })}
                 >
                   <span className={styles.queuedAction}>
                     {plain(a.action, CAP.name)}
@@ -213,27 +315,32 @@ export function Inbox() {
           More are waiting: <code>pnpm consent:approve</code> lists them all.
         </p>
       )}
-      <LiveRegion message={announcement} />
+      <LiveRegion message={announcement.text} id={announcement.id} />
     </div>
   );
 }
 
 function Card({
-  action,
+  shown: { action, left },
   headingRef,
   denying,
   onDeny,
   onExpired,
+  onNext,
+  hasNext,
   announce,
 }: {
-  action: Action;
+  shown: Shown;
   headingRef: Ref<HTMLHeadingElement>;
   denying: boolean;
   onDeny: () => void;
   onExpired: () => void;
+  onNext: () => void;
+  hasNext: boolean;
   announce: (text: string) => void;
 }) {
-  const [expired, setExpired] = useState(false);
+  // The browser's clock says the window closed; only a read can say it expired.
+  const [closed, setClosed] = useState(false);
   const name = plain(action.action, CAP.name);
   const first = denyFirst(action);
   const command = approveCommand(action.id);
@@ -248,17 +355,17 @@ function Card({
           {plain(action.server, CAP.name)}, tool {plain(action.tool, CAP.name)}
           ).
         </p>
-        {action.expires_at && (
+        {action.expires_at && !left && (
           <p className={styles.expiry}>
             <Countdown
               to={action.expires_at}
               running="Expires in"
-              ended="Expired"
-              spokenEnd={`${name} expired.`}
+              ended="Window closed"
+              spokenEnd={`The approval window for ${name} closed.`}
               label={name}
               announce={announce}
               onEnd={() => {
-                setExpired(true);
+                setClosed(true);
                 onExpired();
               }}
             />
@@ -271,8 +378,22 @@ function Card({
         <summary>Why am I asked?</summary>
         <WhyAsked action={action} />
       </details>
-      {expired ? (
-        <p className={styles.expired}>Expired. Nothing was run.</p>
+      {left ? (
+        <div className={styles.left}>
+          <p className={styles.leftHead}>
+            <StatusIcon
+              status={left.now?.status ?? ""}
+              className={styles.icon}
+            />
+            No longer waiting.
+          </p>
+          <p>{outcome(left)}</p>
+          <Button variant="secondary" onClick={onNext}>
+            {hasNext ? "Next waiting action" : "Close"}
+          </Button>
+        </div>
+      ) : closed ? (
+        <p className={styles.expired}>Approval window closed.</p>
       ) : (
         <div className={styles.decide}>
           <p className={styles.command}>

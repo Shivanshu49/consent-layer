@@ -155,6 +155,93 @@ test("pages of 50: Show older loads the rest, then That's everything", async ({
   ).toBeFocused();
 });
 
+test("a whole page of newer actions between two reads: only the new page is kept, and it says so (review M1)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const agent = agentName("burst");
+  await proposeHeld({ agent });
+  await proposeHeld({ agent });
+  await page.goto("/timeline");
+  await filter(page).focus();
+  await expect.poll(() => optionTexts(page)).toContain(agent);
+  await filter(page).selectOption({ label: agent });
+  await expect(rows(page)).toHaveCount(2);
+  await expect(page.getByText("That's everything.")).toBeVisible();
+
+  // A staged send, then 50 more actions, all before the next read.
+  await proposeStaged({ agent });
+  for (let i = 0; i < 50; i++) await proposeHeld({ agent });
+  await page.clock.runFor(5_000);
+  const notice = "Newer actions arrived. Older rows were reloaded.";
+  // The visible notice (the live region says the same words, for screen readers).
+  const shownNotice = page.getByRole("paragraph").filter({ hasText: notice });
+  await expect(shownNotice).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: notice }),
+  ).toHaveCount(1);
+  await expect(rows(page)).toHaveCount(50);
+  await expect(page.getByText("That's everything.")).toHaveCount(0);
+  await expectAccessible(page);
+
+  // Show older reads on from the new page: the staged send is back, and so are the first two.
+  await page.getByRole("button", { name: "Show older" }).click();
+  await expect(rows(page)).toHaveCount(53);
+  await expect(rows(page).filter({ hasText: "gmail.send" })).toContainText(
+    "Runs in",
+  );
+  await expect(page.getByText("That's everything.")).toBeVisible();
+  await expect(shownNotice).toHaveCount(0);
+});
+
+test("the agent filter keeps its options while it has focus; a new list applies on blur (review, Info 8)", async ({
+  page,
+}) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const firstRead = new Promise<void>((resolve) => (releaseFirst = resolve));
+  await page.route(
+    (url) => url.pathname === "/api/agents",
+    async (route) => {
+      const n = ++reads;
+      if (n === 1) await firstRead;
+      return route.fulfill({
+        json: {
+          agents: n === 1 ? ["alpha", "beta"] : ["aardvark", "alpha", "beta"],
+          truncated: false,
+        },
+      });
+    },
+  );
+  await page.goto("/timeline");
+  // Focus before the first list arrives: it still fills the filter (nothing to mis-pick yet).
+  await filter(page).focus();
+  releaseFirst();
+  await expect
+    .poll(() => optionTexts(page))
+    .toEqual(["All agents", "alpha", "beta"]);
+  await filter(page).blur();
+  await filter(page).focus();
+  await expect.poll(() => reads).toBe(2);
+  // Read while the picker may be open: the options stay as they were on screen.
+  expect(await optionTexts(page)).toEqual(["All agents", "alpha", "beta"]);
+  const asked = page.waitForRequest(
+    (req) => new URL(req.url()).searchParams.get("agent") === "beta",
+  );
+  await filter(page).selectOption({ label: "beta" });
+  await asked;
+  await filter(page).blur();
+  await expect
+    .poll(() => optionTexts(page))
+    .toEqual(["All agents", "aardvark", "alpha", "beta"]);
+  expect(
+    await filter(page).evaluate(
+      (select) =>
+        (select as HTMLSelectElement).selectedOptions[0]?.textContent ?? "",
+    ),
+  ).toBe("beta");
+});
+
 test("a staged action counts down to its run and can be cancelled before it runs", async ({
   page,
 }) => {

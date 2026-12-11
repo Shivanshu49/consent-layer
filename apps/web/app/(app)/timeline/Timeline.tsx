@@ -30,6 +30,7 @@ import styles from "./Timeline.module.css";
 
 const PAGE = 50;
 const CANCELLED = "Cancelled before it ran.";
+const RELOADED = "Newer actions arrived. Older rows were reloaded.";
 /** An agent's name in the filter: short enough that one long name cannot stretch the control. */
 const OPTION_MAX = 60;
 /** Audit problems and warnings listed; the rest are counted. */
@@ -64,7 +65,11 @@ const CheckIcon = () => (
 );
 
 type Focus =
-  { to: "name" | "status"; id: string } | { to: "end" } | { to: "alert" };
+  | { to: "name" | "status"; id: string }
+  | { to: "end" }
+  | { to: "alert" }
+  // Rows were dropped: if focus was on one of them, it goes to the notice that says so.
+  | { to: "notice" };
 
 /**
  * Every action, newest first, 50 at a time. Staged actions count down to their run and can be
@@ -84,7 +89,21 @@ export function Timeline() {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState<ReadonlySet<string>>(new Set());
-  const [announcement, setAnnouncement] = useState("");
+  // Newer actions filled a whole page: the older rows were dropped (they may have had a gap).
+  const [reloaded, setReloaded] = useState(false);
+  const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
+
+  // The rows as last set, for code that runs after an await (every change goes through commit).
+  const rowsRef = useRef<Action[] | null>(null);
+  const commit = useCallback((next: Action[] | null) => {
+    rowsRef.current = next;
+    setRows(next);
+  }, []);
+  // A new id each time: the same words twice are still read out twice.
+  const announce = useCallback(
+    (text: string) => setAnnouncement((a) => ({ text, id: a.id + 1 })),
+    [],
+  );
 
   // The agent shown, read by every request (a handler sets it before the next render).
   const agentRef = useRef<string | null>(null);
@@ -100,6 +119,16 @@ export function Timeline() {
   const statuses = useRef(new Map<string, HTMLElement>());
   const endRef = useRef<HTMLParagraphElement>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
+  // A list of agents read while the filter had focus (its picker may be open): applied on blur, so
+  // the options never change under the pointer.
+  const heldAgents = useRef<{ agents: string[]; truncated: boolean } | null>(
+    null,
+  );
+  const agentsShown = useRef(false);
+  const reloadedRef = useRef(false);
 
   const query = (after?: string) => {
     const q = new URLSearchParams({ limit: String(PAGE) });
@@ -122,8 +151,16 @@ export function Timeline() {
     try {
       const page = await api("GET", query(), ActionListSchema);
       if (mine !== generation.current) return;
-      const first = overlay(page);
-      setRows((current) => mergeFirstPage(first, current ?? []));
+      const merged = mergeFirstPage(overlay(page), rowsRef.current ?? [], PAGE);
+      if (merged.reloaded) {
+        if (listRef.current?.contains(document.activeElement) && !focus.current)
+          focus.current = { to: "notice" };
+        setEnd(false);
+        setReloaded(true);
+        if (!reloadedRef.current) announce(RELOADED);
+        reloadedRef.current = true;
+      }
+      commit(merged.rows);
       if (fresh.current) {
         fresh.current = false;
         setEnd(page.length < PAGE);
@@ -133,7 +170,7 @@ export function Timeline() {
       if (mine === generation.current)
         setLoadError(`Couldn't load the timeline. ${reasonOf(err)}`);
     }
-  }, []);
+  }, [commit, announce]);
   const refresh = usePolling(load);
 
   // On load and when the filter gets focus, not on every poll: it scans an index.
@@ -141,7 +178,14 @@ export function Timeline() {
     if (busy.current.agents) return;
     busy.current.agents = true;
     try {
-      setAgents(await api("GET", "/agents", AgentsSchema));
+      const read = await api("GET", "/agents", AgentsSchema);
+      // Held only once a list is on screen: the first one has nothing to pick by mistake.
+      if (agentsShown.current && document.activeElement === selectRef.current)
+        heldAgents.current = read;
+      else {
+        agentsShown.current = true;
+        setAgents(read);
+      }
       setAgentsError("");
     } catch (err) {
       setAgentsError(`Couldn't load the list of agents. ${reasonOf(err)}`);
@@ -159,7 +203,10 @@ export function Timeline() {
     focus.current = null;
     if (target.to === "end") endRef.current?.focus();
     else if (target.to === "alert") alertRef.current?.focus();
-    else
+    else if (target.to === "notice") {
+      // Only if the focused row was dropped (focus fell back to the page).
+      if (document.activeElement === document.body) noticeRef.current?.focus();
+    } else
       (target.to === "name" ? names : statuses).current.get(target.id)?.focus();
   }, [rows, end, cancelled, actionError]);
 
@@ -168,21 +215,25 @@ export function Timeline() {
       ? [agent, ...(agents?.agents ?? [])]
       : (agents?.agents ?? []);
 
-  function choose(value: string) {
-    const next = value === "" ? null : (options[Number(value)] ?? null);
+  // `shown` is the list the options were rendered from: while the filter has focus it does not
+  // change (a fresh read waits for blur), so the index picks the name that was on screen.
+  function choose(shown: string[], value: string) {
+    const next = value === "" ? null : (shown[Number(value)] ?? null);
     agentRef.current = next;
     generation.current += 1;
     fresh.current = true;
     setAgent(next);
-    setRows(null);
+    commit(null);
     setEnd(false);
+    setReloaded(false);
+    reloadedRef.current = false;
     setLoadError("");
     setActionError("");
     refresh();
   }
 
   async function showOlder() {
-    const last = rows?.at(-1);
+    const last = rowsRef.current?.at(-1);
     if (busy.current.older || !last) return;
     busy.current.older = true;
     setLoadingOlder(true);
@@ -192,11 +243,12 @@ export function Timeline() {
       const page = overlay(await api("GET", query(last.id), ActionListSchema));
       if (mine !== generation.current) return;
       focus.current = page[0] ? { to: "name", id: page[0].id } : { to: "end" };
-      setRows((current) => {
-        const have = new Set(current?.map((a) => a.id));
-        return [...(current ?? []), ...page.filter((a) => !have.has(a.id))];
-      });
+      const current = rowsRef.current ?? [];
+      const have = new Set(current.map((a) => a.id));
+      commit([...current, ...page.filter((a) => !have.has(a.id))]);
       setEnd(page.length < PAGE);
+      setReloaded(false);
+      reloadedRef.current = false;
     } catch (err) {
       setActionError(`Couldn't load older actions. ${reasonOf(err)}`);
     } finally {
@@ -220,9 +272,8 @@ export function Timeline() {
       settled.current.set(reply.id, reply);
       focus.current = { to: "status", id: reply.id };
       setCancelled((ids) => new Set(ids).add(reply.id));
-      setRows(
-        (current) =>
-          current?.map((a) => (a.id === reply.id ? reply : a)) ?? null,
+      commit(
+        rowsRef.current?.map((a) => (a.id === reply.id ? reply : a)) ?? null,
       );
     } catch (err) {
       setActionError(
@@ -238,7 +289,6 @@ export function Timeline() {
     }
   }
 
-  const announce = useCallback((text: string) => setAnnouncement(text), []);
   const alert = [actionError, loadError, agentsError].filter(Boolean).join(" ");
   const selected = agent === null ? "" : String(options.indexOf(agent));
 
@@ -250,10 +300,16 @@ export function Timeline() {
           <label htmlFor="agent-filter">Agent</label>
           <select
             id="agent-filter"
+            ref={selectRef}
             className={styles.select}
             value={selected}
-            onChange={(event) => choose(event.target.value)}
+            onChange={(event) => choose(options, event.target.value)}
             onFocus={() => void loadAgents()}
+            onBlur={() => {
+              if (!heldAgents.current) return;
+              setAgents(heldAgents.current);
+              heldAgents.current = null;
+            }}
             aria-describedby={agents?.truncated ? "agents-cut" : undefined}
           >
             <option value="">All agents</option>
@@ -280,6 +336,11 @@ export function Timeline() {
       >
         {alert}
       </p>
+      {reloaded && (
+        <p ref={noticeRef} tabIndex={-1} className={`${styles.notice} enter`}>
+          {RELOADED}
+        </p>
+      )}
       {rows === null ? (
         !loadError && (
           <div className={styles.skeleton}>
@@ -297,7 +358,7 @@ export function Timeline() {
         </div>
       ) : (
         <>
-          <ol aria-label="Actions" className={styles.list}>
+          <ol ref={listRef} aria-label="Actions" className={styles.list}>
             {rows.map((a) => (
               <Row
                 key={a.id}
@@ -336,7 +397,7 @@ export function Timeline() {
           )}
         </>
       )}
-      <LiveRegion message={announcement} />
+      <LiveRegion message={announcement.text} id={announcement.id} />
     </div>
   );
 }
@@ -513,7 +574,7 @@ function AuditCheck() {
           </p>
           {report.warnings.length > 0 && (
             <>
-              <p>Worth knowing (not signs of tampering):</p>
+              <p>Worth knowing:</p>
               {listed(report.warnings)}
             </>
           )}
@@ -541,9 +602,9 @@ function AuditCheck() {
           {report.problems.length > 0 && listed(report.problems)}
           {report.warnings.length > 0 && listed(report.warnings)}
           <p>
-            Events were changed or removed outside Consent Layer. Leave the
-            database as it is (it is the evidence) and check who else can reach
-            it.
+            Events, checkpoints or the anchor file were changed or removed
+            outside Consent Layer. Leave the database and the anchor file as
+            they are (they are the evidence) and check who else can reach them.
           </p>
         </div>
       )}

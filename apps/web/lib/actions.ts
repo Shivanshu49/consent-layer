@@ -1,7 +1,8 @@
-import { forTerminal } from "@consent-layer/core/terminal";
 import * as z from "zod/mini";
-// Sets Zod's jitless mode (the CSP blocks its eval probe) before any schema here parses.
-import "./api";
+// Also sets Zod's jitless mode (the CSP blocks its eval probe) before any schema here parses.
+import { plain } from "./api";
+
+export { plain };
 
 /** The API's ids: a command the person pastes into their shell carries only one of these. */
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -37,24 +38,13 @@ export const ActionSchema = z.looseObject({
 export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);
 
-// U+2028 and U+2029 are built with fromCharCode: written raw inside a regex literal, they end it.
-const LINE_BREAK = new RegExp(
-  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
-  "g",
-);
-
-/**
- * Text from the API made safe to show: line breaks as ⏎, then core's forTerminal (escape
- * sequences, control characters and bidi controls removed, cut to `max` with an ellipsis). React
- * renders it as a text node; it never becomes HTML or an attribute.
- */
-export const plain = (text: string, max: number): string =>
-  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
-
 const REDACTED = "[redacted]";
 const MORE = /^…\(\+(\d+) more\)$/;
-/** Anything past `~`: outside ASCII (control characters are removed by plain() anyway). */
-const NON_ASCII = /[\u007f-\u{10ffff}]/u;
+/**
+ * Anything but printable ASCII, the CLI's test: a look-alike letter, and also a control character
+ * or escape sequence that plain() removes, text and all (`ESC ] … BEL` hides whatever is inside).
+ */
+const UNUSUAL = /[^\x20-\x7e]/;
 const MAX_ROWS = 50;
 const MAX_DEPTH = 32;
 const LABELS = new Map([
@@ -72,11 +62,14 @@ export interface PreviewRow {
   label: string;
   value: string;
   /**
-   * The value as the API sent it has a character outside ASCII (a look-alike letter, say). The
-   * API's own cut markers (a trailing `…`, `…(+N more)`) do not count: a typed trailing `…` looks
-   * the same, and the terminal spells it out.
+   * The value as the API sent it has a character outside printable ASCII: a look-alike letter, a
+   * line break, or a control character or escape sequence the page removed (with any text inside
+   * it). The API's own cut markers (a trailing `…`, `…(+N more)`) do not count: a typed trailing
+   * `…` looks the same, and the terminal spells it out.
    */
-  nonAscii: boolean;
+  unusual: boolean;
+  /** Words under the value: what the page does not show and where to see it. */
+  note?: string;
 }
 export interface Preview {
   rows: PreviewRow[];
@@ -154,14 +147,15 @@ export function previewRows(preview: unknown): Preview {
     all.push({
       label: plain(labelFor(path), CAP.name),
       value: plain(text, CAP.value),
-      nonAscii: !MORE.test(text) && NON_ASCII.test(text.replace(/…$/, "")),
+      unusual: !MORE.test(text) && UNUSUAL.test(text.replace(/…$/, "")),
     });
   }
   if (attachments !== undefined)
     all.push({
       label: "Attachments",
       value: String(attachments),
-      nonAscii: false,
+      unusual: false,
+      note: "File names: check in the terminal.",
     });
   const onlyParams =
     isObject(preview) &&
@@ -238,12 +232,25 @@ export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 /**
  * A fresh read of the newest page, merged with the older pages already loaded: the new page
  * first, then every loaded row older than its oldest. Ids are ULIDs, so they sort by time.
+ * A full page that does not reach the newest loaded row may have skipped actions between the
+ * two, so then only the new page is kept (`reloaded`): "Show older" reads on from it.
  */
 export function mergeFirstPage<T extends { id: string }>(
   first: T[],
   loaded: T[],
-): T[] {
+  pageSize: number,
+): { rows: T[]; reloaded: boolean } {
   const oldest = first.at(-1)?.id;
-  if (oldest === undefined) return [];
-  return [...first, ...loaded.filter((r) => r.id < oldest)];
+  if (oldest === undefined) return { rows: [], reloaded: false };
+  const newestLoaded = loaded[0]?.id;
+  if (
+    first.length >= pageSize &&
+    newestLoaded !== undefined &&
+    oldest > newestLoaded
+  )
+    return { rows: first, reloaded: true };
+  return {
+    rows: [...first, ...loaded.filter((r) => r.id < oldest)],
+    reloaded: false,
+  };
 }

@@ -102,6 +102,24 @@
   font-weight: 600;
 }
 
+/* An action that stopped waiting while it was on the card: stays until you move on. */
+.left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.leftHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
 /* Stays in view at the bottom of the screen while a long card scrolls. */
 .decide {
   position: sticky;

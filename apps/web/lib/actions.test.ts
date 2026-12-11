@@ -18,10 +18,10 @@ const CYRILLIC_A = String.fromCharCode(0x430);
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 
-const row = (label: string, value: string, nonAscii = false) => ({
+const row = (label: string, value: string, unusual = false) => ({
   label,
   value,
-  nonAscii,
+  unusual,
 });
 
 describe("previewRows", () => {
@@ -47,7 +47,10 @@ describe("previewRows", () => {
       row("Recipient 2", "b@x"),
     ]);
     expect(previewRows({ attachments: [{}, {}, "…(+3 more)"] }).rows).toEqual([
-      row("Attachments", "5"),
+      {
+        ...row("Attachments", "5"),
+        note: "File names: check in the terminal.",
+      },
     ]);
   });
 
@@ -90,20 +93,34 @@ describe("previewRows", () => {
     expect(p.more).toBe(10);
   });
 
-  it("marks values with characters outside ASCII, a stripped bidi control included", () => {
+  it("marks values with characters outside printable ASCII, a stripped bidi control included", () => {
     const p = previewRows({
       to: `bob@p${CYRILLIC_A}ypal.com`,
       file: `${RLO}evil`,
       subject: "bob@paypal.com",
       body: "a\nb",
+      tab: "a\tb",
     });
-    expect(p.rows.map((r) => [r.label, r.nonAscii])).toEqual([
+    expect(p.rows.map((r) => [r.label, r.unusual])).toEqual([
       ["Recipient", true],
       ["file", true],
       ["Subject", false],
-      ["body", false],
+      ["body", true],
+      ["tab", true],
     ]);
     expect(p.rows[1]?.value).toBe("evil");
+  });
+
+  it("marks a value whose escape sequence hid text, as the CLI does (P2.1c review, M2)", () => {
+    const p = previewRows({
+      to: `${ESC}]attacker@evil.example, ${BEL}boss@company.example`,
+      cc: "boss@company.example",
+    });
+    // The page cannot show what the escape hid; the marker sends you to the terminal.
+    expect(p.rows).toEqual([
+      row("Recipient", "boss@company.example", true),
+      row("Cc", "boss@company.example"),
+    ]);
   });
 
   it("does not mark the API's own cut markers, only what is left of the value", () => {
@@ -113,7 +130,7 @@ describe("previewRows", () => {
       c: `p${CYRILLIC_A}ypal.com…`,
       d: "one … two",
     });
-    expect(p.rows.map((r) => [r.label, r.nonAscii])).toEqual([
+    expect(p.rows.map((r) => [r.label, r.unusual])).toEqual([
       ["a", false],
       ["b[0]", false],
       ["b[1]", false],
@@ -124,7 +141,7 @@ describe("previewRows", () => {
 
   it("makes every label and value plain text", () => {
     const p = previewRows({ [`${ESC}[31mkey`]: `${ESC}[2Jhi\nthere` });
-    expect(p.rows).toEqual([row("key", "hi ⏎ there")]);
+    expect(p.rows).toEqual([row("key", "hi ⏎ there", true)]);
   });
 });
 
@@ -219,22 +236,53 @@ describe("denyFirst", () => {
 describe("mergeFirstPage", () => {
   const a = (id: string, status = "staged") => ({ id, status });
 
+  const ids = (r: { rows: { id: string }[]; reloaded: boolean }) => ({
+    ids: r.rows.map((row) => row.id),
+    reloaded: r.reloaded,
+  });
+
   it("puts the newest page first and keeps the older pages already loaded below it", () => {
     // Loaded: D C | B A (two pages of two). F and E arrived since: the new first page is F E D C.
     const loaded = [a("D"), a("C"), a("B"), a("A")];
     expect(
-      mergeFirstPage([a("F"), a("E"), a("D"), a("C")], loaded).map((r) => r.id),
-    ).toEqual(["F", "E", "D", "C", "B", "A"]);
+      ids(mergeFirstPage([a("F"), a("E"), a("D"), a("C")], loaded, 4)),
+    ).toEqual({ ids: ["F", "E", "D", "C", "B", "A"], reloaded: false });
+    // A full page that just reaches the newest loaded row skips nothing.
+    expect(ids(mergeFirstPage([a("F"), a("E"), a("D")], loaded, 3))).toEqual({
+      ids: ["F", "E", "D", "C", "B", "A"],
+      reloaded: false,
+    });
+  });
+
+  it("keeps only the new page when a full one does not reach the loaded rows (P2.1c review, M1)", () => {
+    // Loaded: B A. Then E (a staged send), and F G H I arrived: the new full page is I H G F.
+    // Merging would show I H G F B A, with E missing and nothing to say so.
+    const merged = mergeFirstPage(
+      [a("I"), a("H"), a("G"), a("F")],
+      [a("B"), a("A")],
+      4,
+    );
+    expect(ids(merged)).toEqual({ ids: ["I", "H", "G", "F"], reloaded: true });
+  });
+
+  it("merges a page that is not full: it holds everything newer", () => {
+    expect(ids(mergeFirstPage([a("D"), a("C")], [], 4))).toEqual({
+      ids: ["D", "C"],
+      reloaded: false,
+    });
   });
 
   it("takes each row's new state from the first page", () => {
     expect(
-      mergeFirstPage([a("B", "cancelled"), a("A")], [a("B"), a("A")]),
+      mergeFirstPage([a("B", "cancelled"), a("A")], [a("B"), a("A")], 50).rows,
     ).toEqual([a("B", "cancelled"), a("A")]);
   });
 
   it("is empty when the first page is", () => {
-    expect(mergeFirstPage([], [a("A")])).toEqual([]);
+    expect(mergeFirstPage([], [a("A")], 50)).toEqual({
+      rows: [],
+      reloaded: false,
+    });
   });
 });
 

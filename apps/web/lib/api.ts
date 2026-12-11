@@ -1,9 +1,24 @@
+import { forTerminal } from "@consent-layer/core/terminal";
 import * as z from "zod/mini";
 
 // Zod's first parse probes for eval with `new Function("")`: the page's CSP blocks it and reports
 // a violation even though Zod catches the error. Every client module reaches Zod through here.
 // Zod Mini, not classic Zod, in the browser: the same checks, a fraction of the bytes.
 z.config({ jitless: true });
+
+// U+2028 and U+2029 are built with fromCharCode: written raw inside a regex literal, they end it.
+const LINE_BREAK = new RegExp(
+  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
+  "g",
+);
+
+/**
+ * Text from the API made safe to show: line breaks as ⏎, then core's forTerminal (escape
+ * sequences, control characters and bidi controls removed, cut to `max` with an ellipsis). React
+ * renders it as a text node; it never becomes HTML or an attribute.
+ */
+export const plain = (text: string, max: number): string =>
+  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
 
 /** A call that did not give a usable 2xx. `reason` says what happened and what to do next. */
 export class ApiError extends Error {
@@ -52,9 +67,6 @@ function generic(status: number): string {
     return "Consent Layer couldn't finish this. Try again; if it keeps happening, check the API's log.";
   return `Consent Layer refused this request (HTTP ${status}). Reload the page and try again.`;
 }
-
-const cut = (text: string) =>
-  text.length > MAX_REASON ? `${text.slice(0, MAX_REASON - 1)}…` : text;
 
 const lost = (err: unknown, timeoutMs: number) =>
   new ApiError(
@@ -111,7 +123,7 @@ export async function api<T>(
     if (res.status === 401 && message === "Invalid forwarder token")
       throw new ApiError(401, FORWARDER_MISMATCH, "FORWARDER_MISMATCH");
     if (message && !BARE.has(message.toLowerCase()))
-      throw new ApiError(res.status, cut(message), code);
+      throw new ApiError(res.status, plain(message, MAX_REASON), code);
     // Not JSON at all: Next's own reply when the API is down (500 Internal Server Error).
     throw new ApiError(
       res.status,

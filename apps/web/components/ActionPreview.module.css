@@ -80,7 +80,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Words and an icon under the value: a look-alike letter must not pass unnoticed. */
+/* Words and an icon under the value: a look-alike letter or hidden text must not pass unnoticed. */
 .marker {
   display: flex;
   align-items: flex-start;
@@ -94,6 +94,12 @@
 .note {
   color: var(--muted);
   font-size: var(--text-sm);
+}
+
+/* A note under one value (where the marker would be), not under the table. */
+.rowNote {
+  display: block;
+  margin-top: var(--space-1);
 }
 
 @media (max-width: 30rem) {

@@ -150,6 +150,23 @@ describe("api", () => {
     expect(err.reason.endsWith("y…")).toBe(true);
   });
 
+  it("cleans an API message like every other string: escapes, controls, bidi, line breaks", async () => {
+    const ESC = String.fromCharCode(0x1b);
+    const RLO = String.fromCharCode(0x202e);
+    stub(() =>
+      Promise.resolve(
+        reply(
+          409,
+          JSON.stringify({
+            message: `Cannot deny${ESC}]0;title${String.fromCharCode(7)}:\n${RLO}the action is ${ESC}[31mdenied`,
+          }),
+        ),
+      ),
+    );
+    const err = await failure(api("POST", "/x", z.unknown(), {}));
+    expect(err.reason).toBe("Cannot deny: ⏎ the action is denied");
+  });
+
   it("turns a bare status message into what happened and what to do", async () => {
     for (const [status, message, reason] of [
       [401, "Unauthorized", "Your session ended. Sign in again."],

@@ -7,7 +7,7 @@ import {
   KillSwitchStatusSchema,
   api,
 } from "../lib/api";
-import { KILL_SWITCH_CHANGED } from "../lib/use-polling";
+import { KILL_SWITCH_CHANGED, type KillSwitchChange } from "../lib/use-polling";
 import { Button } from "./Button";
 import { CopyCommand } from "./CopyCommand";
 import styles from "./KillSwitchBar.module.css";
@@ -121,7 +121,12 @@ export function KillSwitchBar() {
     setView(next);
   };
   // Every page's poll reads again at once. Not for the first check: the pages load anyway.
-  const changed = () => window.dispatchEvent(new Event(KILL_SWITCH_CHANGED));
+  const changed = (on: boolean) =>
+    window.dispatchEvent(
+      new CustomEvent<KillSwitchChange>(KILL_SWITCH_CHANGED, {
+        detail: { on },
+      }),
+    );
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,7 +158,7 @@ export function KillSwitchBar() {
             );
           show(kill_switch ? { kind: "on" } : { kind: "off" });
           if (before !== "checking" && before !== (kill_switch ? "on" : "off"))
-            changed();
+            changed(kill_switch);
         }
       } catch (err) {
         if (!outdated())
@@ -208,7 +213,7 @@ export function KillSwitchBar() {
           : { kind: "off" },
       );
       // Even if it was on already: the tap may have cancelled what arrived since.
-      changed();
+      changed(result.kill_switch);
     } catch (err) {
       setAlert(
         err instanceof ApiError &&

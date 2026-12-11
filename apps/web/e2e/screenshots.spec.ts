@@ -212,7 +212,7 @@ test("inbox", async ({ page }) => {
   await page.getByRole("button", { name: "Denying…" }).waitFor();
   await shoot(page, "inbox-denying");
   release();
-  await page.getByText("Denied. Nothing was sent.").first().waitFor();
+  await page.getByText("mail.send denied. Nothing was sent.").first().waitFor();
   await shoot(page, "inbox-denied-look-alike");
 
   await clearHeld();
@@ -316,10 +316,36 @@ test("inbox expired", async ({ page }) => {
   await enrolAndActivate(page);
   await signIn(page);
   await page.clock.install();
-  await proposeHeld();
+  const id = await proposeHeld();
   await page.goto("/");
   await page.getByText("Expires in").waitFor();
   await page.clock.fastForward(3_600_000 + 1_000);
-  await page.getByText("Expired. Nothing was run.").waitFor();
+  await page.getByText("Approval window closed.").waitFor();
+  await shoot(page, "inbox-window-closed");
+
+  // What a read that shows it expired looks like.
+  const body = (await approver("GET", `/actions/${id}`)).body as object;
+  await page.route(
+    (url) => url.pathname === "/api/actions",
+    (route) => route.fulfill({ json: [] }),
+  );
+  await page.route(`**/api/actions/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...body,
+        status: "expired",
+        status_reason: "no answer before the approval window closed",
+      },
+    }),
+  );
+  // A read may still be on its way, with the next poll not yet scheduled: advance until it shows.
+  await expect(async () => {
+    await page.clock.runFor(5_000);
+    // On the card (the live region says it too).
+    await page
+      .getByRole("article")
+      .getByText("Expired. Nothing was run.")
+      .waitFor({ timeout: 1_000 });
+  }).toPass();
   await shoot(page, "inbox-expired");
 });

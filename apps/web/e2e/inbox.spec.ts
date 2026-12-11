@@ -8,16 +8,19 @@ import {
   saveSignedInSession,
   sessionFile,
   test,
+  ulid,
 } from "./helpers";
 
 // Written as code points, never typed raw: a raw bidi control or look-alike in source is a hazard.
 const RLO = String.fromCharCode(0x202e);
 const ESC = String.fromCharCode(0x1b);
 const CYRILLIC_A = String.fromCharCode(0x430);
+const BEL = String.fromCharCode(0x07);
 
 const SESSION = sessionFile("inbox");
-const DENIED = "Denied. Nothing was sent.";
-const MARKER = "Contains non-Latin letters. Check it in the terminal.";
+const DENIED = "mail.send denied. Nothing was sent.";
+const MARKER =
+  "Contains characters this page can't show. Check it in the terminal.";
 
 const card = (page: Page) => page.getByRole("article");
 const deny = (page: Page) => card(page).getByRole("button", { name: "Deny" });
@@ -232,14 +235,78 @@ test("a deny the API refuses shows why, and nothing says Denied", async ({
   await expect(alert(page, "Couldn't deny mail.send.")).toBeVisible();
   await expect(alert(page, "Couldn't deny mail.send.")).toBeFocused();
   await expect(page.getByText(DENIED)).toHaveCount(0);
-  // The list was read again: it is no longer waiting.
+  // The list was read again: it is no longer waiting, and the card stays until you move on.
+  await expect(card(page)).toContainText("No longer waiting.");
+  await expect(card(page)).toContainText(/It is now \w+/);
+  await expect(deny(page)).toHaveCount(0);
+  await expectAccessible(page);
+  await card(page).getByRole("button", { name: "Close" }).click();
   await expect(
     page.getByRole("heading", { name: "Nothing needs you." }),
-  ).toBeVisible();
-  await expectAccessible(page);
+  ).toBeFocused();
 });
 
-test("the expiry ticks for the eye, is announced at 5 minutes, 1 minute and the end, then the card says Expired", async ({
+test("an action that stops waiting while on the card stays there, saying so, until you move on (review L3)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const first = await proposeHeld();
+  const second = await proposeHeld();
+  await page.goto("/");
+  await expect(card(page)).toContainText(`pnpm consent:approve ${first}`);
+  // Denied in the terminal: the next read no longer lists it.
+  expect((await approver("POST", `/actions/${first}/deny`)).status).toBe(200);
+  await page.clock.runFor(5_000);
+  await expect(card(page)).toContainText("No longer waiting.");
+  await expect(card(page)).toContainText(
+    "It is now denied (denied by the user).",
+  );
+  await expect(deny(page)).toHaveCount(0);
+  await expect(copy(page)).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "mail.send is no longer waiting." }),
+  ).toHaveCount(1);
+  // The second one waits below it, not in its place, read after read.
+  await page.clock.runFor(5_000);
+  await expect(card(page)).toContainText("No longer waiting.");
+  await expect(page.getByText("1 waiting")).toBeVisible();
+  const queue = page.getByRole("region", { name: "Also waiting" });
+  await expect(queue.getByRole("button")).toHaveCount(1);
+  await expectAccessible(page);
+
+  await card(page).getByRole("button", { name: "Next waiting action" }).click();
+  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(
+    card(page).getByRole("heading", { name: "mail.send" }),
+  ).toBeFocused();
+});
+
+test("More are waiting only when more than 200 wait (review, Info 9)", async ({
+  page,
+}) => {
+  const real = (await approver("GET", `/actions/${await proposeHeld()}`))
+    .body as Record<string, unknown>;
+  const many = Array.from({ length: 200 }, () => ({ ...real, id: ulid() }));
+  let more: unknown[] = [];
+  await page.route(listRead, (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("after")
+        ? more
+        : many,
+    }),
+  );
+  await page.clock.install();
+  await page.goto("/");
+  await expect(page.getByText("200 waiting")).toBeVisible();
+  await expect(page.getByText("More are waiting")).toHaveCount(0);
+  more = [{ ...real, id: ulid() }];
+  await page.clock.runFor(5_000);
+  await expect(page.getByText("More are waiting")).toBeVisible();
+});
+
+test("the expiry ticks for the eye, is announced at 5 minutes, 1 minute and the end; the window closes, and only a read says Expired (review L4)", async ({
   page,
 }) => {
   await page.clock.install();
@@ -262,12 +329,52 @@ test("the expiry ticks for the eye, is announced at 5 minutes, 1 minute and the 
   await page.clock.fastForward((await left()) - 59_000);
   await expect(said).toHaveText("mail.send expires in 1 minute.");
   await page.clock.fastForward(60_000);
-  await expect(said).toHaveText("mail.send expired.");
-  await expect(card(page)).toContainText("Expired. Nothing was run.");
+  const closed = page
+    .getByRole("status")
+    .filter({ hasText: "The approval window for mail.send closed." });
+  await expect(closed).toHaveCount(1);
+  await expect(card(page)).toContainText("Approval window closed.");
   await expect(deny(page)).toHaveCount(0);
   // The visible countdown is hidden from screen readers; they get the end time once instead.
   await expect(
-    card(page).locator('[aria-hidden="true"]', { hasText: "Expired" }),
+    card(page).locator('[aria-hidden="true"]', { hasText: "Window closed" }),
+  ).toHaveCount(1);
+  // The browser's clock is not the API's: the API (real time) still lists it as waiting. A read
+  // may still be on its way, with the next poll not yet scheduled: advance until one is answered.
+  await expect(async () => {
+    const read = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === "/api/actions",
+      { timeout: 1_000 },
+    );
+    await page.clock.runFor(5_000);
+    await read;
+  }).toPass();
+  await expect(card(page)).toContainText("Approval window closed.");
+  await expect(card(page)).not.toContainText("Expired");
+
+  // A read that shows it expired is what says so.
+  const body = (await approver("GET", `/actions/${id}`)).body as object;
+  await page.route(listRead, (route) => route.fulfill({ json: [] }));
+  await page.route(`**/api/actions/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...body,
+        status: "expired",
+        status_reason: "no answer before the approval window closed",
+      },
+    }),
+  );
+  await expect(async () => {
+    await page.clock.runFor(5_000);
+    await expect(card(page)).toContainText("No longer waiting.", {
+      timeout: 1_000,
+    });
+  }).toPass();
+  await expect(card(page)).toContainText("Expired. Nothing was run.");
+  await expect(
+    page.getByRole("status").filter({
+      hasText: "mail.send is no longer waiting. Expired. Nothing was run.",
+    }),
   ).toHaveCount(1);
 });
 
@@ -299,13 +406,15 @@ test("hostile text is plain text, cut and clean; a look-alike letter is marked i
   page,
 }) => {
   await proposeHeld({
-    preview: ["to", "subject", "html", "note", "lines", "big"],
+    preview: ["to", "subject", "html", "note", "lines", "hidden", "big"],
     params: {
       to: `bob@p${CYRILLIC_A}ypal.com`,
       subject: "Plain subject",
       html: '<img src=x onerror="window.pwned=1">',
       note: `${RLO}gnp.exe`,
       lines: `one\ntwo ${ESC}[31mred`,
+      // An escape sequence hides the text inside it from the page: the marker must still show.
+      hidden: `${ESC}]attacker@evil.example, ${BEL}boss@company.example`,
       big: "x".repeat(100_000),
     },
   });
@@ -322,8 +431,13 @@ test("hostile text is plain text, cut and clean; a look-alike letter is marked i
   expect(text).toContain('<img src=x onerror="window.pwned=1">');
   expect(text).toContain("one ⏎ two red");
   expect(text).toContain("1 value cut short (…).");
+  expect(text).not.toContain("attacker@evil.example");
 
-  await expect(card(page).getByText(MARKER)).toHaveCount(2);
+  // The look-alike, the bidi control, the line break and escape, and the hidden text.
+  await expect(card(page).getByText(MARKER)).toHaveCount(4);
+  await expect(card(page).getByRole("row", { name: /hidden/ })).toContainText(
+    MARKER,
+  );
   await expect(
     card(page).getByRole("row", { name: /Recipient/ }),
   ).toContainText(MARKER);
