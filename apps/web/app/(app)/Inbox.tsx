@@ -11,7 +11,11 @@ import { Button, buttonClass } from "../../components/Button";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Countdown } from "../../components/Countdown";
 import { LiveRegion } from "../../components/LiveRegion";
-import { Notifications } from "../../components/Notifications";
+import {
+  NotificationsOn,
+  NotificationsPrompt,
+  useNotifications,
+} from "../../components/Notifications";
 import { StatusIcon } from "../../components/StatusIcon";
 import {
   type Action,
@@ -75,6 +79,8 @@ const CheckIcon = () => (
 export function Inbox() {
   // A paired phone: this browser holds a device key. Unknown (null) shows the computer's card.
   const [phone, setPhone] = useState<boolean | null>(null);
+  // Only a paired phone checks (and shows) notifications.
+  const notifications = useNotifications(phone === true);
   const [list, setList] = useState<Action[] | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
   const [full, setFull] = useState(false);
@@ -249,6 +255,7 @@ export function Inbox() {
           <p className={styles.count}>{list.length} waiting</p>
         )}
       </div>
+      {phone === true && <NotificationsPrompt notifications={notifications} />}
       <p
         role="alert"
         ref={alertRef}
@@ -320,7 +327,7 @@ export function Inbox() {
           More are waiting: <code>pnpm consent:approve</code> lists them all.
         </p>
       )}
-      {phone === true && <Notifications />}
+      {phone === true && <NotificationsOn notifications={notifications} />}
       <LiveRegion message={announcement.text} id={announcement.id} />
     </div>
   );

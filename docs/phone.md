@@ -123,9 +123,11 @@ If it fails:
 
 ## 7. Turn on notifications
 
-In the phone's inbox, tap **Turn on notifications** and allow them. The phone then gets one
-notification that changes in place: how many actions are waiting, and which agent asked (never
-what the action is). Tap it to open the approval.
+At the top of the phone's inbox, "Notifications are off for this phone." has a **Turn on
+notifications** button: tap it and allow them. Once the API has the subscription, that box goes
+and a small "Notifications on" line sits below the list. The phone then gets one notification that
+changes in place: how many actions are waiting, and which agent asked (never what the action is).
+Tap it to open the approval.
 
 If it fails:
 
@@ -133,8 +135,9 @@ If it fails:
   reload.
 - On an iPhone, "add Consent Layer to your Home Screen": you opened it in Safari. Open it from
   the Home Screen.
-- "Notifications are off for this phone" after they were on: the push service dropped the
-  subscription, or five newer ones replaced it. Tap **Turn on notifications** again.
+- The box at the top says "Notifications are off for this phone" after they were on: the push
+  service dropped the subscription, or five newer ones replaced it. Tap **Turn on notifications**
+  again.
 
 To turn notifications off, turn them off for the site in the phone's settings.
 

@@ -1,9 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 import {
   approver,
+  blockNotifications,
   clearHeld,
   enrolAndActivate,
   enrolmentLink,
+  fakePush,
   pairPhone,
   phoneLink,
   proposeHeld,
@@ -11,6 +13,7 @@ import {
   reportResult,
   signIn,
   test,
+  ulid,
   virtualAuthenticator,
 } from "./helpers";
 
@@ -19,6 +22,9 @@ import {
 //   SCREENSHOT_DIR=/tmp/shots pnpm test:e2e -- screenshots
 const DIR = process.env.SCREENSHOT_DIR;
 test.skip(!DIR, "set SCREENSHOT_DIR to take screenshots");
+// Chromium's new headless mode, as push.spec.ts: the default headless shell reports notifications
+// as denied, so the notifications switch could not be shown on or off.
+test.use({ channel: "chromium" });
 test.describe.configure({ timeout: 180_000 });
 
 const SIZES = {
@@ -535,4 +541,56 @@ test("phone approval", async ({ page }) => {
   await page.reload();
   await page.getByRole("heading", { name: "Re-pair this phone" }).waitFor();
   await shoot(page, "approval-repair");
+});
+
+test("the notifications switch", async ({ page, context }) => {
+  // One action waiting: the prompt sits above its card, the "on" line below the list.
+  await clearHeld();
+  await proposeHeld({});
+  await context.grantPermissions(["notifications"]);
+  await virtualAuthenticator(page);
+  const { passkeyId } = await pairPhone(page);
+  const promptText = (p: Page, text: string) =>
+    p.getByRole("region", { name: "Notifications" }).getByText(text).waitFor();
+  try {
+    await fakePush(page, `https://fcm.googleapis.com/fcm/send/shot-${ulid()}`);
+    await page.goto("/");
+    await promptText(page, "Notifications are off for this phone.");
+    await shoot(page, "notifications-off");
+
+    const release = await hold(page, "**/api/push/subscriptions");
+    await page.getByRole("button", { name: "Turn on notifications" }).click();
+    await page.getByRole("button", { name: "Turning on…" }).waitFor();
+    await shoot(page, "notifications-pending");
+    release();
+    // The prompt goes; the line below the list takes the focus (and scrolls into view).
+    await page.getByText("Notifications on", { exact: true }).waitFor();
+    await shoot(page, "notifications-on");
+
+    const refused = await context.newPage();
+    await fakePush(refused, `https://push.example.com/shot-${ulid()}`);
+    await refused.goto("/");
+    await refused
+      .getByRole("button", { name: "Turn on notifications" })
+      .click();
+    await alert(refused, "This browser's push service isn't supported");
+    await shoot(refused, "notifications-failed");
+    await refused.close();
+
+    const safari = await context.newPage();
+    await asIos(safari, false);
+    await safari.goto("/");
+    await promptText(safari, "add Consent Layer to your Home Screen");
+    await shoot(safari, "notifications-ios");
+    await safari.close();
+
+    await blockNotifications(page);
+    await page.goto("/");
+    await promptText(page, "Notifications are blocked for this site.");
+    await shoot(page, "notifications-blocked");
+  } finally {
+    // Its subscriptions go with it: no later ask sends a push to the fake endpoints.
+    await approver("POST", `/passkeys/${passkeyId}/revoke`);
+    await clearHeld();
+  }
 });

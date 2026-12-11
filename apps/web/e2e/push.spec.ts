@@ -2,10 +2,12 @@ import { deviceRequestMessage } from "@consent-layer/core/phone";
 import { type Page, expect } from "@playwright/test";
 import {
   approver,
+  blockNotifications,
   clearHeld,
   cspViolations,
   enrolAndActivate,
   expectAccessible,
+  fakePush,
   pairPhone,
   proposeHeld,
   signIn,
@@ -14,7 +16,7 @@ import {
   virtualAuthenticator,
 } from "./helpers";
 
-const ON = "Notifications are on for this phone.";
+const ON = "Notifications on";
 const OFF = "Notifications are off for this phone.";
 const BLOCKED =
   "Notifications are blocked for this site. Allow them in your browser's settings, then reload.";
@@ -28,6 +30,11 @@ const TAG = "consent-layer-waiting";
 
 const turnOn = (page: Page) =>
   page.getByRole("button", { name: "Turn on notifications" });
+/** The small line below the list, once the API confirms the subscription. */
+const onLine = (page: Page) => page.getByText(ON, { exact: true });
+/** The compact prompt at the top of the inbox, while notifications are not on. */
+const prompt = (page: Page) =>
+  page.getByRole("region", { name: "Notifications" });
 /** The page's question to the API: is this browser's subscription kept? */
 const askedMine = (page: Page) =>
   page.waitForRequest(
@@ -98,46 +105,6 @@ async function asPhone(page: Page) {
   await page.context().grantPermissions(["notifications"]);
   await virtualAuthenticator(page);
   return pairPhone(page);
-}
-
-/**
- * Replaces the browser's push subscription with a fake one on `endpoint` (nothing reaches a real
- * push service), and keeps what the page asked for, and whether it unsubscribed, on `window`.
- */
-async function fakePush(page: Page, endpoint: string) {
-  await page.addInitScript((endpoint) => {
-    const w = window as unknown as {
-      subscribed?: { userVisibleOnly: boolean; key: number[] };
-      unsubscribed?: boolean;
-    };
-    // Kept across reloads, as the browser keeps a real one (the "gone" test sets it too).
-    const KEPT = "fake-push-subscription";
-    const fake = {
-      endpoint,
-      unsubscribe: () => {
-        w.unsubscribed = true;
-        sessionStorage.removeItem(KEPT);
-        return Promise.resolve(true);
-      },
-    };
-    PushManager.prototype.subscribe = function (options) {
-      w.subscribed = {
-        userVisibleOnly: options?.userVisibleOnly === true,
-        key: Array.from(
-          new Uint8Array(options?.applicationServerKey as ArrayBuffer),
-        ),
-      };
-      sessionStorage.setItem(KEPT, "1");
-      return Promise.resolve(fake as unknown as PushSubscription);
-    };
-    PushManager.prototype.getSubscription = function () {
-      return Promise.resolve(
-        sessionStorage.getItem(KEPT)
-          ? (fake as unknown as PushSubscription)
-          : null,
-      );
-    };
-  }, endpoint);
 }
 
 /**
@@ -216,7 +183,7 @@ test.describe("on a paired phone", () => {
         (r) => new URL(r.url()).pathname === "/api/push/subscriptions",
       );
       await turnOn(page).click();
-      await expect(page.getByText(ON)).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
       await expect(turnOn(page)).toHaveCount(0);
       const request = await posted;
       expect(request.postDataJSON()).toEqual({ endpoint });
@@ -244,9 +211,77 @@ test.describe("on a paired phone", () => {
       const asked = askedMine(page);
       await page.reload();
       await asked;
-      await expect(page.getByText(ON)).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
     } finally {
       // Deletes the subscription with the passkey: no ask in the run is ever sent to Google.
+      await approver("POST", `/passkeys/${passkeyId}/revoke`);
+    }
+  });
+
+  test("where it sits: a compact prompt at the top of the inbox while off; once on, only a small line below the list, which gets the focus", async ({
+    page,
+  }) => {
+    await clearHeld();
+    const { passkeyId } = await asPhone(page);
+    await fakePush(page, `https://fcm.googleapis.com/fcm/send/e2e-${ulid()}`);
+    try {
+      await proposeHeld({});
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/");
+      const review = page.getByRole("link", { name: "Review and approve" });
+      await expect(review).toBeVisible();
+      await expect(prompt(page)).toBeInViewport();
+      const top = (await prompt(page).boundingBox())!;
+      expect(top.y).toBeLessThan((await review.boundingBox())!.y);
+      expect(top.height).toBeLessThan(160);
+      // Read and tabbed in the order it is seen: the prompt before the card.
+      expect(
+        await prompt(page).evaluate(
+          (el) =>
+            !!(
+              el.compareDocumentPosition(
+                document.querySelector("a[href^='/approvals/']")!,
+              ) & Node.DOCUMENT_POSITION_FOLLOWING
+            ),
+        ),
+      ).toBe(true);
+      await expect(onLine(page)).toHaveCount(0);
+      await expectAccessible(page);
+
+      await turnOn(page).click();
+      await expect(onLine(page)).toBeFocused();
+      await expect(prompt(page)).toHaveCount(0);
+      expect((await onLine(page).boundingBox())!.y).toBeGreaterThan(
+        (await review.boundingBox())!.y,
+      );
+      await expectAccessible(page);
+
+      // On at load: only the line, and the focus stays where the page puts it.
+      await page.reload();
+      await expect(onLine(page)).toBeVisible();
+      await expect(prompt(page)).toHaveCount(0);
+      await expect(onLine(page)).not.toBeFocused();
+    } finally {
+      await approver("POST", `/passkeys/${passkeyId}/revoke`);
+      await clearHeld();
+    }
+  });
+
+  test("the browser refuses permission at the tap: blocked, and the focus moves to the text (the button is gone)", async ({
+    page,
+  }) => {
+    const { passkeyId } = await asPhone(page);
+    await page.addInitScript(() => {
+      Notification.requestPermission = () => Promise.resolve("denied");
+    });
+    try {
+      await page.goto("/");
+      await turnOn(page).click();
+      const text = prompt(page).getByText(BLOCKED);
+      await expect(text).toBeFocused();
+      await expect(turnOn(page)).toHaveCount(0);
+      await expectAccessible(page);
+    } finally {
       await approver("POST", `/passkeys/${passkeyId}/revoke`);
     }
   });
@@ -260,16 +295,16 @@ test.describe("on a paired phone", () => {
     try {
       await page.goto("/");
       await turnOn(page).click();
-      await expect(page.getByText(ON)).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
       for (const i of [1, 2, 3, 4, 5])
         expect(await subscribeAsPhone(page, `${endpoint}-${i}`)).toBe(200);
       const asked = askedMine(page);
       await page.reload();
       await asked;
       await expect(page.getByText(OFF)).toBeVisible();
-      await expect(page.getByText(ON)).toHaveCount(0);
+      await expect(onLine(page)).toHaveCount(0);
       await turnOn(page).click();
-      await expect(page.getByText(ON)).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
     } finally {
       await approver("POST", `/passkeys/${passkeyId}/revoke`);
     }
@@ -296,10 +331,8 @@ test.describe("on a paired phone", () => {
         url.pathname === "/api/push/subscriptions/mine";
       await page.route(isMine, (route) => route.abort());
       await page.reload();
-      await expect(
-        page.getByRole("region", { name: "Notifications" }).getByRole("alert"),
-      ).not.toBeEmpty();
-      await expect(page.getByText(ON)).toHaveCount(0);
+      await expect(prompt(page).getByRole("alert")).not.toBeEmpty();
+      await expect(onLine(page)).toHaveCount(0);
       await expect(turnOn(page)).toBeVisible();
       await page.unroute(isMine);
 
@@ -307,7 +340,7 @@ test.describe("on a paired phone", () => {
       await page.reload();
       await asked;
       await expect(page.getByText(OFF)).toBeVisible();
-      await expect(page.getByText(ON)).toHaveCount(0);
+      await expect(onLine(page)).toHaveCount(0);
       await expectAccessible(page);
       const posted = page.waitForRequest(
         (r) =>
@@ -315,7 +348,7 @@ test.describe("on a paired phone", () => {
           new URL(r.url()).pathname === "/api/push/subscriptions",
       );
       await turnOn(page).click();
-      await expect(page.getByText(ON)).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
       // The dead subscription is dropped before a new one is made.
       expect(
         await page.evaluate(
@@ -449,17 +482,7 @@ test.describe("on a paired phone", () => {
     page,
   }) => {
     await asPhone(page);
-    const cdp = await page.context().newCDPSession(page);
-    // In this page's own browser context (without it, Chromium's default one).
-    const { targetInfo } = await cdp.send("Target.getTargetInfo");
-    await cdp.send("Browser.setPermission", {
-      permission: { name: "notifications" },
-      setting: "denied",
-      origin: new URL(page.url()).origin,
-      ...(targetInfo.browserContextId
-        ? { browserContextId: targetInfo.browserContextId }
-        : {}),
-    });
+    await blockNotifications(page);
     await page.goto("/");
     await expect(page.getByText(BLOCKED)).toBeVisible();
     await expect(turnOn(page)).toHaveCount(0);

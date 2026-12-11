@@ -474,3 +474,58 @@ async function propose(
   expect(res.status).toBe(200);
   return res.body as { id: string; execute_at?: string };
 }
+
+/**
+ * Replaces the browser's push subscription with a fake one on `endpoint` (nothing reaches a real
+ * push service), and keeps what the page asked for, and whether it unsubscribed, on `window`.
+ */
+export async function fakePush(page: Page, endpoint: string) {
+  await page.addInitScript((endpoint) => {
+    const w = window as unknown as {
+      subscribed?: { userVisibleOnly: boolean; key: number[] };
+      unsubscribed?: boolean;
+    };
+    // Kept across reloads, as the browser keeps a real one (the "gone" test sets it too).
+    const KEPT = "fake-push-subscription";
+    const fake = {
+      endpoint,
+      unsubscribe: () => {
+        w.unsubscribed = true;
+        sessionStorage.removeItem(KEPT);
+        return Promise.resolve(true);
+      },
+    };
+    PushManager.prototype.subscribe = function (options) {
+      w.subscribed = {
+        userVisibleOnly: options?.userVisibleOnly === true,
+        key: Array.from(
+          new Uint8Array(options?.applicationServerKey as ArrayBuffer),
+        ),
+      };
+      sessionStorage.setItem(KEPT, "1");
+      return Promise.resolve(fake as unknown as PushSubscription);
+    };
+    PushManager.prototype.getSubscription = function () {
+      return Promise.resolve(
+        sessionStorage.getItem(KEPT)
+          ? (fake as unknown as PushSubscription)
+          : null,
+      );
+    };
+  }, endpoint);
+}
+
+/** Notifications denied for the app's origin, in this page's own browser context. */
+export async function blockNotifications(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  // Without the context id, CDP sets it for Chromium's default context, not this test's.
+  const { targetInfo } = await cdp.send("Target.getTargetInfo");
+  await cdp.send("Browser.setPermission", {
+    permission: { name: "notifications" },
+    setting: "denied",
+    origin: new URL(page.url()).origin,
+    ...(targetInfo.browserContextId
+      ? { browserContextId: targetInfo.browserContextId }
+      : {}),
+  });
+}

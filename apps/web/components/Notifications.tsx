@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { ApiError } from "../lib/api";
 import { iosOutsideHomeScreen } from "../lib/device";
 import {
@@ -9,10 +9,11 @@ import {
   subscribeToPush,
 } from "../lib/phone-actions";
 import { Button } from "./Button";
+import { StatusIcon } from "./StatusIcon";
 import styles from "./Notifications.module.css";
 
 const OFF = "Notifications are off for this phone.";
-const ON = "Notifications are on for this phone.";
+const ON = "Notifications on";
 const BLOCKED =
   "Notifications are blocked for this site. Allow them in your browser's settings, then reload.";
 const IOS =
@@ -20,7 +21,7 @@ const IOS =
 const UNSUPPORTED =
   "This browser can't get notifications. Use Chrome or Firefox on Android, or Safari on iPhone from the Home Screen.";
 
-type State =
+export type State =
   | { kind: "checking" }
   | { kind: "unsupported"; text: string }
   | { kind: "off" }
@@ -80,11 +81,23 @@ const failure = (err: unknown): State => ({
       : `This browser couldn't turn on notifications (${err instanceof Error ? err.name : "error"}). Reload the page to try again.`,
 });
 
-/** The phone's notifications switch: on in one tap, off in the browser's settings. */
-export function Notifications() {
+export interface NotificationsSwitch {
+  state: State;
+  turnOn: () => void;
+  /** Set by a tap; whoever renders the result takes the focus once, then clears it. */
+  tapped: RefObject<boolean>;
+}
+
+/**
+ * The phone's notifications switch (on in one tap, off in the browser's settings), checked once
+ * `enabled` (a paired phone). One state for the two places that show it.
+ */
+export function useNotifications(enabled: boolean): NotificationsSwitch {
   const [state, setState] = useState<State>({ kind: "checking" });
+  const tapped = useRef(false);
 
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     current()
       .catch(failure)
@@ -93,34 +106,47 @@ export function Notifications() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [enabled]);
 
   const press = () => {
+    tapped.current = true;
     setState({ kind: "pending" });
     turnOn().catch(failure).then(setState, setState);
   };
+  return { state, turnOn: press, tapped };
+}
 
+/**
+ * At the top of the inbox while notifications are not on: what is wrong, compact, with the button
+ * when a tap can fix it. Nothing while checking or once on.
+ */
+export function NotificationsPrompt({
+  notifications: { state, turnOn: press, tapped },
+}: {
+  notifications: NotificationsSwitch;
+}) {
+  const textRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // A tap that ends with the button gone (blocked): the focus goes to what replaced it.
+    if (tapped.current && state.kind === "blocked") {
+      tapped.current = false;
+      textRef.current?.focus();
+    }
+  }, [state.kind, tapped]);
+
+  if (state.kind === "checking" || state.kind === "on") return null;
   const text =
     state.kind === "unsupported"
       ? state.text
-      : state.kind === "on"
-        ? ON
-        : state.kind === "blocked"
-          ? BLOCKED
-          : state.kind === "checking"
-            ? ""
-            : OFF;
+      : state.kind === "blocked"
+        ? BLOCKED
+        : OFF;
   const canTurnOn = ["off", "pending", "failed"].includes(state.kind);
-
   return (
-    <section aria-labelledby="notifications" className={styles.box}>
-      <h2 id="notifications">Notifications</h2>
-      <p role="status">{text}</p>
-      {state.kind === "failed" && (
-        <p role="alert" className={styles.alert}>
-          {state.text}
-        </p>
-      )}
+    <section aria-label="Notifications" className={styles.prompt}>
+      <p ref={textRef} tabIndex={-1} className={styles.text}>
+        {text}
+      </p>
       {canTurnOn && (
         <Button
           variant="secondary"
@@ -131,6 +157,35 @@ export function Notifications() {
           Turn on notifications
         </Button>
       )}
+      {state.kind === "failed" && (
+        <p role="alert" className={styles.alert}>
+          {state.text}
+        </p>
+      )}
     </section>
+  );
+}
+
+/** Below the list once the API confirms this phone's subscription: one small line. */
+export function NotificationsOn({
+  notifications: { state, tapped },
+}: {
+  notifications: NotificationsSwitch;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // Turned on by a tap: the prompt (and its button) went, so the focus comes here.
+    if (tapped.current && state.kind === "on") {
+      tapped.current = false;
+      ref.current?.focus();
+    }
+  }, [state.kind, tapped]);
+
+  if (state.kind !== "on") return null;
+  return (
+    <p ref={ref} tabIndex={-1} className={styles.on}>
+      <StatusIcon status="done" className={styles.icon} />
+      {ON}
+    </p>
   );
 }
