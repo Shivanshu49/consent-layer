@@ -1,0 +1,1 @@
+CREATE INDEX "actions_agent_idx" ON "actions" USING btree ("agent","id");

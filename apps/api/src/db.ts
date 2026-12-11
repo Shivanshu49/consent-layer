@@ -74,6 +74,7 @@ export const actions = pgTable(
   (t) => [
     index("actions_status_idx").on(t.status),
     index("actions_created_at_idx").on(t.createdAt),
+    index("actions_agent_idx").on(t.agent, t.id),
     index("actions_held_dedupe_idx")
       .on(t.dedupeKey)
       .where(sql`${t.status} in ('staged', 'pending_approval')`),

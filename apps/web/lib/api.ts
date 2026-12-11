@@ -1,9 +1,24 @@
+import { forTerminal } from "@consent-layer/core/terminal";
 import * as z from "zod/mini";
 
 // Zod's first parse probes for eval with `new Function("")`: the page's CSP blocks it and reports
 // a violation even though Zod catches the error. Every client module reaches Zod through here.
 // Zod Mini, not classic Zod, in the browser: the same checks, a fraction of the bytes.
 z.config({ jitless: true });
+
+// U+2028 and U+2029 are built with fromCharCode: written raw inside a regex literal, they end it.
+const LINE_BREAK = new RegExp(
+  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
+  "g",
+);
+
+/**
+ * Text from the API made safe to show: line breaks as ⏎, then core's forTerminal (escape
+ * sequences, control characters and bidi controls removed, cut to `max` with an ellipsis). React
+ * renders it as a text node; it never becomes HTML or an attribute.
+ */
+export const plain = (text: string, max: number): string =>
+  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
 
 /** A call that did not give a usable 2xx. `reason` says what happened and what to do next. */
 export class ApiError extends Error {
@@ -36,7 +51,6 @@ export const FORWARDER_MISMATCH =
   "The app and the API have different forwarder keys. Restart the approvals app.";
 const UNREACHABLE =
   "Couldn't reach Consent Layer. Check that the API is running, then try again.";
-const TIMED_OUT = "Consent Layer didn't answer within 10 seconds. Try again.";
 const UNREADABLE =
   "Consent Layer sent a reply this page can't read. Reload the page and try again.";
 const TIMEOUT_MS = 10_000;
@@ -54,20 +68,17 @@ function generic(status: number): string {
   return `Consent Layer refused this request (HTTP ${status}). Reload the page and try again.`;
 }
 
-const cut = (text: string) =>
-  text.length > MAX_REASON ? `${text.slice(0, MAX_REASON - 1)}…` : text;
-
-const lost = (err: unknown) =>
+const lost = (err: unknown, timeoutMs: number) =>
   new ApiError(
     0,
     err instanceof DOMException && err.name === "TimeoutError"
-      ? TIMED_OUT
+      ? `Consent Layer didn't answer within ${timeoutMs / 1000} seconds. Try again.`
       : UNREACHABLE,
   );
 
 /**
  * A call to the API through the app (`/api<path>`). Resolves only with a 2xx reply that passes
- * `schema`; anything else (unreachable, 10 s timeout, an error status, a reply that does not
+ * `schema`; anything else (unreachable, a timeout (10 s unless `timeoutMs` says otherwise), an error status, a reply that does not
  * parse) throws ApiError. Never optimistic: show a new state only once this resolves.
  */
 export async function api<T>(
@@ -75,6 +86,7 @@ export async function api<T>(
   path: string,
   schema: z.ZodMiniType<T>,
   body?: unknown,
+  { timeoutMs = TIMEOUT_MS }: { timeoutMs?: number } = {},
 ): Promise<T> {
   let text: string;
   let res: Response;
@@ -91,11 +103,11 @@ export async function api<T>(
               "x-consent-csrf": "1",
             },
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     text = await res.text();
   } catch (err) {
-    throw lost(err);
+    throw lost(err, timeoutMs);
   }
   let data: unknown;
   try {
@@ -111,7 +123,7 @@ export async function api<T>(
     if (res.status === 401 && message === "Invalid forwarder token")
       throw new ApiError(401, FORWARDER_MISMATCH, "FORWARDER_MISMATCH");
     if (message && !BARE.has(message.toLowerCase()))
-      throw new ApiError(res.status, cut(message), code);
+      throw new ApiError(res.status, plain(message, MAX_REASON), code);
     // Not JSON at all: Next's own reply when the API is down (500 Internal Server Error).
     throw new ApiError(
       res.status,

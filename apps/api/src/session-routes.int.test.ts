@@ -232,8 +232,18 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /actions",
+    call: () => ["GET", "/actions?agent=test-agent&limit=5"],
+    session: "allowed",
+  },
+  {
     route: "GET /actions/:id",
     call: (w) => ["GET", `/actions/${w.pendingAction}`],
+    session: "allowed",
+  },
+  {
+    route: "GET /agents",
+    call: () => ["GET", "/agents"],
     session: "allowed",
   },
   {

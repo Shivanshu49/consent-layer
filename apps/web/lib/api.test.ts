@@ -110,6 +110,22 @@ describe("api", () => {
     expect(timeout).toHaveBeenCalledWith(10_000);
   });
 
+  it("takes a longer timeout for a slow call, and says how long it waited", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    stub(() => Promise.reject(new DOMException("timed out", "TimeoutError")));
+    expect(
+      await failure(
+        api("GET", "/audit/verify", z.unknown(), undefined, {
+          timeoutMs: 60_000,
+        }),
+      ),
+    ).toMatchObject({
+      status: 0,
+      reason: "Consent Layer didn't answer within 60 seconds. Try again.",
+    });
+    expect(timeout).toHaveBeenCalledWith(60_000);
+  });
+
   it("passes on the API's own message (cut at 300 characters) and its code", async () => {
     stub(() =>
       Promise.resolve(
@@ -132,6 +148,23 @@ describe("api", () => {
     expect(err.reason).toHaveLength(300);
     expect(err.reason.startsWith(html)).toBe(true);
     expect(err.reason.endsWith("y…")).toBe(true);
+  });
+
+  it("cleans an API message like every other string: escapes, controls, bidi, line breaks", async () => {
+    const ESC = String.fromCharCode(0x1b);
+    const RLO = String.fromCharCode(0x202e);
+    stub(() =>
+      Promise.resolve(
+        reply(
+          409,
+          JSON.stringify({
+            message: `Cannot deny${ESC}]0;title${String.fromCharCode(7)}:\n${RLO}the action is ${ESC}[31mdenied`,
+          }),
+        ),
+      ),
+    );
+    const err = await failure(api("POST", "/x", z.unknown(), {}));
+    expect(err.reason).toBe("Cannot deny: ⏎ the action is denied");
   });
 
   it("turns a bare status message into what happened and what to do", async () => {

@@ -1,9 +1,11 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   approver,
+  clearHeld,
   enrolAndActivate,
   enrolmentLink,
   proposeHeld,
+  proposeStaged,
   signIn,
   test,
   virtualAuthenticator,
@@ -133,7 +135,7 @@ test("signed-in shell and kill switch", async ({ page, context }) => {
   const checking = await context.newPage();
   await checking.route("**/api/kill-switch", () => undefined);
   await checking.goto("/");
-  await checking.getByRole("heading", { name: "Approvals" }).waitFor();
+  await checking.getByRole("heading", { name: "Inbox" }).waitFor();
   await shoot(checking, "shell-loading-kill-switch");
   await checking.close();
 
@@ -181,4 +183,169 @@ test("signed-in shell and kill switch", async ({ page, context }) => {
   release();
   await page.getByText("Kill switch on · 2 held actions cancelled").waitFor();
   await shoot(page, "shell-on");
+});
+
+test("inbox", async ({ page }) => {
+  await clearHeld();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.getByText("Nothing needs you.").waitFor();
+  await shoot(page, "inbox-empty");
+
+  const older = await proposeHeld();
+  await proposeHeld({
+    preview: ["to", "subject"],
+    params: {
+      to: `bob@p${String.fromCharCode(0x430)}ypal.com`,
+      subject: "Invoices for March",
+    },
+  });
+  await page.reload();
+  await page.getByText(older).waitFor();
+  await shoot(page, "inbox-card");
+  await page.getByText("Why am I asked?").click();
+  await shoot(page, "inbox-why-open");
+
+  const release = await hold(page, `**/api/actions/${older}/deny`);
+  await page.getByRole("button", { name: "Deny" }).click();
+  await page.getByRole("button", { name: "Denying…" }).waitFor();
+  await shoot(page, "inbox-denying");
+  release();
+  await page.getByText("mail.send denied. Nothing was sent.").first().waitFor();
+  await shoot(page, "inbox-denied-look-alike");
+
+  await clearHeld();
+  await proposeHeld({
+    risk: 2,
+    provenance: "untrusted_content",
+    provenance_detail: "copies an address from a tool result (mail.read)",
+  });
+  await page.reload();
+  await page.getByText("Content the agent read asked for this").waitFor();
+  await shoot(page, "inbox-untrusted");
+
+  await page.route(
+    (url) => url.pathname === "/api/actions",
+    (route) =>
+      route.fulfill({ status: 401, json: { message: "Unauthorized" } }),
+  );
+  await page.reload();
+  await alert(page, "Couldn't load waiting actions");
+  await shoot(page, "inbox-error");
+});
+
+test("timeline", async ({ page }) => {
+  await clearHeld();
+  // First: it confirms this run's gateway, which lifts its rate limit.
+  const cancelMe = await proposeStaged({ agent: "research-agent" });
+  const denied = await proposeHeld({ agent: "mail-agent" });
+  expect((await approver("POST", `/actions/${denied}/deny`)).status).toBe(200);
+  await proposeHeld({ agent: "mail-agent" });
+  await proposeStaged({ agent: "research-agent" });
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.goto("/timeline");
+  const rows = page
+    .getByRole("list", { name: "Actions" })
+    .getByRole("listitem");
+  await rows.first().waitFor();
+  await shoot(page, "timeline-list");
+
+  await rows.first().getByText("Details").click();
+  await shoot(page, "timeline-details-open");
+  await rows.first().getByText("Details").click();
+
+  const row = rows.filter({ hasText: "research-agent" }).last();
+  const release = await hold(page, `**/api/actions/${cancelMe.id}/cancel`);
+  await row.getByRole("button", { name: /^Cancel/ }).click();
+  await row.getByRole("button", { name: "Cancelling…" }).waitFor();
+  await shoot(page, "timeline-cancelling");
+  release();
+  await row.getByText("Cancelled before it ran.").waitFor();
+  await shoot(page, "timeline-cancelled");
+
+  await page.getByRole("button", { name: "Verify audit log" }).click();
+  await page.getByText(/^Audit log intact/).waitFor();
+  await shoot(page, "timeline-verify-ok");
+
+  await page.route("**/api/audit/verify", (route) =>
+    route.fulfill({
+      json: {
+        valid: false,
+        events: 40,
+        head: null,
+        checkpoints: 0,
+        first_broken: {
+          seq: 7,
+          id: null,
+          problem: "hash does not match the event's content (edited)",
+        },
+        problems: Array.from(
+          { length: 23 },
+          (_, i) =>
+            `checkpoint at event ${(i + 1) * 100} is missing (truncation)`,
+        ),
+        warnings: [],
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Verify audit log" }).click();
+  await alert(page, "The audit log failed its check.");
+  await shoot(page, "timeline-verify-failed");
+
+  await page.unroute("**/api/audit/verify");
+  await page.route(
+    (url) => url.pathname === "/api/agents",
+    (route) =>
+      route.fulfill({
+        json: { agents: ["mail-agent", "research-agent"], truncated: true },
+      }),
+  );
+  await page.reload();
+  await page.getByText("More agents exist.").waitFor();
+  await page.getByLabel("Agent").selectOption({ label: "mail-agent" });
+  await rows.first().waitFor();
+  await shoot(page, "timeline-filtered-cut");
+});
+
+test("inbox expired", async ({ page }) => {
+  await clearHeld();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await signIn(page);
+  await page.clock.install();
+  const id = await proposeHeld();
+  await page.goto("/");
+  await page.getByText("Expires in").waitFor();
+  await page.clock.fastForward(3_600_000 + 1_000);
+  await page.getByText("Approval window closed.").waitFor();
+  await shoot(page, "inbox-window-closed");
+
+  // What a read that shows it expired looks like.
+  const body = (await approver("GET", `/actions/${id}`)).body as object;
+  await page.route(
+    (url) => url.pathname === "/api/actions",
+    (route) => route.fulfill({ json: [] }),
+  );
+  await page.route(`**/api/actions/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...body,
+        status: "expired",
+        status_reason: "no answer before the approval window closed",
+      },
+    }),
+  );
+  // A read may still be on its way, with the next poll not yet scheduled: advance until it shows.
+  await expect(async () => {
+    await page.clock.runFor(5_000);
+    // On the card (the live region says it too).
+    await page
+      .getByRole("article")
+      .getByText("Expired. Nothing was run.")
+      .waitFor({ timeout: 1_000 });
+  }).toPass();
+  await shoot(page, "inbox-expired");
 });

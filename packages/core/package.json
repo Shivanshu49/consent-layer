@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./action-words": {
+      "types": "./dist/action-words.d.ts",
+      "default": "./dist/action-words.js"
+    },
     "./secrets": {
       "types": "./dist/secrets.d.ts",
       "default": "./dist/secrets.js"
@@ -16,6 +20,10 @@
     "./web-origins": {
       "types": "./dist/web-origins.d.ts",
       "default": "./dist/web-origins.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "default": "./dist/terminal.js"
     }
   },
   "files": [

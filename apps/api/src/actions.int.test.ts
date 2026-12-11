@@ -280,6 +280,61 @@ describe("proposals", () => {
   });
 });
 
+describe("GET /actions?agent= and GET /agents", () => {
+  it("filters by agent, with status and the after cursor, and lists the agents", async () => {
+    const start = Date.now();
+    const ids: string[] = [];
+    for (const [i, agent] of ["a", "b", "a"].entries())
+      ids.push(
+        (
+          await t.propose({
+            id: ulid(start + i * 1000),
+            agent,
+            params: { to: "bob@example.com", subject: `S${i}`, body: BODY },
+          })
+        ).id,
+      );
+    const [olderA, , newerA] = ids;
+    const list = async (query: string) =>
+      ((await t.user("GET", `/actions?${query}`)).body as { id: string }[]).map(
+        (a) => a.id,
+      );
+    expect(await list("agent=a")).toEqual([newerA, olderA]);
+    expect(await list(`agent=a&limit=1&after=${newerA}`)).toEqual([olderA]);
+    expect((await t.user("POST", `/actions/${olderA}/deny`)).status).toBe(200);
+    expect(await list("agent=a&status=pending_approval")).toEqual([newerA]);
+    expect(await list("agent=c")).toEqual([]);
+    for (const agent of ["", "x".repeat(201)])
+      expect(
+        (await t.user("GET", `/actions?agent=${agent}`)).status,
+        `agent of ${agent.length}`,
+      ).toBe(400);
+    expect(await t.user("GET", "/agents")).toMatchObject({
+      status: 200,
+      body: { agents: ["a", "b"], truncated: false },
+    });
+  });
+
+  it("lists the first 200 agents and says when there are more", async () => {
+    const agent = (i: number) => `agent-${String(i).padStart(3, "0")}`;
+    for (let i = 0; i < 201; i++)
+      await t.propose({ ...READ_CALL, agent: agent(i) });
+    const at200 = (await t.user("GET", "/agents")).body as {
+      agents: string[];
+      truncated: boolean;
+    };
+    expect(at200.agents).toHaveLength(200);
+    expect(at200.agents[0]).toBe(agent(0));
+    expect(at200.agents.at(-1)).toBe(agent(199));
+    expect(at200.truncated).toBe(true);
+  });
+
+  it("refuses both to the gateway's token", async () => {
+    expect((await t.call("GET", "/actions?agent=a")).status).toBe(403);
+    expect((await t.call("GET", "/agents")).status).toBe(403);
+  });
+});
+
 describe("limits count held actions and release them", () => {
   // A day-long window outlives the one-hour approval window.
   const limit = {

@@ -7,7 +7,9 @@ import {
   KillSwitchStatusSchema,
   api,
 } from "../lib/api";
+import { KILL_SWITCH_CHANGED, type KillSwitchChange } from "../lib/use-polling";
 import { Button } from "./Button";
+import { CopyCommand } from "./CopyCommand";
 import styles from "./KillSwitchBar.module.css";
 import { LiveRegion } from "./LiveRegion";
 
@@ -105,7 +107,6 @@ export function KillSwitchBar() {
   const [pending, setPending] = useState(false);
   const [alert, setAlert] = useState<ReactNode>(null);
   const [announcement, setAnnouncement] = useState("");
-  const [copied, setCopied] = useState("");
   const current = useRef<View>(view);
   const pendingRef = useRef(false);
   // Taps finished so far. A check sent before the last one finished may have read the API before
@@ -119,6 +120,13 @@ export function KillSwitchBar() {
     current.current = next;
     setView(next);
   };
+  // Every page's poll reads again at once. Not for the first check: the pages load anyway.
+  const changed = (on: boolean) =>
+    window.dispatchEvent(
+      new CustomEvent<KillSwitchChange>(KILL_SWITCH_CHANGED, {
+        detail: { on },
+      }),
+    );
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -149,6 +157,8 @@ export function KillSwitchBar() {
               `The kill switch is now ${kill_switch ? "on" : "off"}.`,
             );
           show(kill_switch ? { kind: "on" } : { kind: "off" });
+          if (before !== "checking" && before !== (kill_switch ? "on" : "off"))
+            changed(kill_switch);
         }
       } catch (err) {
         if (!outdated())
@@ -202,6 +212,8 @@ export function KillSwitchBar() {
           ? { kind: "on", cancelled: result.cancelled, failed: result.failed }
           : { kind: "off" },
       );
+      // Even if it was on already: the tap may have cancelled what arrived since.
+      changed(result.kill_switch);
     } catch (err) {
       setAlert(
         err instanceof ApiError &&
@@ -214,15 +226,6 @@ export function KillSwitchBar() {
       taps.current += 1;
       pendingRef.current = false;
       setPending(false);
-    }
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(OFF_COMMAND);
-      setCopied("Copied");
-    } catch {
-      setCopied("Couldn't copy: select the command");
     }
   }
 
@@ -250,9 +253,7 @@ export function KillSwitchBar() {
           </p>
           <div className={styles.command}>
             <code>{OFF_COMMAND}</code>
-            <Button variant="secondary" onClick={() => void copy()}>
-              {copied || "Copy command"}
-            </Button>
+            <CopyCommand command={OFF_COMMAND} />
           </div>
         </div>
       ) : (
