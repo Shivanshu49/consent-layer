@@ -123,8 +123,25 @@ test("a cancelled passkey says so, and focus stays on the button", async ({
   await expect(page.getByRole("main").getByRole("alert")).toHaveText(
     "Cancelled or timed out. Try again.",
   );
+  // Under it, the browser's own reason, for whoever is debugging.
+  await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();
   await expect(button).toBeFocused();
   await expect(button).not.toHaveAttribute("aria-busy");
+  await expectAccessible(page);
+});
+
+test("a cancelled passkey on /enroll says so, with the browser's reason under it", async ({
+  page,
+}) => {
+  const authenticator = await virtualAuthenticator(page);
+  await authenticator.setVerified(false);
+  const { url } = await enrolmentLink();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "Cancelled or timed out. Try again.",
+  );
+  await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();
   await expectAccessible(page);
 });
 
@@ -170,7 +187,10 @@ test("an API error shows as plain text, capped at 300 characters", async ({
       route.fulfill({
         status: 400,
         contentType: "application/json",
-        body: JSON.stringify({ message: html + "y".repeat(5_000) }),
+        body: JSON.stringify({
+          message: html + "y".repeat(5_000),
+          code: "SOME_CODE",
+        }),
       }),
   );
   await page.goto("/sign-in");
@@ -180,6 +200,7 @@ test("an API error shows as plain text, capped at 300 characters", async ({
   const text = (await alert.textContent()) ?? "";
   expect(text).toHaveLength(300);
   expect(text.endsWith("y…")).toBe(true);
+  await expect(page.getByText("API refused: SOME_CODE")).toBeVisible();
   // Text, not markup: nothing was parsed or run.
   expect(await alert.evaluate((el) => el.childElementCount)).toBe(0);
   expect(await page.evaluate(() => "hacked" in window)).toBe(false);

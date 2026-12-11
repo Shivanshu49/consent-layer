@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { passkeyError, signInWithPasskey } from "./passkey";
+import { errorDetail, passkeyError, signInWithPasskey } from "./passkey";
 
 describe("passkeyError", () => {
   it("says what happened with the passkey and what to do next", () => {
@@ -51,5 +51,58 @@ describe("passkeyError", () => {
       expect(passkeyError(err)).toBe(
         "Your passkey didn't work. Try again; if it keeps failing, try another browser.",
       );
+  });
+});
+
+describe("errorDetail (the short reason under the message)", () => {
+  it("gives the browser's own name and message for what a ceremony threw", () => {
+    expect(
+      errorDetail(
+        new DOMException(
+          "The operation is not supported.",
+          "NotSupportedError",
+        ),
+      ),
+    ).toBe("NotSupportedError: The operation is not supported.");
+    expect(errorDetail(new TypeError("x.toJSON is not a function"))).toBe(
+      "TypeError: x.toJSON is not a function",
+    );
+    expect(errorDetail("boom")).toBe("boom");
+  });
+
+  it("names what the browser is missing", async () => {
+    // Node has no PublicKeyCredential at all.
+    const err: unknown = await signInWithPasskey().catch((e: unknown) => e);
+    expect(errorDetail(err)).toBe(
+      "Unsupported: PublicKeyCredential is missing",
+    );
+  });
+
+  it("gives the API's code when the API answered with an error", () => {
+    expect(errorDetail(new ApiError(400, "terse", "PHONE_LINK"))).toBe(
+      "API refused: PHONE_LINK",
+    );
+    expect(errorDetail(new ApiError(403, "words"))).toBe(
+      "API refused: HTTP 403",
+    );
+    expect(errorDetail(new ApiError(0, "Couldn't reach"))).toBe(
+      "No reply from the API",
+    );
+    expect(errorDetail(new ApiError(200, "unreadable"))).toBe(
+      "The API's reply didn't match (HTTP 200)",
+    );
+  });
+
+  it("is plain text, cut at 200 characters", () => {
+    const detail = errorDetail(
+      new DOMException(
+        `\x1b[31mred\u202e\nnext ${"a".repeat(500)}`,
+        "UnknownError",
+      ),
+    );
+    expect(detail).toHaveLength(200);
+    expect(detail.startsWith("UnknownError: red ⏎ next a")).toBe(true);
+    // eslint-disable-next-line no-control-regex -- control characters are what this looks for
+    expect(detail).not.toMatch(/[\x00-\x1f\u202e]/);
   });
 });

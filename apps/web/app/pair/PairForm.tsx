@@ -11,7 +11,12 @@ import {
   iosOutsideHomeScreen,
   phoneCode,
 } from "../../lib/device";
-import { addPasskey, passkeyError, signInWithPasskey } from "../../lib/passkey";
+import {
+  addPasskey,
+  errorDetail,
+  passkeyError,
+  signInWithPasskey,
+} from "../../lib/passkey";
 import auth from "../auth.module.css";
 import styles from "./pair.module.css";
 
@@ -88,6 +93,7 @@ export function PairForm() {
   const router = useRouter();
   const [state, setState] = useState<State>("loading");
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
   const [pairing, setPairing] = useState("");
   const [copied, setCopied] = useState<"" | "yes" | "no">("");
   const [signingIn, setSigningIn] = useState(false);
@@ -109,6 +115,7 @@ export function PairForm() {
       made.current = opened.current = null;
       added.current = false;
       setError("");
+      setDetail("");
       setCopied("");
       setPasting(false);
       if (iosOutsideHomeScreen())
@@ -136,6 +143,7 @@ export function PairForm() {
       const next = codeOf(pasted.current?.value ?? "");
       if (!next) {
         setError(NOT_A_LINK);
+        setDetail("");
         return;
       }
       // Another link: nothing from the last one carries over.
@@ -148,6 +156,7 @@ export function PairForm() {
     if (!code.current) return;
     setState("pending");
     setError("");
+    setDetail("");
     try {
       // Made just before the press spends the code, and kept in this browser only once the
       // passkey exists: a link that fails never replaces the key of an earlier pairing.
@@ -180,8 +189,12 @@ export function PairForm() {
       else if (err instanceof ApiError && err.code === "DESKTOP_LINK") {
         setError(err.reason);
         setState("wrong");
+      } else if (err instanceof NoKeyStore) {
+        setError(err.message);
+        setState("ready");
       } else {
-        setError(err instanceof NoKeyStore ? err.message : passkeyError(err));
+        setError(passkeyError(err));
+        setDetail(errorDetail(err));
         setState("ready");
       }
     }
@@ -201,20 +214,25 @@ export function PairForm() {
   async function signIn() {
     setSigningIn(true);
     setError("");
+    setDetail("");
     try {
       await signInWithPasskey();
       // Stays pending until the app opens: success is the next page.
       router.replace("/");
     } catch (err) {
       setError(passkeyError(err));
+      setDetail(errorDetail(err));
       setSigningIn(false);
     }
   }
 
   const alert = (
-    <p role="alert" className={`${auth.error} enter`}>
-      {error}
-    </p>
+    <>
+      <p role="alert" className={`${auth.error} enter`}>
+        {error}
+      </p>
+      {detail && <p className={auth.detail}>{detail}</p>}
+    </>
   );
 
   if (state === "done")

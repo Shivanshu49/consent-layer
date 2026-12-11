@@ -18,6 +18,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
 import { type DeviceKeys, deviceKeyRefused } from "./device.js";
@@ -354,6 +355,34 @@ export class ErrorFilter implements ExceptionFilter {
         .json({ message: "Consent Layer could not process this request" });
     }
   }
+}
+
+const requestLogger = new Logger("Request");
+
+/**
+ * One JSON line per request once it ends: method, path, status and milliseconds (`aborted` when
+ * the client left first). Never the query string (it can carry an enrolment handle), the body or
+ * a header. JSON.stringify escapes control characters.
+ */
+export function requestLog(
+  log: (line: string) => void = (line) => requestLogger.log(line),
+) {
+  return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const start = performance.now();
+    const path = (req.url ?? "").split("?", 1)[0]!.slice(0, 200);
+    res.once("close", () =>
+      log(
+        JSON.stringify({
+          method: req.method,
+          path,
+          status: res.statusCode,
+          ms: Math.round(performance.now() - start),
+          ...(res.writableFinished ? {} : { aborted: true }),
+        }),
+      ),
+    );
+    next();
+  };
 }
 
 /** Body-parser errors happen before Nest's filters; keep their messages (which quote the body) out. */

@@ -5,13 +5,18 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
 import { SessionSchema, api } from "../../lib/api";
-import { passkeyError, signInWithPasskey } from "../../lib/passkey";
+import {
+  errorDetail,
+  passkeyError,
+  signInWithPasskey,
+} from "../../lib/passkey";
 import styles from "../auth.module.css";
 
 export function SignInForm() {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
   const [notice, setNotice] = useState("");
 
   // Back from Sign out: say so once, and keep the address plain.
@@ -33,12 +38,14 @@ export function SignInForm() {
   async function signIn() {
     setPending(true);
     setError("");
+    setDetail("");
     try {
       await signInWithPasskey();
       // Stays pending until the app opens: success is the next page, never a message here.
       router.replace("/");
     } catch (err) {
       setError(passkeyError(err));
+      setDetail(errorDetail(err));
       setPending(false);
     }
   }
@@ -66,6 +73,7 @@ export function SignInForm() {
         <p role="alert" className={`${styles.error} enter`}>
           {error}
         </p>
+        {detail && <p className={styles.detail}>{detail}</p>}
       </div>
       <p className={styles.hint}>
         No passkey yet? Run <code>pnpm consent:enroll</code> in your terminal

@@ -1,6 +1,8 @@
 import { ForbiddenException } from "@nestjs/common";
 import type { ExecutionContext } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   Effect,
@@ -9,6 +11,7 @@ import {
   StepUp,
   TokenGuard,
   csrfOk,
+  requestLog,
   sameOrigin,
 } from "./http.js";
 
@@ -128,5 +131,40 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
     await expect(run("loosens").result).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+});
+
+describe("requestLog", () => {
+  it("logs one JSON line per request: method, path, status, duration; never the query or the body", async () => {
+    const lines: string[] = [];
+    const log = requestLog((line) => lines.push(line));
+    const server = createServer((req, res) =>
+      log(req, res, () => {
+        res.statusCode = 400;
+        res.end("{}");
+      }),
+    );
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/auth/passkey/generate-register-options?context=handle-secret`,
+        { method: "POST", body: "body-secret" },
+      );
+      await res.text();
+      await expect.poll(() => lines.length).toBe(1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(lines[0]).not.toMatch(/secret/);
+    const entry = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(entry).toEqual({
+      method: "POST",
+      path: "/auth/passkey/generate-register-options",
+      status: 400,
+      ms: expect.any(Number) as number,
+    });
   });
 });

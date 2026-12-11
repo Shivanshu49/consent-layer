@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import * as z from "zod/mini";
 import { Button, buttonClass } from "../../components/Button";
 import { ApiError, api } from "../../lib/api";
-import { addPasskey, passkeyError } from "../../lib/passkey";
+import { addPasskey, errorDetail, passkeyError } from "../../lib/passkey";
 import styles from "../auth.module.css";
 
 type State =
@@ -39,6 +39,7 @@ function takeCode() {
 export function EnrollForm() {
   const [state, setState] = useState<State>("loading");
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
   const handle = useRef<string | null>(null);
   const focusTarget = useRef<HTMLHeadingElement & HTMLParagraphElement>(null);
 
@@ -47,6 +48,7 @@ export function EnrollForm() {
       const { code, present } = takeCode();
       handle.current = null;
       setError("");
+      setDetail("");
       setState(code ? "ready" : present ? "incomplete" : "missing");
     };
     read();
@@ -65,6 +67,7 @@ export function EnrollForm() {
     if (!code) return;
     setState("pending");
     setError("");
+    setDetail("");
     try {
       // The code is spent here, on the press, never on load: a preview or a second tab that
       // opened the link and did nothing leaves it usable. The handle covers retries.
@@ -86,6 +89,7 @@ export function EnrollForm() {
         setState("phone");
       } else {
         setError(passkeyError(err));
+        setDetail(errorDetail(err));
         setState("ready");
       }
     }
@@ -160,6 +164,7 @@ export function EnrollForm() {
           <p role="alert" className={`${styles.error} enter`}>
             {error}
           </p>
+          {detail && <p className={styles.detail}>{detail}</p>}
         </div>
       )}
       {(state === "used" || state === "phone") && (

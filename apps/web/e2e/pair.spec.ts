@@ -227,12 +227,14 @@ test("a cancelled passkey says so; trying again reuses the same key and spends t
   await expect(pageAlert(page)).toHaveText(
     "Cancelled or timed out. Try again.",
   );
+  await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();
   await expect(pairButton(page)).toBeFocused();
   await auth.setVerified(true);
   await pairButton(page).click();
   await expect(
     page.getByRole("heading", { name: "Type this code in your terminal" }),
   ).toBeVisible();
+  await expect(page.getByText(/^NotAllowedError: /)).toHaveCount(0);
   expect(sent).toHaveLength(1);
   const { device_key } = JSON.parse(sent[0]!) as { device_key: string };
   expect(

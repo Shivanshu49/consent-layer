@@ -1,7 +1,12 @@
 import * as z from "zod/mini";
-import { ApiError, api } from "./api";
+import { ApiError, api, plain } from "./api";
 
-class Unsupported extends Error {}
+class Unsupported extends Error {
+  constructor(missing: string) {
+    super(`${missing} is missing`);
+    this.name = "Unsupported";
+  }
+}
 
 // Only what this page relies on; the browser's parse*FromJSON checks the rest.
 const RequestOptions = z.looseObject({ challenge: z.string() });
@@ -11,14 +16,16 @@ const CreationOptions = z.looseObject({
 });
 
 function requireSupport(): void {
-  if (
-    typeof PublicKeyCredential === "undefined" ||
-    typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function" ||
-    typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function" ||
-    typeof navigator === "undefined" ||
-    !navigator.credentials
-  )
-    throw new Unsupported();
+  if (typeof PublicKeyCredential === "undefined")
+    throw new Unsupported("PublicKeyCredential");
+  for (const method of [
+    "parseRequestOptionsFromJSON",
+    "parseCreationOptionsFromJSON",
+  ] as const)
+    if (typeof PublicKeyCredential[method] !== "function")
+      throw new Unsupported(`PublicKeyCredential.${method}`);
+  if (typeof navigator === "undefined" || !navigator.credentials)
+    throw new Unsupported("navigator.credentials");
 }
 
 function asPasskey(credential: Credential | null): PublicKeyCredential {
@@ -100,4 +107,26 @@ export function passkeyError(err: unknown): string {
   const dom = err instanceof DOMException ? DOM[err.name] : undefined;
   if (dom) return dom;
   return "Your passkey didn't work. Try again; if it keeps failing, try another browser.";
+}
+
+const DETAIL_MAX = 200;
+
+/**
+ * A short reason to show under the message, for whoever is debugging: what the browser threw
+ * (its name and message), or the API's code. Plain text, cut at 200 characters.
+ */
+export function errorDetail(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) return "No reply from the API";
+    if (err.status < 300)
+      return `The API's reply didn't match (HTTP ${err.status})`;
+    return plain(
+      `API refused: ${err.code ?? `HTTP ${err.status}`}`,
+      DETAIL_MAX,
+    );
+  }
+  return plain(
+    err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+    DETAIL_MAX,
+  );
 }

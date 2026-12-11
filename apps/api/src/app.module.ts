@@ -32,6 +32,7 @@ import {
   type SessionLookup,
   TokenGuard,
   bodyErrorHandler,
+  requestLog,
 } from "./http.js";
 import { PoliciesController } from "./policies.controller.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
@@ -190,6 +191,8 @@ export async function createApi(
     { logger: logLevels },
   );
   const authHandler = toNodeHandler(auth);
+  // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
+  app.use(requestLog());
   app.use(authMiddleware(authHandler, env.webOrigins, env.forwarderSecret));
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });
