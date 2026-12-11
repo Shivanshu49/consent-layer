@@ -15,6 +15,19 @@ describe("passkeyError", () => {
     );
   });
 
+  it("on sign-in, a refused or cancelled passkey may mean there is none for this address", () => {
+    const refused = new DOMException("x", "NotAllowedError");
+    expect(passkeyError(refused, "sign-in")).toBe(
+      "No passkey was used. If you don't have one for this address yet, run pnpm consent:enroll.",
+    );
+    expect(passkeyError(refused, "add")).toBe(
+      "Cancelled or timed out. Try again.",
+    );
+    expect(passkeyError(new DOMException("x", "AbortError"), "sign-in")).toBe(
+      "Cancelled or timed out. Try again.",
+    );
+  });
+
   it("explains a browser without the WebAuthn JSON methods", async () => {
     // Node has no PublicKeyCredential at all: the same branch as a browser too old for them.
     const err: unknown = await signInWithPasskey().catch((e: unknown) => e);

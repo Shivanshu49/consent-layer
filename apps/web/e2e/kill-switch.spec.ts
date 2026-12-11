@@ -326,6 +326,80 @@ test.describe("signed in", () => {
   });
 });
 
+test.describe("signed in, at phone width", () => {
+  test.use({ storageState: SESSION, viewport: { width: 390, height: 844 } });
+
+  test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
+
+  test.beforeEach(async () => {
+    expect((await approver("POST", "/kill-switch", { on: false })).status).toBe(
+      200,
+    );
+  });
+
+  test("the bar is one compact line: the status, then Stop everything, second in Tab order", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch off");
+    expect((await bar(page).boundingBox())!.height).toBeLessThanOrEqual(64);
+    const status = (await bar(page)
+      .getByText("Kill switch off")
+      .boundingBox())!;
+    const button = (await stop(page).boundingBox())!;
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    expect(
+      Math.abs(status.y + status.height / 2 - (button.y + button.height / 2)),
+    ).toBeLessThanOrEqual(4);
+    // The note is hidden from sight only: screen readers still get it.
+    await expect(bar(page)).toMatchAriaSnapshot(
+      "- paragraph: Stop everything blocks every agent action and cancels what is waiting.",
+    );
+    await expectAccessible(page);
+    await page.keyboard.press("Tab");
+    await expect(
+      page.getByRole("link", { name: "Skip to main content" }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(stop(page)).toBeFocused();
+    await page.keyboard.press("Enter");
+    // On, there is room: what it did and the command to turn it off show in full.
+    await expect(
+      bar(page).getByText(/Agents can't run anything/),
+    ).toBeVisible();
+    await expect(
+      bar(page).getByText("pnpm consent:kill-switch off", { exact: true }),
+    ).toBeVisible();
+  });
+});
+
+test.describe("signed in, at phone width, the check failing", () => {
+  test.use({ storageState: SESSION, viewport: { width: 390, height: 844 } });
+
+  test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
+
+  test("the bar keeps its full layout, and Stop everything fits inside its border", async ({
+    page,
+  }) => {
+    await page.route("**/api/kill-switch", (route) =>
+      route.request().method() === "GET" ? route.abort() : route.continue(),
+    );
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch: couldn't check");
+    expect(
+      await stop(page).evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
+      ),
+    ).toBe(true);
+    const box = (await bar(page).boundingBox())!;
+    const button = (await stop(page).boundingBox())!;
+    expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(button.height).toBeGreaterThanOrEqual(44);
+  });
+});
+
 test("Sign out ends the session and says so", async ({ page }) => {
   await virtualAuthenticator(page);
   await enrolAndActivate(page);

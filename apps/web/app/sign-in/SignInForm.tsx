@@ -44,7 +44,7 @@ export function SignInForm() {
       // Stays pending until the app opens: success is the next page, never a message here.
       router.replace("/");
     } catch (err) {
-      setError(passkeyError(err));
+      setError(passkeyError(err, "sign-in"));
       setDetail(errorDetail(err));
       setPending(false);
     }

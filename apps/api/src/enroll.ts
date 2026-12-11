@@ -20,6 +20,7 @@ import {
 import { renderUnicodeCompact } from "uqr";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
+import { cliEnv } from "./cli-env.js";
 import { knownProvider } from "./passkey-providers.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
@@ -102,6 +103,7 @@ export function enrollmentLink(
   url: string,
   origins: readonly string[],
   path: "/enroll" | "/pair" = "/enroll",
+  originsFrom: "environment" | ".env" | "default" = "default",
 ): string {
   let parsed: URL | undefined;
   try {
@@ -109,6 +111,15 @@ export function enrollmentLink(
   } catch {
     // refused below
   }
+  // A well-formed link for an origin this terminal doesn't expect: CONSENT_WEB_ORIGINS differs.
+  if (
+    parsed?.href === url &&
+    /^https?:$/.test(parsed.protocol) &&
+    !origins.includes(parsed.origin)
+  )
+    throw new Error(
+      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (in .env, or exported in both), restart the API, then run pnpm consent:enroll${path === "/pair" ? " --phone" : ""} again.`,
+    );
   if (
     !parsed ||
     parsed.href !== url ||
@@ -123,6 +134,58 @@ export function enrollmentLink(
       `The API sent a link that is not ${origins.join(" or ")}${path}#<code>, so it is not shown. If the API has CONSENT_WEB_ORIGINS set, set the same here; otherwise something else may be answering on the API's port.`,
     );
   return url;
+}
+
+/** `for 10 minutes (until 17:45)`: how long a link works, in local 24-hour time. */
+export function linkLifetime(expiresAt: string, now: number): string {
+  const end = new Date(expiresAt);
+  if (Number.isNaN(end.getTime())) return `until ${forTerminal(expiresAt)}`;
+  const minutes = Math.max(1, Math.round((end.getTime() - now) / 60_000));
+  const time = [end.getHours(), end.getMinutes()]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  return `for ${minutes} minute${minutes === 1 ? "" : "s"} (until ${time})`;
+}
+
+/** What consent:enroll prints once it has a link (already checked by enrollmentLink). */
+export function linkInstructions({
+  phone,
+  link,
+  expiresAt,
+  now,
+  light = false,
+}: {
+  phone: boolean;
+  link: string;
+  expiresAt: string;
+  now: number;
+  light?: boolean;
+}): string {
+  const lifetime = linkLifetime(expiresAt, now);
+  const waiting =
+    "(Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...";
+  if (phone)
+    return [
+      "",
+      ...qrLines(link, { light }),
+      "",
+      `  ${forTerminal(link)}`,
+      "",
+      `Scan this with your phone's camera. Don't open it on this computer. On an iPhone, the page tells you to add Consent Layer to your Home Screen first. It works once, ${lifetime}.`,
+      "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
+      "If the camera can't read it and your terminal has a light background, press Ctrl-C and run pnpm consent:enroll --phone --light.",
+      "",
+      `Waiting for the phone ${waiting}`,
+    ].join("\n");
+  return [
+    "Your browser saves the passkey in a passkey manager. On Linux, set one up first (Bitwarden, or Google Password Manager signed in to Chrome): without one, Chrome asks only for a security key.",
+    "",
+    `Open this link in a browser profile no agent controls, to add a passkey. It works once, ${lifetime}:`,
+    "",
+    `  ${forTerminal(link)}`,
+    "",
+    `Waiting for the passkey ${waiting}`,
+  ].join("\n");
 }
 
 /**
@@ -333,8 +396,9 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  const settings = cliEnv(process.env, process.cwd());
   const connection = {
-    apiUrl: process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+    apiUrl: settings.apiUrl,
     approverSecret: readKeyFile(
       "CONSENT_APPROVER_SECRET_FILE",
       approverSecretFile(),
@@ -379,31 +443,23 @@ if (
       issued = true;
       const link = enrollmentLink(
         url,
-        parseWebOrigins(process.env.CONSENT_WEB_ORIGINS).webOrigins,
+        parseWebOrigins(settings.webOrigins).webOrigins,
         phone ? "/pair" : "/enroll",
+        settings.originsFrom,
       );
       if (removed)
         console.log(
           `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
         );
-      if (phone)
-        console.log(
-          [
-            "",
-            ...qrLines(link, { light: process.argv.includes("--light") }),
-            "",
-            `  ${forTerminal(link)}`,
-            "",
-            `Scan this with your phone's camera. Don't open it on this computer. On an iPhone, the page tells you to add Consent Layer to your Home Screen first. It works once, until ${forTerminal(expires_at)}.`,
-            "If the camera can't read it and your terminal has a light background, press Ctrl-C and run pnpm consent:enroll --phone --light.",
-            "",
-            "Waiting for the phone (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...",
-          ].join("\n"),
-        );
-      else
-        console.log(
-          `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${forTerminal(expires_at)}:\n\n  ${forTerminal(link)}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
-        );
+      console.log(
+        linkInstructions({
+          phone,
+          link,
+          expiresAt: expires_at,
+          now: Date.now(),
+          light: process.argv.includes("--light"),
+        }),
+      );
       const outcome = await confirmPasskey({
         ...connection,
         id,

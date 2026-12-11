@@ -7,6 +7,8 @@ import {
   confirmPairing,
   confirmReset,
   enrollmentLink,
+  linkInstructions,
+  linkLifetime,
   pairingQuestion,
   qrLines,
   type Passkey,
@@ -249,6 +251,85 @@ describe("the enrolment link", () => {
     "not a url",
   ])("refuses anything else: %j", (url) => {
     expect(() => enrollmentLink(url, origins)).toThrow("is not shown");
+  });
+});
+
+describe("a link for another origin (CONSENT_WEB_ORIGINS differs between the API and here)", () => {
+  const code = "A".repeat(42) + "_";
+  const refusal = (...args: Parameters<typeof enrollmentLink>) => {
+    try {
+      enrollmentLink(...args);
+    } catch (err) {
+      return (err as Error).message;
+    }
+    throw new Error("not refused");
+  };
+
+  it("says what each side has, where this one came from and what to do, never the code", () => {
+    const message = refusal(
+      `https://me.tail1.ts.net/pair#${code}`,
+      ["http://localhost:3000"],
+      "/pair",
+      ".env",
+    );
+    expect(message).toBe(
+      "The API sent a link for https://me.tail1.ts.net, but this terminal expects http://localhost:3000 (CONSENT_WEB_ORIGINS from .env), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (in .env, or exported in both), restart the API, then run pnpm consent:enroll --phone again.",
+    );
+    expect(message).not.toContain(code);
+  });
+
+  it("names the default when CONSENT_WEB_ORIGINS is set nowhere here", () => {
+    expect(
+      refusal(
+        `https://me.tail1.ts.net/enroll#${code}`,
+        ["http://localhost:3000"],
+        "/enroll",
+        "default",
+      ),
+    ).toContain(
+      "this terminal expects http://localhost:3000 (CONSENT_WEB_ORIGINS is not set here, so the default), so the link is not shown.",
+    );
+  });
+});
+
+describe("how long the link works", () => {
+  const now = new Date(2026, 11, 11, 17, 35, 0).getTime();
+  const at = (minutes: number) =>
+    new Date(now + minutes * 60_000).toISOString();
+
+  it("in minutes, with the local time it ends", () => {
+    expect(linkLifetime(at(10), now)).toBe("for 10 minutes (until 17:45)");
+    expect(linkLifetime(at(1), now)).toBe("for 1 minute (until 17:36)");
+    expect(linkLifetime("\u001b[31msoon", now)).toBe("until soon");
+  });
+
+  it("the desktop text: a passkey manager first, then the link and how long it works", () => {
+    const text = linkInstructions({
+      phone: false,
+      link: "http://localhost:3000/enroll#x",
+      expiresAt: at(10),
+      now,
+    });
+    expect(text).toContain(
+      "Your browser saves the passkey in a passkey manager. On Linux, set one up first (Bitwarden, or Google Password Manager signed in to Chrome): without one, Chrome asks only for a security key.",
+    );
+    expect(text).toContain("It works once, for 10 minutes (until 17:45):");
+    expect(text.indexOf("passkey manager")).toBeLessThan(
+      text.indexOf("http://localhost:3000/enroll#x"),
+    );
+  });
+
+  it("the phone text: how long it works, and the phone's passkey manager", () => {
+    const text = linkInstructions({
+      phone: true,
+      link: "https://me.tail1.ts.net/pair#x",
+      expiresAt: at(10),
+      now,
+    });
+    expect(text).toContain("It works once, for 10 minutes (until 17:45).");
+    expect(text).toContain(
+      "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
+    );
   });
 });
 

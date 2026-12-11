@@ -90,14 +90,22 @@ function stat(path: string) {
 function checkPrivate(
   label: string,
   path: string,
-  { uid, dir, optional }: { uid: number; dir: boolean; optional?: boolean },
+  {
+    uid,
+    dir,
+    optional,
+    ifMissing,
+  }: { uid: number; dir: boolean; optional?: boolean; ifMissing?: string },
 ): Finding {
   const s = stat(path);
   const where = `${label} ${path}`;
   if (!s)
     return optional
       ? { level: "info", text: `${where}: not there (optional)` }
-      : { level: "warn", text: `${where}: missing` };
+      : {
+          level: "warn",
+          text: `${where}: missing${ifMissing ? `. ${ifMissing}` : ""}`,
+        };
   if (dir ? !s.isDirectory() : !s.isFile())
     return {
       level: "warn",
@@ -187,6 +195,18 @@ function checkDotenv(path: string): Finding[] {
   return findings;
 }
 
+const SETUP = "Run pnpm consent:setup.";
+
+/** Names `.env` (or the environment) must set, and who reads them. */
+const NEEDED = [
+  ["REDIS_URL", "the API"],
+  ["CONSENT_DB_APP_USER", "pnpm infra:up and pnpm consent:setup"],
+  [
+    "CONSENT_WEB_ORIGINS",
+    "the API, the approvals app and the consent:* commands",
+  ],
+] as const;
+
 function checkRedis(input: DoctorInput, dotenvUrl: string | undefined) {
   const findings: Finding[] = [];
   const url = input.env.REDIS_URL ?? dotenvUrl;
@@ -201,7 +221,7 @@ function checkRedis(input: DoctorInput, dotenvUrl: string | undefined) {
   if (!s || !s.isFile() || s.size === 0)
     findings.push({
       level: "warn",
-      text: `Redis password ${file}: ${s ? "empty" : "missing"}. Without one any local process can change the timers that release held actions: (umask 077; openssl rand -hex 32 > ${file})`,
+      text: `Redis password ${file}: ${s ? "empty" : "missing"}. Without one any local process can change the timers that release held actions: ${s ? `(umask 077; openssl rand -hex 32 > ${file})` : SETUP}`,
     });
   else findings.push({ level: "ok", text: `Redis password ${file}: set` });
   return findings;
@@ -332,7 +352,7 @@ export function doctor(input: DoctorInput): Finding[] {
   const keyDir = keyDirectory(env, home);
   const findings: Finding[] = [
     checkPrivate("home directory", home, { uid, dir: true }),
-    checkPrivate("key directory", keyDir, { uid, dir: true }),
+    checkPrivate("key directory", keyDir, { uid, dir: true, ifMissing: SETUP }),
   ];
   const files: [string, string, boolean][] = [
     ["approver key", approverSecretFile(env, home), false],
@@ -350,7 +370,12 @@ export function doctor(input: DoctorInput): Finding[] {
     ),
   ];
   for (const [label, path, optional] of files) {
-    const found = checkPrivate(label, path, { uid, dir: false, optional });
+    const found = checkPrivate(label, path, {
+      uid,
+      dir: false,
+      optional,
+      ifMissing: SETUP,
+    });
     // A missing Redis password is said once, below, with why it matters.
     if (path === credentialFile("redis_password", env, home) && !stat(path))
       continue;
@@ -358,13 +383,19 @@ export function doctor(input: DoctorInput): Finding[] {
   }
   const dotenvPath = join(input.cwd, ".env");
   findings.push(...checkDotenv(dotenvPath));
-  let dotenvUrl: string | undefined;
+  let vars = new Map<string, string>();
   try {
-    dotenvUrl = dotenv(readFileSync(dotenvPath, "utf8")).get("REDIS_URL");
+    vars = dotenv(readFileSync(dotenvPath, "utf8"));
   } catch {
     // no .env
   }
-  findings.push(...checkRedis(input, dotenvUrl));
+  for (const [name, readers] of NEEDED)
+    if (!env[name] && !vars.get(name))
+      findings.push({
+        level: "warn",
+        text: `.env ${dotenvPath}: no ${name}; ${readers} read it. Copy its line from .env.example.`,
+      });
+  findings.push(...checkRedis(input, vars.get("REDIS_URL")));
   findings.push(...checkServers(input, keyDir));
   return findings;
 }

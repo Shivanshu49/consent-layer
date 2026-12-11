@@ -98,8 +98,20 @@ const DOM: Record<string, string> = {
     "This browser won't use passkeys at this address. Open the approvals app at the address in CONSENT_WEB_ORIGINS.",
 };
 
-/** What happened, and what to do next, for anything a passkey ceremony can throw. */
-export function passkeyError(err: unknown): string {
+/**
+ * What happened, and what to do next, for anything a passkey ceremony can throw. On sign-in a
+ * refusal may also mean this browser has no passkey for the address: the page can't tell.
+ */
+export function passkeyError(
+  err: unknown,
+  ceremony: "add" | "sign-in" = "add",
+): string {
+  if (
+    ceremony === "sign-in" &&
+    err instanceof DOMException &&
+    err.name === "NotAllowedError"
+  )
+    return "No passkey was used. If you don't have one for this address yet, run pnpm consent:enroll.";
   if (err instanceof Unsupported)
     return "This browser can't use passkeys here. Use a current Chrome, Edge, Firefox or Safari.";
   if (err instanceof ApiError)

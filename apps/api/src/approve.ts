@@ -36,6 +36,7 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
+import { cliEnv } from "./cli-env.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 export type Call = ReturnType<typeof approverClient>;
@@ -534,7 +535,7 @@ if (
 ) {
   const main = async () => {
     const api = approverClient(
-      process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+      cliEnv(process.env, process.cwd()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
     );
     // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.

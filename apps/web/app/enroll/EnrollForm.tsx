@@ -165,6 +165,11 @@ export function EnrollForm() {
             {error}
           </p>
           {detail && <p className={styles.detail}>{detail}</p>}
+          <p className={styles.hint}>
+            On Linux, the browser needs a passkey manager, such as Bitwarden, or
+            Google Password Manager signed in to Chrome. Without one, Chrome
+            asks only for a security key.
+          </p>
         </div>
       )}
       {(state === "used" || state === "phone") && (

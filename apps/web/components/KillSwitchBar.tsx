@@ -236,7 +236,7 @@ export function KillSwitchBar() {
       ref={barRef}
       aria-label="Kill switch"
       aria-busy={view.kind === "checking" || undefined}
-      className={`${styles.bar} ${view.kind === "on" ? styles.on : ""}`}
+      className={`${styles.bar} ${view.kind === "on" ? styles.on : view.kind === "unknown" ? "" : styles.compact}`}
     >
       {view.kind === "on" ? (
         <div key="on" className={`${styles.state} enter`}>
@@ -272,7 +272,9 @@ export function KillSwitchBar() {
                     : "Kill switch: couldn't check"}
                 </strong>
               </p>
-              <p className={styles.note}>
+              <p
+                className={`${styles.note} ${view.kind === "off" ? styles.offNote : ""}`}
+              >
                 {view.kind === "off"
                   ? "Stop everything blocks every agent action and cancels what is waiting."
                   : view.reason}
@@ -281,6 +283,7 @@ export function KillSwitchBar() {
           )}
           <Button
             variant="danger"
+            className={styles.stop}
             icon={<Icon kind="stop" />}
             pending={pending}
             pendingLabel="Stopping…"

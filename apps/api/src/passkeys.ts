@@ -11,6 +11,7 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 import { approverClient } from "./approver-client.js";
+import { cliEnv } from "./cli-env.js";
 import { type Passkey, PasskeySchema } from "./enroll.js";
 
 interface Connection {
@@ -85,7 +86,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const connection = {
-    apiUrl: process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+    apiUrl: cliEnv(process.env, process.cwd()).apiUrl,
     approverSecret: readKeyFile(
       "CONSENT_APPROVER_SECRET_FILE",
       approverSecretFile(),

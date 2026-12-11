@@ -1,0 +1,46 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { dotenv } from "./doctor.js";
+
+const Port = z.coerce.number().int().min(1).max(65_535);
+
+/**
+ * What the consent:* commands that call the API read: CONSENT_WEB_ORIGINS and API_PORT from the
+ * environment, else `.env` in `cwd` (as consent:setup reads it; an empty value counts as unset),
+ * else the defaults. The API's address is CONSENT_API_URL (environment only), else
+ * `http://127.0.0.1:<API_PORT>`.
+ */
+export function cliEnv(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): {
+  webOrigins: string | undefined;
+  originsFrom: "environment" | ".env" | "default";
+  apiUrl: string;
+} {
+  let file = new Map<string, string>();
+  try {
+    file = dotenv(readFileSync(join(cwd, ".env"), "utf8"));
+  } catch {
+    // no .env: the environment and the defaults
+  }
+  const pick = (name: string) =>
+    env[name]
+      ? { value: env[name], from: "environment" as const }
+      : file.get(name)
+        ? { value: file.get(name), from: ".env" as const }
+        : { value: undefined, from: "default" as const };
+  const origins = pick("CONSENT_WEB_ORIGINS");
+  const port = pick("API_PORT");
+  const parsed = Port.safeParse(port.value ?? 3001);
+  if (!parsed.success)
+    throw new Error(
+      `API_PORT in ${port.from === ".env" ? ".env" : "the environment"} must be a port number (1-65535)`,
+    );
+  return {
+    webOrigins: origins.value,
+    originsFrom: origins.from,
+    apiUrl: env.CONSENT_API_URL || `http://127.0.0.1:${parsed.data}`,
+  };
+}

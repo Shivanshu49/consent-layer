@@ -64,7 +64,7 @@ test("sign-in", async ({ page }) => {
 
   await auth.setVerified(false);
   await page.getByRole("button", { name: "Sign in with a passkey" }).click();
-  await alert(page, "Cancelled");
+  await alert(page, "No passkey was used");
   await shoot(page, "sign-in-error");
 
   await auth.setVerified(true);
