@@ -126,6 +126,7 @@ consent-layer/
 - [ ] Agent-native adapters (milestone after P2.1b2b): an agent's built-in tools go through the same rules, inbox, approvals and audit as gateway calls. Today they bypass Consent Layer.
   - [ ] First, a Claude Code `PreToolUse` hook: it sends each built-in tool call (Bash, Write, Edit, WebFetch and others) to the API as a proposal, waits for the decision, and allows or blocks the call.
   - To settle in its plan: a hook has a time limit, so an ASK that outlasts it is blocked with its action id, and the identical call is allowed once after approval; what a DELAY does in a hook; fail closed (API unreachable: reads only, as the gateway); calls Claude Code already sends through the gateway (`mcp__consent-layer__*`) are not proposed twice; the hook's settings and script become protected paths, since an agent that can edit them can remove the hook.
+- [ ] P2.1b2c (after the agent-native adapters): once a phone is paired, approving, turning the kill switch off and confirming rules need the phone; the approver key is kept for enrolment and recovery, and the phone gets screens for kill switch off, revisions and gateways.
 - [ ] Timeline with revert
 - [ ] Plain-English → JSON policies
 - [ ] `npx consent-layer init`
