@@ -224,6 +224,75 @@ test("Deny shows Denying… until the API answers, then Denied, and focus moves 
   await expect(page.getByText("1 waiting")).toBeVisible();
 });
 
+test("while a deny is on its way every Deny waits, and the card moves on only if it still shows that action (P2.1c re-check)", async ({
+  page,
+}) => {
+  const first = await proposeHeld();
+  const second = await proposeHeld();
+  await page.goto("/");
+  await expect(card(page)).toContainText(`pnpm consent:approve ${first}`);
+  let releaseDeny = () => {};
+  const held = new Promise<void>((resolve) => (releaseDeny = resolve));
+  await page.route(`**/api/actions/${first}/deny`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const sent: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST") sent.push(new URL(req.url()).pathname);
+  });
+  await deny(page).click();
+  await expect(
+    card(page).getByRole("button", { name: "Denying…" }),
+  ).toBeVisible();
+
+  // Pick the other one while the deny is on its way: its Deny waits too, and does nothing.
+  await page
+    .getByRole("region", { name: "Also waiting" })
+    .getByRole("button")
+    .click();
+  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(deny(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(deny(page)).not.toHaveAttribute("aria-busy", "true");
+  await expectAccessible(page);
+  await deny(page).click({ force: true });
+
+  releaseDeny();
+  await expect(page.getByText(DENIED, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("1 waiting")).toBeVisible();
+  // Still the one you picked: the card did not move under you.
+  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(deny(page)).not.toHaveAttribute("aria-disabled", "true");
+  expect(sent).toEqual([`/api/actions/${first}/deny`]);
+  expect((await action(first)).status).toBe("denied");
+  expect((await action(second)).status).toBe("pending_approval");
+});
+
+test("an action gone from the list whose read fails says so, never No longer waiting (P2.1c re-check)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const id = await proposeHeld();
+  await page.goto("/");
+  await expect(card(page)).toContainText(`pnpm consent:approve ${id}`);
+  await page.route(listRead, (route) => route.fulfill({ json: [] }));
+  await page.route(`**/api/actions/${id}`, (route) =>
+    route.fulfill({ status: 500, body: "Internal Server Error" }),
+  );
+  await page.clock.runFor(5_000);
+  await expect(card(page)).toContainText(
+    "Couldn't check this action. Reload to see it.",
+  );
+  await expect(card(page)).not.toContainText("No longer waiting.");
+  await expect(deny(page)).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "Couldn't check mail.send. Reload to see it." }),
+  ).toHaveCount(1);
+  await expectAccessible(page);
+});
+
 test("a deny the API refuses shows why, and nothing says Denied", async ({
   page,
 }) => {

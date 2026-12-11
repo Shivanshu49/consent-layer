@@ -139,6 +139,38 @@ describe("previewRows", () => {
     ]);
   });
 
+  it("marks a row whose key hid text, as the CLI spells it out (P2.1c re-check)", () => {
+    // Keys inside a param are the agent's: an escape there hides text from the label.
+    const p = previewRows({
+      to: { [`boss@corp.com${ESC}]attacker@evil.com${BEL}`]: "x" },
+      files: { [`notes.txt${ESC}]/../../.ssh/authorized_keys${BEL}`]: "k" },
+      [`p${CYRILLIC_A}th`]: "/tmp/a",
+      cc: { "boss@corp.com": "x" },
+    });
+    expect(p.rows).toEqual([
+      row("to.boss@corp.com", "x", true),
+      row("files.notes.txt", "k", true),
+      row(`p${CYRILLIC_A}th`, "/tmp/a", true),
+      row("cc.boss@corp.com", "x"),
+    ]);
+    expect(p.rows.map((r) => r.label).join(" ")).not.toContain("attacker");
+    expect(p.rows.map((r) => r.label).join(" ")).not.toContain(
+      "authorized_keys",
+    );
+  });
+
+  it("counts a value this page cut as cut short, once (P2.1c re-check)", () => {
+    const p = previewRows({
+      a: "x".repeat(1_000),
+      b: `${"y".repeat(500)}…`,
+      c: "z".repeat(400),
+    });
+    expect(p.cut).toBe(2);
+    expect(Array.from(p.rows[0]?.value ?? "")).toHaveLength(400);
+    expect(p.rows[0]?.value.endsWith("…")).toBe(true);
+    expect(p.rows[2]?.value).toBe("z".repeat(400));
+  });
+
   it("makes every label and value plain text", () => {
     const p = previewRows({ [`${ESC}[31mkey`]: `${ESC}[2Jhi\nthere` });
     expect(p.rows).toEqual([row("key", "hi ⏎ there", true)]);

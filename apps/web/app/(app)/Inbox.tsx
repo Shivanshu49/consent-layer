@@ -33,12 +33,13 @@ import styles from "./Inbox.module.css";
 const MAX = 200;
 
 /**
- * The action on the card. When it stops waiting (decided in the terminal, expired, cancelled) it
- * stays there, with what a read of it said in `left`, until you move on.
+ * The action on the card. When it leaves the list it stays there until you move on, with what a
+ * read of it said in `left`: the action as it is now (decided in the terminal, expired,
+ * cancelled), or why the read failed (then nobody knows whether it still waits).
  */
 interface Shown {
   action: Action;
-  left?: { now?: Action; error?: string };
+  left?: { now: Action } | { error: string };
 }
 const first = (waiting: Action[]): Shown | null =>
   waiting[0] ? { action: waiting[0] } : null;
@@ -49,17 +50,15 @@ const timeOf = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString() : "an unknown time";
 
 /** What happened to an action that left the list: "Expired. Nothing was run." only from a read. */
-function outcome({ now, error }: NonNullable<Shown["left"]>): string {
-  if (now?.status === "expired") return "Expired. Nothing was run.";
-  if (now) {
-    const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
-    const why = now.status_reason
-      ? ` (${plain(now.status_reason, CAP.reason)})`
-      : "";
-    return `It is now ${words}${why}.`;
-  }
-  return `Couldn't check what happened to it. ${error ?? ""} The timeline shows it.`;
+function outcome(now: Action): string {
+  if (now.status === "expired") return "Expired. Nothing was run.";
+  const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
+  const why = now.status_reason
+    ? ` (${plain(now.status_reason, CAP.reason)})`
+    : "";
+  return `It is now ${words}${why}.`;
 }
+const UNCHECKED = "Couldn't check this action. Reload to see it.";
 
 const CheckIcon = () => (
   <svg className={styles.icon} viewBox="0 0 20 20" aria-hidden="true">
@@ -160,19 +159,21 @@ export function Inbox() {
     // Denied here: deny() moves on by itself.
     if (settled.current.has(id) || denyingRef.current === id) return;
     // Gone from the list: past the 200 newest it still waits; otherwise the read says why.
-    let now: Action | undefined;
-    let error: string | undefined;
+    let left: NonNullable<Shown["left"]>;
     try {
-      now = await api("GET", `/actions/${id}`, ActionSchema);
+      left = { now: await api("GET", `/actions/${id}`, ActionSchema) };
     } catch (err) {
-      error = reasonOf(err);
+      left = { error: reasonOf(err) };
     }
     if (shownRef.current !== current || denyingRef.current === id) return;
-    if (now?.status === "pending_approval") return show({ action: now });
-    const left = { now, error };
+    if ("now" in left && left.now.status === "pending_approval")
+      return show({ action: left.now });
     show({ action: current.action, left });
+    const name = plain(current.action.action, CAP.name);
     announce(
-      `${plain(current.action.action, CAP.name)} is no longer waiting. ${outcome(left)}`,
+      "now" in left
+        ? `${name} is no longer waiting. ${outcome(left.now)}`
+        : `Couldn't check ${name}. Reload to see it.`,
     );
   }, [show, setWaiting, announce]);
   const refresh = usePolling(load);
@@ -217,7 +218,8 @@ export function Inbox() {
       settled.current.add(action.id);
       const rest = listRef.current.filter((a) => a.id !== action.id);
       setWaiting(rest);
-      moveTo(first(rest));
+      // You may have picked another card meanwhile: it stays.
+      if (shownRef.current?.action.id === action.id) moveTo(first(rest));
       const done = `${plain(action.action, CAP.name)} denied. Nothing was sent.`;
       setNotice(done);
       announce(done);
@@ -272,6 +274,7 @@ export function Inbox() {
           shown={shown}
           headingRef={headingRef}
           denying={denying === shown.action.id}
+          blocked={denying !== null}
           onDeny={() => void deny(shown.action)}
           onExpired={refresh}
           onNext={() => moveTo(first(list))}
@@ -324,6 +327,7 @@ function Card({
   shown: { action, left },
   headingRef,
   denying,
+  blocked,
   onDeny,
   onExpired,
   onNext,
@@ -332,7 +336,10 @@ function Card({
 }: {
   shown: Shown;
   headingRef: Ref<HTMLHeadingElement>;
+  /** A deny of this action is on its way. */
   denying: boolean;
+  /** A deny of any action is on its way (one at a time). */
+  blocked: boolean;
   onDeny: () => void;
   onExpired: () => void;
   onNext: () => void;
@@ -382,12 +389,12 @@ function Card({
         <div className={styles.left}>
           <p className={styles.leftHead}>
             <StatusIcon
-              status={left.now?.status ?? ""}
+              status={"now" in left ? left.now.status : ""}
               className={styles.icon}
             />
-            No longer waiting.
+            {"now" in left ? "No longer waiting." : UNCHECKED}
           </p>
-          <p>{outcome(left)}</p>
+          <p>{"now" in left ? outcome(left.now) : left.error}</p>
           <Button variant="secondary" onClick={onNext}>
             {hasNext ? "Next waiting action" : "Close"}
           </Button>
@@ -408,6 +415,7 @@ function Card({
               block
               pending={denying}
               pendingLabel="Denying…"
+              blocked={blocked}
               onClick={onDeny}
             >
               Deny

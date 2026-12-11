@@ -129,6 +129,8 @@ export function Timeline() {
   );
   const agentsShown = useRef(false);
   const reloadedRef = useRef(false);
+  // Bumped each time a read drops the older rows: an older page read before it no longer fits.
+  const reloads = useRef(0);
 
   const query = (after?: string) => {
     const q = new URLSearchParams({ limit: String(PAGE) });
@@ -153,6 +155,7 @@ export function Timeline() {
       if (mine !== generation.current) return;
       const merged = mergeFirstPage(overlay(page), rowsRef.current ?? [], PAGE);
       if (merged.reloaded) {
+        reloads.current += 1;
         if (listRef.current?.contains(document.activeElement) && !focus.current)
           focus.current = { to: "notice" };
         setEnd(false);
@@ -239,9 +242,16 @@ export function Timeline() {
     setLoadingOlder(true);
     setActionError("");
     const mine = generation.current;
+    const reloadsBefore = reloads.current;
     try {
       const page = overlay(await api("GET", query(last.id), ActionListSchema));
-      if (mine !== generation.current) return;
+      // Read on from a row no longer last (a reload dropped it): adding it would open a gap.
+      if (
+        mine !== generation.current ||
+        reloadsBefore !== reloads.current ||
+        rowsRef.current?.at(-1)?.id !== last.id
+      )
+        return;
       focus.current = page[0] ? { to: "name", id: page[0].id } : { to: "end" };
       const current = rowsRef.current ?? [];
       const have = new Set(current.map((a) => a.id));

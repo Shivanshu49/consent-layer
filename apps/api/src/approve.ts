@@ -127,6 +127,18 @@ const codePoints = (text: string) =>
       ? c
       : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`,
   ).join("");
+/** Anything outside printable ASCII: such a key or value also gets a code-point line. */
+const UNUSUAL = /[^\x20-\x7e]/;
+/**
+ * The code-point line for a key path with anything outside printable ASCII, cut as a value's is.
+ * Keys inside a param are the agent's: an escape sequence in one hides text from `safe(path)`.
+ */
+const keyPoints = (indent: string, path: string, full = false): string[] =>
+  UNUSUAL.test(path)
+    ? [
+        `${indent}key as code points: ${forTerminal(codePoints(full ? path : path.slice(0, VALUE_CLIP)), full ? Number.POSITIVE_INFINITY : 900)}`,
+      ]
+    : [];
 
 export const confirms = (word: string, answer: string) =>
   answer.trim().toLowerCase() === word;
@@ -177,7 +189,8 @@ function describePreview(preview: unknown): string[] {
     if (shown.endsWith("…") || /^…\(\+\d+ more\)$/.test(text)) cut++;
     if (i >= MAX_PARAM_LINES) return;
     lines.push(`  ${safe(path)}: ${shown}`);
-    if (/[^\x20-\x7e]/.test(text))
+    lines.push(...keyPoints("    ", path));
+    if (UNUSUAL.test(text))
       lines.push(
         `    as code points: ${forTerminal(codePoints(text.slice(0, 400)), 900)}`,
       );
@@ -230,7 +243,8 @@ const secretsBanner = (file: string): string[] => [
  * Every param of a held action, decrypted: the trusted display shows what you approve. A value
  * with line breaks is shown line by line. Without `full`, values and lines are cut at VALUE_CLIP
  * characters and MAX_PARAM_LINES lines in all, and it says so; with it, nothing is cut. Every
- * piece goes through forTerminal, and anything outside printable ASCII is spelled out as well.
+ * piece goes through forTerminal, and anything outside printable ASCII, in a value or a key, is
+ * spelled out as well.
  */
 export function describeParams(
   params: unknown,
@@ -249,7 +263,13 @@ export function describeParams(
   let left = 0;
   let cut = 0;
   let masked = 0;
-  const show = (prefix: string, text: string, pointsPrefix: string) => {
+  // `key`: the path printed in `prefix`, spelled out too when it needs it.
+  const show = (
+    prefix: string,
+    text: string,
+    pointsPrefix: string,
+    key?: string,
+  ) => {
     if (budget <= 0) {
       left++;
       return;
@@ -257,7 +277,8 @@ export function describeParams(
     budget--;
     if (Array.from(text).length > clip) cut++;
     lines.push(`${prefix}${safe(text, clip)}`);
-    if (/[^\x20-\x7e]/.test(text))
+    if (key !== undefined) lines.push(...keyPoints(pointsPrefix, key, full));
+    if (UNUSUAL.test(text))
       lines.push(
         `${pointsPrefix}as code points: ${forTerminal(codePoints(full ? text : text.slice(0, VALUE_CLIP)), full ? Number.POSITIVE_INFINITY : 900)}`,
       );
@@ -270,11 +291,11 @@ export function describeParams(
     masked += text.match(/\[secret: /g)?.length ?? 0;
     const parts = text.split(LINE_BREAK);
     if (parts.length === 1) {
-      show(`  ${safe(path)}: `, text, "    ");
+      show(`  ${safe(path)}: `, text, "    ", path);
       continue;
     }
     if (parts.at(-1) === "") parts.pop();
-    show(`  ${safe(path)}: `, `(${parts.length} lines)`, "    ");
+    show(`  ${safe(path)}: `, `(${parts.length} lines)`, "    ", path);
     for (const part of parts) show("    | ", part, "      ");
   }
   if (left) lines.push(`  …(${left} more lines)`);

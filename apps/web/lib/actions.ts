@@ -62,10 +62,11 @@ export interface PreviewRow {
   label: string;
   value: string;
   /**
-   * The value as the API sent it has a character outside printable ASCII: a look-alike letter, a
-   * line break, or a control character or escape sequence the page removed (with any text inside
-   * it). The API's own cut markers (a trailing `…`, `…(+N more)`) do not count: a typed trailing
-   * `…` looks the same, and the terminal spells it out.
+   * The value or any key on its path, as the API sent it, has a character outside printable
+   * ASCII: a look-alike letter, a line break, or a control character or escape sequence the page
+   * removed (with any text inside it). Keys inside a param are the agent's, so they are checked
+   * like values. The API's own cut markers in a value (a trailing `…`, `…(+N more)`) do not
+   * count: a typed trailing `…` looks the same, and the terminal spells it out.
    */
   unusual: boolean;
   /** Words under the value: what the page does not show and where to see it. */
@@ -75,7 +76,7 @@ export interface Preview {
   rows: PreviewRow[];
   /** `[redacted]` values: never shown. */
   hidden: number;
-  /** Values the API cut (`…`, `…(+N more)`). */
+  /** Values cut short: by the API (`…`, `…(+N more)`) or by this page's own cap. */
   cut: number;
   /** Rows past the first MAX_ROWS. */
   more: number;
@@ -143,11 +144,20 @@ export function previewRows(preview: unknown): Preview {
       hidden++;
       continue;
     }
-    if (text.endsWith("…") || MORE.test(text)) cut++;
+    const shown = plain(text, CAP.value);
+    if (
+      text.endsWith("…") ||
+      MORE.test(text) ||
+      shown !== plain(text, Number.POSITIVE_INFINITY)
+    )
+      cut++;
     all.push({
       label: plain(labelFor(path), CAP.name),
-      value: plain(text, CAP.value),
-      unusual: !MORE.test(text) && UNUSUAL.test(text.replace(/…$/, "")),
+      value: shown,
+      // The path joins the keys with ASCII (`.`, `[0]`): testing it tests every key on it.
+      unusual:
+        UNUSUAL.test(path) ||
+        (!MORE.test(text) && UNUSUAL.test(text.replace(/…$/, ""))),
     });
   }
   if (attachments !== undefined)

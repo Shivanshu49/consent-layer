@@ -194,6 +194,72 @@ test("a whole page of newer actions between two reads: only the new page is kept
   await expect(shownNotice).toHaveCount(0);
 });
 
+test("a Show older reply that lands after a reload is dropped, so no gap opens (P2.1c re-check)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const real = (
+    await approver(
+      "GET",
+      `/actions/${await proposeHeld({ agent: agentName("race") })}`,
+    )
+  ).body as Record<string, unknown>;
+  // Ids in order by n, newest first: the API's order.
+  const id = (n: number) => `01K${String(n).padStart(23, "0")}`;
+  const make = (from: number, action: string) =>
+    Array.from({ length: 50 }, (_, i) => ({
+      ...real,
+      id: id(from - i),
+      action,
+      status: "done",
+      execute_at: null,
+      expires_at: null,
+    }));
+  let head = make(150, "first.page");
+  const older = make(100, "old.row");
+  let releaseOlder = () => {};
+  const olderHeld = new Promise<void>((resolve) => (releaseOlder = resolve));
+  let olderAsked = () => {};
+  const asked = new Promise<void>((resolve) => (olderAsked = resolve));
+  await page.route(
+    (url) => url.pathname === "/api/actions",
+    async (route) => {
+      if (!new URL(route.request().url()).searchParams.has("after"))
+        return route.fulfill({ json: head });
+      // Show older: held until the poll has reloaded the list.
+      olderAsked();
+      await olderHeld;
+      return route.fulfill({ json: older });
+    },
+  );
+  await page.goto("/timeline");
+  await expect(rows(page)).toHaveCount(50);
+  const showOlder = page.getByRole("button", { name: "Show older" });
+  await showOlder.click();
+  await asked;
+
+  // A whole page of newer actions arrives before the older page does.
+  head = make(250, "new.page");
+  await page.clock.runFor(5_000);
+  const notice = page
+    .getByRole("paragraph")
+    .filter({ hasText: "Newer actions arrived. Older rows were reloaded." });
+  await expect(notice).toBeVisible();
+  await expect(rows(page).filter({ hasText: "new.page" })).toHaveCount(50);
+
+  const landed = page.waitForResponse((res) =>
+    new URL(res.url()).searchParams.has("after"),
+  );
+  releaseOlder();
+  await landed;
+  await expect(showOlder).not.toHaveAttribute("aria-busy", "true");
+  // Dropped: rows 100 down to 51 would sit under 250 down to 201, hiding 200 down to 101.
+  await expect(rows(page)).toHaveCount(50);
+  await expect(rows(page).filter({ hasText: "old.row" })).toHaveCount(0);
+  await expect(notice).toBeVisible();
+  await expect(showOlder).toBeVisible();
+});
+
 test("the agent filter keeps its options while it has focus; a new list applies on blur (review, Info 8)", async ({
   page,
 }) => {

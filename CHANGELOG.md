@@ -82,6 +82,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Security
 
+- Re-check of the P2.1c review fixes (1 medium, 4 low), all fixed:
+  - **A key can no longer hide text either.** The keys inside a param are the agent's, and an escape sequence in one hid text from the row label in the app and from the path in the terminal, with no marker and no code points (a key `notes.txt` + `ESC ] /../../.ssh/authorized_keys BEL` under `files` showed as `files.notes.txt`). The app now marks a row whose value or any key on its path has a character outside printable ASCII; `consent:approve`, `deny` and `cancel` print `key as code points:` under such a key, in the full params and in the preview of an ended action.
+  - The timeline drops a "Show older" reply that arrives after a reload (or once the last row changed): added under the new page, it reopened the gap M1 closed.
+  - Inbox: while a deny is on its way, Deny waits on every card (`aria-disabled`, not busy), so a Deny pressed on another card no longer does nothing silently; when the deny returns, the card moves on only if it still shows that action. A card whose action left the list and could not be read says "Couldn't check this action. Reload to see it." instead of "No longer waiting.".
+  - "values cut short" also counts values the page cut (400 characters), not only the API's cuts.
+  - PLAN.md backlog: timeline order by a server insert sequence (offline replays and clock skew can put rows among pages already loaded); docs/api.md says so.
+
 - Review of P2.1c (2 medium, 4 low, 4 info), all fixed:
   - **The timeline no longer drops actions silently.** When a whole page (50) of newer actions arrived between two reads, the rows between the new page and the loaded ones were missing and "That's everything." could still show, so a staged send could stay out of sight for its whole undo window. It now keeps only the new page, says "Newer actions arrived. Older rows were reloaded.", and "Show older" reads on from there. `pnpm consent:cancel [<id>]` cancels a scheduled action from the terminal (the full preview, the typed word `cancel`, a terminal only, every line through `forTerminal()`), so the timeline is not the only way to undo one.
   - **A preview value can no longer hide text without the marker.** `forTerminal()` removes an escape sequence with the text inside it (`ESC ] … BEL`), and the marker skipped control characters. The app now uses the CLI's test (any character outside printable ASCII, as the API sent it): "Contains characters this page can't show. Check it in the terminal."
