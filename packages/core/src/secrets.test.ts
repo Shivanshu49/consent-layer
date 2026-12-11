@@ -10,6 +10,7 @@ import {
   auditKeyFile,
   CredentialFileName,
   forwarderSecretFile,
+  vapidKeyFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
   loadServiceSecret,
@@ -213,6 +214,12 @@ describe("approver secret file", () => {
     expect(
       forwarderSecretFile({ CONSENT_FORWARDER_SECRET_FILE: "/f" }, "/home/u"),
     ).toBe("/f");
+    expect(vapidKeyFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/vapid.key",
+    );
+    expect(vapidKeyFile({ CONSENT_VAPID_KEY_FILE: "/v" }, "/home/u")).toBe(
+      "/v",
+    );
   });
 
   it("reads a 0600 key file and refuses one others can read", () => {

@@ -113,6 +113,17 @@ export function forwarderSecretFile(
 }
 
 /**
+ * Where the VAPID key lives by default: the API signs its push notifications to the phone with it
+ * (a P-256 private key). `CONSENT_VAPID_KEY_FILE` overrides it.
+ */
+export function vapidKeyFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return env.CONSENT_VAPID_KEY_FILE ?? keyFile(env, home, "vapid.key");
+}
+
+/**
  * Credentials besides the keys, each in its own chmod 600 file like them, never in an .env file
  * an agent can read: `[variable that moves it, default file name, label]`. The API reads the
  * first four; docker compose (`pnpm infra:up`) the last two. All are protected paths.

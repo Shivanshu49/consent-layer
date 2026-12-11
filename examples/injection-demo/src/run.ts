@@ -7,7 +7,7 @@
  * and removed afterwards.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -152,6 +152,16 @@ export async function runDemo(
       ["database.url", postgres.getConnectionUri()],
       ["redis.password", redisPassword],
       ["data.key", randomBytes(32).toString("base64")],
+      // The push key is a P-256 private key, as consent:setup writes it.
+      [
+        "vapid.key",
+        Buffer.from(
+          generateKeyPairSync("ec", {
+            namedCurve: "prime256v1",
+          }).privateKey.export({ format: "jwk" }).d!,
+          "base64url",
+        ).toString("base64"),
+      ],
     ] as const)
       writeFileSync(join(keys, name), value, { mode: 0o600 });
     const port = await freePort();

@@ -235,6 +235,8 @@ export class ActionsService {
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
+    /** Called after a new ask is committed (web push); must not throw or wait. */
+    private readonly notify: () => void = () => undefined,
   ) {}
 
   close(): void {
@@ -517,6 +519,7 @@ export class ActionsService {
     );
 
     if (created) this.schedule(row);
+    if (created && row.status === "pending_approval") this.notify();
     return {
       id: row.id,
       decision: row.decision,

@@ -23,6 +23,8 @@ import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import type { ApiEnv } from "../src/env.js";
+import type { PushTransport } from "../src/push.js";
+import { newVapidKey, parseVapidKey } from "../src/web-push.js";
 
 /** Where the approvals app is served in tests (the passkey origin). */
 export const WEB_ORIGIN = "http://localhost:3000";
@@ -111,11 +113,14 @@ export async function startTestApi({
   env: overrides = {},
   realTimers = false,
   freshDatabase = false,
+  pushTransport,
 }: {
   env?: Partial<ApiEnv>;
   realTimers?: boolean;
   /** A database of its own (for tests that tamper with the audit log). */
   freshDatabase?: boolean;
+  /** Where the API's pushes go; the real fetch by default (no test subscribes). */
+  pushTransport?: PushTransport;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
   if (freshDatabase) {
@@ -142,6 +147,7 @@ export async function startTestApi({
     auditKey: randomBytes(32),
     sessionSecret: randomBytes(32),
     forwarderSecret: randomBytes(32),
+    vapidKey: parseVapidKey(newVapidKey()),
     webOrigins: [WEB_ORIGIN],
     rpId: "localhost",
     // An anchor file of its own per test API.
@@ -163,6 +169,7 @@ export async function startTestApi({
   const timers = new StubTimers();
   const api = await createApi(env, {
     logLevels: ["error", "warn"],
+    ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });
   await api.app.listen(0, "127.0.0.1");
@@ -350,7 +357,7 @@ export async function startTestApi({
     reset: async () => {
       await sql.query("truncate actions, policy_revisions, gateways");
       await sql.query(
-        "truncate auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen",
+        "truncate push_subscriptions, auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen",
       );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.

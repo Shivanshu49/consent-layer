@@ -18,6 +18,7 @@ import { parseKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "./env.js";
 import { FILES, type SetupInput, setup, writeSecret } from "./setup.js";
+import { parseVapidKey } from "./web-push.js";
 
 const KEYS = FILES.filter((f) => f.kind === "key").map((f) => f.name);
 const PASSWORDS = FILES.filter((f) => f.kind === "password").map((f) => f.name);
@@ -74,10 +75,13 @@ describe("consent:setup", () => {
       ...["forwarder.key", "data.key"],
     ]);
     for (const name of KEYS) parseKey(name, read(t, name));
+    // The seventh key: a P-256 private key, not just 32 random bytes.
+    expect(FILES.find((f) => f.name === "vapid.key")?.kind).toBe("vapid");
+    parseVapidKey(read(t, "vapid.key"));
     expect(readdirSync(t.dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
     for (const name of PASSWORDS)
       expect(read(t, name)).toMatch(/^[0-9a-f]{64}\n$/);
-    const values = [...KEYS, ...PASSWORDS].map((n) => read(t, n));
+    const values = [...KEYS, "vapid.key", ...PASSWORDS].map((n) => read(t, n));
     expect(new Set(values).size).toBe(values.length);
     const owner = read(t, "postgres.password").trim();
     const app = read(t, "postgres-app.password").trim();
@@ -106,6 +110,32 @@ describe("consent:setup", () => {
     expect(problems).toBe(0);
     expect(snapshot(t)).toEqual(before);
     expect(text).not.toContain("created");
+  });
+
+  it("an existing vapid.key that is not a P-256 key is kept and named, with the command that replaces it", async () => {
+    const t = sandbox();
+    await run(t);
+    const bad = `${Buffer.alloc(32, 0xff).toString("base64")}\n`;
+    put(t, "vapid.key", bad);
+    const { problems, text } = await run(t);
+    expect(problems).toBe(1);
+    expect(text).toMatch(
+      /vapid\.key .* is not a valid key\. .*Replace it: pnpm consent:setup --rotate vapid\.key/,
+    );
+    expect(read(t, "vapid.key")).toBe(bad);
+    expect(await run(t, { rotate: "vapid.key" })).toMatchObject({
+      problems: 0,
+    });
+    parseVapidKey(read(t, "vapid.key"));
+  });
+
+  it("rotating vapid.key says each phone must turn notifications on again", async () => {
+    const t = sandbox();
+    await run(t);
+    const { text } = await run(t, { rotate: "vapid.key" });
+    expect(text).toMatch(
+      /rotated vapid\.key .*Restart the API\. Each phone must turn notifications on again\./,
+    );
   });
 
   it("--rotate replaces one file and says what else must change", async () => {

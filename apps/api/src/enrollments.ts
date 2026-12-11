@@ -18,7 +18,13 @@ import {
 } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditEntry, AuditLog } from "./audit.js";
-import { type Db, authPasskey, authSession, enrollmentCodes } from "./db.js";
+import {
+  type Db,
+  authPasskey,
+  authSession,
+  enrollmentCodes,
+  pushSubscriptions,
+} from "./db.js";
 import { parseDevicePublicKey } from "./device.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { providerName } from "./passkey-providers.js";
@@ -543,6 +549,11 @@ export class Enrollments {
     via?: Via,
   ): Promise<{ passkey: PasskeyView; sessions: number }> {
     return this.db.transaction(async (tx) => {
+      // Before the passkey, so each is audited (the foreign key would delete them unrecorded).
+      const subscriptions = await tx
+        .delete(pushSubscriptions)
+        .where(eq(pushSubscriptions.passkeyId, passkeyId))
+        .returning({ endpoint: pushSubscriptions.endpoint });
       const [gone] = await tx
         .delete(authPasskey)
         .where(eq(authPasskey.id, passkeyId))
@@ -559,6 +570,16 @@ export class Enrollments {
         this.passkeyEvent("auth.passkey.revoked", gone, via, {
           sessions: sessions.length,
         }),
+        // As push.ts's unsubscribed() writes it (push.ts imports ref from here).
+        ...subscriptions.map((): AuditEntry => ({
+          event_type: "push.unsubscribed",
+          actor: "user",
+          payload: {
+            credential: ref(gone.credentialID),
+            reason: "passkey_revoked",
+            ...via,
+          },
+        })),
       ]);
       return { passkey: describePasskey(gone), sessions: sessions.length };
     });

@@ -13,9 +13,11 @@ import {
   readKeyFile,
   readSecretFile,
   sessionSecretFile,
+  vapidKeyFile,
 } from "@consent-layer/core";
 import { existsSync } from "node:fs";
 import { z } from "zod";
+import { parseVapidKey } from "./web-push.js";
 
 const Url = (protocols: RegExp) => z.url({ protocol: protocols });
 const Seconds = (min: number, max: number, fallback: number) =>
@@ -65,6 +67,8 @@ export interface ApiEnv {
   sessionSecret: Buffer;
   /** The approvals app signs what it forwards with it (x-consent-forwarder). Read from a 0600 file. */
   forwarderSecret: Buffer;
+  /** Signs the push notifications to the phone (VAPID, a P-256 private key). Read from a 0600 file. */
+  vapidKey: Buffer;
   /** Where the approvals app is served; drives CSRF and Host checks and the passkey RP ID. */
   webOrigins: string[];
   /** The passkey relying party: the web origins' shared hostname. */
@@ -215,6 +219,17 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     "CONSENT_FORWARDER_SECRET_FILE",
     forwarderFile,
   );
+  if (env.CONSENT_VAPID_KEY !== undefined)
+    throw new Error(
+      "CONSENT_VAPID_KEY must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_VAPID_KEY_FILE)",
+    );
+  // New in P2.1b2b, like forwarder.key in P2.1b.
+  const vapidFile = vapidKeyFile(env);
+  if (!existsSync(vapidFile))
+    throw new Error("vapid.key is missing. Run pnpm consent:setup.");
+  const vapidKey = parseVapidKey(
+    readSecretFile("CONSENT_VAPID_KEY_FILE", vapidFile),
+  );
   const keys = [
     dataKey,
     serviceSecret,
@@ -222,10 +237,11 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     auditKey,
     sessionSecret,
     forwarderSecret,
+    vapidKey,
   ];
   if (new Set(keys.map((k) => k.toString("base64"))).size !== keys.length)
     throw new Error(
-      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key, the session key and the forwarder key must be six different keys",
+      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key, the session key, the forwarder key and the VAPID key must be seven different keys",
     );
   // Better Auth turns telemetry on from this variable even when its options say off.
   if (/^(1|true|yes|on)$/i.test(env.BETTER_AUTH_TELEMETRY?.trim() ?? ""))
@@ -253,6 +269,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     auditAnchorFile: auditAnchorFile(env),
     sessionSecret,
     forwarderSecret,
+    vapidKey,
     webOrigins,
     rpId,
     ...(migrationDatabaseUrl ? { migrationDatabaseUrl } : {}),

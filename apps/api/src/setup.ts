@@ -29,6 +29,7 @@ import {
   auditKeyFile,
   credentialFile,
   forwarderSecretFile,
+  vapidKeyFile,
   forTerminal,
   keyDirectory,
   parseKey,
@@ -39,11 +40,13 @@ import {
 import { z } from "zod";
 import { doctor, dotenv, report } from "./doctor.js";
 import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
+import { newVapidKey, parseVapidKey } from "./web-push.js";
 
 type Env = NodeJS.ProcessEnv;
 interface Spec {
   name: string;
-  kind: "key" | "password" | "url";
+  /** `vapid`: a key that must also be a P-256 private key. */
+  kind: "key" | "vapid" | "password" | "url";
   path: (env: Env, home: string) => string;
   /** A URL: the password file it is built from and the variable naming its role. */
   from?: { password: string; user: "POSTGRES_USER" | "CONSENT_DB_APP_USER" };
@@ -63,6 +66,7 @@ export const FILES: readonly Spec[] = [
   { name: "audit.key", kind: "key", path: auditKeyFile, rotated: "Restart the API. Checkpoints signed with the old key no longer verify.", confirm: true },
   { name: "session.key", kind: "key", path: sessionSecretFile, rotated: "Restart the API. Every browser session ends." },
   { name: "forwarder.key", kind: "key", path: forwarderSecretFile, rotated: "Restart the API and the approvals app." },
+  { name: "vapid.key", kind: "vapid", path: vapidKeyFile, rotated: "Restart the API. Each phone must turn notifications on again." },
   { name: "data.key", kind: "key", path: (e, h) => credentialFile("data_key", e, h), rotated: "Restart the API. Actions held now were encrypted with the old key and can no longer run.", confirm: true },
   { name: "postgres.password", kind: "password", path: (e, h) => credentialFile("postgres_password", e, h), rotated: ALTER },
   { name: "postgres-app.password", kind: "password", path: (e, h) => credentialFile("postgres_app_password", e, h), rotated: ALTER },
@@ -167,6 +171,12 @@ function invalid(spec: Spec, value: string): string | undefined {
       parseKey(spec.name, value);
     } catch (err) {
       return (err as Error).message;
+    }
+  if (spec.kind === "vapid")
+    try {
+      parseVapidKey(value);
+    } catch {
+      return "is not a valid key";
     }
   if (spec.kind === "url" && !PostgresUrl.safeParse(value).success)
     return "is not a postgres:// URL";
@@ -334,6 +344,7 @@ export async function setup(input: SetupInput): Promise<number> {
       let value: string;
       let note = "";
       if (spec.kind === "key") value = randomBytes(32).toString("base64");
+      else if (spec.kind === "vapid") value = newVapidKey();
       else if (spec.kind === "password") {
         // A URL already holding a password (an older .env moved by hand): keep the two in step.
         const url = FILES.find((f) => f.from?.password === spec.name);

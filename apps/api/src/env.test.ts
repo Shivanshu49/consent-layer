@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,14 @@ import { describe, expect, it } from "vitest";
 import { BROWSER_APPROVALS_REMOVED, loadEnv } from "./env.js";
 
 const key = () => randomBytes(32).toString("base64");
+/** A P-256 private key, as consent:setup writes vapid.key. */
+const vapidKey = () =>
+  Buffer.from(
+    generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({
+      format: "jwk",
+    }).d!,
+    "base64url",
+  ).toString("base64");
 const dir = mkdtempSync(join(tmpdir(), "consent-env-"));
 function keyFile(value = key(), mode = 0o600) {
   const file = join(dir, `${randomBytes(4).toString("hex")}.key`);
@@ -29,6 +37,7 @@ const base = (): NodeJS.ProcessEnv => ({
   CONSENT_AUDIT_KEY_FILE: keyFile(),
   CONSENT_SESSION_SECRET_FILE: keyFile(),
   CONSENT_FORWARDER_SECRET_FILE: keyFile(),
+  CONSENT_VAPID_KEY_FILE: keyFile(vapidKey()),
 });
 
 describe("loadEnv", () => {
@@ -105,14 +114,14 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("six different keys");
+    ).toThrow("seven different keys");
     expect(() =>
       loadEnv({
         ...base(),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("six different keys");
+    ).toThrow("seven different keys");
   });
 
   it("reads the audit key only from a 0600 file, distinct from the other keys", () => {
@@ -130,7 +139,7 @@ describe("loadEnv", () => {
         CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_AUDIT_KEY_FILE: keyFile(same),
       }),
-    ).toThrow("six different keys");
+    ).toThrow("seven different keys");
   });
 
   it("reads the browser session key only from a 0600 file, distinct from the other keys", () => {
@@ -151,7 +160,7 @@ describe("loadEnv", () => {
         CONSENT_APPROVER_SECRET_FILE: keyFile(same),
         CONSENT_SESSION_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("six different keys");
+    ).toThrow("seven different keys");
   });
 
   it("reads the forwarder key only from a 0600 file, distinct from the other keys", () => {
@@ -172,7 +181,41 @@ describe("loadEnv", () => {
         CONSENT_SESSION_SECRET_FILE: keyFile(same),
         CONSENT_FORWARDER_SECRET_FILE: keyFile(same),
       }),
-    ).toThrow("six different keys");
+    ).toThrow("seven different keys");
+  });
+
+  it("reads the VAPID key only from a 0600 file, a P-256 key distinct from the other keys", () => {
+    expect(loadEnv(base()).vapidKey).toHaveLength(32);
+    expect(() => loadEnv({ ...base(), CONSENT_VAPID_KEY: vapidKey() })).toThrow(
+      "CONSENT_VAPID_KEY must not be set in the environment",
+    );
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_VAPID_KEY_FILE: keyFile(vapidKey(), 0o640),
+      }),
+    ).toThrow("chmod 600");
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_VAPID_KEY_FILE: keyFile(
+          Buffer.alloc(32, 0xff).toString("base64"),
+        ),
+      }),
+    ).toThrowError(
+      /^vapid\.key is not a valid key\. Run pnpm consent:setup --rotate vapid\.key\.$/,
+    );
+    const same = vapidKey();
+    expect(() =>
+      loadEnv({
+        ...base(),
+        CONSENT_SESSION_SECRET_FILE: keyFile(same),
+        CONSENT_VAPID_KEY_FILE: keyFile(same),
+      }),
+    ).toThrow("seven different keys");
+    expect(() =>
+      loadEnv({ ...base(), CONSENT_VAPID_KEY_FILE: missing }),
+    ).toThrowError(/^vapid\.key is missing\. Run pnpm consent:setup\.$/);
   });
 
   it("says how to create a missing forwarder key", () => {

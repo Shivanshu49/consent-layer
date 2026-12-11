@@ -10,7 +10,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
 
-const KEYS = ["approver", "service", "audit", "session", "forwarder", "data"];
+const KEYS = [
+  "approver",
+  "service",
+  "audit",
+  "session",
+  "forwarder",
+  "vapid",
+  "data",
+];
 const me = userInfo().username;
 const uid = process.getuid?.() ?? -1;
 
@@ -116,10 +124,20 @@ describe("consent:doctor", () => {
   it("ends every missing key, credential or key directory line with the command that makes it", () => {
     const input = setup({ redis: null });
     const keyDir = join(input.home, ".config", "consent-layer");
-    for (const name of ["forwarder.key", "data.key", "database.url"])
+    for (const name of [
+      "forwarder.key",
+      "vapid.key",
+      "data.key",
+      "database.url",
+    ])
       rmSync(join(keyDir, name));
     const found = warnings(doctor(input));
-    for (const label of ["forwarder key", "data key file", "database URL file"])
+    for (const label of [
+      "forwarder key",
+      "vapid key",
+      "data key file",
+      "database URL file",
+    ])
       expect(found).toContainEqual(
         expect.stringMatching(
           new RegExp(

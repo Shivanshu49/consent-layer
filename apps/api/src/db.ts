@@ -344,6 +344,25 @@ export const deviceRequestsSeen = pgTable("device_requests_seen", {
   expiresAt: instant().notNull(),
 });
 
+/**
+ * Where to send a paired phone its (empty) push notifications: the browser's push service URL,
+ * never logged. Deleted with the passkey, and when the push service answers 404 or 410.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    endpoint: text().primaryKey(),
+    passkeyId: text()
+      .notNull()
+      .references(() => authPasskey.id, { onDelete: "cascade" }),
+    // The database's clock: only the order counts (the newest five per passkey are kept).
+    createdAt: instant().notNull().defaultNow(),
+    /** The last push sent to it (the API's clock): at most one every 15 s. */
+    lastSentAt: instant(),
+  },
+  (t) => [index("push_subscriptions_passkey_idx").on(t.passkeyId)],
+);
+
 /** What Better Auth's Drizzle adapter reads and writes, by its model names. */
 export const authSchema = {
   user: authUser,
@@ -370,6 +389,7 @@ export const schema = {
   enrollmentCodes,
   stepUps,
   deviceRequestsSeen,
+  pushSubscriptions,
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
@@ -393,6 +413,9 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   );
   await db.execute(
     sql`grant select, insert, delete on device_requests_seen to ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert, update, delete on push_subscriptions to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

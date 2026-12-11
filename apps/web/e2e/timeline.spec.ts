@@ -169,7 +169,9 @@ test("a whole page of newer actions between two reads: only the new page is kept
   await expect(rows(page)).toHaveCount(2);
   await expect(page.getByText("That's everything.")).toBeVisible();
 
-  // A staged send, then 50 more actions, all before the next read.
+  // A staged send, then 50 more actions, all before the next read. The page's clock runs in real
+  // time until paused, and 51 proposals can take longer than a poll: pause it, so only runFor reads.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
   await proposeStaged({ agent });
   for (let i = 0; i < 50; i++) await proposeHeld({ agent });
   await page.clock.runFor(5_000);
@@ -182,6 +184,8 @@ test("a whole page of newer actions between two reads: only the new page is kept
   ).toHaveCount(1);
   await expect(rows(page)).toHaveCount(50);
   await expect(page.getByText("That's everything.")).toHaveCount(0);
+  // Real time again: axe waits on timers.
+  await page.clock.resume();
   await expectAccessible(page);
 
   // Show older reads on from the new page: the staged send is back, and so are the first two.

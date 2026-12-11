@@ -85,6 +85,13 @@
       "when": 1796975355417,
       "tag": "0011_device_requests_seen",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797015646571,
+      "tag": "0012_push_subscriptions",
+      "breakpoints": true
     }
   ]
 }

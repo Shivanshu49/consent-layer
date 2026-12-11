@@ -35,6 +35,8 @@ import {
   requestLog,
 } from "./http.js";
 import { PoliciesController } from "./policies.controller.js";
+import { PushController } from "./push.controller.js";
+import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, startTimerWorker } from "./timers.js";
 
@@ -47,6 +49,7 @@ export const CONTROLLERS = [
   PoliciesController,
   AuditController,
   AuthController,
+  PushController,
 ];
 
 @Module({})
@@ -62,6 +65,7 @@ export class AppModule {
       enrollments: Enrollments;
       stepUps: StepUps;
       devices: DeviceKeys;
+      push: Push;
     },
   ): DynamicModule {
     return {
@@ -73,6 +77,7 @@ export class AppModule {
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
         { provide: StepUps, useValue: browser?.stepUps },
+        { provide: Push, useValue: browser?.push },
         { provide: WEB_ORIGIN, useValue: browser?.webOrigins[0] },
         {
           provide: APP_GUARD,
@@ -114,7 +119,14 @@ export async function createApi(
     timers,
     now,
     logLevels = ["error", "warn", "log"],
-  }: { timers?: Timers; now?: () => number; logLevels?: LogLevel[] } = {},
+    pushTransport,
+  }: {
+    timers?: Timers;
+    now?: () => number;
+    logLevels?: LogLevel[];
+    /** Where pushes go (tests record them); fetch by default. */
+    pushTransport?: PushTransport;
+  } = {},
 ): Promise<Api> {
   const { db, close: closeDb } = await openDb(
     env.databaseUrl,
@@ -124,6 +136,14 @@ export async function createApi(
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
+  const push = new Push(
+    db,
+    audit,
+    env.vapidKey,
+    Math.round(env.askExpiryMs / 1000),
+    now,
+    pushTransport,
+  );
   const service = new ActionsService(
     db,
     env,
@@ -132,6 +152,7 @@ export async function createApi(
     limiter,
     audit,
     now,
+    () => push.notify(),
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
@@ -186,6 +207,7 @@ export async function createApi(
         enrollments,
         stepUps,
         devices,
+        push,
       },
     ),
     { logger: logLevels },
