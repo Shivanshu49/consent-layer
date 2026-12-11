@@ -65,6 +65,8 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 
 ## What we do not defend against yet
 
+**Tools that do not go through the gateway.** Consent Layer sees only tool calls routed through the gateway. An agent's built-in tools (Claude Code's Bash, Read, Edit, Write and WebFetch, an IDE agent's terminal and file edits) bypass it: no decision, no inbox, no audit. That stays so until an agent-native adapter routes them (the milestone after P2.1b2b, starting with a Claude Code `PreToolUse` hook); until then, turn those tools off for an agent you put behind Consent Layer ([Claude Code](./claude-code.md)).
+
 **An agent with shell access as the same OS user.** `chmod 600` protects against other users, not against the user's own processes. An approved shell command, or any tool that runs code, can do the following:
 
 - read the key files, `state_dir` and the gateway's memory or environment (`/proc/<pid>/environ`, a debugger);

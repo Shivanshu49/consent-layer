@@ -123,6 +123,9 @@ consent-layer/
 
 ### Phase 2: Approvals app + dev launch (Weeks 5–8)
 - [ ] PWA: web push, exact previews, "why am I asked?"
+- [ ] Agent-native adapters (milestone after P2.1b2b): an agent's built-in tools go through the same rules, inbox, approvals and audit as gateway calls. Today they bypass Consent Layer.
+  - [ ] First, a Claude Code `PreToolUse` hook: it sends each built-in tool call (Bash, Write, Edit, WebFetch and others) to the API as a proposal, waits for the decision, and allows or blocks the call.
+  - To settle in its plan: a hook has a time limit, so an ASK that outlasts it is blocked with its action id, and the identical call is allowed once after approval; what a DELAY does in a hook; fail closed (API unreachable: reads only, as the gateway); calls Claude Code already sends through the gateway (`mcp__consent-layer__*`) are not proposed twice; the hook's settings and script become protected paths, since an agent that can edit them can remove the hook.
 - [ ] Timeline with revert
 - [ ] Plain-English → JSON policies
 - [ ] `npx consent-layer init`
