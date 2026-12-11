@@ -7,6 +7,8 @@ export class ApiError extends Error {
     message: string,
     readonly httpStatus: number,
     readonly reason?: string,
+    /** The API's whole reply (JSON), for fields beyond the message. Never printed as it is. */
+    readonly reply?: unknown,
   ) {
     super(message);
   }
@@ -62,6 +64,7 @@ export function approverClient(
         `${path} failed (${res.status})${reason ? `: ${reason}` : ""}`,
         res.status,
         reason,
+        reply,
       );
     }
     return reply;

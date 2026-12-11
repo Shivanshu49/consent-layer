@@ -248,3 +248,11 @@ An independent review found 2 medium, 4 low and 4 info issues. All fixed before 
 - **Announcements (L6):** each names its action ("`<action>` denied. Nothing was sent."); `LiveRegion` takes an `id`, and a new id replaces the text node, so the same words twice are read out twice.
 - **Info:** API error messages go through `plain()` (now in `lib/api.ts`); the agent filter holds a list read while it has focus until blur (the first list applies at once) and resolves the option from the list it rendered; the inbox reads `&limit=1&after=<200th>` when exactly 200 come back (the API's `limit` stays at most 200) and says "More are waiting" only when more exist; an attachments row says "File names: check in the terminal."
 - **Re-check (1 medium, 4 low):** keys get the values' test (`/[^\x20-\x7e]/` on the raw path): the app's marker on the row, `key as code points:` in the CLI (`describeParams`, `describeAction`). A "Show older" reply is dropped after a reload or when the last row changed. While a deny is on its way every Deny is `aria-disabled` (`Button`'s `blocked`, not busy); the inbox moves on after a deny only if the card still shows that action. A failed read of a vanished action says "Couldn't check this action. Reload to see it.". `cut` counts the page's own cuts. Backlog: timeline order by a server insert sequence.
+
+## Agreed decisions (2026-12-11, P2.1b2b)
+
+Plan: `docs/design/plans/2026-12-11-p2.1b2b-phone.md`. The decisions are written here when the milestone finishes (Task 9).
+
+| Package | Pinned      | Licence | Maintenance (checked 2026-12-11)                                                                                                                                                                                |
+| ------- | ----------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uqr`   | 0.1.3 (api) | MIT     | unjs (maintainers pi0 and antfu), no dependencies. 0.1.0–0.1.2 in 2023-08, 0.1.3 on 2026-04-03; small and finished rather than busy. Only `consent:enroll --phone` uses it, to draw the pairing link's QR code. |

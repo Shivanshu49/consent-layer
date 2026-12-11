@@ -1,8 +1,14 @@
+import { encode } from "uqr";
 import { describe, expect, it } from "vitest";
+import { forTerminal } from "@consent-layer/core";
 import {
   IssuedSchema,
+  type PairingAnswer,
+  confirmPairing,
   confirmReset,
   enrollmentLink,
+  pairingQuestion,
+  qrLines,
   type Passkey,
   PasskeySchema,
   activates,
@@ -10,6 +16,7 @@ import {
   describeNewPasskey,
 } from "./enroll.js";
 import { knownProvider, providerName } from "./passkey-providers.js";
+import { PromptAborted } from "./prompt.js";
 import { formatPasskeys } from "./passkeys.js";
 
 const passkey = (over: Partial<Passkey> = {}): Passkey => ({
@@ -23,6 +30,8 @@ const passkey = (over: Partial<Passkey> = {}): Passkey => ({
   transports: ["internal", "hybrid"],
   created_at: "2026-11-27T10:00:00.000Z",
   activated_at: null,
+  channel: "desktop",
+  device_key: null,
   ...over,
 });
 
@@ -274,5 +283,114 @@ describe("consent:enroll --reset asks for the word first (fifth review, L6)", ()
     expect(t.lines).toEqual([
       "No terminal: nothing was sent. Run this in your own terminal.",
     ]);
+  });
+});
+
+describe("the phone pairing link and its QR code", () => {
+  const code = "A".repeat(42) + "_";
+  const origins = ["https://me.tail1.ts.net"];
+  const link = `https://me.tail1.ts.net/pair#${code}`;
+
+  it("is shown only as <an approvals app origin>/pair#<code>, and only when a phone link was asked for", () => {
+    expect(enrollmentLink(link, origins, "/pair")).toBe(link);
+    expect(() => enrollmentLink(link, origins)).toThrow("is not shown");
+    expect(() =>
+      enrollmentLink(
+        `https://me.tail1.ts.net/enroll#${code}`,
+        origins,
+        "/pair",
+      ),
+    ).toThrow("is not shown");
+  });
+
+  // Back to modules: a full block is two light ones, a space two dark ones.
+  const half: Record<string, [boolean, boolean]> = {
+    "\u2588": [false, false],
+    "\u2580": [false, true],
+    "\u2584": [true, false],
+    " ": [true, true],
+  };
+  const modules = (lines: string[]) =>
+    lines.flatMap((line) => {
+      const pairs = Array.from(line, (c) => half[c]);
+      expect(pairs.every(Boolean)).toBe(true);
+      return [pairs.map((p) => p![0]), pairs.map((p) => p![1])];
+    });
+
+  it("draws the link's QR code for a dark terminal, with the standard 4-module quiet zone", () => {
+    const lines = qrLines(link);
+    for (const line of lines) expect(forTerminal(line)).toBe(line);
+    const { data, size } = encode(link, { border: 4 });
+    expect(modules(lines).slice(0, size)).toEqual(data);
+    // The quiet zone is light: full blocks on a dark background.
+    expect(lines[0]).toBe("\u2588".repeat(size));
+    expect(lines[1]).toBe("\u2588".repeat(size));
+  });
+
+  it("draws it for a light terminal with --light: dark modules drawn, the quiet zone left blank", () => {
+    const lines = qrLines(link, { light: true });
+    for (const line of lines) expect(forTerminal(line)).toBe(line);
+    const { data, size } = encode(link, { border: 4, invert: true });
+    expect(modules(lines).slice(0, size)).toEqual(data);
+    expect(lines[0]).toBe(" ".repeat(size));
+    expect(lines[1]).toBe(" ".repeat(size));
+  });
+});
+
+describe("consent:enroll --phone asks for the code the phone shows", () => {
+  const run = (answers: string[], replies: PairingAnswer[]) => {
+    const asked: string[] = [];
+    const printed: string[] = [];
+    const sent: string[] = [];
+    const outcome = confirmPairing({
+      ask: (q) => {
+        asked.push(q);
+        const next = answers.shift();
+        return next === undefined
+          ? Promise.reject(new PromptAborted())
+          : Promise.resolve(next);
+      },
+      print: (line) => printed.push(line),
+      activate: (typed) => {
+        sent.push(typed);
+        return Promise.resolve(replies.shift()!);
+      },
+    });
+    return { outcome, asked, printed, sent };
+  };
+  const wrong = (attempts_left: number): PairingAnswer => ({
+    ok: false,
+    message: attempts_left
+      ? "That code doesn't match. Check your phone and type it again."
+      : "Three wrong codes: the pairing was cancelled and the new passkey deleted. Run pnpm consent:enroll --phone again.",
+    attempts_left,
+  });
+
+  it("activates on a match", async () => {
+    const r = run(["04HM-ASW9"], [{ ok: true }]);
+    expect(await r.outcome).toBe("activated");
+    expect(r.asked).toEqual([pairingQuestion]);
+    expect(r.sent).toEqual(["04HM-ASW9"]);
+  });
+
+  it("asks again while the API allows, and stops when it cancels", async () => {
+    const r = run(["a", "b", "c"], [wrong(2), wrong(1), wrong(0)]);
+    expect(await r.outcome).toBe("cancelled");
+    expect(r.sent).toEqual(["a", "b", "c"]);
+    expect(r.printed.at(-1)).toMatch(/^Three wrong codes/);
+  });
+
+  it("asks again after a mismatch, then activates", async () => {
+    const r = run(["a", "04HM-ASW9"], [wrong(2), { ok: true }]);
+    expect(await r.outcome).toBe("activated");
+    expect(r.printed).toEqual([
+      "That code doesn't match. Check your phone and type it again.",
+    ]);
+  });
+
+  it("stops on Ctrl-C or EOF, sending nothing more", async () => {
+    const r = run([], []);
+    await expect(r.outcome).rejects.toBeInstanceOf(PromptAborted);
+    expect(r.sent).toEqual([]);
   });
 });

@@ -1,8 +1,25 @@
-import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNotNull, isNull, notExists } from "drizzle-orm";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  PAIRING_TTL_MS,
+  normalizePairingCode,
+  pairingCode,
+  pairingInput,
+} from "@consent-layer/core";
+import { BadRequestException, ConflictException } from "@nestjs/common";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+} from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, authPasskey, authSession, enrollmentCodes } from "./db.js";
+import { parseDevicePublicKey } from "./device.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { providerName } from "./passkey-providers.js";
 import type { Via } from "./step-up.js";
@@ -19,15 +36,45 @@ const secret = () => randomBytes(32).toString("base64url");
 
 export const ENROLLMENT_REFUSED =
   "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.";
+/** Wrong pairing codes allowed: the third cancels the pairing and deletes the new passkey. */
+export const PAIRING_ATTEMPTS = 3;
+const PHONE_LINK =
+  "This is a phone pairing link. Scan the QR code in your terminal with your phone.";
+const DESKTOP_LINK =
+  "This link adds a passkey on a computer. Open it in your computer's browser, or run pnpm consent:enroll --phone to pair a phone.";
+const PAIRING_MISMATCH =
+  "That code doesn't match. Check your phone and type it again.";
+const PAIRING_CANCELLED =
+  "Three wrong codes: the pairing was cancelled and the new passkey deleted. Run pnpm consent:enroll --phone again.";
+const PAIRING_EXPIRED =
+  "The pairing code expired, so the new passkey was deleted. Run pnpm consent:enroll --phone again.";
+
+export type Channel = "desktop" | "phone";
 
 const hashOf = (code: string) =>
   createHash("sha256").update(code).digest("hex");
 
 type PasskeyRow = typeof authPasskey.$inferSelect;
+type EnrollmentRow = typeof enrollmentCodes.$inferSelect;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** A passkey as the terminal shows it: never its public key or full credential id. */
-function describePasskey(p: PasskeyRow) {
+/** The fingerprint of the device key a phone enrolment holds (null for a desktop one). */
+const enrolmentDevice = (row: EnrollmentRow) =>
+  row.devicePublicKey
+    ? (parseDevicePublicKey(row.devicePublicKey)?.fingerprint ?? null)
+    : null;
+
+const sameHash = (a: string, b: string | null) =>
+  b !== null &&
+  a.length === b.length &&
+  timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/**
+ * A passkey as the terminal shows it: never its public key or full credential id. A phone's
+ * passkey gets its channel and device key at activation; until then they come from its enrolment.
+ */
+function describePasskey(p: PasskeyRow, enrolment?: EnrollmentRow) {
+  const paired = p.deviceKeyFingerprint !== null;
   return {
     id: p.id,
     credential: ref(p.credentialID),
@@ -39,6 +86,14 @@ function describePasskey(p: PasskeyRow) {
     transports: p.transports ? p.transports.split(",").filter(Boolean) : [],
     created_at: p.createdAt?.toISOString() ?? null,
     activated_at: p.activatedAt?.toISOString() ?? null,
+    channel: (paired
+      ? p.channel
+      : (enrolment?.channel ?? p.channel)) as Channel,
+    device_key: paired
+      ? p.deviceKeyFingerprint
+      : enrolment
+        ? enrolmentDevice(enrolment)
+        : null,
   };
 }
 export type PasskeyView = ReturnType<typeof describePasskey>;
@@ -79,6 +134,7 @@ export class Enrollments {
   /** A new code: 256 random bits, base64url. Only its sha256 is stored. */
   async issue(
     via?: Via,
+    channel: Channel = "desktop",
   ): Promise<{ id: string; code: string; expires_at: string }> {
     const id = ulid(this.now());
     const code = secret();
@@ -87,12 +143,12 @@ export class Enrollments {
     await this.db.transaction(async (tx) => {
       await tx
         .insert(enrollmentCodes)
-        .values({ id, codeHash: hashOf(code), createdAt, expiresAt });
+        .values({ id, codeHash: hashOf(code), createdAt, expiresAt, channel });
       await this.audit.append(tx, [
         {
           event_type: "auth.enrollment.issued",
           actor: "user",
-          payload: { expires_at: expiresAt.toISOString(), ...via },
+          payload: { expires_at: expiresAt.toISOString(), channel, ...via },
         },
       ]);
     });
@@ -101,23 +157,28 @@ export class Enrollments {
 
   /**
    * Trades an unused, unexpired code for a handle (once: the code is spent). Null if the code is
-   * unknown, already traded, used or expired.
+   * unknown, already traded, used or expired. A phone's code needs the phone's device key and also
+   * answers with a one-time pairing token (5 minutes): the phone shows the code made from the token
+   * and its key, and only that code's hash is kept. A phone code without a key, or a computer's
+   * code with one, is refused (400) and not spent.
    */
   async exchange(
     code: string,
-  ): Promise<{ handle: string; expires_at: string } | null> {
+    deviceKey?: string,
+  ): Promise<{
+    handle: string;
+    expires_at: string;
+    pairing_token?: string;
+    pairing_expires_at?: string;
+  } | null> {
     if (!SECRET.test(code)) return null;
     const at = new Date(this.now());
     const handle = secret();
     const handleExpiresAt = new Date(this.now() + HANDLE_TTL_MS);
     return this.db.transaction(async (tx) => {
-      const opened = await tx
-        .update(enrollmentCodes)
-        .set({
-          redeemedAt: at,
-          handleHash: hashOf(handle),
-          handleExpiresAt,
-        })
+      const [row] = await tx
+        .select()
+        .from(enrollmentCodes)
         .where(
           and(
             eq(enrollmentCodes.codeHash, hashOf(code)),
@@ -126,16 +187,71 @@ export class Enrollments {
             gt(enrollmentCodes.expiresAt, at),
           ),
         )
-        .returning({ codeHash: enrollmentCodes.codeHash });
-      if (opened.length === 0) return null;
+        .for("update");
+      if (!row) return null;
+      const device =
+        deviceKey === undefined ? null : parseDevicePublicKey(deviceKey);
+      if (row.channel === "phone" && !device)
+        throw new BadRequestException({
+          message: PHONE_LINK,
+          code: "PHONE_LINK",
+        });
+      if (row.channel === "desktop" && deviceKey !== undefined)
+        throw new BadRequestException({
+          message: DESKTOP_LINK,
+          code: "DESKTOP_LINK",
+        });
+      const token = device ? secret() : undefined;
+      const pairingExpiresAt = device
+        ? new Date(this.now() + PAIRING_TTL_MS)
+        : null;
+      await tx
+        .update(enrollmentCodes)
+        .set({
+          redeemedAt: at,
+          handleHash: hashOf(handle),
+          handleExpiresAt,
+          ...(device && token
+            ? {
+                devicePublicKey: device.spki.toString("base64url"),
+                pairingCodeHash: hashOf(
+                  normalizePairingCode(
+                    pairingCode(
+                      hashOf(
+                        pairingInput({
+                          token,
+                          fingerprint: device.fingerprint,
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+                pairingExpiresAt,
+              }
+            : {}),
+        })
+        .where(eq(enrollmentCodes.codeHash, row.codeHash));
       await this.audit.append(tx, [
         {
           event_type: "auth.enrollment.opened",
           actor: "user",
-          payload: { handle_expires_at: handleExpiresAt.toISOString() },
+          payload: {
+            handle_expires_at: handleExpiresAt.toISOString(),
+            channel: row.channel,
+            ...(device ? { device: ref(device.fingerprint) } : {}),
+          },
         },
       ]);
-      return { handle, expires_at: handleExpiresAt.toISOString() };
+      return {
+        handle,
+        expires_at: handleExpiresAt.toISOString(),
+        ...(token && pairingExpiresAt
+          ? {
+              pairing_token: token,
+              pairing_expires_at: pairingExpiresAt.toISOString(),
+            }
+          : {}),
+      };
     });
   }
 
@@ -245,7 +361,7 @@ export class Enrollments {
       .from(authPasskey)
       .where(eq(authPasskey.credentialID, row.credentialId));
     if (passkey?.activatedAt)
-      return { status: "active", passkey: describePasskey(passkey) };
+      return { status: "active", passkey: describePasskey(passkey, row) };
     // Discarded, revoked or reset clear activateBy.
     if (!row.activateBy) return { status: "removed" };
     if (row.activateBy.getTime() <= now) return { status: "expired" };
@@ -255,52 +371,167 @@ export class Enrollments {
     return {
       status: "registered",
       activate_by: row.activateBy.toISOString(),
-      passkey: describePasskey(passkey),
+      passkey: describePasskey(passkey, row),
     };
   }
 
-  /** The terminal said yes: the passkey this link added can now sign in and confirm. */
-  async activate(id: string, via?: Via): Promise<PasskeyView> {
-    return this.db.transaction(async (tx) => {
-      const passkey = await this.pending(tx, id);
-      const [active] = await tx
-        .update(authPasskey)
-        .set({ activatedAt: new Date(this.now()) })
-        .where(
-          and(eq(authPasskey.id, passkey.id), isNull(authPasskey.activatedAt)),
-        )
-        .returning();
-      if (!active) throw new ConflictError("This passkey is already active");
-      await this.audit.append(tx, [
-        this.passkeyEvent("auth.passkey.activated", active, via),
-      ]);
-      return describePasskey(active);
-    });
+  /**
+   * The terminal said yes: the passkey this link added can now sign in and confirm. A phone's
+   * passkey needs the code the phone shows (`typed`): a wrong one is counted (committed before the
+   * refusal), and the third, or any code after the pairing expired, deletes the new passkey. The
+   * right one activates it with the phone's device key.
+   */
+  async activate(id: string, via?: Via, typed?: string): Promise<PasskeyView> {
+    const outcome = await this.db
+      .transaction(
+        async (
+          tx,
+        ): Promise<PasskeyView | { refused: string; left: number }> => {
+          const row = await this.locked(tx, id);
+          if (row.channel === "desktop" && typed !== undefined)
+            throw new BadRequestException(
+              "A computer's passkey is activated without a pairing code.",
+            );
+          if (row.channel === "phone" && typed === undefined)
+            throw new BadRequestException(
+              "Pairing a phone needs the code the phone shows (pairing_code).",
+            );
+          if (
+            row.channel === "phone" &&
+            row.pairingAttempts >= PAIRING_ATTEMPTS
+          )
+            return { refused: PAIRING_CANCELLED, left: 0 };
+          const passkey = await this.pending(tx, row);
+          if (row.channel === "phone") {
+            if (
+              !row.pairingExpiresAt ||
+              row.pairingExpiresAt <= new Date(this.now())
+            ) {
+              await this.remove(tx, passkey, row, via, "pairing expired");
+              return { refused: PAIRING_EXPIRED, left: 0 };
+            }
+            if (
+              !sameHash(
+                hashOf(normalizePairingCode(typed ?? "")),
+                row.pairingCodeHash,
+              )
+            ) {
+              const attempts = row.pairingAttempts + 1;
+              await tx
+                .update(enrollmentCodes)
+                .set({ pairingAttempts: attempts })
+                .where(eq(enrollmentCodes.codeHash, row.codeHash));
+              await this.audit.append(tx, [
+                {
+                  event_type: "auth.pairing.code_mismatch",
+                  actor: "user",
+                  payload: { attempts, ...via },
+                },
+              ]);
+              if (attempts < PAIRING_ATTEMPTS)
+                return {
+                  refused: PAIRING_MISMATCH,
+                  left: PAIRING_ATTEMPTS - attempts,
+                };
+              await this.remove(tx, passkey, row, via, "pairing code");
+              return { refused: PAIRING_CANCELLED, left: 0 };
+            }
+          }
+          const device = enrolmentDevice(row);
+          const [active] = await tx
+            .update(authPasskey)
+            .set({
+              activatedAt: new Date(this.now()),
+              ...(row.channel === "phone" && device
+                ? {
+                    channel: "phone",
+                    devicePublicKey: row.devicePublicKey,
+                    deviceKeyFingerprint: device,
+                  }
+                : {}),
+            })
+            .where(
+              and(
+                eq(authPasskey.id, passkey.id),
+                isNull(authPasskey.activatedAt),
+              ),
+            )
+            .returning();
+          if (!active)
+            throw new ConflictError("This passkey is already active");
+          await tx
+            .update(enrollmentCodes)
+            .set({ pairingCodeHash: null })
+            .where(eq(enrollmentCodes.codeHash, row.codeHash));
+          await this.audit.append(tx, [
+            this.passkeyEvent("auth.passkey.activated", active, via),
+          ]);
+          return describePasskey(active);
+        },
+      )
+      .catch((err: unknown) => {
+        // The same device key paired twice (unique): one key, one phone.
+        if (uniqueViolation(err))
+          throw new ConflictError("This phone's key is already paired.");
+        throw err;
+      });
+    if ("refused" in outcome)
+      throw new ConflictException({
+        message: outcome.refused,
+        attempts_left: outcome.left,
+      });
+    return outcome;
   }
 
   /** The terminal said no: the passkey this link added is deleted. */
   async discard(id: string, via?: Via): Promise<PasskeyView> {
     return this.db.transaction(async (tx) => {
-      const passkey = await this.pending(tx, id);
-      await tx.delete(authPasskey).where(eq(authPasskey.id, passkey.id));
-      await tx
-        .update(enrollmentCodes)
-        .set({ activateBy: null })
-        .where(eq(enrollmentCodes.id, id));
-      await this.audit.append(tx, [
-        this.passkeyEvent("auth.passkey.discarded", passkey, via),
-      ]);
-      return describePasskey(passkey);
+      const row = await this.locked(tx, id);
+      const passkey = await this.pending(tx, row);
+      await this.remove(tx, passkey, row, via);
+      return describePasskey(passkey, row);
     });
   }
 
-  /** Every passkey, active or waiting, newest first (the approver key's holder only). */
+  /** Deletes a pending passkey and forgets its enrolment's device key and code. */
+  private async remove(
+    tx: Tx,
+    passkey: PasskeyRow,
+    row: EnrollmentRow,
+    via?: Via,
+    reason?: string,
+  ): Promise<void> {
+    await tx.delete(authPasskey).where(eq(authPasskey.id, passkey.id));
+    await tx
+      .update(enrollmentCodes)
+      .set({ activateBy: null, devicePublicKey: null, pairingCodeHash: null })
+      .where(eq(enrollmentCodes.codeHash, row.codeHash));
+    const device = enrolmentDevice(row);
+    await this.audit.append(tx, [
+      this.passkeyEvent("auth.passkey.discarded", passkey, via, {
+        channel: row.channel,
+        ...(device ? { device: ref(device) } : {}),
+        ...(reason ? { reason } : {}),
+      }),
+    ]);
+  }
+
+  /**
+   * Every passkey, active or waiting, newest first (the approver key's holder only); a waiting
+   * phone's with the channel and device key its enrolment holds.
+   */
   async list(): Promise<PasskeyView[]> {
     const rows = await this.db
-      .select()
+      .select({ passkey: authPasskey, enrolment: enrollmentCodes })
       .from(authPasskey)
+      .leftJoin(
+        enrollmentCodes,
+        eq(enrollmentCodes.credentialId, authPasskey.credentialID),
+      )
       .orderBy(desc(authPasskey.createdAt));
-    return rows.map(describePasskey);
+    return rows.map(({ passkey, enrolment }) =>
+      describePasskey(passkey, enrolment ?? undefined),
+    );
   }
 
   /**
@@ -322,7 +553,7 @@ export class Enrollments {
         .returning({ id: authSession.id });
       await tx
         .update(enrollmentCodes)
-        .set({ activateBy: null })
+        .set({ activateBy: null, devicePublicKey: null, pairingCodeHash: null })
         .where(eq(enrollmentCodes.credentialId, gone.credentialID));
       await this.audit.append(tx, [
         this.passkeyEvent("auth.passkey.revoked", gone, via, {
@@ -371,14 +602,19 @@ export class Enrollments {
     return gone.length;
   }
 
-  /** The inactive passkey this enrolment added, while it may still be activated. */
-  private async pending(tx: Tx, id: string): Promise<PasskeyRow> {
+  /** The enrolment, locked for this transaction. */
+  private async locked(tx: Tx, id: string): Promise<EnrollmentRow> {
     const [row] = await tx
       .select()
       .from(enrollmentCodes)
       .where(eq(enrollmentCodes.id, id))
       .for("update");
     if (!row) throw new NotFoundError(`No enrolment ${id}`);
+    return row;
+  }
+
+  /** The inactive passkey this enrolment added, while it may still be activated. */
+  private async pending(tx: Tx, row: EnrollmentRow): Promise<PasskeyRow> {
     if (!row.credentialId)
       throw new ConflictError("No passkey has been added with this link yet");
     if (!row.activateBy || row.activateBy <= new Date(this.now()))
@@ -413,6 +649,10 @@ export class Enrollments {
         credential: ref(p.credentialID),
         aaguid: p.aaguid ?? null,
         provider: providerName(p.aaguid),
+        channel: p.channel,
+        ...(p.deviceKeyFingerprint
+          ? { device: ref(p.deviceKeyFingerprint) }
+          : {}),
         ...extra,
         ...via,
       },
@@ -434,8 +674,13 @@ export class Enrollments {
         .where(isNull(enrollmentCodes.consumedAt));
       await tx
         .update(enrollmentCodes)
-        .set({ activateBy: null })
-        .where(isNotNull(enrollmentCodes.activateBy));
+        .set({ activateBy: null, devicePublicKey: null, pairingCodeHash: null })
+        .where(
+          or(
+            isNotNull(enrollmentCodes.activateBy),
+            isNotNull(enrollmentCodes.devicePublicKey),
+          ),
+        );
       const counts = { sessions: sessions.length, passkeys: passkeys.length };
       await this.audit.append(tx, [
         {

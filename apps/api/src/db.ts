@@ -10,6 +10,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import {
   bigint,
   boolean,
+  check,
   customType,
   index,
   integer,
@@ -254,8 +255,20 @@ export const authPasskey = pgTable(
      * an inactive passkey cannot sign in or confirm anything, and is deleted after ten minutes.
      */
     activatedAt: instant(),
+    /** `phone` once a paired phone's activation copied its device key here; else `desktop`. */
+    channel: text().notNull().default("desktop"),
+    /** A paired phone's ECDSA P-256 public key (SPKI, base64url): its step-ups and requests are signed with it. */
+    devicePublicKey: text(),
+    /** sha256 (hex) of that key's SPKI: what the phone's signed requests name. */
+    deviceKeyFingerprint: text().unique(),
   },
-  (t) => [index("auth_passkey_user_idx").on(t.userId)],
+  (t) => [
+    index("auth_passkey_user_idx").on(t.userId),
+    check(
+      "auth_passkey_channel_check",
+      sql`${t.channel} in ('desktop', 'phone')`,
+    ),
+  ],
 );
 
 /** Better Auth's rate-limit counters, in the database so a restart does not reset them. */
@@ -273,20 +286,38 @@ export const authRateLimit = pgTable("auth_rate_limit", {
  * added (`credentialId`) and until when the terminal may activate it (`activateBy`). Only sha256
  * hashes of codes and handles are kept.
  */
-export const enrollmentCodes = pgTable("auth_enrollment_codes", {
-  codeHash: text().primaryKey(),
-  /** What `pnpm consent:enroll` asks about while it waits. */
-  id: text().unique(),
-  createdAt: instant().notNull(),
-  expiresAt: instant().notNull(),
-  redeemedAt: instant(),
-  handleHash: text().unique(),
-  handleExpiresAt: instant(),
-  consumedAt: instant(),
-  /** The passkey this enrolment added: one enrolment per credential id, ever. */
-  credentialId: text().unique(),
-  activateBy: instant(),
-});
+export const enrollmentCodes = pgTable(
+  "auth_enrollment_codes",
+  {
+    codeHash: text().primaryKey(),
+    /** What `pnpm consent:enroll` asks about while it waits. */
+    id: text().unique(),
+    createdAt: instant().notNull(),
+    expiresAt: instant().notNull(),
+    redeemedAt: instant(),
+    handleHash: text().unique(),
+    handleExpiresAt: instant(),
+    consumedAt: instant(),
+    /** The passkey this enrolment added: one enrolment per credential id, ever. */
+    credentialId: text().unique(),
+    activateBy: instant(),
+    /** `phone`: a `/pair` link, redeemed with a device key and activated with the code the phone shows. */
+    channel: text().notNull().default("desktop"),
+    /** The phone's device key, from the redeem until activation copies it to the passkey. */
+    devicePublicKey: text(),
+    /** sha256 of the code the phone shows (normalised); the token it is made from is never stored. */
+    pairingCodeHash: text(),
+    pairingExpiresAt: instant(),
+    /** Wrong codes typed so far: the third cancels the pairing. */
+    pairingAttempts: smallint().notNull().default(0),
+  },
+  (t) => [
+    check(
+      "auth_enrollment_codes_channel_check",
+      sql`${t.channel} in ('desktop', 'phone')`,
+    ),
+  ],
+);
 
 /** Step-up challenges: each bound to one session, operation and target, used at most once. */
 export const stepUps = pgTable("auth_step_ups", {

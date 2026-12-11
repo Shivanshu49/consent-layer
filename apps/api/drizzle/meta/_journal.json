@@ -71,6 +71,13 @@
       "when": 1796930330573,
       "tag": "0009_actions_agent_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796972536967,
+      "tag": "0010_phone_pairing",
+      "breakpoints": true
     }
   ]
 }

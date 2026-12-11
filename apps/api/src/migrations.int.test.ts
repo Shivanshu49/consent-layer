@@ -90,3 +90,55 @@ describe("upgrading from passkey activation (0007)", () => {
     }
   });
 });
+
+describe("upgrading to phone pairing (0010)", () => {
+  it("marks every passkey and enrolment from before it as a desktop one", async () => {
+    const database = `t_${randomBytes(6).toString("hex")}`;
+    const admin = new pg.Client({ connectionString: inject("ownerUrl") });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(inject("ownerUrl"));
+    url.pathname = `/${database}`;
+
+    const old = new pg.Pool({ connectionString: url.toString() });
+    await migrate(drizzle(old), {
+      migrationsFolder: migrationsUpTo("0009_actions_agent_idx"),
+    });
+    await old.query(
+      "insert into auth_user (id, name, email, email_verified) values ('owner', 'Owner', 'owner@consent-layer.invalid', true)",
+    );
+    await old.query(
+      "insert into auth_passkey (id, public_key, user_id, credential_id, counter, device_type, backed_up, activated_at) values ('pk', 'key', 'owner', 'cred', 0, 'singleDevice', false, now())",
+    );
+    await old.query(
+      "insert into auth_enrollment_codes (code_hash, id, created_at, expires_at) values ('h', 'e', now(), now())",
+    );
+    await old.end();
+
+    const { close } = await openDb(url.toString());
+    await close();
+    const after = new pg.Pool({ connectionString: url.toString() });
+    try {
+      expect(
+        (
+          await after.query(
+            "select channel, device_key_fingerprint from auth_passkey",
+          )
+        ).rows,
+      ).toEqual([{ channel: "desktop", device_key_fingerprint: null }]);
+      expect(
+        (
+          await after.query(
+            "select channel, pairing_attempts from auth_enrollment_codes",
+          )
+        ).rows,
+      ).toEqual([{ channel: "desktop", pairing_attempts: 0 }]);
+      await expect(
+        after.query("update auth_passkey set channel = 'tablet'"),
+      ).rejects.toThrow(/check/);
+    } finally {
+      await after.end();
+    }
+  });
+});
