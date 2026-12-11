@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
@@ -68,7 +69,8 @@ export function SignInForm() {
       </div>
       <p className={styles.hint}>
         No passkey yet? Run <code>pnpm consent:enroll</code> in your terminal
-        and open the link it shows.
+        and open the link it shows. On a phone:{" "}
+        <Link href="/pair">Pair this phone</Link>.
       </p>
     </>
   );

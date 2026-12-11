@@ -9,7 +9,8 @@ import { Browser, codeOf } from "../test/browser.js";
 import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
-import { enroll } from "./enroll.js";
+import { approverClient } from "./approver-client.js";
+import { confirmPairing, enroll, sendPairingCode } from "./enroll.js";
 import { ENROLLMENT_REFUSED, ref } from "./enrollments.js";
 
 let t: TestApi;
@@ -259,6 +260,29 @@ describe("pairing a phone", () => {
         device: ref(device.fingerprint),
       }),
     ]);
+  });
+
+  it.each([
+    [
+      "with a space, as the phone shows it",
+      (code: string) => code.replace("-", " "),
+    ],
+    ["without spaces", (code: string) => code.replace("-", "")],
+  ])("the terminal accepts the code typed %s", async (_, typed) => {
+    const { id, right } = await registered();
+    const printed: string[] = [];
+    const call = approverClient(t.base, t.env.approverSecret);
+    const outcome = await confirmPairing({
+      ask: () => Promise.resolve(typed(right)),
+      print: (line) => printed.push(line),
+      activate: (code) => sendPairingCode(call, id, code),
+    });
+    expect(outcome).toBe("activated");
+    expect(printed).toEqual([]);
+    const { rows } = await t.sql.query(
+      "select activated_at is not null as active from auth_passkey",
+    );
+    expect(rows).toEqual([{ active: true }]);
   });
 
   it("lists phones and desktops with what they are", async () => {

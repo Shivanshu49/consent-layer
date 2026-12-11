@@ -9,7 +9,14 @@ import { addPasskey, passkeyError } from "../../lib/passkey";
 import styles from "../auth.module.css";
 
 type State =
-  "loading" | "missing" | "incomplete" | "ready" | "pending" | "used" | "done";
+  | "loading"
+  | "missing"
+  | "incomplete"
+  | "ready"
+  | "pending"
+  | "used"
+  | "phone"
+  | "done";
 
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const Redeemed = z.object({ handle: z.string(), expires_at: z.string() });
@@ -49,7 +56,8 @@ export function EnrollForm() {
 
   // The button is gone in these states: move focus to what replaced it, so it is read out.
   useEffect(() => {
-    if (state === "done" || state === "used") focusTarget.current?.focus();
+    if (state === "done" || state === "used" || state === "phone")
+      focusTarget.current?.focus();
   }, [state]);
 
   async function add() {
@@ -72,7 +80,11 @@ export function EnrollForm() {
         err.code !== "FORWARDER_MISMATCH"
       )
         setState("used");
-      else {
+      // A phone's link: nothing was spent, and only the phone can use it.
+      else if (err instanceof ApiError && err.code === "PHONE_LINK") {
+        setError(err.reason);
+        setState("phone");
+      } else {
         setError(passkeyError(err));
         setState("ready");
       }
@@ -150,15 +162,21 @@ export function EnrollForm() {
           </p>
         </div>
       )}
-      {state === "used" && (
+      {(state === "used" || state === "phone") && (
         <p
           ref={focusTarget}
           tabIndex={-1}
           role="alert"
           className={`${styles.error} enter`}
         >
-          This link was used or has expired. Run{" "}
-          <code>pnpm consent:enroll</code> for a new one.
+          {state === "used" ? (
+            <>
+              This link was used or has expired. Run{" "}
+              <code>pnpm consent:enroll</code> for a new one.
+            </>
+          ) : (
+            error
+          )}
         </p>
       )}
     </>

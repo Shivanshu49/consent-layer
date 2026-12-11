@@ -4,6 +4,7 @@ import {
   clearHeld,
   enrolAndActivate,
   enrolmentLink,
+  phoneLink,
   proposeHeld,
   proposeStaged,
   signIn,
@@ -118,6 +119,113 @@ test("enrolment", async ({ page, context }) => {
   await page.getByRole("button", { name: "Add passkey" }).click();
   await alert(page, "This link was used or has expired");
   await shoot(page, "enroll-used-link");
+});
+
+/** As iOS Safari (a tab: false) or the Home Screen app (true) report themselves. */
+const asIos = (page: Page, standalone: boolean) =>
+  page.addInitScript((value) => {
+    Object.defineProperty(Navigator.prototype, "standalone", {
+      configurable: true,
+      get: () => value,
+    });
+  }, standalone);
+
+test("phone pairing", async ({ page, context }) => {
+  await page.goto("/pair");
+  await shoot(page, "pair-no-link");
+  await page.goto("/pair#short");
+  await shoot(page, "pair-incomplete-link");
+
+  const loading = await context.newPage();
+  await loading.route("**/_next/static/chunks/*.js", (route) => route.abort());
+  await loading.goto("/pair");
+  await shoot(loading, "pair-loading");
+  await loading.close();
+
+  const auth = await virtualAuthenticator(page);
+  const { url } = await phoneLink();
+  await page.goto(url);
+  await shoot(page, "pair-idle");
+
+  await auth.setVerified(false);
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  await alert(page, "Cancelled");
+  await shoot(page, "pair-error");
+
+  await auth.setVerified(true);
+  const release = await hold(page, "**/api/auth/passkey/verify-registration");
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  await page
+    .getByRole("button", { name: "Waiting for your passkey…" })
+    .waitFor();
+  await shoot(page, "pair-pending");
+  release();
+  await page
+    .getByRole("heading", { name: "Type this code in your terminal" })
+    .waitFor();
+  await shoot(page, "pair-code");
+
+  // Signing in before the terminal has the code: the API says what to do.
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await alert(page, "not active yet");
+  await shoot(page, "pair-code-not-active");
+
+  await page.goto(url);
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  await alert(page, "This link was used or has expired");
+  await shoot(page, "pair-used-link");
+
+  const desktop = await enrolmentLink();
+  await page.goto(desktop.url.replace("/enroll#", "/pair#"));
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  await alert(page, "This link adds a passkey on a computer");
+  await shoot(page, "pair-computer-link");
+
+  const phone = await phoneLink();
+  await page.goto(phone.url.replace("/pair#", "/enroll#"));
+  await page.getByRole("button", { name: "Add passkey" }).click();
+  await alert(page, "This is a phone pairing link");
+  await shoot(page, "enroll-phone-link");
+
+  const safari = await context.newPage();
+  await asIos(safari, false);
+  await safari.goto((await phoneLink()).url);
+  await shoot(safari, "pair-ios-safari-tab");
+  await context.grantPermissions(["clipboard-write"]);
+  await safari.getByRole("button", { name: "Copy link" }).click();
+  await safari.getByRole("button", { name: "Link copied" }).waitFor();
+  await shoot(safari, "pair-ios-link-copied");
+  await safari.goto((await phoneLink()).url);
+  await safari.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => Promise.reject(new Error("refused")) },
+    }),
+  );
+  await safari.getByRole("button", { name: "Copy link" }).click();
+  await alert(safari, "Couldn't copy the link");
+  await shoot(safari, "pair-ios-copy-failed");
+  await safari.close();
+
+  const app = await context.newPage();
+  await asIos(app, true);
+  await virtualAuthenticator(app);
+  await app.goto("/pair");
+  await shoot(app, "pair-home-screen-paste");
+  await app.getByLabel("Pairing link").fill("https://example.com/");
+  await app.getByRole("button", { name: "Pair this phone" }).click();
+  await alert(app, "This isn't a pairing link");
+  await shoot(app, "pair-home-screen-not-a-link");
+  await app.close();
+
+  const privateTab = await context.newPage();
+  await privateTab.addInitScript(() => {
+    Object.defineProperty(window, "indexedDB", { get: () => undefined });
+  });
+  await privateTab.goto((await phoneLink()).url);
+  await privateTab.getByRole("button", { name: "Pair this phone" }).click();
+  await alert(privateTab, "can't keep the phone's key");
+  await shoot(privateTab, "pair-no-storage");
+  await privateTab.close();
 });
 
 test("signed-in shell and kill switch", async ({ page, context }) => {

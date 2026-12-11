@@ -1,0 +1,246 @@
+import {
+  deviceRequestMessage,
+  formatDeviceProof,
+  pairingCode,
+  pairingInput,
+  stepUpMessage,
+} from "@consent-layer/core/phone";
+
+/**
+ * The phone's device key: ECDSA P-256, made at pairing by this browser, with a private key that
+ * can never be exported. It lives in IndexedDB (database `consent-layer`, store `device`): the
+ * key under `"key"`, the time of the last request proof under `"last-at"`. The service worker
+ * reads the same record (Task 7). Pairing again replaces it.
+ */
+export const DEVICE_DB = "consent-layer";
+export const DEVICE_STORE = "device";
+
+export interface StoredKey {
+  privateKey: CryptoKey;
+  /** Lowercase hex sha256 of the public key's SPKI. */
+  fingerprint: string;
+}
+
+/** Where the key is kept: IndexedDB in the browser, a Map in the unit tests. */
+export interface KeyStore {
+  get(): Promise<StoredKey | undefined>;
+  put(k: StoredKey): Promise<void>;
+  /** The time for the next request proof: `max(now, last + 1)`, kept for the next call. */
+  nextAt(now: number): Promise<number>;
+}
+
+/** IndexedDB is missing or refused (private browsing): the key could not be kept. */
+export class NoKeyStore extends Error {
+  constructor() {
+    super(
+      "This browser can't keep the phone's key. Turn off private browsing, then open the link again.",
+    );
+    this.name = "NoKeyStore";
+  }
+}
+
+/** An iPhone's Safari tab: the Home Screen app keeps its own storage. */
+export class OutsideHomeScreen extends Error {
+  constructor() {
+    super("Add Consent Layer to your Home Screen first.");
+    this.name = "OutsideHomeScreen";
+  }
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") return reject(new NoKeyStore());
+    let open: IDBOpenDBRequest;
+    try {
+      open = indexedDB.open(DEVICE_DB, 1);
+    } catch {
+      return reject(new NoKeyStore());
+    }
+    open.onupgradeneeded = () => open.result.createObjectStore(DEVICE_STORE);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(new NoKeyStore());
+    open.onblocked = () => reject(new NoKeyStore());
+  });
+}
+
+/** One transaction on the store; resolves with what `work` reported once it has committed. */
+async function transact<T>(
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore, report: (value: T) => void) => void,
+): Promise<T> {
+  const db = await openDb();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(DEVICE_STORE, mode);
+      let value: T | undefined;
+      work(tx.objectStore(DEVICE_STORE), (v) => (value = v));
+      tx.oncomplete = () => resolve(value as T);
+      tx.onerror = tx.onabort = () => reject(new NoKeyStore());
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const isStoredKey = (v: unknown): v is StoredKey =>
+  typeof v === "object" &&
+  v !== null &&
+  (v as StoredKey).privateKey instanceof CryptoKey &&
+  typeof (v as StoredKey).fingerprint === "string" &&
+  /^[0-9a-f]{64}$/.test((v as StoredKey).fingerprint);
+
+/** IndexedDB. `nextAt` reads and writes in one readwrite transaction: two tabs never share an `at`. */
+export const browserStore: KeyStore = {
+  get: () =>
+    transact<StoredKey | undefined>("readonly", (store, report) => {
+      const read = store.get("key");
+      read.onsuccess = () =>
+        report(isStoredKey(read.result) ? read.result : undefined);
+    }),
+  put: (k) =>
+    transact<undefined>("readwrite", (store) => {
+      store.put(k, "key");
+    }),
+  nextAt: (now) =>
+    transact<number>("readwrite", (store, report) => {
+      const read = store.get("last-at");
+      read.onsuccess = () => {
+        const last = typeof read.result === "number" ? read.result : 0;
+        const at = Math.max(now, last + 1);
+        store.put(at, "last-at");
+        report(at);
+      };
+    }),
+};
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+const hex = (bytes: ArrayBuffer) =>
+  Array.from(new Uint8Array(bytes), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+function base64url(bytes: ArrayBuffer): string {
+  let binary = "";
+  for (const b of new Uint8Array(bytes)) binary += String.fromCharCode(b);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+const sha256hex = async (data: BufferSource) =>
+  hex(await crypto.subtle.digest("SHA-256", data));
+
+/**
+ * True in an iPhone's or iPad's Safari tab: only iOS Safari defines `navigator.standalone`, and
+ * it is true only in a Home Screen app. Push reaches only the Home Screen app, which has storage
+ * of its own, so a key made in the tab would never be the app's.
+ */
+export function iosOutsideHomeScreen(): boolean {
+  if (typeof navigator === "undefined" || !("standalone" in navigator))
+    return false;
+  const standalone = (navigator as { standalone?: unknown }).standalone;
+  const displayMode =
+    typeof matchMedia === "function" &&
+    matchMedia("(display-mode: standalone)").matches;
+  return standalone !== true && !displayMode;
+}
+
+/**
+ * A new device key, made in memory: `publicKey` (SPKI, base64url) goes to the API with the
+ * pairing code; `keep()` stores it, replacing any old one, once the pairing has worked (so a used
+ * link never breaks this phone's current pairing). Refuses in an iOS Safari tab, and when the
+ * browser cannot keep it (checked first, before anything is sent).
+ */
+export async function createDeviceKey(store: KeyStore = browserStore): Promise<{
+  publicKey: string;
+  fingerprint: string;
+  keep(): Promise<void>;
+}> {
+  if (iosOutsideHomeScreen()) throw new OutsideHomeScreen();
+  try {
+    await store.get();
+  } catch {
+    throw new NoKeyStore();
+  }
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+  const fingerprint = await sha256hex(spki);
+  return {
+    publicKey: base64url(spki),
+    fingerprint,
+    keep: async () => {
+      try {
+        await store.put({ privateKey: pair.privateKey, fingerprint });
+      } catch {
+        throw new NoKeyStore();
+      }
+    },
+  };
+}
+
+/** This browser's device key, or null (none kept, or no IndexedDB). */
+export async function deviceKey(
+  store: KeyStore = browserStore,
+): Promise<StoredKey | null> {
+  try {
+    return (await store.get()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The code the phone shows, to type in the terminal: core's, from the token and the fingerprint. */
+export async function phoneCode(
+  token: string,
+  fingerprint: string,
+): Promise<string> {
+  return pairingCode(
+    await sha256hex(utf8(pairingInput({ token, fingerprint }))),
+  );
+}
+
+const sign = async (key: StoredKey, message: string) =>
+  base64url(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key.privateKey,
+      utf8(message),
+    ),
+  );
+
+/**
+ * The `x-consent-device` header for one request: `body` exactly as sent (`null` for a GET, `{}`
+ * for a POST without one), `path` the API path with its query (no `/api`). Null without a key.
+ */
+export async function deviceProof(
+  method: string,
+  path: string,
+  body: unknown,
+  now = Date.now(),
+  store: KeyStore = browserStore,
+): Promise<string | null> {
+  const key = await deviceKey(store);
+  if (!key) return null;
+  const at = await store.nextAt(now);
+  return formatDeviceProof({
+    key: key.fingerprint,
+    at,
+    signature: await sign(
+      key,
+      deviceRequestMessage({ method, path, body, at }),
+    ),
+  });
+}
+
+/** The device key's part of a step-up proof, or null without a key. */
+export async function signStepUp(
+  f: Parameters<typeof stepUpMessage>[0],
+  store: KeyStore = browserStore,
+): Promise<{ key: string; signature: string } | null> {
+  const key = await deviceKey(store);
+  if (!key) return null;
+  return { key: key.fingerprint, signature: await sign(key, stepUpMessage(f)) };
+}

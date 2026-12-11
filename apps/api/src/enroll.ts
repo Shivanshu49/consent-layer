@@ -173,7 +173,7 @@ export function describeNewPasskey(p: Passkey): string[] {
   ];
 }
 
-export const pairingQuestion = "Type the code your phone shows (XXXX-XXXX): ";
+export const pairingQuestion = "Type the code your phone shows (XXXX XXXX): ";
 
 /** The API's answer to a typed pairing code. */
 export type PairingAnswer =

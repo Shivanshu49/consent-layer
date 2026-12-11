@@ -183,6 +183,74 @@ export async function enrolAndActivate(page: Page): Promise<void> {
   );
 }
 
+/** A new phone pairing link, as `pnpm consent:enroll --phone` gets it. */
+export async function phoneLink(): Promise<{ id: string; url: string }> {
+  const res = await approver("POST", "/enrollments", { channel: "phone" });
+  expect(res.status).toBe(200);
+  return res.body as { id: string; url: string };
+}
+
+/**
+ * The device key's fingerprint this page's browser keeps in IndexedDB, or null. Never creates the
+ * database: an empty one would have no store for the app to open.
+ */
+export function storedFingerprint(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      new Promise<string | null>((resolve) => {
+        const open = indexedDB.open("consent-layer");
+        open.onupgradeneeded = () => open.transaction?.abort();
+        open.onerror = () => resolve(null);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (!db.objectStoreNames.contains("device")) {
+            db.close();
+            resolve(null);
+            return;
+          }
+          const read = db
+            .transaction("device")
+            .objectStore("device")
+            .get("key");
+          read.onsuccess = () => {
+            db.close();
+            const kept = read.result as { fingerprint?: unknown } | undefined;
+            resolve(
+              typeof kept?.fingerprint === "string" ? kept.fingerprint : null,
+            );
+          };
+          read.onerror = () => resolve(null);
+        };
+      }),
+  );
+}
+
+/**
+ * Pairs this page as a phone with its authenticator, as the user does: the QR link, Pair this
+ * phone, the code it shows typed in the terminal (the approver API's activate), then Sign in.
+ */
+export async function pairPhone(
+  page: Page,
+): Promise<{ fingerprint: string; passkeyId: string }> {
+  const { id, url } = await phoneLink();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  // Typed as the phone shows it, with the space.
+  const code = page.getByText(/^[0-9A-Z]{4} [0-9A-Z]{4}$/);
+  await expect(code).toBeVisible();
+  const activated = await approver("POST", `/enrollments/${id}/activate`, {
+    pairing_code: await code.innerText(),
+  });
+  expect(activated.status).toBe(200);
+  const { id: passkeyId, device_key } = activated.body as {
+    id: string;
+    device_key: string;
+  };
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/:\d+\/$/);
+  return { fingerprint: device_key, passkeyId };
+}
+
 /** Signs in with this page's authenticator and waits for the app. */
 export async function signIn(page: Page): Promise<void> {
   await page.goto("/sign-in");
