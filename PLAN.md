@@ -187,6 +187,7 @@ consent-layer/
 - [ ] `pnpm consent:setup` run twice at once (P2.1b2a sixth review): each removes stale temp files at start, so one can delete the other's temp file mid-write. The loser reports a problem and nothing is half-written; a lock file in the key directory would end it.
 - [ ] Compose resolves a relative `XDG_CONFIG_HOME` against `infra/` (P2.1b2a sixth review): its interpolation cannot ignore one, as core and setup do. `infra/check-secrets.sh` reports the mismatch (the path it checked and where setup writes) before compose starts.
 - [ ] Enrolment by pasted code instead of a link fragment (P2.1b review): the page removes the code from the address bar once it has loaded, but the browser's history can keep the full link (the code is single-use and lasts 10 minutes).
+- [ ] `pnpm consent:audit acknowledge` (P2.1c review): approver-only, typed word, records the acknowledgement in the audit chain, for an anchor-file problem after a crash.
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 
 > Targets and prices are working estimates; revise after launch data.
