@@ -144,7 +144,6 @@ export async function startTestApi({
     forwarderSecret: randomBytes(32),
     webOrigins: [WEB_ORIGIN],
     rpId: "localhost",
-    browserApprovals: true,
     // An anchor file of its own per test API.
     auditAnchorFile: join(
       mkdtempSync(join(tmpdir(), "consent-anchor-")),
@@ -351,7 +350,7 @@ export async function startTestApi({
     reset: async () => {
       await sql.query("truncate actions, policy_revisions, gateways");
       await sql.query(
-        "truncate auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups",
+        "truncate auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen",
       );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.

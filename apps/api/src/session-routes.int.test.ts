@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Browser } from "../test/browser.js";
-import { signedInBrowser } from "../test/enrol.js";
+import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import {
   DELAY_SENDS,
   GATEWAY,
@@ -29,7 +29,8 @@ import { ROUTE_METADATA, type StepUpSpec } from "./http.js";
 
 // Every route a browser session can call without a passkey proof must never loosen anything: the
 // rules in force (denies, limits, delays), how limits are counted (confirmed gateways), the kill
-// switch, or held actions. An agent driving the signed-in browser can call all of these.
+// switch, or held actions. An agent driving the signed-in desktop browser can call all of these
+// but the ones that need the phone's device key; a paired phone can call those too.
 
 let t: TestApi;
 beforeAll(async () => {
@@ -98,6 +99,7 @@ const DOCS_WRITE = { ...SEND, action: "docs.write", params_preview: [] };
 interface World {
   browser: Browser;
   key: SoftAuthenticator;
+  phone: Awaited<ReturnType<typeof pairPhone>>;
   pendingAction: string;
   stagedAction: string;
   pendingRevision: { id: string; content_hash: string };
@@ -107,8 +109,8 @@ interface World {
 /**
  * A world with something to lose: a confirmed revision (a deny, two delays, a limit), a pending
  * one from another gateway that tightens it (a second deny and limit, one delay dropped), two
- * confirmed gateways, an unconfirmed one, an action waiting for approval, a staged one, and a
- * signed-in browser.
+ * confirmed gateways, an unconfirmed one, an action waiting for approval, a staged one, a
+ * signed-in desktop browser and a paired phone.
  */
 async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
   await api.reset();
@@ -159,9 +161,11 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
   if (killSwitch) await api.sql.query("update settings set kill_switch = true");
 
   const { browser, key } = await signedInBrowser(api);
+  const phone = await pairPhone(api);
   return {
     browser,
     key,
+    phone,
     pendingAction: asked.id,
     stagedAction: staged.id,
     pendingRevision: pending,
@@ -222,6 +226,8 @@ interface Case {
   call: (w: World) => [method: "GET" | "POST", path: string, body?: unknown];
   /** Without a passkey proof: does the session get through? */
   session: "allowed" | "refused";
+  /** Only with the phone's device proof (a desktop session gets 403 DEVICE_KEY). */
+  device?: true;
   killSwitch?: boolean;
 }
 
@@ -240,6 +246,12 @@ const CASES: Case[] = [
     route: "GET /actions/:id",
     call: (w) => ["GET", `/actions/${w.pendingAction}`],
     session: "allowed",
+  },
+  {
+    route: "GET /actions/:id/params",
+    call: (w) => ["GET", `/actions/${w.pendingAction}/params`],
+    session: "allowed",
+    device: true,
   },
   {
     route: "GET /agents",
@@ -345,6 +357,7 @@ const CASES: Case[] = [
       { op: "approve", target: w.pendingAction },
     ],
     session: "allowed",
+    device: true,
   },
 ];
 
@@ -355,18 +368,25 @@ describe("routes a browser session can call", () => {
     );
   });
 
-  for (const [i, c] of CASES.entries()) {
-    const label = `${c.route} #${i}${c.killSwitch ? " (kill switch on)" : ""}`;
-    it(`${label}: ${c.session} without a proof, and never loosens anything`, async () => {
-      const w = await world(c.killSwitch ?? false);
-      const before = await state();
-      const [method, path, body] = c.call(w);
-      const reply = await w.browser.fetch(method, path, body);
-      if (c.session === "allowed") expect(reply.status, label).toBe(200);
-      else expect(reply.status, label).toBe(403);
-      expect(loosened(before, await state()), label).toEqual([]);
-    });
-  }
+  for (const [i, c] of CASES.entries())
+    for (const as of ["desktop", "phone"] as const) {
+      const label = `${c.route} #${i}${c.killSwitch ? " (kill switch on)" : ""} from the ${as}`;
+      const allowed = c.session === "allowed" && (as === "phone" || !c.device);
+      it(`${label}: ${allowed ? "allowed" : "refused"} without a step-up proof, and never loosens anything`, async () => {
+        const w = await world(c.killSwitch ?? false);
+        const before = await state();
+        const [method, path, body] = c.call(w);
+        // The phone sends a device proof with every request, as its page does.
+        const reply =
+          as === "phone"
+            ? await w.phone.request(method, path, body)
+            : await w.browser.fetch(method, path, body);
+        expect(reply.status, label).toBe(allowed ? 200 : 403);
+        if (as === "desktop" && c.device)
+          expect(reply.body, label).toMatchObject({ code: "DEVICE_KEY" });
+        expect(loosened(before, await state()), label).toEqual([]);
+      });
+    }
 
   it("the check itself catches each kind of loosening (approver token, no proof needed)", async () => {
     const w = await world(true);
@@ -390,8 +410,9 @@ describe("routes a browser session can call", () => {
 });
 
 /**
- * A proof the API would accept for exactly this request if browser approvals were on: a challenge
- * for the route's own operation, target and hash, in this client's session, signed by its passkey.
+ * A proof a desktop session could make for exactly this request, if it ever got a challenge: one
+ * for the route's own operation, target and hash, in this client's session, signed by its passkey,
+ * with no device key (it has none).
  */
 async function validProof(
   api: TestApi,
@@ -445,16 +466,7 @@ async function validProof(
   };
 }
 
-describe("CONSENT_BROWSER_APPROVALS=off, the default: no session loosens anything, however it was opened", () => {
-  let off: TestApi;
-  beforeAll(async () => {
-    off = await startTestApi({
-      env: { browserApprovals: false },
-      freshDatabase: true,
-    });
-  });
-  afterAll(() => off.close());
-
+describe("desktop sessions never loosen anything, however they were opened", () => {
   const loosening = CASES.filter((c) => c.session === "refused");
   it("covers every step-up route", () => {
     const stepUpRoutes = sessionReachable()
@@ -469,19 +481,19 @@ describe("CONSENT_BROWSER_APPROVALS=off, the default: no session loosens anythin
   for (const [i, c] of loosening.entries()) {
     const label = `${c.route} #${i}${c.killSwitch ? " (kill switch on)" : ""}`;
     it(`${label}: refused to a browser's and a script's session, even with a valid passkey proof`, async () => {
-      const w = await world(c.killSwitch ?? false, off);
+      const w = await world(c.killSwitch ?? false);
       // The same passkey signed in again by a plain HTTP client: no fetch metadata, only the
       // headers it chose to send.
-      const script = new Browser(off.base, WEB_ORIGIN, null);
+      const script = new Browser(t.base, WEB_ORIGIN, null);
       expect((await script.signIn(w.key)).status).toBe(200);
       for (const [client, as] of [
         [w.browser, "browser"],
         [script, "script"],
       ] as const) {
         const [method, path, body] = c.call(w);
-        const before = await state(off);
+        const before = await state();
         const { op, target, hash, proof } = await validProof(
-          off,
+          t,
           client,
           w.key,
           c.route,
@@ -493,9 +505,9 @@ describe("CONSENT_BROWSER_APPROVALS=off, the default: no session loosens anythin
           step_up: proof,
         });
         expect(reply.status, `${as}: ${label}`).toBe(403);
-        expect(JSON.stringify(reply.body), `${as}: ${label}`).toContain(
-          "CONSENT_BROWSER_APPROVALS=off",
-        );
+        expect(reply.body, `${as}: ${label}`).toMatchObject({
+          code: "DEVICE_KEY",
+        });
         // No challenge to answer either.
         const asked = await client.fetch("POST", "/step-up", {
           op,
@@ -503,27 +515,25 @@ describe("CONSENT_BROWSER_APPROVALS=off, the default: no session loosens anythin
           ...(hash ? { content_hash: hash } : {}),
         });
         expect(asked.status, `${as}: POST /step-up for ${op}`).toBe(403);
-        expect(loosened(before, await state(off)), `${as}: ${label}`).toEqual(
-          [],
-        );
+        expect(asked.body, `${as}: POST /step-up for ${op}`).toMatchObject({
+          code: "DEVICE_KEY",
+        });
+        expect(loosened(before, await state()), `${as}: ${label}`).toEqual([]);
       }
     });
   }
 
-  it("still lets a session read and tighten, and the approver key loosen", async () => {
-    const w = await world(false, off);
-    for (const c of CASES.filter(
-      (c) => c.session === "allowed" && c.route !== "POST /step-up",
-    )) {
+  it("still lets a desktop session read, deny, cancel and stop, and the approver key loosen", async () => {
+    const w = await world(false);
+    for (const c of CASES.filter((c) => c.session === "allowed" && !c.device)) {
       const [method, path, body] = c.call(w);
       const reply = await w.browser.fetch(method, path, body);
       // A second cancel/deny of the same action is a 409; anything but a 403 is fine here.
       expect(reply.status, c.route).not.toBe(403);
     }
-    const again = await world(false, off);
+    const again = await world(false);
     expect(
-      (await off.user("POST", `/actions/${again.pendingAction}/approve`))
-        .status,
+      (await t.user("POST", `/actions/${again.pendingAction}/approve`)).status,
     ).toBe(200);
   });
 });

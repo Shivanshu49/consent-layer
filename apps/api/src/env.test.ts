@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BROWSER_APPROVALS_ON, loadEnv } from "./env.js";
+import { BROWSER_APPROVALS_REMOVED, loadEnv } from "./env.js";
 
 const key = () => randomBytes(32).toString("base64");
 const dir = mkdtempSync(join(tmpdir(), "consent-env-"));
@@ -181,24 +181,16 @@ describe("loadEnv", () => {
     ).toThrowError(/^forwarder\.key is missing\. Run pnpm consent:setup\.$/);
   });
 
-  it("refuses browser approvals unless CONSENT_BROWSER_APPROVALS=on (fail closed), and anything else", () => {
-    expect(loadEnv(base()).browserApprovals).toBe(false);
-    expect(loadEnv(base()).warnings).not.toContain(BROWSER_APPROVALS_ON);
-    expect(
-      loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: "off" }).browserApprovals,
-    ).toBe(false);
-    for (const value of ["no", "ON", "true", "1", ""])
-      expect(
-        () => loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: value }),
-        value,
-      ).toThrow("CONSENT_BROWSER_APPROVALS");
-  });
-
-  it("turning browser approvals on logs a loud warning", () => {
-    const on = loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: "on" });
-    expect(on.browserApprovals).toBe(true);
-    expect(on.warnings).toContain(BROWSER_APPROVALS_ON);
-    expect(BROWSER_APPROVALS_ON).toMatch(/^!!! SECURITY: .* !!!$/);
+  it("CONSENT_BROWSER_APPROVALS was removed: any value still loads, with one warning, and turns nothing on", () => {
+    expect(loadEnv(base()).warnings).not.toContain(BROWSER_APPROVALS_REMOVED);
+    for (const value of ["on", "off", "junk", ""]) {
+      const env = loadEnv({ ...base(), CONSENT_BROWSER_APPROVALS: value });
+      expect(env.warnings, value).toContain(BROWSER_APPROVALS_REMOVED);
+      expect(env, value).not.toHaveProperty("browserApprovals");
+    }
+    expect(BROWSER_APPROVALS_REMOVED).toBe(
+      "CONSENT_BROWSER_APPROVALS was removed: approve in your terminal or on a paired phone (docs/phone.md).",
+    );
   });
 
   it("serves the approvals app on localhost by default; the passkey RP ID is its hostname", () => {

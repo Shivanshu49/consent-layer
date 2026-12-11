@@ -78,6 +78,13 @@
       "when": 1796972536967,
       "tag": "0010_phone_pairing",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796975355417,
+      "tag": "0011_device_requests_seen",
+      "breakpoints": true
     }
   ]
 }

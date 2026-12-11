@@ -20,6 +20,7 @@ import {
   createAuth,
   getSession,
 } from "./auth.js";
+import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
@@ -59,7 +60,7 @@ export class AppModule {
       webOrigins: readonly string[];
       enrollments: Enrollments;
       stepUps: StepUps;
-      browserApprovals: boolean;
+      devices: DeviceKeys;
     },
   ): DynamicModule {
     return {
@@ -81,7 +82,7 @@ export class AppModule {
               browser?.sessions,
               browser?.webOrigins,
               browser?.stepUps,
-              browser?.browserApprovals,
+              browser?.devices,
             ),
           inject: [Reflector],
         },
@@ -120,16 +121,6 @@ export async function createApi(
   );
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
-  // Opting in to browser approvals is recorded every time the API starts with it (no record, no
-  // start): the audit log shows when sessions could loosen anything.
-  if (env.browserApprovals)
-    await audit.appendNow([
-      {
-        event_type: "settings.browser_approvals",
-        actor: "system",
-        payload: { on: true, source: "CONSENT_BROWSER_APPROVALS" },
-      },
-    ]);
   const policies = new PoliciesService(db, audit, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
   const service = new ActionsService(
@@ -146,6 +137,7 @@ export async function createApi(
   const signInFailures = new SignInFailures(now);
   const auth = createAuth(db, env, enrollments, audit, signInFailures);
   const stepUps = new StepUps(db, audit, env, now);
+  const devices = new DeviceKeys(db, now);
   const logger = new Logger("Sweep");
   const warn = (err: unknown) =>
     logger.warn(err instanceof Error ? err.name : "sweep failed");
@@ -157,7 +149,8 @@ export async function createApi(
   };
   /**
    * Once a minute: overdue held actions, audit checkpoints, used and expired step-ups and
-   * Better Auth challenges, passkeys left inactive, failure summaries.
+   * Better Auth challenges, phone request proofs past their window, passkeys left inactive,
+   * failure summaries.
    */
   const sweepOnce = async () => {
     await Promise.all([
@@ -166,6 +159,7 @@ export async function createApi(
         .then(() => audit.checkpointIfDue())
         .catch(warn),
       stepUps.sweep().catch(warn),
+      devices.sweep().catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
       // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
@@ -190,7 +184,7 @@ export async function createApi(
         webOrigins: env.webOrigins,
         enrollments,
         stepUps,
-        browserApprovals: env.browserApprovals,
+        devices,
       },
     ),
     { logger: logLevels },

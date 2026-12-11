@@ -1,4 +1,5 @@
 import {
+  DEVICE_HEADER,
   IllegalTransitionError,
   type TokenScope,
   verifyServiceToken,
@@ -19,6 +20,8 @@ import {
 import type { Reflector } from "@nestjs/core";
 import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
+import { type DeviceKeys, deviceKeyRefused } from "./device.js";
+import { ref } from "./enrollments.js";
 import type { LooseningOp, StepUps, Via } from "./step-up.js";
 import {
   ConflictError,
@@ -31,6 +34,7 @@ const SCOPES = "consent-layer/scopes";
 const BEARER_ONLY = "consent-layer/bearer-only";
 const STEP_UP = "consent-layer/step-up";
 const EFFECT = "consent-layer/effect";
+const DEVICE_PROOF = "consent-layer/device-proof";
 /** The route metadata TokenGuard reads (tests walk every route with it). */
 export const ROUTE_METADATA = {
   PUBLIC,
@@ -38,6 +42,7 @@ export const ROUTE_METADATA = {
   BEARER_ONLY,
   STEP_UP,
   EFFECT,
+  DEVICE_PROOF,
 } as const;
 const ALL_SCOPES: readonly TokenScope[] = ["gateway", "approver"];
 
@@ -62,6 +67,11 @@ export interface ScopedRequest {
   consentSession?: SessionInfo;
   /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
   consentVia?: Via;
+  /** Set by TokenGuard when a session sent a valid device proof (@DeviceProof routes). */
+  consentDevice?: { passkeyId: string; fingerprint: string };
+  /** The path and query as the API received them (Express). */
+  originalUrl?: string;
+  url?: string;
 }
 
 export interface StepUpSpec {
@@ -91,12 +101,20 @@ export type SessionEffect = "none" | "tightens";
  */
 export const Effect = (effect: SessionEffect) => SetMetadata(EFFECT, effect);
 
+/**
+ * A route a session may call only with a paired phone's request proof (`x-consent-device`, signed
+ * by its device key over this method, path and body): the held params, step-up challenges. A
+ * desktop session has no device key, so it gets 403 `DEVICE_KEY`. `"optional"` (deny): a session
+ * may call it without a proof, but a proof it sends must verify, and the audit then names the
+ * phone (`via: "device"`); a bad proof is refused, never taken as a session-only request. The
+ * approver key's Bearer token needs none.
+ */
+export const DeviceProof = (need: "required" | "optional" = "required") =>
+  SetMetadata(DEVICE_PROOF, need);
+
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const routeId = (req: ScopedRequest) => req.params?.id ?? "";
-
-export const BROWSER_APPROVALS_OFF =
-  "Approving and loosening from the browser are off (CONSENT_BROWSER_APPROVALS=off): use the approver key from your own terminal";
 
 /** Looks up the session behind a request's cookie. */
 export type SessionLookup = (
@@ -158,7 +176,8 @@ interface HttpResponse {
  * own secret. A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
  * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
- * CSRF checks; never as the gateway.
+ * CSRF checks, and on @DeviceProof routes with a paired phone's request proof; never as the
+ * gateway.
  */
 export class TokenGuard implements CanActivate {
   constructor(
@@ -167,8 +186,7 @@ export class TokenGuard implements CanActivate {
     private readonly sessions: SessionLookup = () => Promise.resolve(null),
     private readonly webOrigins: readonly string[] = [],
     private readonly stepUps?: StepUps,
-    /** CONSENT_BROWSER_APPROVALS=off: no step-up operation from a session, proof or not. */
-    private readonly browserApprovals = true,
+    private readonly devices?: DeviceKeys,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -202,6 +220,15 @@ export class TokenGuard implements CanActivate {
         req.consentScope = "approver";
         req.consentSession = session;
         req.consentVia = { via: "session" };
+        const device = this.reflector.get<"required" | "optional" | undefined>(
+          DEVICE_PROOF,
+          context.getHandler(),
+        );
+        if (
+          device === "required" ||
+          (device === "optional" && req.headers[DEVICE_HEADER] !== undefined)
+        )
+          await this.deviceProof(req);
         await this.stepUp(spec, req, session);
         return true;
       }
@@ -226,6 +253,22 @@ export class TokenGuard implements CanActivate {
     throw new UnauthorizedException("Invalid or expired token");
   }
 
+  /** For a session on a @DeviceProof route: the phone's proof for exactly this request. */
+  private async deviceProof(req: ScopedRequest): Promise<void> {
+    if (!this.devices) throw deviceKeyRefused();
+    const header = req.headers[DEVICE_HEADER];
+    const device = await this.devices.verifyRequest(
+      typeof header === "string" ? header : undefined,
+      {
+        method: req.method,
+        path: req.originalUrl ?? req.url ?? "",
+        body: req.method === "GET" ? null : (req.body ?? {}),
+      },
+    );
+    req.consentDevice = device;
+    req.consentVia = { via: "device", device: ref(device.fingerprint) };
+  }
+
   /**
    * For a session on a @StepUp route: verifies and uses up the body's `step_up` proof. The proof
    * is taken out of the body either way, so the route's strict schema never sees it.
@@ -242,22 +285,19 @@ export class TokenGuard implements CanActivate {
       req.body = rest;
     }
     if (!spec || (spec.when && !spec.when(req))) return;
-    if (!this.browserApprovals)
-      throw new ForbiddenException(BROWSER_APPROVALS_OFF);
     if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
     const hash = spec.hash
       ? isRecord(req.body) && typeof req.body.content_hash === "string"
         ? req.body.content_hash
         : ""
       : undefined;
-    const { credential } = await this.stepUps.verify(
+    req.consentVia = await this.stepUps.verify(
       session,
       proof,
       spec.op,
       spec.target(req),
       hash,
     );
-    req.consentVia = { via: "passkey", credential };
   }
 }
 

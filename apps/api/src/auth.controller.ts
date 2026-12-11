@@ -15,6 +15,7 @@ import { z } from "zod";
 import { ENROLLMENT_REFUSED, Enrollments } from "./enrollments.js";
 import {
   BearerOnly,
+  DeviceProof,
   Effect,
   Public,
   Scopes,
@@ -52,17 +53,19 @@ export class AuthController {
   ) {}
 
   /**
-   * A passkey challenge for one loosening operation (`{op, target, content_hash?}`); answer it
-   * and send the result as `step_up` with that operation. Sessions only.
+   * A challenge for one loosening operation (`{op, target, content_hash?}`), for a paired phone
+   * only (its request proof): answer it with the phone's passkey and device key and send the
+   * result as `step_up` with that operation. Sessions only.
    */
   @Post("step-up")
   @HttpCode(200)
   @Scopes("approver")
   @Effect("none")
+  @DeviceProof()
   stepUp(@Req() req: ScopedRequest, @Body() body: unknown) {
     if (!req.consentSession)
       throw new BadRequestException("Approver tokens need no step-up");
-    return this.stepUps.begin(req.consentSession, body);
+    return this.stepUps.begin(req.consentSession, body, req.consentDevice);
   }
 
   /**

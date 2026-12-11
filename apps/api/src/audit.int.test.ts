@@ -24,11 +24,7 @@ afterEach(async () => {
   await Promise.all(apis.splice(0).map((a) => a.close()));
 });
 async function fresh() {
-  // Browser approvals off (the default): with them on, the API's first event records that.
-  const t = await startTestApi({
-    freshDatabase: true,
-    env: { browserApprovals: false },
-  });
+  const t = await startTestApi({ freshDatabase: true });
   apis.push(t);
   await t.reset();
   return t;

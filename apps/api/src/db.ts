@@ -334,6 +334,16 @@ export const stepUps = pgTable("auth_step_ups", {
   consumedAt: instant(),
 });
 
+/**
+ * Phone request proofs already accepted, until their window ends: `sha256(fingerprint + "\n" +
+ * signed message)`. Keyed on the message, not the signature (an ECDSA signature can be rewritten
+ * into a second valid one). In Postgres, so a restart or a second API process remembers too.
+ */
+export const deviceRequestsSeen = pgTable("device_requests_seen", {
+  hash: text().primaryKey(),
+  expiresAt: instant().notNull(),
+});
+
 /** What Better Auth's Drizzle adapter reads and writes, by its model names. */
 export const authSchema = {
   user: authUser,
@@ -359,6 +369,7 @@ export const schema = {
   authRateLimit,
   enrollmentCodes,
   stepUps,
+  deviceRequestsSeen,
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
@@ -379,6 +390,9 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   );
   await db.execute(
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert, delete on device_requests_seen to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

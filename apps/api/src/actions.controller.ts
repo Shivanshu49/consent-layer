@@ -23,7 +23,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
-  BearerOnly,
+  DeviceProof,
   Effect,
   Scopes,
   type ScopedRequest,
@@ -144,14 +144,15 @@ export class ActionsController {
   }
 
   /**
-   * A held action's params, every one of them, decrypted for the approver key's holder (the
-   * terminal now, the paired phone later), only known credential formats masked: the trusted
-   * display shows what you approve. Never a session: the desktop browser is not a trusted
-   * display, and this is the one place params are readable.
+   * A held action's params, every one of them, decrypted for a trusted display (the approver key's
+   * holder, or a paired phone with its device proof), only known credential formats masked: the
+   * trusted display shows what you approve. Never a session alone: the desktop browser is not a
+   * trusted display, and this is the one place params are readable.
    */
   @Get("actions/:id/params")
   @Scopes("approver")
-  @BearerOnly()
+  @Effect("none")
+  @DeviceProof()
   params(@Param("id") id: string) {
     return this.actions.params(parse(Ulid, id));
   }
@@ -172,10 +173,15 @@ export class ActionsController {
     return this.actions.approve(parse(Ulid, id), req.consentVia);
   }
 
+  /**
+   * Any session may deny (it only tightens, like the kill switch on). A phone sends its device
+   * proof, so the audit names it; a proof that is sent must verify.
+   */
   @Post("actions/:id/deny")
   @HttpCode(200)
   @Scopes("approver")
   @Effect("tightens")
+  @DeviceProof("optional")
   deny(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.actions.deny(parse(Ulid, id), req.consentVia);
   }
