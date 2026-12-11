@@ -24,6 +24,14 @@
     "./terminal": {
       "types": "./dist/terminal.d.ts",
       "default": "./dist/terminal.js"
+    },
+    "./describe": {
+      "types": "./dist/describe.d.ts",
+      "default": "./dist/describe.js"
+    },
+    "./phone": {
+      "types": "./dist/phone.d.ts",
+      "default": "./dist/phone.js"
     }
   },
   "files": [
