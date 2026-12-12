@@ -65,10 +65,12 @@ test("an approver token is never forwarded: through the app the API sees a sessi
   request,
 }) => {
   const res = await request.get("/api/actions", {
-    headers: { authorization: `Bearer ${token("approver")}` },
+    headers: {
+      authorization: `Bearer ${token("approver", "GET", "/actions")}`,
+    },
   });
   expect(res.status()).toBe(401);
-  // Straight to the API the same token works.
+  // Straight to the API, a token signed for that request works.
   expect((await approver("GET", "/actions")).status).toBe(200);
 });
 

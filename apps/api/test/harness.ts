@@ -15,6 +15,7 @@ import {
   type ProposeResponse,
   ProposeResponseSchema,
   RevisionViewSchema,
+  requestBinding,
   signServiceToken,
 } from "@consent-layer/core";
 import pg from "pg";
@@ -177,9 +178,16 @@ export async function startTestApi({
   // The owner: tests inspect (and tamper with) the database through it.
   const sql = new pg.Pool({ connectionString: urlFor(database) });
 
+  // Approver tokens are bound to their one request, as the CLIs sign them.
   const tokens = {
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
-    approver: () => signServiceToken(env.approverSecret, "approver"),
+    approver: (method: string, path: string, body?: unknown) =>
+      signServiceToken(
+        env.approverSecret,
+        "approver",
+        Date.now(),
+        requestBinding(method, path, body),
+      ),
   };
   /** As the gateway by default; pass a token (or null for none) to test the guard. */
   const call = async (
@@ -202,14 +210,21 @@ export async function startTestApi({
   };
   /** As the user: approve, deny, cancel, read, kill switch. */
   const user = (method: "GET" | "POST", path: string, body?: unknown) =>
-    call(method, path, body, tokens.approver());
+    call(method, path, body, tokens.approver(method, path, body));
   const ok = async (
     method: "GET" | "POST",
     path: string,
     body?: unknown,
     as: keyof typeof tokens = "gateway",
   ) => {
-    const reply = await call(method, path, body, tokens[as]());
+    const reply = await call(
+      method,
+      path,
+      body,
+      as === "approver"
+        ? tokens.approver(method, path, body)
+        : tokens.gateway(),
+    );
     if (reply.status !== 200)
       throw new Error(
         `${method} ${path}: ${reply.status} ${JSON.stringify(reply.body)}`,

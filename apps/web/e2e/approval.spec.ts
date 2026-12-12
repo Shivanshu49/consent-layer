@@ -464,7 +464,7 @@ test("a desktop page cannot approve on any path through the app", async ({
         params: await send("GET", `/actions/${id}/params`),
       };
     },
-    { id, bearer: token("approver") },
+    { id, bearer: token("approver", "POST", `/actions/${id}/approve`, {}) },
   );
   expect(replies.stepUp.status).toBe(403);
   expect(replies.stepUp.text).toContain("DEVICE_KEY");

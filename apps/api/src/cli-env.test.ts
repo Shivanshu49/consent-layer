@@ -13,13 +13,20 @@ function folder(dotenv?: string): string {
 
 const DOTENV = "CONSENT_WEB_ORIGINS=https://me.tail1.ts.net\nAPI_PORT=4001\n";
 
-describe("cliEnv (what the consent:* commands read: the environment, then .env)", () => {
-  it("reads CONSENT_WEB_ORIGINS and API_PORT from .env", () => {
+describe("cliEnv (what the consent:* commands read)", () => {
+  it("reads CONSENT_WEB_ORIGINS from .env, but never the API's address: a file in the project must not pick where approver tokens go", () => {
     expect(cliEnv({}, folder(DOTENV))).toEqual({
       webOrigins: "https://me.tail1.ts.net",
       originsFrom: ".env",
-      apiUrl: "http://127.0.0.1:4001",
+      apiUrl: "http://127.0.0.1:3001",
     });
+    expect(
+      cliEnv({}, folder("CONSENT_API_URL=http://127.0.0.1:9999\n")).apiUrl,
+    ).toBe("http://127.0.0.1:3001");
+    // A port .env gets wrong is not an error either: it is not read.
+    expect(cliEnv({}, folder("API_PORT=abc\n")).apiUrl).toBe(
+      "http://127.0.0.1:3001",
+    );
   });
 
   it("lets the environment win, and counts an empty value as unset", () => {
@@ -34,14 +41,16 @@ describe("cliEnv (what the consent:* commands read: the environment, then .env)"
       apiUrl: "http://127.0.0.1:5001",
     });
     expect(
-      cliEnv({ CONSENT_WEB_ORIGINS: "" }, folder(DOTENV)).originsFrom,
-    ).toBe(".env");
+      cliEnv({ CONSENT_WEB_ORIGINS: "", API_PORT: "" }, folder(DOTENV)),
+    ).toMatchObject({ originsFrom: ".env", apiUrl: "http://127.0.0.1:3001" });
   });
 
   it("takes CONSENT_API_URL over API_PORT", () => {
     expect(
-      cliEnv({ CONSENT_API_URL: "http://127.0.0.1:7001" }, folder(DOTENV))
-        .apiUrl,
+      cliEnv(
+        { CONSENT_API_URL: "http://127.0.0.1:7001", API_PORT: "5001" },
+        folder(DOTENV),
+      ).apiUrl,
     ).toBe("http://127.0.0.1:7001");
   });
 
@@ -53,10 +62,7 @@ describe("cliEnv (what the consent:* commands read: the environment, then .env)"
     });
   });
 
-  it("refuses an API_PORT that is not a port, naming where it came from", () => {
-    expect(() => cliEnv({}, folder("API_PORT=abc\n"))).toThrow(
-      "API_PORT in .env must be a port number (1-65535)",
-    );
+  it("refuses an API_PORT in the environment that is not a port", () => {
     expect(() => cliEnv({ API_PORT: "70000" }, folder())).toThrow(
       "API_PORT in the environment must be a port number (1-65535)",
     );

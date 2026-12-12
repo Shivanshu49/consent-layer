@@ -1,4 +1,4 @@
-import { signServiceToken } from "@consent-layer/core";
+import { requestBinding, signServiceToken } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -104,6 +104,50 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     const crossed = signServiceToken(t.env.approverSecret, "gateway");
     expect((await t.call("POST", "/actions", {}, crossed)).status).toBe(401);
     expect((await t.get(id)).status).toBe("pending_approval");
+  });
+
+  it("takes an approver token only for the one request it was signed for", async () => {
+    const { id } = await t.propose();
+    const { id: other } = await t.propose({
+      params: { to: "carol@example.com", subject: "Other", body: "Hi" },
+    });
+    expect(other).not.toBe(id);
+    const signed = (method: string, path: string, body?: unknown) =>
+      signServiceToken(
+        t.env.approverSecret,
+        "approver",
+        Date.now(),
+        requestBinding(method, path, body),
+      );
+    const approve = `/actions/${id}/approve`;
+    // Unbound (what a token copied from anywhere looks like), or bound to anything else: 401.
+    for (const token of [
+      signServiceToken(t.env.approverSecret, "approver"),
+      signed("GET", "/actions"),
+      signed("POST", `/actions/${other}/approve`),
+      signed("POST", `/actions/${id}/deny`),
+      signed("POST", approve, { x: 1 }),
+      signed("GET", approve),
+    ])
+      expect((await t.call("POST", approve, undefined, token)).status).toBe(
+        401,
+      );
+    expect((await t.get(id)).status).toBe("pending_approval");
+    expect(
+      (
+        await t.call(
+          "GET",
+          "/actions?after=0",
+          undefined,
+          signed("GET", "/actions"),
+        )
+      ).status,
+    ).toBe(401);
+    // Bound to exactly this request: it approves.
+    expect(
+      (await t.call("POST", approve, undefined, signed("POST", approve)))
+        .status,
+    ).toBe(200);
   });
 
   it("lets the gateway withdraw a held proposal (its reply was lost), nothing else", async () => {

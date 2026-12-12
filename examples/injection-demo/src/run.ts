@@ -21,7 +21,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readKeyFile, signServiceToken } from "@consent-layer/core";
+import {
+  readKeyFile,
+  requestBinding,
+  signServiceToken,
+} from "@consent-layer/core";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
@@ -290,6 +294,8 @@ export async function runDemo(
     const token = signServiceToken(
       readKeyFile("approver", join(keys, "approver.key")),
       "approver",
+      Date.now(),
+      requestBinding("GET", "/audit/verify"),
     );
     const audit = (await (
       await fetch(`${apiUrl}/audit/verify`, {

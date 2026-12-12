@@ -19,6 +19,7 @@ import {
   readSecretFile,
   sessionSecretFile,
   signServiceToken,
+  requestBinding,
   verifyServiceToken,
   looksLikeCredential,
   secretsInConfig,
@@ -169,6 +170,77 @@ describe("token scopes", () => {
       JSON.stringify({ sub: "approver", iat: now, exp: now + 1000 }),
     ).toString("base64url");
     expect(verifyServiceToken(secret, `${edited}.${sig}`, "approver")).toBe(
+      false,
+    );
+  });
+});
+
+describe("request binding", () => {
+  const secret = randomBytes(32);
+  const ID = "01KC0000000000000000000000";
+  const bound = (method: string, path: string, body?: unknown) =>
+    signServiceToken(
+      secret,
+      "approver",
+      Date.now(),
+      requestBinding(method, path, body),
+    );
+  const verifiesFor = (
+    token: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ) =>
+    verifyServiceToken(
+      secret,
+      token,
+      "approver",
+      Date.now(),
+      requestBinding(method, path, body),
+    );
+
+  it("a bound token verifies only for its own method, path with query and body", () => {
+    const approve = bound("POST", `/actions/${ID}/approve`);
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/approve`)).toBe(true);
+    // A POST without a body is {} on both sides; keys in any order are one body.
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/approve`, {})).toBe(
+      true,
+    );
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/deny`)).toBe(false);
+    expect(verifiesFor(approve, "GET", `/actions/${ID}/approve`)).toBe(false);
+    expect(
+      verifiesFor(approve, "POST", `/actions/${ID}/approve`, { x: 1 }),
+    ).toBe(false);
+    const confirm = bound("POST", "/policies/revisions/r/confirm", {
+      content_hash: "a",
+      note: "b",
+    });
+    expect(
+      verifiesFor(confirm, "POST", "/policies/revisions/r/confirm", {
+        note: "b",
+        content_hash: "a",
+      }),
+    ).toBe(true);
+    const page = bound("GET", "/actions?after=a");
+    expect(verifiesFor(page, "GET", "/actions?after=a")).toBe(true);
+    expect(verifiesFor(page, "GET", "/actions?after=b")).toBe(false);
+    expect(verifiesFor(page, "GET", "/actions")).toBe(false);
+  });
+
+  it("a GET has no body, whatever is passed", () => {
+    expect(requestBinding("GET", "/audit", { a: 1 })).toBe(
+      requestBinding("GET", "/audit"),
+    );
+  });
+
+  it("where a binding is asked for, a token without one never verifies; where none is, a bound one still does", () => {
+    const plain = signServiceToken(secret, "approver");
+    expect(verifiesFor(plain, "GET", "/actions")).toBe(false);
+    expect(verifyServiceToken(secret, plain, "approver")).toBe(true);
+    const page = bound("GET", "/actions");
+    expect(verifyServiceToken(secret, page, "approver")).toBe(true);
+    // A binding no request can have (the API's answer to a body it can't bind) matches nothing.
+    expect(verifyServiceToken(secret, page, "approver", Date.now(), "")).toBe(
       false,
     );
   });

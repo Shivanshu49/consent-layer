@@ -2,6 +2,7 @@ import {
   DEVICE_HEADER,
   IllegalTransitionError,
   type TokenScope,
+  requestBinding,
   verifyServiceToken,
 } from "@consent-layer/core";
 import {
@@ -184,7 +185,7 @@ interface HttpResponse {
 
 /**
  * Every route needs `Authorization: Bearer <token>` of one of its @Scopes, each verified with its
- * own secret. A valid token of another scope is a 403 (a gateway token cannot approve), anything
+ * own secret (an approver token only for the request it was signed for). A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
  * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
  * CSRF checks, and on @DeviceProof routes with a paired phone's request proof; never as the
@@ -248,8 +249,25 @@ export class TokenGuard implements CanActivate {
       typeof header === "string" && header.startsWith("Bearer ")
         ? header.slice("Bearer ".length)
         : undefined;
+    // An approver token is good for the one request it was signed for (requestBinding).
+    let request = "";
+    try {
+      request = requestBinding(
+        req.method,
+        req.originalUrl ?? req.url ?? "",
+        req.body,
+      );
+    } catch {
+      // A body canonical JSON cannot hold: no token is bound to it.
+    }
     const verifies = (scope: TokenScope) =>
-      verifyServiceToken(this.secrets[scope], token, scope);
+      verifyServiceToken(
+        this.secrets[scope],
+        token,
+        scope,
+        Date.now(),
+        scope === "approver" ? request : undefined,
+      );
     const scope = allowed.find(verifies);
     if (scope) {
       req.consentScope = scope;

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   type TokenScope,
   readKeyFile,
+  requestBinding,
   signServiceToken,
 } from "@consent-layer/core/secrets";
 import AxeBuilder from "@axe-core/playwright";
@@ -32,11 +33,24 @@ export function freePort(): Promise<number> {
   });
 }
 
-/** A one-minute token signed with the throwaway key of that scope (what the CLI and gateway send). */
-export function token(scope: TokenScope): string {
+/**
+ * A one-minute token signed with the throwaway key of that scope (what the CLI and gateway send);
+ * an approver token is bound to its one request, as the CLI signs it.
+ */
+export function token(
+  scope: TokenScope,
+  method = "GET",
+  path = "/",
+  body?: unknown,
+): string {
   const file = scope === "approver" ? "approver.key" : "service.key";
   const dir = process.env.E2E_CONFIG_DIR ?? "";
-  return signServiceToken(readKeyFile(file, join(dir, file)), scope);
+  return signServiceToken(
+    readKeyFile(file, join(dir, file)),
+    scope,
+    Date.now(),
+    scope === "approver" ? requestBinding(method, path, body) : undefined,
+  );
 }
 
 /** Straight to the API with the approver key, as `pnpm consent:*` does. */
@@ -66,7 +80,7 @@ async function bearer(
   const res = await fetch(`${process.env.E2E_API_URL}${path}`, {
     method,
     headers: {
-      authorization: `Bearer ${token(scope)}`,
+      authorization: `Bearer ${token(scope, method, path, body)}`,
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
