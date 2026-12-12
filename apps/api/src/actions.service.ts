@@ -238,8 +238,9 @@ export class ActionsService {
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
-    /** Called after a new ask is committed (web push); must not throw or wait. */
-    private readonly notify: () => void = () => undefined,
+    /** After a waiting list change commits. The deciding phone refreshes locally. */
+    private readonly notify: (exceptPasskeyId?: string) => void = () =>
+      undefined,
   ) {}
 
   close(): void {
@@ -301,7 +302,7 @@ export class ActionsService {
     set: ActionUpdate,
     actor: Actor,
     via?: Via,
-  ): Promise<number> {
+  ): Promise<ActionRow[]> {
     for (const status of from) assertTransition(status, to);
     const at = new Date(this.now());
     const moved = await tx
@@ -321,7 +322,7 @@ export class ActionsService {
         transition(row, from.length === 1 ? from[0] : null, actor, via),
       ),
     );
-    return moved.length;
+    return moved;
   }
 
   private async killSwitch(tx: Tx, lock: "share" | "update"): Promise<boolean> {
@@ -581,6 +582,7 @@ export class ActionsService {
         via,
       );
     });
+    if (row.decision === "ASK") this.notify();
     return view(row);
   }
 
@@ -608,6 +610,7 @@ export class ActionsService {
         "agent",
       );
     });
+    if (row.decision === "ASK") this.notify();
     return view(row);
   }
 
@@ -615,8 +618,13 @@ export class ActionsService {
    * `shown`: the hash of the params the trusted display showed (core `heldParamsMessage` over them as
    * `GET /actions/:id/params` sends them). Refused unless it is the held params' own.
    */
-  async approve(id: string, via?: Via, shown?: string): Promise<ActionView> {
-    const { row, conflict } = await this.db.transaction(async (tx) => {
+  async approve(
+    id: string,
+    via?: Via,
+    shown?: string,
+    passkeyId?: string,
+  ): Promise<ActionView> {
+    const { row, conflict, expired } = await this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
@@ -627,6 +635,7 @@ export class ActionsService {
         // Too late: record the expiry (committed), then refuse.
         return {
           row: await this.expireRow(tx, row),
+          expired: true,
           conflict: "Cannot approve: the approval window has closed",
         };
       }
@@ -667,19 +676,22 @@ export class ActionsService {
         conflict: undefined,
       };
     });
+    if (expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
+    this.notify(passkeyId);
     this.ready.emit("ready");
     return view(row);
   }
 
-  async deny(id: string, via?: Via): Promise<ActionView> {
-    const { row, conflict } = await this.db.transaction(async (tx) => {
+  async deny(id: string, via?: Via, passkeyId?: string): Promise<ActionView> {
+    const { row, conflict, expired } = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
         return { row, conflict: `Cannot deny: the action is ${row.status}` };
       if (this.isPast(row.expiresAt))
         return {
           row: await this.expireRow(tx, row),
+          expired: true,
           conflict: "Cannot deny: the approval window has closed",
         };
       return {
@@ -694,7 +706,9 @@ export class ActionsService {
         conflict: undefined,
       };
     });
+    if (expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
+    this.notify(passkeyId);
     return view(row);
   }
 
@@ -726,7 +740,7 @@ export class ActionsService {
 
   /** An ASK nobody answered in time: pending_approval -> expired. */
   async expire(id: string): Promise<boolean> {
-    return this.db.transaction(async (tx) => {
+    const expired = await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select()
         .from(actions)
@@ -737,6 +751,8 @@ export class ActionsService {
       await this.expireRow(tx, row);
       return true;
     });
+    if (expired) this.notify();
+    return expired;
   }
 
   private async failLapsed(id: string): Promise<void> {
@@ -988,13 +1004,20 @@ export class ActionsService {
     tx: Tx,
     actor: Actor,
     via?: Via,
-  ): Promise<Omit<KillSwitchResponse, "kill_switch">> {
+    revokedGateway?: string,
+  ) {
+    const where =
+      revokedGateway === undefined
+        ? undefined
+        : eq(actions.proposedBy, revokedGateway);
+    const reason =
+      revokedGateway === undefined ? "kill switch" : "gateway revoked";
     const cancelled = await this.moveAll(
       tx,
       statusesThatCanBecome("cancelled"),
       "cancelled",
-      undefined,
-      { statusReason: "kill switch" },
+      where,
+      { statusReason: reason },
       actor,
       via,
     );
@@ -1003,12 +1026,15 @@ export class ActionsService {
       tx,
       ["executing"],
       "failed",
-      isNull(actions.gatewayId),
-      { statusReason: "kill switch: stopped before it started" },
+      and(isNull(actions.gatewayId), where),
+      { statusReason: `${reason}: stopped before it started` },
       actor,
       via,
     );
-    return { cancelled, failed };
+    return {
+      counts: { cancelled: cancelled.length, failed: failed.length },
+      waitingChanged: cancelled.some((row) => row.decision === "ASK"),
+    };
   }
 
   /**
@@ -1025,7 +1051,7 @@ export class ActionsService {
     cancelled: number;
     failed: number;
   }> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
       await this.killSwitch(tx, "update");
       if (via?.via === "token") await this.policies.checkGateway(tx, id, shown);
@@ -1035,33 +1061,18 @@ export class ActionsService {
         .where(eq(gateways.id, id))
         .returning({ id: gateways.id });
       if (!gateway) throw new NotFoundError(`No gateway ${id}`);
-      const cancelled = await this.moveAll(
-        tx,
-        statusesThatCanBecome("cancelled"),
-        "cancelled",
-        eq(actions.proposedBy, id),
-        { statusReason: "gateway revoked" },
-        "user",
-        via,
-      );
-      const failed = await this.moveAll(
-        tx,
-        ["executing"],
-        "failed",
-        and(isNull(actions.gatewayId), eq(actions.proposedBy, id)),
-        { statusReason: "gateway revoked: stopped before it started" },
-        "user",
-        via,
-      );
+      const result = await this.cancelHeldIn(tx, "user", via, id);
       await this.audit.append(tx, [
         {
           event_type: "gateway.revoked",
           actor: "user",
-          payload: { gateway_id: id, cancelled, failed, ...via },
+          payload: { gateway_id: id, ...result.counts, ...via },
         },
       ]);
-      return { id, confirmed: false, cancelled, failed };
+      return result;
     });
+    if (result.waitingChanged) this.notify();
+    return { id, confirmed: false, ...result.counts };
   }
 
   /** ON cancels every held action; OFF never revives them. */
@@ -1070,35 +1081,43 @@ export class ActionsService {
     actor: Actor = "user",
     via?: Via,
   ): Promise<KillSwitchResponse> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       await tx
         .update(settings)
         .set({ killSwitch: on, updatedAt: new Date(this.now()) })
         .where(eq(settings.id, 1));
-      const counts = on
+      const result = on
         ? await this.cancelHeldIn(tx, actor, via)
-        : { cancelled: 0, failed: 0 };
+        : { counts: { cancelled: 0, failed: 0 }, waitingChanged: false };
       await this.audit.append(tx, [
         {
           event_type: on ? "kill_switch.on" : "kill_switch.off",
           actor,
-          payload: { ...counts, ...via },
+          payload: { ...result.counts, ...via },
         },
       ]);
-      return { kill_switch: on, ...counts };
+      return result;
     });
+    if (result.waitingChanged) this.notify();
+    return { kill_switch: on, ...result.counts };
   }
 
   /** A gateway's config-file kill switch turned on: same effect, without the API's own flag. */
   async cancelHeld(): Promise<KillSwitchResponse> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "update");
-      const counts = await this.cancelHeldIn(tx, "agent");
+      const change = await this.cancelHeldIn(tx, "agent");
       await this.audit.append(tx, [
-        { event_type: "kill_switch.file_on", actor: "agent", payload: counts },
+        {
+          event_type: "kill_switch.file_on",
+          actor: "agent",
+          payload: change.counts,
+        },
       ]);
-      return { kill_switch: killSwitch, ...counts };
+      return { killSwitch, ...change };
     });
+    if (result.waitingChanged) this.notify();
+    return { kill_switch: result.killSwitch, ...result.counts };
   }
 
   async getKillSwitch(): Promise<boolean> {

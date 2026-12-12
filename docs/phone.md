@@ -135,9 +135,18 @@ If it fails:
 
 At the top of the phone's inbox, "Notifications are off for this phone." has a **Turn on
 notifications** button: tap it and allow them. Once the API has the subscription, that box goes
-and a small "Notifications on" line sits below the list. The phone then gets one notification that
-changes in place: how many actions are waiting, and which agent asked (never what the action is).
-Tap it to open the approval.
+and a small "Notifications on" line sits below the list. One notification shows the number of waiting actions. It hides agent names,
+tool names, paths and content. Tap it to review a single action or open the inbox.
+
+When you open the app, return to it, approve or deny, the phone checks the count.
+If nothing waits, the phone clears the notification without a push.
+If the phone cannot read the count, it keeps the notification. Open the app again
+when the API is available.
+
+A decision elsewhere, a timeout or the kill switch can also empty the inbox.
+The phone then replaces the notice with "Nothing is waiting" without a sound or vibration.
+The API sends at most one push every 15 seconds. Changes inside the same window share
+one update at the end of the window. Delivery can take longer if the phone is offline.
 
 If it fails:
 

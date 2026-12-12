@@ -3,13 +3,13 @@ import { forTerminal } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
   and,
-  count,
   desc,
   eq,
   inArray,
   isNotNull,
   isNull,
   lte,
+  ne,
   notInArray,
   or,
   sql,
@@ -30,10 +30,7 @@ export type PushTransport = (
 export const fetchTransport: PushTransport = (url, init) =>
   fetch(url, { ...init, redirect: "error" });
 
-/**
- * What the phone's notification says: how many are waiting and the newest one's agent (its id
- * only to open it). Never the action: the lock screen shows the count and the agent.
- */
+/** The worker uses the count and the id. Keep the agent for older clients. */
 export interface Waiting {
   waiting: number;
   newest: { id: string; agent: string } | null;
@@ -70,6 +67,9 @@ const PENDING = eq(actions.status, "pending_approval");
  */
 export class Push {
   private readonly log = new Logger("Push");
+  private timer?: NodeJS.Timeout;
+  private wakeAt = Infinity;
+  private closed = false;
   /** The `applicationServerKey` the phone subscribes with, base64url. */
   readonly publicKey: string;
 
@@ -158,32 +158,64 @@ export class Push {
     );
   }
 
-  /** A new ask is waiting: tell every active phone, in the background. Never throws. */
-  notify(): void {
-    this.send().catch((err: unknown) =>
-      this.log.warn(
-        `push failed: ${err instanceof Error ? err.name : "error"}`,
-      ),
-    );
+  private readonly warn = (err: unknown) =>
+    this.log.warn(`push failed: ${err instanceof Error ? err.name : "error"}`);
+
+  /** Called after commit. The phone that made the decision checks its own notification. */
+  notify(exceptPasskeyId?: string): void {
+    void this.send(false, exceptPasskeyId).catch(this.warn);
+  }
+
+  /** Recover pending sends on startup and during the minute sweep. */
+  resume(): Promise<void> {
+    return this.send(true);
+  }
+
+  close(): void {
+    this.closed = true;
+    clearTimeout(this.timer);
+  }
+
+  /** One timer for the earliest deadline. Later changes never extend a window. */
+  private wake(at: number): void {
+    if (this.closed || at >= this.wakeAt) return;
+    clearTimeout(this.timer);
+    this.wakeAt = at;
+    this.timer = setTimeout(
+      () => {
+        this.wakeAt = Infinity;
+        void this.resume().catch(this.warn);
+      },
+      Math.min(WINDOW_MS, at - this.now()),
+    ).unref();
   }
 
   /**
-   * Claims, in one statement, every active phone subscription not pushed to in the last 15 s, and
-   * pushes to those. Two notifies at once can never both claim one: the second re-checks the row.
+   * Claim a push or remember one pending change in the same UPDATE. Concurrent changes
+   * re-check the locked row. A timer can only claim a pending push, never start a new one.
    */
-  private async send(): Promise<void> {
+  private async send(
+    onlyPending: boolean,
+    exceptPasskeyId?: string,
+  ): Promise<void> {
     const now = this.now();
-    const due = await this.db
+    const { lastSentAt, pending, passkeyId, endpoint } = pushSubscriptions;
+    const due = or(
+      isNull(lastSentAt),
+      lte(lastSentAt, new Date(now - WINDOW_MS)),
+    );
+    const rows = await this.db
       .update(pushSubscriptions)
-      .set({ lastSentAt: new Date(now) })
+      .set({
+        lastSentAt: sql`case when ${due} then ${new Date(now).toISOString()}::timestamptz else ${lastSentAt} end`,
+        pending: sql`not (${due})`,
+      })
       .where(
         and(
-          or(
-            isNull(pushSubscriptions.lastSentAt),
-            lte(pushSubscriptions.lastSentAt, new Date(now - WINDOW_MS)),
-          ),
+          onlyPending ? eq(pending, true) : undefined,
+          exceptPasskeyId ? ne(passkeyId, exceptPasskeyId) : undefined,
           inArray(
-            pushSubscriptions.passkeyId,
+            passkeyId,
             this.db
               .select({ id: authPasskey.id })
               .from(authPasskey)
@@ -196,8 +228,11 @@ export class Push {
           ),
         ),
       )
-      .returning({ endpoint: pushSubscriptions.endpoint });
-    await Promise.allSettled(due.map(({ endpoint }) => this.sendOne(endpoint)));
+      .returning({ endpoint, lastSentAt, pending });
+    for (const row of rows) {
+      if (row.pending) this.wake(row.lastSentAt!.getTime() + WINDOW_MS);
+      else void this.sendOne(row.endpoint);
+    }
   }
 
   private async sendOne(endpoint: string): Promise<void> {
@@ -220,9 +255,7 @@ export class Push {
       else if (status < 200 || status > 299)
         this.log.warn(`push failed: ${status}`);
     } catch (err) {
-      this.log.warn(
-        `push failed: ${err instanceof Error ? err.name : "error"}`,
-      );
+      this.warn(err);
     }
   }
 
@@ -246,18 +279,19 @@ export class Push {
   }
 
   async waiting(): Promise<Waiting> {
-    const [total] = await this.db
-      .select({ n: count() })
-      .from(actions)
-      .where(PENDING);
+    // The count and the tap destination must describe the same snapshot.
     const [newest] = await this.db
-      .select({ id: actions.id, agent: actions.agent })
+      .select({
+        id: actions.id,
+        agent: actions.agent,
+        n: sql`count(*) over ()`.mapWith(Number),
+      })
       .from(actions)
       .where(PENDING)
       .orderBy(desc(actions.createdAt), desc(actions.id))
       .limit(1);
     return {
-      waiting: total?.n ?? 0,
+      waiting: newest?.n ?? 0,
       newest: newest
         ? { id: newest.id, agent: forTerminal(newest.agent, 60) }
         : null,

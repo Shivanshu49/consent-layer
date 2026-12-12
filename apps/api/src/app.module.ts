@@ -154,7 +154,7 @@ export async function createApi(
     limiter,
     audit,
     now,
-    () => push.notify(),
+    (exceptPasskeyId) => push.notify(exceptPasskeyId),
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
@@ -165,6 +165,7 @@ export async function createApi(
   const logger = new Logger("Sweep");
   const warn = (err: unknown) =>
     logger.warn(err instanceof Error ? err.name : "sweep failed");
+  await push.resume().catch(warn);
   /** Failed sign-ins and step-ups of the minutes that ended (all of them, on shutdown). */
   const flushFailures = async (all = false) => {
     const signIns = signInFailures.entries(all);
@@ -184,6 +185,7 @@ export async function createApi(
         .catch(warn),
       stepUps.sweep().catch(warn),
       devices.sweep().catch(warn),
+      push.resume().catch(warn),
       // Token verification uses wall time, independent of the action timers.
       db
         .delete(approverTokensSeen)
@@ -237,6 +239,7 @@ export async function createApi(
     sweep: sweepOnce,
     close: async () => {
       clearInterval(sweep);
+      push.close();
       await service.flushRefusals().catch(() => undefined);
       await flushFailures(true).catch(() => undefined);
       await audit.settled();

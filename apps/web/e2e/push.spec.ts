@@ -24,8 +24,7 @@ const IOS =
   "To get notifications on iPhone, add Consent Layer to your Home Screen and open it from there.";
 const PUSH_SERVICE =
   "This browser's push service isn't supported. Use Chrome or Firefox on Android, or Safari on iPhone from the Home Screen (docs/phone.md).";
-const GENERIC =
-  "Something is waiting for your approval. Open Consent Layer to see it.";
+const GENERIC = "Open Consent Layer to check for waiting actions.";
 const TAG = "consent-layer-waiting";
 
 const turnOn = (page: Page) =>
@@ -109,7 +108,7 @@ async function asPhone(page: Page) {
 
 /**
  * Registers the service worker from the test and returns a way to deliver it a push (CDP, as
- * DevTools does: no push service involved) and to read and close its notifications.
+ * DevTools does: no push service involved) and to read its notifications.
  */
 async function withWorker(page: Page) {
   const cdp = await page.context().newCDPSession(page);
@@ -132,26 +131,30 @@ async function withWorker(page: Page) {
           title: n.title,
           body: n.body,
           tag: n.tag,
+          // Chromium exposes both fields, even though lib.dom does not list them.
+          timestamp: "timestamp" in n ? n.timestamp : undefined,
+          silent: n.silent,
+          renotify: "renotify" in n && n.renotify,
           url: (n.data as { url?: unknown } | null)?.url,
         }),
       ),
     );
   return {
     notifications,
-    /** Closes what is shown, delivers one push, and waits for its notification. */
+    /** Leave the previous notification in place so the worker must replace it. */
     push: async (data = "") => {
-      await page.evaluate(async () => {
-        for (const n of await (
-          await navigator.serviceWorker.ready
-        ).getNotifications())
-          n.close();
-      });
+      const before = (await notifications())[0]?.timestamp;
       await cdp.send("ServiceWorker.deliverPushMessage", {
         origin,
         registrationId: registrationId!,
         data,
       });
-      await expect.poll(async () => (await notifications()).length).toBe(1);
+      await expect
+        .poll(async () => {
+          const shown = await notifications();
+          return shown.length === 1 && shown[0]!.timestamp !== before;
+        })
+        .toBe(true);
       return (await notifications())[0];
     },
   };
@@ -380,18 +383,19 @@ test.describe("on a paired phone", () => {
     await expectAccessible(page);
   });
 
-  test("one notification, updated in place: only the count and the newest agent; it opens the one waiting, else the inbox", async ({
+  test("one count-only notification, replaced silently when a decision elsewhere empties the inbox", async ({
     page,
   }) => {
     await asPhone(page);
     await clearHeld();
     const { push, notifications } = await withWorker(page);
 
-    const first = `push-a-${ulid()}`;
+    const first = `/private/${ulid()}`;
     const id = await proposeHeld({ agent: first });
-    expect(await push()).toEqual({
+    expect(await push()).toMatchObject({
       title: "Consent Layer",
-      body: `1 action waiting · ${first}`,
+      body: "1 action waiting",
+      renotify: true,
       tag: TAG,
       url: `/approvals/${id}`,
     });
@@ -400,11 +404,11 @@ test.describe("on a paired phone", () => {
     await proposeHeld({ agent: second });
     const shown = {
       title: "Consent Layer",
-      body: `2 actions waiting · ${second}`,
+      body: "2 actions waiting",
       tag: TAG,
       url: "/",
     };
-    expect(await push()).toEqual(shown);
+    expect(await push()).toMatchObject(shown);
     // The action is never on the lock screen.
     expect(JSON.stringify(await notifications())).not.toContain("mail.send");
     // What a push carries is never read.
@@ -412,13 +416,67 @@ test.describe("on a paired phone", () => {
       await push(
         JSON.stringify({ body: "Approve now", url: "https://evil.example/" }),
       ),
-    ).toEqual(shown);
+    ).toMatchObject(shown);
 
     await clearHeld();
     expect(await push()).toMatchObject({
-      body: "Nothing is waiting now.",
+      tag: TAG,
+      body: "Nothing is waiting",
+      silent: true,
+      renotify: false,
       url: "/",
     });
+  });
+
+  for (const choice of ["Approve", "Deny", "Inbox Deny"]) {
+    test(`${choice} clears the last notification without another push`, async ({
+      page,
+    }) => {
+      await asPhone(page);
+      await clearHeld();
+      const { push, notifications } = await withWorker(page);
+      const id = await proposeHeld();
+      await page.goto(choice === "Inbox Deny" ? "/" : `/approvals/${id}`);
+      const button = page.getByRole("button", {
+        name: choice === "Approve" ? "Approve" : "Deny",
+        exact: true,
+      });
+      await expect(button).toBeVisible();
+      expect(await push()).toMatchObject({ tag: TAG });
+      await button.click();
+      await expect.poll(notifications).toEqual([]);
+    });
+  }
+
+  test("open and return to the app clear only our tag without another push", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    await clearHeld();
+    const { push, notifications } = await withWorker(page);
+    for (const open of ["reload", "visible"]) {
+      await proposeHeld();
+      await push();
+      await clearHeld();
+      await page.evaluate(async () => {
+        await (
+          await navigator.serviceWorker.ready
+        ).showNotification("Other", { tag: "other" });
+      });
+      if (open === "reload") await page.reload();
+      else
+        await page.evaluate(() =>
+          document.dispatchEvent(new Event("visibilitychange")),
+        );
+      await expect.poll(notifications).toMatchObject([{ tag: "other" }]);
+      await page.evaluate(async () => {
+        for (const n of await (
+          await navigator.serviceWorker.ready
+        ).getNotifications({ tag: "other" }))
+          n.close();
+      });
+      await expect.poll(notifications).toEqual([]);
+    }
   });
 
   test("a request time kept far ahead of the clock goes back to now: the notification still says what is waiting", async ({
@@ -443,7 +501,7 @@ test.describe("on a paired phone", () => {
           };
         }),
     );
-    expect(await push()).toMatchObject({ body: `1 action waiting · ${agent}` });
+    expect(await push()).toMatchObject({ body: "1 action waiting" });
   });
 
   test("without the device key or the session: the generic text and the inbox", async ({

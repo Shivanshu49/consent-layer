@@ -71,7 +71,7 @@ export interface ScopedRequest {
   consentSession?: SessionInfo;
   /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
   consentVia?: Via;
-  /** Set by TokenGuard when a session sent a valid device proof (@DeviceProof routes). */
+  /** The verified device for a request proof or phone step-up. */
   consentDevice?: { passkeyId: string; fingerprint: string };
   /**
    * Set by TokenGuard on a `shown` @StepUp route: the held params' hash the phone's challenge
@@ -333,7 +333,7 @@ export class TokenGuard implements CanActivate {
           ? req.body.content_hash
           : ""
         : undefined;
-    const { via, contentHash } = await this.stepUps.verify(
+    const { via, contentHash, device } = await this.stepUps.verify(
       session,
       proof,
       spec.op,
@@ -348,6 +348,7 @@ export class TokenGuard implements CanActivate {
       req.consentShown = contentHash;
     }
     req.consentVia = via;
+    req.consentDevice = device;
   }
 }
 

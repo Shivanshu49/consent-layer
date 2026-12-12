@@ -37,6 +37,16 @@ async function proofHeaders(
 export const PENDING_FOR_MS = 15 * 60_000;
 const WAITING = "/push/waiting";
 
+/** Only an existing worker can have a notification. Never wait for registration or request permission. */
+export async function checkWaitingNotifications(): Promise<void> {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    registration?.active?.postMessage("check-waiting");
+  } catch {
+    // Browser settings can block the worker. The decision still succeeded.
+  }
+}
+
 /**
  * A new pairing's key replaces the one in use only once the API takes a request proof signed
  * with it (`GET /push/waiting`, read-only): the session's passkey is then the new one, activated
@@ -128,6 +138,7 @@ export async function prepareApproval(
       await api("POST", `/actions/${id}/approve`, ActionSchema, {
         step_up: { id: challenge.id, response: credential.toJSON(), device },
       });
+      void checkWaitingNotifications();
     },
   };
 }
@@ -162,6 +173,7 @@ export async function denyWithPhone(
       headers: proof ? await proofHeaders("POST", path, {}, store) : {},
     },
   );
+  void checkWaitingNotifications();
 }
 
 /** The API's VAPID public key, as the bytes `pushManager.subscribe` takes. */

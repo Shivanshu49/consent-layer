@@ -84,7 +84,7 @@ export class PushController {
     };
   }
 
-  /** What the phone's notification says: the count and the newest ask's agent. */
+  /** Waiting count and newest ask. Only the count goes on the lock screen. */
   @Get("waiting")
   @Scopes("approver")
   @Effect("none")

@@ -365,6 +365,8 @@ export const pushSubscriptions = pgTable(
     createdAt: instant().notNull().defaultNow(),
     /** The last push sent to it (the API's clock): at most one every 15 s. */
     lastSentAt: instant(),
+    /** The waiting list changed inside that window. Send once when it ends. */
+    pending: boolean().notNull().default(false),
   },
   (t) => [index("push_subscriptions_passkey_idx").on(t.passkeyId)],
 );
