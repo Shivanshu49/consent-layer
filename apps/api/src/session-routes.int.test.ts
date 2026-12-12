@@ -421,10 +421,12 @@ describe("routes a browser session can call", () => {
   it("the check itself catches each kind of loosening (approver token, no proof needed)", async () => {
     const w = await world(true);
     const before = await state();
-    await t.user("POST", `/policies/revisions/${w.pendingRevision.id}/reject`);
-    await t.user("POST", `/gateways/${OTHER_GATEWAY}/revoke`);
+    await t.user("POST", `/policies/revisions/${w.pendingRevision.id}/reject`, {
+      content_hash: w.pendingRevision.content_hash,
+    });
+    await t.changeGateway(OTHER_GATEWAY, "revoke");
     await t.user("POST", "/kill-switch", { on: false });
-    await t.user("POST", `/actions/${w.pendingAction}/approve`);
+    await t.approve(w.pendingAction);
     const found = loosened(before, await state());
     expect(found).toEqual(
       expect.arrayContaining([
@@ -566,8 +568,6 @@ describe("desktop sessions never loosen anything, however they were opened", () 
       expect(reply.status, c.route).not.toBe(403);
     }
     const again = await world(false);
-    expect(
-      (await t.user("POST", `/actions/${again.pendingAction}/approve`)).status,
-    ).toBe(200);
+    expect((await t.approve(again.pendingAction)).status).toBe(200);
   });
 });

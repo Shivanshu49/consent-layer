@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -24,7 +23,7 @@ import {
   decide,
   withGatewayHold,
   isTerminal,
-  heldParamsMessage,
+  heldParamsHash,
   maskCredentials,
   TOO_LARGE,
   tooLargeToReview,
@@ -209,17 +208,6 @@ export function view(row: ActionRow) {
   };
 }
 export type ActionView = ReturnType<typeof view>;
-
-/** The sha256 of held params as `GET /actions/:id/params` sends them; null if there are none. */
-function heldParamsHash(params: unknown): string | null {
-  if (params === undefined) return null;
-  try {
-    return createHash("sha256").update(heldParamsMessage(params)).digest("hex");
-  } catch {
-    // Params canonical JSON cannot hold (a lone surrogate): no phone could have named them.
-    return null;
-  }
-}
 
 const WITHDRAWN: Record<WithdrawReason, string> = {
   lost_reply:
@@ -624,7 +612,7 @@ export class ActionsService {
   }
 
   /**
-   * `shown`: the hash of the held params a phone showed (core `heldParamsMessage` over them as
+   * `shown`: the hash of the params the trusted display showed (core `heldParamsMessage` over them as
    * `GET /actions/:id/params` sends them). Refused unless it is the held params' own.
    */
   async approve(id: string, via?: Via, shown?: string): Promise<ActionView> {
@@ -655,11 +643,13 @@ export class ActionsService {
       // Too large for either trusted display to show in full: it can only be denied.
       if (held !== undefined && tooLargeToReview(held) !== undefined)
         return { row, conflict: `Cannot approve: ${TOO_LARGE}` };
-      if (shown !== undefined && shown !== heldParamsHash(held))
+      if (
+        (via?.via === "token" || shown !== undefined) &&
+        shown !== heldParamsHash(held)
+      )
         return {
           row,
-          conflict:
-            "Cannot approve: these are not the ones this phone showed. Open the action again and review it.",
+          conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
         };
       const approved = await this.move(
         tx,
@@ -1031,6 +1021,7 @@ export class ActionsService {
   async revokeGateway(
     id: string,
     via?: Via,
+    shown?: string,
   ): Promise<{
     id: string;
     confirmed: false;
@@ -1040,6 +1031,7 @@ export class ActionsService {
     return this.db.transaction(async (tx) => {
       // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
       await this.killSwitch(tx, "update");
+      if (via?.via === "token") await this.policies.checkGateway(tx, id, shown);
       const [gateway] = await tx
         .update(gateways)
         .set({ confirmedAt: null })

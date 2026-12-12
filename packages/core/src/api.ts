@@ -1,5 +1,8 @@
 /** Gateway <-> API wire format (P1.4). Both sides parse with these schemas. */
+import { createHash } from "node:crypto";
 import { z } from "zod";
+import { canonicalJson } from "./canonical-json.js";
+import { heldParamsMessage } from "./phone.js";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
 import { PolicySetSchema } from "./policy-set.js";
@@ -173,7 +176,35 @@ export const EffectivePoliciesSchema = z.strictObject({
 });
 export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
 
-/** Approver scope: confirm exactly the content reviewed. */
-export const ConfirmRevisionSchema = z.strictObject({
+/** Approver scope: name exactly the content reviewed. */
+export const ReviewedContentSchema = z.strictObject({
   content_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+
+/** The sha256 of held params as `GET /actions/:id/params` sends them; null if there are none. */
+export function heldParamsHash(params: unknown): string | null {
+  if (params === undefined) return null;
+  try {
+    return createHash("sha256").update(heldParamsMessage(params)).digest("hex");
+  } catch {
+    // Params canonical JSON cannot hold (a lone surrogate): no display could have named them.
+    return null;
+  }
+}
+
+/** The fields shown by consent:gateways, before local time formatting. */
+export function gatewayHash({
+  id,
+  confirmed,
+  first_seen_at,
+  last_seen_at,
+}: {
+  id: string;
+  confirmed: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+}): string {
+  return createHash("sha256")
+    .update(canonicalJson({ id, confirmed, first_seen_at, last_seen_at }))
+    .digest("hex");
+}

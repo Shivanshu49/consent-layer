@@ -1,3 +1,4 @@
+import { heldParamsHash } from "@consent-layer/core";
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
   approver,
@@ -309,7 +310,14 @@ test("a deny the API refuses shows why, and nothing says Denied", async ({
   const id = await proposeHeld();
   await page.goto("/");
   await expect(card(page)).toContainText(id);
-  expect((await approver("POST", `/actions/${id}/approve`)).status).toBe(200);
+  const { body } = await approver("GET", `/actions/${id}/params`);
+  expect(
+    (
+      await approver("POST", `/actions/${id}/approve`, {
+        content_hash: heldParamsHash((body as { params: unknown }).params),
+      })
+    ).status,
+  ).toBe(200);
   await deny(page).click();
   await expect(alert(page, "Couldn't deny mail.send.")).toBeVisible();
   await expect(alert(page, "Couldn't deny mail.send.")).toBeFocused();

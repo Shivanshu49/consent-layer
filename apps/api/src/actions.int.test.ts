@@ -1,4 +1,8 @@
-import { requestBinding, signServiceToken } from "@consent-layer/core";
+import {
+  heldParamsHash,
+  requestBinding,
+  signServiceToken,
+} from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -143,9 +147,9 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
         )
       ).status,
     ).toBe(401);
-    // Bound to exactly this request: it approves.
+    const body = { content_hash: heldParamsHash(proposal().params) };
     expect(
-      (await t.call("POST", approve, undefined, signed("POST", approve)))
+      (await t.call("POST", approve, body, signed("POST", approve, body)))
         .status,
     ).toBe(200);
   });
@@ -423,7 +427,7 @@ describe("limits count held actions and release them", () => {
 
   it("keeps counting an approved action that ran", async () => {
     const a = await t.propose(send(1));
-    await t.user("POST", `/actions/${a.id}/approve`);
+    await t.approve(a.id);
     await t.propose(send(2));
     expect((await t.propose(send(3))).decision).toBe("DENY");
   });
@@ -432,7 +436,7 @@ describe("limits count held actions and release them", () => {
 describe("approve, deny, cancel", () => {
   it("approve -> executing, handed to exactly one gateway with the decrypted params", async () => {
     const { id } = await t.propose();
-    const approved = await t.user("POST", `/actions/${id}/approve`);
+    const approved = await t.approve(id);
     expect(approved.status).toBe(200);
     expect((await t.get(id)).approved_at).not.toBeNull();
     const claim = await t.claim();
@@ -469,7 +473,7 @@ describe("approve, deny, cancel", () => {
     expect(held.reason).toMatch(
       /too large to review \(more than 10,000 values\): you can only deny it/i,
     );
-    const approved = await t.user("POST", `/actions/${held.id}/approve`);
+    const approved = await t.approve(held.id);
     expect(approved.status).toBe(409);
     expect((approved.body as { message: string }).message).toBe(
       "Cannot approve: This action is too large to show in full. You can only deny it.",
@@ -481,7 +485,7 @@ describe("approve, deny, cancel", () => {
 
   it("refuses illegal transitions with 409 and the current status", async () => {
     const { id } = await t.propose({ policies: [DELAY_SENDS] });
-    const approve = await t.user("POST", `/actions/${id}/approve`);
+    const approve = await t.approve(id);
     expect(approve).toMatchObject({ status: 409, body: { status: "staged" } });
     expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(409);
     expect((await t.user("POST", `/actions/${id}/cancel`)).status).toBe(200);
@@ -495,14 +499,20 @@ describe("approve, deny, cancel", () => {
   it("a denied action never runs", async () => {
     const { id } = await t.propose();
     await t.user("POST", `/actions/${id}/deny`);
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(409);
+    expect(
+      (
+        await t.user("POST", `/actions/${id}/approve`, {
+          content_hash: heldParamsHash(proposal().params),
+        })
+      ).status,
+    ).toBe(409);
     expect((await t.claim()).actions).toEqual([]);
     expect((await t.row(id)).params_ciphertext).toBeNull();
   });
 
   it("an action whose stored params fail to decrypt is failed, never run", async () => {
     const { id } = await t.propose();
-    await t.user("POST", `/actions/${id}/approve`);
+    await t.approve(id);
     await t.sql.query(
       "update actions set params_ciphertext = set_byte(params_ciphertext, 0, get_byte(params_ciphertext, 0) # 1) where id = $1",
       [id],
@@ -523,7 +533,9 @@ describe("approve, deny, cancel", () => {
       [a.id, b.id],
     );
     // Approving opens the params first: refused, and never handed to a gateway.
-    const approved = await t.user("POST", `/actions/${b.id}/approve`);
+    const approved = await t.user("POST", `/actions/${b.id}/approve`, {
+      content_hash: "0".repeat(64),
+    });
     expect(approved.status).toBe(409);
     expect((approved.body as { message: string }).message).toBe(
       "Cannot approve: its stored params could not be read",
@@ -600,7 +612,7 @@ describe("claims go only to the proposing gateway", () => {
       policies: [DELAY_SENDS],
       params: { to: "x@example.com", subject: "s", body: "b" },
     });
-    await t.user("POST", `/actions/${asked.id}/approve`);
+    await t.approve(asked.id);
     t.clock.advance(120_000);
     await t.service.fire(staged.id);
     expect((await t.claim(OTHER_GATEWAY)).actions).toEqual([]);
@@ -651,7 +663,7 @@ describe("timers, sweep and long-poll", () => {
     const { id } = await t.propose();
     const started = performance.now();
     const waiting = t.claim(GATEWAY, 10_000);
-    setTimeout(() => void t.user("POST", `/actions/${id}/approve`), 200);
+    setTimeout(() => void t.approve(id), 200);
     expect((await waiting).actions.map((a) => a.id)).toEqual([id]);
     expect(performance.now() - started).toBeLessThan(3000);
   });

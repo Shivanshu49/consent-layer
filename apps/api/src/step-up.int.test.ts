@@ -202,7 +202,7 @@ describe("approve", () => {
 
   it("the approver key's holder needs no proof; the audit says so", async () => {
     const id = await pending();
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(200);
+    expect((await t.approve(id)).status).toBe(200);
     const [approved] = await events("action.approved");
     expect(approved).toMatchObject({ via: "token" });
     expect(
@@ -383,8 +383,10 @@ describe("the other loosening operations", () => {
     await t.user("POST", `/actions/${await pending()}/deny`);
     await t.user("POST", `/actions/${await pending()}/cancel`);
     const revision = await pendingRevision();
-    await t.user("POST", `/policies/revisions/${revision.id}/reject`);
-    await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    await t.user("POST", `/policies/revisions/${revision.id}/reject`, {
+      content_hash: revision.content_hash,
+    });
+    await t.changeGateway(GATEWAY, "revoke");
     await t.user("POST", "/kill-switch", { on: true });
     await t.user("POST", "/kill-switch", { on: false });
     for (const type of [
@@ -620,6 +622,6 @@ describe("desktop sessions never loosen", () => {
     expect(refused.status).toBe(403);
     expect(refused.body).toMatchObject({ code: "DEVICE_KEY" });
     expect((await t.get(id)).status).toBe("pending_approval");
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(200);
+    expect((await t.approve(id)).status).toBe(200);
   });
 });

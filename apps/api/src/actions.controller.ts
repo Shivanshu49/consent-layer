@@ -31,6 +31,7 @@ import {
   isRecord,
   parse,
   routeId,
+  terminalHash,
 } from "./http.js";
 
 const ListQuery = z.strictObject({
@@ -170,11 +171,10 @@ export class ActionsController {
   @Scopes("approver")
   @StepUp({ op: "approve", target: routeId, shown: true })
   approve(@Param("id") id: string, @Req() req: ScopedRequest) {
-    // A phone's approval names the params it showed; the approver key's terminal shows them itself.
     return this.actions.approve(
       parse(Ulid, id),
       req.consentVia,
-      req.consentShown,
+      terminalHash(req) ?? req.consentShown,
     );
   }
 

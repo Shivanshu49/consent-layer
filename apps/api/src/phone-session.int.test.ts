@@ -291,9 +291,16 @@ describe("the phone approves", () => {
     expect(await statusOf(id)).toBe("executing");
   });
 
-  it("the approver key still approves without naming params (the terminal shows them itself)", async () => {
+  it("the approver key must name the held params too", async () => {
     const id = await pending();
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(200);
+    const path = `/actions/${id}/approve`;
+    expect((await t.user("POST", path)).status).toBe(400);
+    expect(
+      (await t.user("POST", path, { content_hash: "0".repeat(64) })).status,
+    ).toBe(409);
+    expect(await statusOf(id)).toBe("pending_approval");
+    expect(await events("action.approved")).toEqual([]);
+    expect((await t.approve(id)).status).toBe(200);
     expect(await statusOf(id)).toBe("executing");
   });
 

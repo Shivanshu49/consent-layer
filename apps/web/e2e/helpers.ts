@@ -1,3 +1,4 @@
+import { gatewayHash } from "@consent-layer/core";
 import { type IncomingHttpHeaders, request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
@@ -427,8 +428,17 @@ export function confirmDelayPolicy(): Promise<void> {
     }
     // Directly too: after a failed test Playwright starts a new worker, whose new gateway id
     // uploads rules already confirmed (nothing pending), so no revision confirms it.
+    const { body } = await approver("GET", "/gateways");
+    const current = (body as Parameters<typeof gatewayHash>[0][]).find(
+      (g) => g.id === GATEWAY_ID,
+    );
+    if (!current) throw new Error("Unknown test gateway");
     expect(
-      (await approver("POST", `/gateways/${GATEWAY_ID}/confirm`)).status,
+      (
+        await approver("POST", `/gateways/${GATEWAY_ID}/confirm`, {
+          content_hash: gatewayHash(current),
+        })
+      ).status,
     ).toBe(200);
   })();
   return delaySends;

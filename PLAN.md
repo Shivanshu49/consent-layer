@@ -165,6 +165,7 @@ consent-layer/
 - **Done when:** first 10 paying teams
 
 ### Backlog (unscheduled; do not build yet)
+- [ ] The gateway and CLIs verify API replies (signed by the API) so a stand-in API on the port can't answer ALLOW.
 - [ ] Manifest undo spec (how to reverse an action), so the timeline's Revert can follow.
 - [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
 - [ ] FIDO MDS (the FIDO Alliance Metadata Service) for authenticator metadata: name authenticators from signed metadata instead of `consent:enroll`'s built-in table of 12 AAGUIDs (the community AAGUID list is unlicensed and is emptied on 2027-01-06), and consider requesting attestation so an AAGUID can be checked, not just reported.

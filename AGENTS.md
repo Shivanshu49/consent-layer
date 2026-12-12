@@ -277,3 +277,8 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Pairing (L3):** only the code your own phone shows is safe to type; the used/expired screen says to type nothing and press Ctrl-C; `--phone` prints the QR code only (`--show-link` for the text).
 - **Keys (L4)** use the values' clip and are counted. **`last-at` (L5)** more than `DEVICE_WINDOW_MS` ahead resets to now (warned). **Pending device key (L6):** `pending-key` until `GET /push/waiting` takes a proof signed with it (after sign-in, on `/pair` and when the app opens); a pending key refused for 15 minutes is dropped.
 - **Nits:** core `PHONE_SHOW_ALL` replaces the `--full` hint on the phone; the inbox's Deny retries without the proof on `DEVICE_KEY`; `reset()` records `push.unsubscribed` (`reset`); `<Review key={id}>`.
+
+## Agreed decisions (2026-12-12, P2.1b2b re-check)
+
+- **Review limits (1).** Over 10,000 values, 32 levels or 1,000,000 characters, both displays count the omitted values and allow only denial. The API also refuses approval.
+- **Terminal review (2).** Bind approvals to the same masked parameters as the phone. Bind revision confirmation and rejection to the verified rules. Bind gateway changes to the displayed id, confirmation state and first and last sightings. The API checks each hash in the transaction. Signed API replies remain in the backlog.

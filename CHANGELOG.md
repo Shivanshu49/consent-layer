@@ -81,6 +81,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
+- Both trusted displays say how many values they could not show. An oversized action can only be denied.
+- The API checks the content hash from `consent:approve`, `consent:revisions` and `consent:gateways`. If the content changes, review it again before you confirm.
+
 - `CONSENT_BROWSER_APPROVALS` is removed: ignored, with a warning at startup. Only a paired phone's step-up loosens from a session; a desktop session cannot ask for a challenge.
 - `POST /actions/:id/deny` takes an optional device proof (one that is sent must verify; the audit then says `via: "device"` and names the phone). `GET /actions/:id/params` is open to a session with a device proof. `POST /step-up` needs one and answers `{id, options, expires_at}`; the step-up proof carries the device key's signature.
 - `pnpm consent:passkeys remove <id>` (`revoke` still works).

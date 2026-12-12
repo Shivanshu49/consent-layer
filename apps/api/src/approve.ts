@@ -28,6 +28,8 @@ import {
   describePreview,
   diffPolicySets,
   forTerminal,
+  gatewayHash,
+  heldParamsHash,
   policySetHash,
   readKeyFile,
   row,
@@ -238,6 +240,10 @@ async function decideAction(
   full: boolean,
 ): Promise<Exit> {
   const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
+  if (a.id !== id) {
+    io.print("The API returned a different action. Nothing was sent.");
+    return 1;
+  }
   if (a.status !== ACTS_ON[op]) {
     for (const line of describeAction(a)) io.print(line);
     io.print(`Nothing to ${op}: it is ${words(STATUS_WORDS, a.status)}.`);
@@ -261,6 +267,12 @@ async function decideAction(
     io.print(TOO_LARGE);
     return 1;
   }
+  const hash =
+    op === "approve" && held.held ? heldParamsHash(held.params) : null;
+  if (op === "approve" && !hash) {
+    io.print("Cannot verify the full action. Open it again and review it.");
+    return 1;
+  }
   const ok = await typed(
     io,
     op,
@@ -274,7 +286,11 @@ async function decideAction(
     }[op],
   );
   if (!ok) return 1;
-  await io.call("POST", `/actions/${id}/${op}`);
+  await io.call(
+    "POST",
+    `/actions/${id}/${op}`,
+    hash ? { content_hash: hash } : undefined,
+  );
   io.print(
     {
       approve: "Approved: it runs now.",
@@ -341,7 +357,7 @@ async function revisions(
     await io.call("GET", `/policies/revisions/${id}`),
   );
   // The hash you confirm must be the content you are shown: check it before showing anything.
-  if (!matchesHash(r)) {
+  if (r.id !== id || !matchesHash(r)) {
     io.print(
       "This revision's content does not match its hash: nothing shown, nothing sent.",
     );
@@ -391,15 +407,14 @@ async function revisions(
           "Not rejected. Nothing was sent.",
         );
   if (!ok) return 1;
-  if (op === "confirm") {
-    await io.call("POST", `/policies/revisions/${id}/confirm`, {
-      content_hash: r.content_hash,
-    });
-    io.print("Confirmed: these rules are in force now.");
-  } else {
-    await io.call("POST", `/policies/revisions/${id}/reject`);
-    io.print("Rejected: its rules no longer apply.");
-  }
+  await io.call("POST", `/policies/revisions/${id}/${op}`, {
+    content_hash: r.content_hash,
+  });
+  io.print(
+    op === "confirm"
+      ? "Confirmed: these rules are in force now."
+      : "Rejected: its rules no longer apply.",
+  );
   return 0;
 }
 
@@ -422,6 +437,7 @@ async function gateways(
     return 1;
   }
   for (const line of describeGateway(g)) io.print(line);
+  const review = { content_hash: gatewayHash(g) };
   if (op === "confirm") {
     const ok = await typed(
       io,
@@ -430,7 +446,7 @@ async function gateways(
       "Not confirmed. Nothing was sent.",
     );
     if (!ok) return 1;
-    await io.call("POST", `/gateways/${id}/confirm`);
+    await io.call("POST", `/gateways/${id}/confirm`, review);
     io.print(`Confirmed: gateway ${id} shares your limits.`);
     return 0;
   }
@@ -444,7 +460,7 @@ async function gateways(
   const r = z
     .object({ cancelled: z.int(), failed: z.int() })
     .loose()
-    .parse(await io.call("POST", `/gateways/${id}/revoke`));
+    .parse(await io.call("POST", `/gateways/${id}/revoke`, review));
   io.print(
     `Revoked: ${r.cancelled} held action(s) cancelled, ${r.failed} due action(s) stopped.`,
   );

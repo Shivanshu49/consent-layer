@@ -4,6 +4,7 @@
  * that N times, alternating the queue order, and checks every action ends in exactly one
  * consistent state, with the first in the queue winning.
  */
+import { heldParamsHash } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConflictError } from "./actions.service.js";
 import {
@@ -102,7 +103,10 @@ describe("race: approve after expiry", () => {
   it("is refused, records the expiry and drops the params", async () => {
     const { id } = await t.propose();
     t.clock.advance(3_600_000);
-    const res = await t.user("POST", `/actions/${id}/approve`);
+    const body = {
+      content_hash: heldParamsHash((await t.service.params(id)).params),
+    };
+    const res = await t.user("POST", `/actions/${id}/approve`, body);
     expect(res).toMatchObject({
       status: 409,
       body: {
@@ -113,7 +117,9 @@ describe("race: approve after expiry", () => {
     const row = await t.row(id);
     expect(row.status).toBe("expired");
     expect(row.params_ciphertext).toBeNull();
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(409);
+    expect((await t.user("POST", `/actions/${id}/approve`, body)).status).toBe(
+      409,
+    );
     expect((await t.claim()).actions).toEqual([]);
   });
 

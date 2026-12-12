@@ -15,6 +15,8 @@ import {
   type ProposeResponse,
   ProposeResponseSchema,
   RevisionViewSchema,
+  gatewayHash,
+  heldParamsHash,
   requestBinding,
   signServiceToken,
 } from "@consent-layer/core";
@@ -269,6 +271,22 @@ export async function startTestApi({
     tokens,
     call,
     user,
+    approve: async (id: string) => {
+      const { params } = await api.service.params(id);
+      return user("POST", `/actions/${id}/approve`, {
+        content_hash: heldParamsHash(params),
+      });
+    },
+    changeGateway: async (id: string, op: "confirm" | "revoke") => {
+      const { body } = await user("GET", "/gateways");
+      const gateway = (body as Parameters<typeof gatewayHash>[0][]).find(
+        (g) => g.id === id,
+      );
+      if (!gateway) throw new Error("Unknown test gateway");
+      return user("POST", `/gateways/${id}/${op}`, {
+        content_hash: gatewayHash(gateway),
+      });
+    },
     clock: {
       now: () => now,
       advance: (ms: number) => {

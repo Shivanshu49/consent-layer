@@ -81,7 +81,7 @@ describe("what the audit log records", () => {
   it("records the lifecycle with who did it, as redacted summaries", async () => {
     const t = await fresh();
     const { id } = await t.propose();
-    await t.user("POST", `/actions/${id}/approve`);
+    await t.approve(id);
     await t.claimAll();
     await t.call("POST", `/actions/${id}/result`, {
       gateway_id: GATEWAY,

@@ -1,6 +1,7 @@
 import {
   DEVICE_HEADER,
   IllegalTransitionError,
+  ReviewedContentSchema,
   type TokenScope,
   requestBinding,
   verifyServiceToken,
@@ -332,6 +333,13 @@ export class TokenGuard implements CanActivate {
     req.consentVia = via;
     if (spec.shown && contentHash) req.consentShown = contentHash;
   }
+}
+
+/** Bearer requests bind their reviewed content in the signed body. */
+export function terminalHash(req: ScopedRequest): string | undefined {
+  return req.consentVia?.via === "token"
+    ? parse(ReviewedContentSchema, req.body).content_hash
+    : undefined;
 }
 
 /** Zod-validates external input; the error names paths and rules, never the values. */
