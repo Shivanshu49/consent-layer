@@ -153,10 +153,15 @@ describe("token scopes", () => {
 
   it("never accepts a gateway token as an approver token, or the reverse, even with one key", () => {
     const gateway = signServiceToken(secret, "gateway");
-    const approver = signServiceToken(secret, "approver");
+    const binding = requestBinding("GET", "/actions");
+    const approver = signServiceToken(secret, "approver", Date.now(), binding);
     expect(verifyServiceToken(secret, gateway, "gateway")).toBe(true);
-    expect(verifyServiceToken(secret, approver, "approver")).toBe(true);
-    expect(verifyServiceToken(secret, gateway, "approver")).toBe(false);
+    expect(
+      verifyServiceToken(secret, approver, "approver", Date.now(), binding),
+    ).toBe(true);
+    expect(
+      verifyServiceToken(secret, gateway, "approver", Date.now(), binding),
+    ).toBe(false);
     expect(verifyServiceToken(secret, approver, "gateway")).toBe(false);
   });
 
@@ -246,12 +251,12 @@ describe("request binding", () => {
     );
   });
 
-  it("where a binding is asked for, a token without one never verifies; where none is, a bound one still does", () => {
+  it("requires a binding from both the approver token and its verifier", () => {
     const plain = signServiceToken(secret, "approver");
     expect(verifiesFor(plain, "GET", "/actions")).toBe(false);
-    expect(verifyServiceToken(secret, plain, "approver")).toBe(true);
+    expect(verifyServiceToken(secret, plain, "approver")).toBe(false);
     const page = bound("GET", "/actions");
-    expect(verifyServiceToken(secret, page, "approver")).toBe(true);
+    expect(verifyServiceToken(secret, page, "approver")).toBe(false);
     // A binding no request can have (the API's answer to a body it can't bind) matches nothing.
     expect(verifyServiceToken(secret, page, "approver", Date.now(), "")).toBe(
       false,

@@ -430,8 +430,8 @@ export function signServiceToken(
 
 /**
  * True only for an untampered, unexpired token of exactly `scope`, signed with `secret`, no
- * longer-lived than SERVICE_TOKEN_TTL_MS; given `request` (the requestBinding() of the request it
- * came with), only for a token bound to exactly that request.
+ * longer-lived than SERVICE_TOKEN_TTL_MS. Approver tokens require the matching requestBinding()
+ * even when the caller only wants to check the signature.
  */
 export function verifyServiceToken(
   secret: Buffer,
@@ -469,7 +469,7 @@ export function verifiedServiceClaims(
   const { sub, iat, exp, req, jti } = parsed.data;
   if (
     sub !== scope ||
-    (scope === "approver" && !jti) ||
+    (scope === "approver" && (!jti || request === undefined)) ||
     (request !== undefined && req !== request) ||
     !(
       exp > now &&
