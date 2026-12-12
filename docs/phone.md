@@ -127,6 +127,9 @@ If it fails:
 - "This link was used or has expired": type no code in the terminal. Press Ctrl-C there and run
   `pnpm consent:enroll --phone` again. The link works once, for 10 minutes. If you did not open it
   yourself, someone else may have read the QR code off your screen.
+- "This device already has a passkey for Consent Layer": this phone's passkey manager already holds
+  a Consent Layer passkey that the API still has, so it won't make another. Press Ctrl-C in the
+  terminal and follow [Pair the same phone again](#pair-the-same-phone-again).
 
 ## 7. Turn on notifications
 
@@ -157,6 +160,26 @@ pnpm consent:passkeys remove <id>
 
 `remove` deletes the phone's passkey, its device key and its notifications, and ends every
 session. To use a new phone, pair it (step 6). If an approval page says **Re-pair this phone**,
-that browser has lost its device key: pair it again with `pnpm consent:enroll --phone`.
+that browser has lost its device key: pair it again as below.
+
+### Pair the same phone again
+
+A phone's passkey manager (Google Password Manager, iCloud Keychain) won't make a second Consent
+Layer passkey while the API still has the first: pairing again with the same passkey manager fails
+with "This device already has a passkey for Consent Layer". Remove the old one first:
+
+1. Find the phone's passkey: `pnpm consent:passkeys list` (channel `phone`; the device key column
+   shows the start of its fingerprint).
+2. Remove it: `pnpm consent:passkeys remove <id>`. This also removes its device key and
+   notifications, and ends every session, the computer's too: sign in there again afterwards.
+3. Pair the phone: `pnpm consent:enroll --phone` (step 6), then sign in on the phone.
+4. Turn notifications on again (step 7).
+
+If the phone's passkey manager still lists an old Consent Layer passkey after that, delete the old
+one in its settings: signing in with it fails, because the API no longer has it.
+
+With a different passkey manager on the phone, you can pair without removing anything: the old
+passkey and device key keep working until the new pairing is confirmed, and a pairing that fails
+leaves them in place. Remove the old passkey afterwards if you no longer use it.
 
 To start over completely (every passkey and session removed): `pnpm consent:enroll --reset`.
