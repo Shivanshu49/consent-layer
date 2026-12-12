@@ -4,7 +4,7 @@ import {
   ReviewedContentSchema,
   type TokenScope,
   requestBinding,
-  verifyServiceToken,
+  verifiedServiceClaims,
 } from "@consent-layer/core";
 import {
   type ArgumentsHost,
@@ -23,6 +23,7 @@ import type { Reflector } from "@nestjs/core";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
+import { type Db, approverTokensSeen } from "./db.js";
 import { type DeviceKeys, deviceKeyRefused } from "./device.js";
 import { ref } from "./enrollments.js";
 import { type LooseningOp, NAMED, type StepUps, type Via } from "./step-up.js";
@@ -200,6 +201,7 @@ export class TokenGuard implements CanActivate {
     private readonly webOrigins: readonly string[] = [],
     private readonly stepUps?: StepUps,
     private readonly devices?: DeviceKeys,
+    private readonly db?: Db,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -261,25 +263,33 @@ export class TokenGuard implements CanActivate {
     } catch {
       // A body canonical JSON cannot hold: no token is bound to it.
     }
-    const verifies = (scope: TokenScope) =>
-      verifyServiceToken(
+    for (const scope of ALL_SCOPES) {
+      const claims = verifiedServiceClaims(
         this.secrets[scope],
         token,
         scope,
         Date.now(),
         scope === "approver" ? request : undefined,
       );
-    const scope = allowed.find(verifies);
-    if (scope) {
+      if (!claims) continue;
+      if (!allowed.includes(scope))
+        throw new ForbiddenException(
+          `A ${scope} token is not allowed to do this`,
+        );
+      if (scope === "approver") {
+        if (!claims.jti || !this.db) throw new UnauthorizedException();
+        const fresh = await this.db
+          .insert(approverTokensSeen)
+          .values({ id: claims.jti, expiresAt: new Date(claims.exp) })
+          .onConflictDoNothing()
+          .returning({ id: approverTokensSeen.id });
+        if (!fresh.length || claims.exp <= Date.now())
+          throw new UnauthorizedException("Invalid or expired token");
+        req.consentVia = { via: "token" };
+      }
       req.consentScope = scope;
-      if (scope === "approver") req.consentVia = { via: "token" };
       return true;
     }
-    const other = ALL_SCOPES.find((s) => !allowed.includes(s) && verifies(s));
-    if (other)
-      throw new ForbiddenException(
-        `A ${other} token is not allowed to do this`,
-      );
     throw new UnauthorizedException("Invalid or expired token");
   }
 

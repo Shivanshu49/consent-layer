@@ -1,4 +1,9 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -370,6 +375,7 @@ const Claims = z.strictObject({
   sub: z.enum(["gateway", "approver", "forwarder"]),
   iat: z.int(),
   exp: z.int(),
+  jti: z.uuidv4().optional(),
   /** requestBinding() of the one request this token may make (approver tokens). */
   req: z
     .string()
@@ -415,6 +421,7 @@ export function signServiceToken(
       sub: scope,
       iat: now,
       exp: now + SERVICE_TOKEN_TTL_MS,
+      ...(scope === "approver" ? { jti: randomUUID() } : {}),
       ...(request === undefined ? {} : { req: request }),
     }),
   ).toString("base64url");
@@ -433,27 +440,43 @@ export function verifyServiceToken(
   now = Date.now(),
   request?: string,
 ): boolean {
-  if (typeof token !== "string" || token.length > 512) return false;
+  return verifiedServiceClaims(secret, token, scope, now, request) !== null;
+}
+
+/** The guard uses the verified id and expiry to spend an approver token exactly once. */
+export function verifiedServiceClaims(
+  secret: Buffer,
+  token: unknown,
+  scope: TokenSubject,
+  now: number,
+  request?: string,
+): z.infer<typeof Claims> | null {
+  if (typeof token !== "string" || token.length > 512) return null;
   const [payload, sig, ...rest] = token.split(".");
-  if (!payload || !sig || rest.length > 0) return false;
+  if (!payload || !sig || rest.length > 0) return null;
   const expected = Buffer.from(mac(secret, scope, payload));
   const given = Buffer.from(sig);
   if (given.length !== expected.length || !timingSafeEqual(given, expected))
-    return false;
+    return null;
   let claims: unknown;
   try {
     claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   } catch {
-    return false;
+    return null;
   }
   const parsed = Claims.safeParse(claims);
-  if (!parsed.success) return false;
-  const { sub, iat, exp, req } = parsed.data;
-  return (
-    sub === scope &&
-    (request === undefined || req === request) &&
-    exp > now &&
-    iat <= now + MAX_SKEW_MS &&
-    exp - iat <= SERVICE_TOKEN_TTL_MS
-  );
+  if (!parsed.success) return null;
+  const { sub, iat, exp, req, jti } = parsed.data;
+  if (
+    sub !== scope ||
+    (scope === "approver" && !jti) ||
+    (request !== undefined && req !== request) ||
+    !(
+      exp > now &&
+      iat <= now + MAX_SKEW_MS &&
+      exp - iat <= SERVICE_TOKEN_TTL_MS
+    )
+  )
+    return null;
+  return parsed.data;
 }

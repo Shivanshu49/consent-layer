@@ -344,6 +344,12 @@ export const deviceRequestsSeen = pgTable("device_requests_seen", {
   expiresAt: instant().notNull(),
 });
 
+/** Only the signed id and expiry. Never store a bearer token. */
+export const approverTokensSeen = pgTable("approver_tokens_seen", {
+  id: text().primaryKey(),
+  expiresAt: instant().notNull(),
+});
+
 /**
  * Where to send a paired phone its (empty) push notifications: the browser's push service URL,
  * never logged. Deleted with the passkey, and when the push service answers 404 or 410.
@@ -389,6 +395,7 @@ export const schema = {
   enrollmentCodes,
   stepUps,
   deviceRequestsSeen,
+  approverTokensSeen,
   pushSubscriptions,
 };
 export type Db = NodePgDatabase<typeof schema>;
@@ -412,7 +419,7 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen to ${r}`,
   );
   await db.execute(
     sql`grant select, insert, update, delete on push_subscriptions to ${r}`,

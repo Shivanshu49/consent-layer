@@ -110,6 +110,37 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     expect((await t.get(id)).status).toBe("pending_approval");
   });
 
+  it("refuses a replay of kill-switch off, even after the switch is back on", async () => {
+    const path = "/kill-switch";
+    const body = { on: false };
+    const token = t.tokens.approver("POST", path, body);
+    const off = () => t.call("POST", path, body, token);
+    await t.killSwitch(true);
+    expect((await off()).status).toBe(200);
+    await t.killSwitch(true);
+    expect((await off()).status).toBe(401);
+    expect((await t.call("GET", path)).body).toMatchObject({
+      kill_switch: true,
+    });
+    expect((await t.killSwitch(false)).kill_switch).toBe(false);
+  });
+
+  it("accepts a token once under contention and sweeps only expired ids", async () => {
+    const token = t.tokens.approver("GET", "/kill-switch");
+    const read = () => t.call("GET", "/kill-switch", undefined, token);
+    const replies = await Promise.all([read(), read()]);
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 401]);
+    await t.sql.query(
+      "insert into approver_tokens_seen (id, expires_at) values ('expired', now() - interval '1 minute')",
+    );
+    await t.sweep();
+    const { rows } = await t.sql.query(
+      "select id = 'expired' as expired from approver_tokens_seen",
+    );
+    expect(rows).toEqual([{ expired: false }]);
+    expect((await read()).status).toBe(401);
+  });
+
   it("takes an approver token only for the one request it was signed for", async () => {
     const { id } = await t.propose();
     const { id: other } = await t.propose({

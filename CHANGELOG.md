@@ -82,6 +82,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Changed
 
 - Both trusted displays say how many values they could not show. An oversized action can only be denied.
+- Approver tokens work once. The API stores each used id until expiry in `approver_tokens_seen` (migration `0013`). Sign a fresh token for each request.
 - The API checks the content hash from `consent:approve`, `consent:revisions` and `consent:gateways`. If the content changes, review it again before you confirm.
 
 - `CONSENT_BROWSER_APPROVALS` is removed: ignored, with a warning at startup. Only a paired phone's step-up loosens from a session; a desktop session cannot ask for a challenge.

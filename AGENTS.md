@@ -282,3 +282,4 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 
 - **Review limits (1).** Over 10,000 values, 32 levels or 1,000,000 characters, both displays count the omitted values and allow only denial. The API also refuses approval.
 - **Terminal review (2).** Bind approvals to the same masked parameters as the phone. Bind revision confirmation and rejection to the verified rules. Bind gateway changes to the displayed id, confirmation state and first and last sightings. The API checks each hash in the transaction. Signed API replies remain in the backlog.
+- **Single-use approver tokens (3).** Each token has a random UUID (`jti`). Record its id and expiry atomically in Postgres before the handler runs. The minute sweep removes expired ids. Gateway and forwarder tokens stay reusable.

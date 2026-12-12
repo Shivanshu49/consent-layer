@@ -24,7 +24,7 @@ import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
-import { authVerification, openDb } from "./db.js";
+import { type Db, approverTokensSeen, authVerification, openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
 import {
@@ -67,6 +67,7 @@ export class AppModule {
       devices: DeviceKeys;
       push: Push;
     },
+    db?: Db,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -89,6 +90,7 @@ export class AppModule {
               browser?.webOrigins,
               browser?.stepUps,
               browser?.devices,
+              db,
             ),
           inject: [Reflector],
         },
@@ -182,6 +184,11 @@ export async function createApi(
         .catch(warn),
       stepUps.sweep().catch(warn),
       devices.sweep().catch(warn),
+      // Token verification uses wall time, independent of the action timers.
+      db
+        .delete(approverTokensSeen)
+        .where(lte(approverTokensSeen.expiresAt, new Date()))
+        .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
       // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
@@ -209,6 +216,7 @@ export async function createApi(
         devices,
         push,
       },
+      db,
     ),
     { logger: logLevels },
   );

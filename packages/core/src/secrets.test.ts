@@ -199,6 +199,19 @@ describe("request binding", () => {
       requestBinding(method, path, body),
     );
 
+  it("gives identical approver requests signed in the same millisecond distinct token ids", () => {
+    const now = Date.now();
+    const binding = requestBinding("POST", "/kill-switch", { on: false });
+    const issue = () => signServiceToken(secret, "approver", now, binding);
+    const first = issue();
+    const second = issue();
+    expect(first === second).toBe(false);
+    for (const token of [first, second])
+      expect(verifyServiceToken(secret, token, "approver", now, binding)).toBe(
+        true,
+      );
+  });
+
   it("a bound token verifies only for its own method, path with query and body", () => {
     const approve = bound("POST", `/actions/${ID}/approve`);
     expect(verifiesFor(approve, "POST", `/actions/${ID}/approve`)).toBe(true);
