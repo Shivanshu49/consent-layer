@@ -87,6 +87,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
+- P2.1b2c. After you [pair a phone](./docs/phone.md), use it to approve actions, turn off the kill switch and change revisions or gateways. The terminal still supports emergency stops and recovery. Removing the last phone restores terminal approvals.
+- On the phone, **Rules** shows the verified changes to policies and limits. Each revision or gateway decision requires the phone passkey and a device signature over the reviewed details.
+
 - The lock screen shows the waiting count and fixed text only. The API sends the fixed label "Consent Layer" to older workers that display the agent field.
 - Both trusted displays say how many values they could not show. An oversized action can only be denied, even when credential masking makes the text shorter. Both displays refuse approval if the API omits the held parameters.
 - The API guide uses `pnpm consent:approve` to review and sign an approval.

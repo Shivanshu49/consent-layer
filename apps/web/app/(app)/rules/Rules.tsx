@@ -1,0 +1,363 @@
+"use client";
+
+import { use, useEffect, useRef, useState } from "react";
+import { DisplayContext } from "../../../components/AppShell";
+import { Button } from "../../../components/Button";
+import { ApiError, plain, reasonOf } from "../../../lib/api";
+import { type Prepared, passkeyError, runPrepared } from "../../../lib/passkey";
+import { type PhoneChange, prepareChange } from "../../../lib/phone-actions";
+import {
+  type Gateway,
+  type Pending,
+  type Section,
+  PAGE_SIZE,
+  readPage,
+  readRevision,
+  reviewGateway,
+} from "../../../lib/rules";
+import styles from "./Rules.module.css";
+
+type Item = Gateway | Pending;
+type Review = { hash: string } | Awaited<ReturnType<typeof readRevision>>;
+const titles = ["Revisions", "Gateways"] as const;
+const idText = (id: string) => plain(id, 26);
+
+export function Rules() {
+  const display = use(DisplayContext);
+  const [section, setSection] = useState<Section>("Revisions");
+  const [item, setItem] = useState<Item | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  const result = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (notice) result.current?.focus();
+    else if (item) heading.current?.focus();
+  }, [item, notice]);
+
+  function close(message = "") {
+    setItem(null);
+    setNotice(message);
+    if (!message) heading.current?.focus();
+  }
+
+  if (display !== "phone")
+    return (
+      <>
+        <h1>Rules</h1>
+        <p>
+          {display === "checking"
+            ? "Checking this device…"
+            : "Open Rules on your paired phone."}
+        </p>
+      </>
+    );
+
+  return (
+    <div className={styles.page}>
+      <h1 ref={heading} tabIndex={-1}>
+        {!item
+          ? "Rules"
+          : "confirmed" in item
+            ? "Review gateway"
+            : "Review revision"}
+      </h1>
+      <div className={styles.tabs} role="group" aria-label="Rules">
+        {titles.map((title) => (
+          <Button
+            key={title}
+            variant="quiet"
+            aria-pressed={section === title}
+            blocked={busy}
+            onClick={() => {
+              setSection(title);
+              close();
+            }}
+          >
+            {title}
+          </Button>
+        ))}
+      </div>
+      {notice && (
+        <p className={styles.notice} ref={result} role="status" tabIndex={-1}>
+          {notice}
+        </p>
+      )}
+      {item ? (
+        <Details key={item.id} item={item} onBusy={setBusy} close={close} />
+      ) : (
+        <List
+          key={section}
+          section={section}
+          open={(row) => {
+            setNotice("");
+            setItem(row);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function List({
+  section,
+  open,
+}: {
+  section: Section;
+  open: (item: Item) => void;
+}) {
+  const [rows, setRows] = useState<Item[]>([]);
+  const [after, setAfter] = useState<string>();
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    void readPage(section, after).then(
+      (page) => {
+        if (gone) return;
+        setRows((previous) => (after ? [...previous, ...page] : page));
+        setMore(page.length === PAGE_SIZE);
+        setLoading(false);
+      },
+      (err) => {
+        if (gone) return;
+        setError(reasonOf(err));
+        setLoading(false);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [section, after, attempt]);
+
+  return (
+    <>
+      <h2>{section === "Revisions" ? "Pending revisions" : "Gateways"}</h2>
+      {rows.length > 0 && (
+        <ul className={styles.list}>
+          {rows.map((row) => (
+            <li key={row.id} className="enter">
+              <button
+                type="button"
+                className={styles.row}
+                onClick={() => open(row)}
+              >
+                <span className={styles.id}>{idText(row.id)}</span>
+                {"confirmed" in row ? (
+                  <span>
+                    {row.confirmed ? "Shares limits" : "Separate limits"}
+                  </span>
+                ) : (
+                  <span>From gateway {idText(row.proposed_by)}</span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {loading && (
+        <p role="status" className={styles.loading}>
+          Loading…
+        </p>
+      )}
+      {error && (
+        <p role="alert" className={styles.error}>
+          {error}
+        </p>
+      )}
+      {!loading && !error && rows.length === 0 && (
+        <p>
+          {section === "Revisions"
+            ? "No revisions need your review."
+            : "No gateway has connected yet."}
+        </p>
+      )}
+      {!loading && (
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setLoading(true);
+            setError("");
+            if (more && !error) setAfter(rows.at(-1)?.id);
+            else {
+              if (!error) setAfter(undefined);
+              setAttempt((n) => n + 1);
+            }
+          }}
+        >
+          {error ? "Retry" : more ? "Show more" : "Reload list"}
+        </Button>
+      )}
+    </>
+  );
+}
+
+const success = {
+  confirm_revision: "Revision confirmed.",
+  reject_revision: "Revision rejected.",
+  confirm_gateway: "Gateway confirmed.",
+  revoke_gateway: "Gateway revoked.",
+};
+type Op = keyof typeof success;
+
+function Details({
+  item,
+  close,
+  onBusy,
+}: {
+  item: Item;
+  close: (message?: string) => void;
+  onBusy: (busy: boolean) => void;
+}) {
+  const [review, setReview] = useState<Review>();
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<Op>();
+  const busy = useRef(false);
+  const alert = useRef<HTMLParagraphElement>(null);
+  const prepared = useRef<Prepared | null>(null);
+  const operation = useRef<Op | null>(null);
+  useEffect(() => {
+    let gone = false;
+    const read =
+      "confirmed" in item
+        ? reviewGateway(item).then((hash) => ({ hash }))
+        : readRevision(item);
+    void read.then(
+      (data) => {
+        if (!gone) setReview(data);
+      },
+      (err) => {
+        if (!gone) setError(reasonOf(err));
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [item]);
+  useEffect(() => {
+    if (error) alert.current?.focus();
+  }, [error]);
+
+  async function decide(op: Op) {
+    if (busy.current || !review) return;
+    busy.current = true;
+    onBusy(true);
+    setPending(op);
+    setError("");
+    // A second tap can retry the same passkey challenge, never the opposite decision.
+    if (operation.current !== op) prepared.current = null;
+    operation.current = op;
+    const change: PhoneChange = {
+      op,
+      target: item.id,
+      content_hash: review.hash,
+    };
+    try {
+      await runPrepared(prepared, () => prepareChange(change));
+      close(success[op]);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.status === 409 || err.code === "DEVICE_KEY")
+      )
+        setReview(undefined);
+      setError(passkeyError(err));
+    } finally {
+      busy.current = false;
+      onBusy(false);
+      setPending(undefined);
+    }
+  }
+  const choice = (op: Op, label: string) => (
+    <Button
+      variant={op === "reject_revision" ? "secondary" : "primary"}
+      block
+      blocked={Boolean(pending)}
+      pending={pending === op}
+      pendingLabel="Waiting for your passkey…"
+      onClick={() => void decide(op)}
+    >
+      {label}
+    </Button>
+  );
+
+  return (
+    <>
+      <div className={styles.facts}>
+        <p className={styles.id}>{idText(item.id)}</p>
+        {"confirmed" in item ? (
+          <>
+            <p>First seen {plain(item.first_seen_at, 40)}</p>
+            <p>Last seen {plain(item.last_seen_at, 40)}</p>
+          </>
+        ) : (
+          <>
+            <p>From gateway {idText(item.proposed_by)}</p>
+            <p>Created {plain(item.created_at, 40)}</p>
+          </>
+        )}
+      </div>
+      {review && "changes" in review && (
+        <>
+          <h2>Changes</h2>
+          <p className={styles.note}>
+            {review.against
+              ? `Compared with confirmed revision ${idText(review.against)}.`
+              : "No rules are confirmed yet."}{" "}
+            Other pending revisions can still restrict actions.
+          </p>
+          <pre>{review.changes.join("\n") || "No changes."}</pre>
+          <h2>Proposed rules</h2>
+          <pre>{review.rules.join("\n") || "No rules."}</pre>
+          <p className={styles.note}>
+            Verified SHA-256{" "}
+            <span className={styles.id}>{plain(review.hash, 64)}</span>
+          </p>
+          <p>
+            Confirmation also lets this gateway share your limits. Rejection
+            removes the restrictions that this revision added.
+          </p>
+        </>
+      )}
+      {review && "confirmed" in item && (
+        <p>
+          {item.confirmed
+            ? "This gateway shares your limits. Revocation separates its limits and cancels its held actions."
+            : "This gateway has separate limits. Confirmation lets it share limits with your other confirmed gateways."}
+        </p>
+      )}
+      {!review && !error && (
+        <p role="status" className={styles.loading}>
+          Checking the details…
+        </p>
+      )}
+      {error && (
+        <p role="alert" tabIndex={-1} ref={alert} className={styles.error}>
+          {error}
+        </p>
+      )}
+      {review &&
+        ("confirmed" in item ? (
+          item.confirmed ? (
+            choice("revoke_gateway", "Revoke gateway")
+          ) : (
+            choice("confirm_gateway", "Confirm gateway")
+          )
+        ) : (
+          <div className={styles.choices}>
+            {choice("reject_revision", "Reject revision")}
+            {choice("confirm_revision", "Confirm revision")}
+          </div>
+        ))}
+      <Button
+        variant="quiet"
+        blocked={Boolean(pending)}
+        onClick={() => close()}
+      >
+        Back to list
+      </Button>
+    </>
+  );
+}

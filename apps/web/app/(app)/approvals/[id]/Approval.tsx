@@ -19,7 +19,6 @@ import {
   ActionSchema,
   CAP,
   type Params,
-  approveCommand,
   denyFirst,
   isActionId,
   outcome,
@@ -50,8 +49,8 @@ const keyRefused = (err: unknown) =>
 
 const INCOMPLETE =
   "Couldn't load the full action. Approve stays off until it loads.";
-const unsignable = (id: string) =>
-  `This action has text the phone can't sign for. Approve it in your terminal: ${approveCommand(id)}.`;
+const UNSIGNABLE =
+  "The phone cannot sign this text. Deny the action and request a new one.";
 
 type Phase = "idle" | "approving" | "denying" | "approved" | "ended";
 
@@ -141,8 +140,7 @@ function Review({ id }: { id: string }) {
           else if (read.held) hash = await paramsHash(read.params);
         } catch (err) {
           if (keyRefused(err)) refused = true;
-          else
-            failed = err instanceof ApiError ? reasonOf(err) : unsignable(id);
+          else failed = err instanceof ApiError ? reasonOf(err) : UNSIGNABLE;
         }
       if (gone) return;
       if (refused) dropKey();
@@ -283,7 +281,7 @@ function Review({ id }: { id: string }) {
   return (
     <div className={styles.page}>
       <h1>Review action</h1>
-      {deciding && hasKey === false && <RePair id={id} />}
+      {deciding && hasKey === false && <RePair />}
       {!action ? (
         <>
           {alert}
@@ -398,15 +396,14 @@ function Review({ id }: { id: string }) {
   );
 }
 
-function RePair({ id }: { id: string }) {
+function RePair() {
   return (
     <section className={styles.repair} aria-labelledby="repair-heading">
       <h2 id="repair-heading">Re-pair this phone</h2>
       <p>
-        This browser has no paired phone key, so it can&apos;t approve. On your
-        phone, run <code>pnpm consent:enroll --phone</code> in your terminal and
-        scan the code. On a computer, use your terminal:{" "}
-        <code>{approveCommand(id)}</code>.
+        Open the action on your paired phone. To pair this phone again, run{" "}
+        <code>pnpm consent:enroll --phone</code> in your terminal and scan the
+        code.
       </p>
     </section>
   );

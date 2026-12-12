@@ -80,7 +80,7 @@ describe("sending", () => {
   it("a new ASK sends one empty push to the phone: POST, no body, TTL, Urgency, vapid, nothing about the action", async () => {
     await subscribed();
     const params = { to: "carol@example.com", subject: "Payroll", body: BODY };
-    const ask = await t.propose({ agent: "push-agent-x", params });
+    const ask = await t.proposeRaw({ agent: "push-agent-x", params });
     expect(ask).toMatchObject({ decision: "ASK", status: "pending_approval" });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     const { url, init } = sent[0]!;
@@ -113,8 +113,22 @@ describe("sending", () => {
   });
 
   it("an identical retry, a duplicate, an ALLOW, a DENY and a DELAY send nothing", async () => {
+    await t.rules({
+      policies: [
+        {
+          ...DELAY_SENDS,
+          when: [{ param: "subject", op: "equals", value: "delay" }],
+        },
+        {
+          id: "no-send",
+          effect: "deny",
+          action: "gmail.send",
+          when: [{ param: "subject", op: "equals", value: "deny" }],
+        },
+      ],
+      limits: [],
+    });
     await subscribed();
-    await t.rules({ policies: [], limits: [] });
     const req = proposal({ params: fresh() });
     expect((await t.call("POST", "/actions", req)).status).toBe(200);
     await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -126,20 +140,14 @@ describe("sending", () => {
     const again = await t.proposeRaw({ params: req.params });
     expect(again.duplicate).toBe(true);
     expect((await t.proposeRaw(READ_CALL)).decision).toBe("ALLOW");
-    await t.rules({
-      policies: [
-        { id: "no-send", effect: "deny", action: "gmail.send", when: [] },
-      ],
-      limits: [],
-    });
-    expect((await t.proposeRaw({ params: fresh() })).decision).toBe("DENY");
-    await t.rules({ policies: [DELAY_SENDS], limits: [] });
-    expect((await t.proposeRaw({ params: fresh() })).decision).toBe("DELAY");
+    const withSubject = (subject: string) =>
+      t.proposeRaw({ params: { ...fresh(), subject } });
+    expect((await withSubject("deny")).decision).toBe("DENY");
+    expect((await withSubject("delay")).decision).toBe("DELAY");
     await settle();
     expect(sent).toEqual([]);
 
     // A new ASK still sends: the ones above were skipped, not the sender broken.
-    await t.rules({ policies: [], limits: [] });
     await t.proposeRaw({ params: fresh() });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
   });
@@ -148,7 +156,6 @@ describe("sending", () => {
     await subscribed();
     const other = await pairPhone(t);
     expect((await subscribe(other, `${FCM}-other`)).status).toBe(200);
-    await t.rules({ policies: [], limits: [] });
     // At once: the claim is atomic, so two notifies can never both send.
     await Promise.all(
       Array.from({ length: 5 }, () => t.proposeRaw({ params: fresh() })),
@@ -194,12 +201,18 @@ describe("sending", () => {
     "%s removes a waiting action and sends one empty push",
     async (decision) => {
       const phone = await subscribed();
-      const { id } = await t.propose({ params: fresh() });
+      const { id } = await t.proposeRaw({ params: fresh() });
       await vi.waitFor(() => expect(sent).toHaveLength(1));
       t.clock.advance(15_000);
+      const approveElsewhere = async () => {
+        const other = await pairPhone(t);
+        return other.browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: await other.stepUp("approve", id),
+        });
+      };
       switch (decision) {
         case "approve":
-          expect((await t.approve(id)).status).toBe(200);
+          expect((await approveElsewhere()).status).toBe(200);
           break;
         case "deny":
           await t.service.deny(id);
@@ -213,7 +226,7 @@ describe("sending", () => {
           t.clock.advance(t.env.askExpiryMs);
           expect(
             (decision === "late approval"
-              ? await t.approve(id)
+              ? await approveElsewhere()
               : await t.user("POST", `/actions/${id}/deny`)
             ).status,
           ).toBe(409);
@@ -231,7 +244,9 @@ describe("sending", () => {
           await t.service.cancelHeld();
           break;
         case "gateway revoked":
-          expect((await t.changeGateway(GATEWAY, "revoke")).status).toBe(200);
+          expect((await phone.changeGateway(GATEWAY, "revoke")).status).toBe(
+            200,
+          );
           break;
       }
       await vi.waitFor(() => expect(sent).toHaveLength(2));
@@ -249,7 +264,7 @@ describe("sending", () => {
       const phone = await subscribed();
       const other = await pairPhone(t);
       expect((await subscribe(other, `${FCM}-other`)).status).toBe(200);
-      const { id } = await t.propose({ params: fresh() });
+      const { id } = await t.proposeRaw({ params: fresh() });
       await vi.waitFor(() => expect(sent).toHaveLength(2));
       t.clock.advance(15_000);
       const reply =
@@ -266,21 +281,22 @@ describe("sending", () => {
   );
 
   it("a refused approval, staged-only changes and an empty kill switch send nothing", async () => {
-    await subscribed();
-    const { id } = await t.propose({ params: fresh() });
+    await t.rules({ policies: [DELAY_SENDS], limits: [] });
+    const phone = await subscribed();
+    const { id } = await t.proposeRaw({
+      params: fresh(),
+      hold_for_review: "Check this send",
+    });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     t.clock.advance(15_000);
     expect(
       (
-        await t.user("POST", `/actions/${id}/approve`, {
-          content_hash: "0".repeat(64),
+        await phone.browser.fetch("POST", `/actions/${id}/approve`, {
+          step_up: await phone.stepUp("approve", id, "0".repeat(64)),
         })
       ).status,
     ).toBe(409);
-    const staged = await t.propose({
-      params: fresh(),
-      policies: [DELAY_SENDS],
-    });
+    const staged = await t.proposeRaw({ params: fresh() });
     expect(staged.status).toBe("staged");
     await t.service.cancel(staged.id);
     await settle();
@@ -295,7 +311,7 @@ describe("sending", () => {
 
   it("a restarted API recovers a pending decision only once it can answer the phone", async () => {
     await subscribed();
-    const { id } = await t.propose({ params: fresh() });
+    const { id } = await t.proposeRaw({ params: fresh() });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     await t.service.deny(id);
     await settle();
@@ -325,7 +341,7 @@ describe("sending", () => {
   it("only to active phone passkeys' subscriptions", async () => {
     await subscribed();
     await t.sql.query("update auth_passkey set activated_at = null");
-    await t.propose({ params: fresh() });
+    await t.proposeRaw({ params: fresh() });
     await settle();
     expect(sent).toEqual([]);
   });
@@ -340,7 +356,7 @@ describe("what is waiting", () => {
       return reply.body as Waiting;
     };
     expect(await waiting()).toEqual({ waiting: 0, newest: null });
-    const first = await t.propose({ params: fresh() });
+    const first = await t.proposeRaw({ params: fresh() });
     expect(await waiting()).toEqual({
       waiting: 1,
       newest: { id: first.id, agent: "Consent Layer" },
@@ -372,7 +388,7 @@ describe("failures", () => {
       await t.reset();
       await subscribed();
       answer = () => Promise.resolve({ status });
-      await t.propose({ params: fresh() });
+      await t.proposeRaw({ params: fresh() });
       await vi.waitFor(async () => expect(await subscriptions()).toEqual([]));
     }
   });
@@ -410,7 +426,7 @@ describe("failures", () => {
         });
       });
     const started = performance.now();
-    const ask = await t.propose({ params: fresh() });
+    const ask = await t.proposeRaw({ params: fresh() });
     expect(performance.now() - started).toBeLessThan(2_000);
     expect(ask.decision).toBe("ASK");
     await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -424,7 +440,7 @@ describe("failures", () => {
   it("a transport that throws leaves the decision and its audit event as they were", async () => {
     await subscribed();
     answer = () => Promise.reject(new Error("boom"));
-    const ask = await t.propose({ params: fresh() });
+    const ask = await t.proposeRaw({ params: fresh() });
     expect(ask).toMatchObject({ decision: "ASK", status: "pending_approval" });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     await settle();
@@ -520,7 +536,7 @@ describe("subscribing", () => {
       });
     const phone = await subscribed();
     answer = () => Promise.resolve({ status: 500 });
-    await t.propose({ params: fresh() });
+    await t.proposeRaw({ params: fresh() });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     t.clock.advance(15_000);
     answer = () => Promise.reject(new TypeError("fetch failed"));
@@ -560,7 +576,7 @@ describe("is this browser's subscription kept", () => {
     expect(await subscribedOf(await pairPhone(t))).toBe(false);
 
     answer = () => Promise.resolve({ status: 410 });
-    await t.propose({ params: fresh() });
+    await t.proposeRaw({ params: fresh() });
     await vi.waitFor(async () => expect(await subscriptions()).toEqual([]));
     expect(await subscribedOf(phone)).toBe(false);
   });
@@ -677,7 +693,7 @@ describe("the audit log", () => {
     const phone = await subscribed();
     const cred = await credentialOf(phone.passkeyId);
     answer = () => Promise.resolve({ status: 410 });
-    await t.propose({ params: fresh() });
+    await t.proposeRaw({ params: fresh() });
     await vi.waitFor(async () => expect(await subscriptions()).toEqual([]));
     await vi.waitFor(async () =>
       expect((await pushEvents()).at(-1)).toEqual({

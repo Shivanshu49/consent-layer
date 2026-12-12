@@ -1,7 +1,7 @@
 /** Gateway <-> API wire format (P1.4). Both sides parse with these schemas. */
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalJson } from "./canonical-json.js";
+import { gatewayMessage } from "./policy-review.js";
 import { heldParamsMessage } from "./phone.js";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
@@ -198,18 +198,8 @@ export function heldParamsHash(params: unknown): string | null {
 }
 
 /** The fields shown by consent:gateways, before local time formatting. */
-export function gatewayHash({
-  id,
-  confirmed,
-  first_seen_at,
-  last_seen_at,
-}: {
-  id: string;
-  confirmed: boolean;
-  first_seen_at: string;
-  last_seen_at: string;
-}): string {
-  return createHash("sha256")
-    .update(canonicalJson({ id, confirmed, first_seen_at, last_seen_at }))
-    .digest("hex");
+export function gatewayHash(
+  gateway: Parameters<typeof gatewayMessage>[0],
+): string {
+  return createHash("sha256").update(gatewayMessage(gateway)).digest("hex");
 }

@@ -5,7 +5,11 @@ import {
   pairingCode,
   pairingInput,
 } from "@consent-layer/core";
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from "@nestjs/common";
 import {
   and,
   desc,
@@ -15,6 +19,7 @@ import {
   isNull,
   notExists,
   or,
+  sql,
 } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditEntry, AuditLog } from "./audit.js";
@@ -63,6 +68,32 @@ const hashOf = (code: string) =>
 type PasskeyRow = typeof authPasskey.$inferSelect;
 type EnrollmentRow = typeof enrollmentCodes.$inferSelect;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+// Activation takes the exclusive lock. A terminal decision must commit before it or see the new phone.
+const PAIRING_LOCK = 0x434c0004;
+
+export async function phoneRequired(db: Db | Tx): Promise<boolean> {
+  const [phone] = await db
+    .select({ id: authPasskey.id })
+    .from(authPasskey)
+    .where(
+      and(eq(authPasskey.channel, "phone"), isNotNull(authPasskey.activatedAt)),
+    )
+    .limit(1);
+  return Boolean(phone);
+}
+
+export async function requireTrustedDisplay(tx: Tx, via: Via | undefined) {
+  if (via?.via === "passkey") return;
+  if (via?.via !== "token")
+    throw new ForbiddenException("A trusted display is required.");
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(${PAIRING_LOCK})`);
+  if (await phoneRequired(tx))
+    throw new ForbiddenException({
+      code: "PHONE_REQUIRED",
+      message: "Open Consent Layer on your paired phone to make this change.",
+    });
+}
 
 /** The fingerprint of the device key a phone enrolment holds (null for a desktop one). */
 const enrolmentDevice = (row: EnrollmentRow) =>
@@ -443,6 +474,10 @@ export class Enrollments {
               return { refused: PAIRING_CANCELLED, left: 0 };
             }
           }
+          if (row.channel === "phone")
+            await tx.execute(
+              sql`select pg_advisory_xact_lock(${PAIRING_LOCK})`,
+            );
           const device = enrolmentDevice(row);
           const [active] = await tx
             .update(authPasskey)

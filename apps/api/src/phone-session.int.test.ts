@@ -42,7 +42,7 @@ const DEVICE_CLOCK = expect.objectContaining({
 /** A new ASK: each its own subject, so no two dedupe into one action. */
 const pending = async () =>
   (
-    await t.propose({
+    await t.proposeRaw({
       params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
     })
   ).id;

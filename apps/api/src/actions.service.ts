@@ -59,6 +59,7 @@ import {
 } from "./audit.js";
 import { dedupeKey, openParams, sealParams } from "./crypto.js";
 import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
+import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
 
@@ -647,6 +648,7 @@ export class ActionsService {
     passkeyId?: string,
   ): Promise<ActionView> {
     const { row, conflict, expired } = await this.db.transaction(async (tx) => {
+      await requireTrustedDisplay(tx, via);
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
@@ -1086,9 +1088,10 @@ export class ActionsService {
     failed: number;
   }> {
     const result = await this.db.transaction(async (tx) => {
+      await requireTrustedDisplay(tx, via);
       // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
       await this.killSwitch(tx, "update");
-      if (via?.via === "token") await this.policies.checkGateway(tx, id, shown);
+      await this.policies.checkGateway(tx, id, shown);
       const [gateway] = await tx
         .update(gateways)
         .set({ confirmedAt: null })
@@ -1116,6 +1119,7 @@ export class ActionsService {
     via?: Via,
   ): Promise<KillSwitchResponse> {
     const result = await this.db.transaction(async (tx) => {
+      if (!on) await requireTrustedDisplay(tx, via);
       await tx
         .update(settings)
         .set({ killSwitch: on, updatedAt: new Date(this.now()) })
@@ -1154,12 +1158,15 @@ export class ActionsService {
     return { kill_switch: result.killSwitch, ...result.counts };
   }
 
-  async getKillSwitch(): Promise<boolean> {
+  async getKillSwitch(session: boolean) {
     const [row] = await this.db
       .select({ on: settings.killSwitch })
       .from(settings)
       .where(eq(settings.id, 1));
-    return row?.on ?? true;
+    return {
+      kill_switch: row?.on ?? true,
+      ...(session ? { phone_required: await phoneRequired(this.db) } : {}),
+    };
   }
 
   // --- reads ----------------------------------------------------------------------------------

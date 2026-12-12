@@ -287,3 +287,12 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Missing approval hash (5).** The passkey guard refuses an approval without a hash. The action service checks the hash independently for every approval.
 - **API examples (6).** Use `pnpm consent:approve` to sign the full approval request in the terminal.
 - **Review limits after masking (1, follow-up).** Use the larger omitted count from the original and masked parameters. Send it as `omitted` when positive. Count empty containers even under an empty key. Both displays require a parameter object for a held action.
+
+## Agreed decisions (2026-12-13, P2.1b2c)
+
+[Implementation plan](docs/design/plans/2026-12-13-p2.1b2c-paired-phone.md)
+
+- While at least one phone is active, the API refuses an approver token for approval, kill switch off, revision confirmation or rejection, and gateway confirmation or revocation (`403 PHONE_REQUIRED`). The transaction checks for an active phone under a shared lock. Activation takes the exclusive lock. Pending enrolments do not count.
+- Reads, deny, cancel, kill switch on, enrolment and recovery stay available in the terminal. Removing the last phone restores terminal approval.
+- The phone uses its passkey and device signature for all six changes. The Rules page verifies both policy sets and calculates the changes with core. Revision and gateway changes bind the challenge and the final request to the reviewed hash. A new gateway sighting invalidates the review.
+- Session reads of `GET /kill-switch` include `phone_required`. The desktop points to the phone while paired. The phone reads 20 pending revisions or gateways at a time and loads the full rules on selection. The CLI keeps its original list responses.

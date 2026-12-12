@@ -128,6 +128,10 @@ test("a phone pairs: Pair, its passkey, the code to type in the terminal, then s
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/:\d+\/$/);
   expect(await cspViolations(page)).toEqual([]);
+  await approver(
+    "POST",
+    `/passkeys/${(activated.body as { id: string }).id}/revoke`,
+  );
 });
 
 test("the same link again says it was used, and makes no key", async ({
@@ -345,6 +349,8 @@ test("the main button sits in the thumb zone on a phone, at least 48 px high", a
 test("a second pairing that fails leaves this phone's working key in place", async ({
   page,
 }) => {
+  // Only an unpaired terminal can turn off a switch left on by an earlier test.
+  await clearHeld();
   const before = await virtualAuthenticator(page);
   const first = await pairPhone(page);
   // A new link, with another authenticator (one refuses a second passkey for the site): the
@@ -368,8 +374,6 @@ test("a second pairing that fails leaves this phone's working key in place", asy
   await page.goto("/");
   expect((await waiting).status()).toBe(403);
   expect(await storedFingerprint(page)).toBe(first.fingerprint);
-  // An earlier spec can leave the kill switch on: off, as the other specs that propose do.
-  await clearHeld();
   const held = await proposeHeld({ agent: `pair-again-${ulid()}`, risk: 2 });
   await page.goto(`/approvals/${held}`);
   await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();

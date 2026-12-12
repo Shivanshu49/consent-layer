@@ -10,6 +10,7 @@ import {
   pendingKey,
   promotePendingKey,
   signStepUp,
+  sha256hex,
 } from "./device";
 import {
   type Prepared,
@@ -89,28 +90,31 @@ const Challenge = z.object({
  * anything but the held params. Throws for params canonical JSON cannot hold.
  */
 export async function paramsHash(params: unknown): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(heldParamsMessage(params)),
-  );
-  return Array.from(new Uint8Array(digest), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
+  return sha256hex(heldParamsMessage(params));
 }
 
-/**
- * The step-up challenge for approving `id`, naming `shown` (paramsHash of the params the page
- * showed), asked for with the phone's request proof; run() answers it with the phone's passkey
- * and device key and approves.
- */
-export async function prepareApproval(
-  id: string,
-  shown: string,
+export type PhoneChange =
+  | { op: "kill_switch_off"; target: "kill-switch" }
+  | {
+      op:
+        | "approve"
+        | "confirm_revision"
+        | "reject_revision"
+        | "confirm_gateway"
+        | "revoke_gateway";
+      target: string;
+      content_hash: string;
+    };
+
+/** One operation and target for the request proof, device signature and final POST. */
+export async function prepareChange(
+  body: PhoneChange,
   store: KeyStore = browserStore,
 ): Promise<Prepared> {
   if (!(await deviceKey(store))) throw noKey();
   requireSupport();
-  const body = { op: "approve", target: id, content_hash: shown };
+  const { op, target } = body;
+  const hash = body.op === "kill_switch_off" ? null : body.content_hash;
   const challenge = await api("POST", "/step-up", Challenge, body, {
     headers: await proofHeaders("POST", "/step-up", body, store),
   });
@@ -127,20 +131,66 @@ export async function prepareApproval(
       const device = await signStepUp(
         {
           challenge: challenge.options.challenge,
-          op: "approve",
-          target: id,
-          content_hash: shown,
+          op,
+          target,
+          content_hash: hash,
           expires_at: challenge.expires_at,
         },
         store,
       );
       if (!device) throw noKey();
-      await api("POST", `/actions/${id}/approve`, ActionSchema, {
-        step_up: { id: challenge.id, response: credential.toJSON(), device },
-      });
-      void checkWaitingNotifications();
+      const step_up = {
+        id: challenge.id,
+        response: credential.toJSON(),
+        device,
+      };
+      if (op === "approve") {
+        await api("POST", `/actions/${target}/approve`, ActionSchema, {
+          step_up,
+        });
+        void checkWaitingNotifications();
+      } else if (op === "kill_switch_off") {
+        await api(
+          "POST",
+          "/kill-switch",
+          z.object({ kill_switch: z.literal(false) }),
+          { on: false, step_up },
+        );
+      } else if (op === "confirm_revision" || op === "reject_revision") {
+        const confirm = op === "confirm_revision";
+        await api(
+          "POST",
+          `/policies/revisions/${target}/${confirm ? "confirm" : "reject"}`,
+          z.object({
+            id: z.literal(target),
+            status: z.literal(confirm ? "confirmed" : "superseded"),
+            content_hash: z.literal(hash),
+          }),
+          { content_hash: hash, step_up },
+        );
+      } else {
+        const confirm = op === "confirm_gateway";
+        await api(
+          "POST",
+          `/gateways/${target}/${confirm ? "confirm" : "revoke"}`,
+          z.object({ id: z.literal(target), confirmed: z.literal(confirm) }),
+          { content_hash: hash, step_up },
+        );
+        if (!confirm) void checkWaitingNotifications();
+      }
     },
   };
+}
+
+export function prepareApproval(
+  id: string,
+  shown: string,
+  store: KeyStore = browserStore,
+) {
+  return prepareChange(
+    { op: "approve", target: id, content_hash: shown },
+    store,
+  );
 }
 
 /** Approves `id`, whose params the page showed (`shown`), with this phone's passkey and device key. */
@@ -205,13 +255,7 @@ export async function pushSubscribed(
   store: KeyStore = browserStore,
 ): Promise<boolean> {
   if (!(await deviceKey(store))) throw noKey();
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(endpoint),
-  );
-  const hash = Array.from(new Uint8Array(digest), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
+  const hash = await sha256hex(endpoint);
   const path = `/push/subscriptions/mine?endpoint_sha256=${hash}`;
   const { subscribed } = await api(
     "GET",

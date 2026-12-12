@@ -127,7 +127,7 @@ consent-layer/
 - [x] First agent-native adapter, Claude Code (real run, 2026-12-12, direct Gmail, Slack, Drive and Playwright calls bypassed the gateway). Built-in tools and direct MCP calls now use the same rules, inbox, approvals and audit when the [hook](./docs/claude-code.md) is installed.
   - [x] `PreToolUse` proposes each call except the gateway's own `mcp__consent-layer__*` tools. Claude Code keeps its permission checks and runs the tool. Result hooks report the outcome.
   - ASK waits up to 10 seconds, then blocks with the action id. Approval permits one identical retry in that session. DELAY blocks until the undo window ends and permits one identical retry. Only eligible reads work offline. The settings and compiled hook are protected paths.
-- [ ] P2.1b2c (after the agent-native adapters): once a phone is paired, approving, turning the kill switch off and confirming rules need the phone; the approver key is kept for enrolment and recovery, and the phone gets screens for kill switch off, revisions and gateways.
+- [x] P2.1b2c. While a phone is paired, use it to approve, turn off the kill switch, confirm or reject revisions and confirm or revoke gateways. The terminal keeps read, stop, enrolment and recovery commands. [Plan](docs/design/plans/2026-12-13-p2.1b2c-paired-phone.md).
 - [ ] Timeline with revert
 - [ ] Plain-English → JSON policies
 - [ ] `npx consent-layer init`
@@ -172,7 +172,7 @@ consent-layer/
 - [ ] FIDO MDS (the FIDO Alliance Metadata Service) for authenticator metadata: name authenticators from signed metadata instead of `consent:enroll`'s built-in table of 12 AAGUIDs (the community AAGUID list is unlicensed and is emptied on 2027-01-06), and consider requesting attestation so an AAGUID can be checked, not just reported.
 - [ ] An interactive `consent:enroll` and `consent:approve` test through a pty and through piped stdin: the readline prompt, Ctrl-C while waiting, and that piped (non-TTY) input never activates a passkey or confirms anything. Today `confirmPasskey`, `run()` with a scripted terminal, `askLine` (EOF, SIGINT) and the decision logic are tested, and Ctrl-C/EOF exiting 130 was checked by hand in a pty.
 - [ ] P2.1a2, password + TOTP sign-in (moved out of P2.1 on 2026-11-28): it would only sign the desktop browser in for viewing and tightening, and a code typed there can be redirected like a passkey tap. Recovery today: `pnpm consent:enroll --reset`.
-- [ ] Revisions and gateways screens in the approvals app (read-only; confirming and rejecting stay in the terminal or on the phone). Moved out of P2.1 on 2026-11-28.
+- [ ] Read-only revisions and gateways screens on the desktop. The paired phone has these controls in P2.1b2c. Moved out of P2.1 on 2026-11-28.
 - [ ] Security-key enrolment in the terminal through libfido2, so no browser touches the ceremony at all. Moved out of P2.1 on 2026-11-28.
 - [ ] Rule 1c, H1b (P2.1b2a review): read and check the files a command names (`bash run.sh`, `./x`, `python x.py`; regular files up to 64 KB; unreadable or larger: `needs_review`), again just before a held action runs, since a file can change after approval.
 - [ ] Rule 1c, L3: a manifest flag `runs_commands: true`, so a tool that runs commands under another name (`tmux.send_keys`, `tasks.run_task`) gets rule 1c. Spec change.

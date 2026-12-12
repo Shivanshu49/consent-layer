@@ -10,8 +10,10 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
 } from "@nestjs/common";
+import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
   Effect,
@@ -20,9 +22,14 @@ import {
   StepUp,
   parse,
   routeId,
-  terminalHash,
 } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
+
+const Page = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  after: Ulid.optional(),
+});
+const Pending = Page.extend({ status: z.literal("pending") });
 
 /**
  * Policies and limits (P1.4b). Gateways upload their config as a pending revision and read the
@@ -52,15 +59,17 @@ export class PoliciesController {
   @Get("policies/revisions")
   @Scopes("approver")
   @Effect("none")
-  list() {
-    return this.policies.list();
+  list(@Query() query: Record<string, unknown>) {
+    if (!Object.keys(query).length) return this.policies.list();
+    const { limit, after } = parse(Pending, query);
+    return this.policies.pendingPage(limit, after);
   }
 
   @Get("policies/revisions/:id")
   @Scopes("approver")
   @Effect("none")
-  get(@Param("id") id: string) {
-    return this.policies.get(parse(Ulid, id));
+  get(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.policies.get(parse(Ulid, id), Boolean(req.consentSession));
   }
 
   @Post("policies/revisions/:id/confirm")
@@ -82,31 +91,33 @@ export class PoliciesController {
   @Post("policies/revisions/:id/reject")
   @HttpCode(200)
   @Scopes("approver")
-  @StepUp({ op: "reject_revision", target: routeId })
+  @StepUp({ op: "reject_revision", target: routeId, hash: true })
   reject(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.reject(
       parse(Ulid, id),
       req.consentVia,
-      terminalHash(req),
+      parse(ReviewedContentSchema, req.body).content_hash,
     );
   }
 
   @Get("gateways")
   @Scopes("approver")
   @Effect("none")
-  listGateways() {
-    return this.policies.listGateways();
+  listGateways(@Query() query: Record<string, unknown>) {
+    if (!Object.keys(query).length) return this.policies.listGateways();
+    const { limit, after } = parse(Page, query);
+    return this.policies.listGateways(limit, after);
   }
 
   @Post("gateways/:id/confirm")
   @HttpCode(200)
   @Scopes("approver")
-  @StepUp({ op: "confirm_gateway", target: routeId })
+  @StepUp({ op: "confirm_gateway", target: routeId, hash: true })
   confirmGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.confirmGateway(
       parse(Ulid, id),
       req.consentVia,
-      terminalHash(req),
+      parse(ReviewedContentSchema, req.body).content_hash,
     );
   }
 
@@ -117,12 +128,12 @@ export class PoliciesController {
   @Post("gateways/:id/revoke")
   @HttpCode(200)
   @Scopes("approver")
-  @StepUp({ op: "revoke_gateway", target: routeId })
+  @StepUp({ op: "revoke_gateway", target: routeId, hash: true })
   revokeGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.actions.revokeGateway(
       parse(Ulid, id),
       req.consentVia,
-      terminalHash(req),
+      parse(ReviewedContentSchema, req.body).content_hash,
     );
   }
 }

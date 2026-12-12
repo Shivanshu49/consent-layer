@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { type Ref, useCallback, useEffect, useRef, useState } from "react";
+import { type Ref, use, useCallback, useEffect, useRef, useState } from "react";
 import {
   PreviewTable,
   RiskAndSource,
@@ -28,7 +28,7 @@ import {
   plain,
 } from "../../lib/actions";
 import { ApiError, api, reasonOf } from "../../lib/api";
-import { deviceKey } from "../../lib/device";
+import { DisplayContext } from "../../components/AppShell";
 import { denyWithPhone } from "../../lib/phone-actions";
 import {
   KILL_SWITCH_CHANGED,
@@ -73,14 +73,13 @@ const CheckIcon = () => (
 /**
  * What waits for you: one action in focus, the rest queued below, oldest first (they expire
  * first). From here you can deny. Approving needs a trusted display: on a paired phone Approve's
- * place opens the action's review page; elsewhere it holds the terminal command. Nothing is shown
+ * place opens the action's review page. Other devices point to the phone or terminal. Nothing is shown
  * as done until the API says so.
  */
 export function Inbox() {
-  // A paired phone: this browser holds a device key. Unknown (null) shows the computer's card.
-  const [phone, setPhone] = useState<boolean | null>(null);
+  const phone = use(DisplayContext) === "phone";
   // Only a paired phone checks (and shows) notifications.
-  const notifications = useNotifications(phone === true);
+  const notifications = useNotifications(phone);
   const [list, setList] = useState<Action[] | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
   const [full, setFull] = useState(false);
@@ -181,10 +180,6 @@ export function Inbox() {
   const refresh = usePolling(load);
 
   useEffect(() => {
-    void deviceKey().then((key) => setPhone(key !== null));
-  }, []);
-
-  useEffect(() => {
     const onChange = (event: Event) => {
       killSwitchOn.current =
         (event as CustomEvent<KillSwitchChange>).detail?.on === true;
@@ -261,7 +256,7 @@ export function Inbox() {
           <p className={styles.count}>{list.length} waiting</p>
         )}
       </div>
-      {phone === true && <NotificationsPrompt notifications={notifications} />}
+      {phone && <NotificationsPrompt notifications={notifications} />}
       <p
         role="alert"
         ref={alertRef}
@@ -286,7 +281,6 @@ export function Inbox() {
         <Card
           key={shown.action.id}
           shown={shown}
-          phone={phone === true}
           headingRef={headingRef}
           denying={denying === shown.action.id}
           blocked={denying !== null}
@@ -333,7 +327,7 @@ export function Inbox() {
           More are waiting: <code>pnpm consent:approve</code> lists them all.
         </p>
       )}
-      {phone === true && <NotificationsOn notifications={notifications} />}
+      {phone && <NotificationsOn notifications={notifications} />}
       <LiveRegion message={announcement.text} id={announcement.id} />
     </div>
   );
@@ -341,7 +335,6 @@ export function Inbox() {
 
 function Card({
   shown: { action, left },
-  phone,
   headingRef,
   denying,
   blocked,
@@ -352,8 +345,6 @@ function Card({
   announce,
 }: {
   shown: Shown;
-  /** On a paired phone, Approve's place opens the review page. */
-  phone: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   /** A deny of this action is on its way. */
   denying: boolean;
@@ -369,6 +360,7 @@ function Card({
   const [closed, setClosed] = useState(false);
   const name = plain(action.action, CAP.name);
   const first = denyFirst(action);
+  const display = use(DisplayContext);
   const command = approveCommand(action.id);
   return (
     <article className={`${styles.card} enter`}>
@@ -422,7 +414,12 @@ function Card({
         <p className={styles.expired}>Approval window closed.</p>
       ) : (
         <div className={styles.decide}>
-          {!phone && (
+          {display === "other-device" && (
+            <p className={styles.command}>
+              Approve on your paired phone. <code>{action.id}</code>
+            </p>
+          )}
+          {display === "terminal" && (
             <p className={styles.command}>
               Approve in your terminal: <code>{command}</code>
             </p>
@@ -441,21 +438,30 @@ function Card({
             >
               Deny
             </Button>
-            {phone ? (
+            {display === "phone" ? (
               <Link
                 href={`/approvals/${action.id}`}
                 className={buttonClass(first ? "secondary" : "primary", true)}
               >
                 Review and approve
               </Link>
-            ) : (
+            ) : display === "other-device" ? (
               <CopyCommand
+                key="action"
+                command={action.id}
+                label="Copy action ID"
+                variant={first ? "secondary" : "primary"}
+                block
+              />
+            ) : display === "terminal" ? (
+              <CopyCommand
+                key="terminal"
                 command={command}
                 label="Copy approve command"
                 variant={first ? "secondary" : "primary"}
                 block
               />
-            )}
+            ) : null}
           </div>
         </div>
       )}

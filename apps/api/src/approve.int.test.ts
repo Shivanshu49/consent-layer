@@ -8,6 +8,7 @@ import {
 } from "../test/harness.js";
 import { type Io, run } from "./approve.js";
 import { approverClient } from "./approver-client.js";
+import { pairPhone } from "../test/enrol.js";
 
 let t: TestApi;
 let mark = 0;
@@ -47,6 +48,16 @@ const events = async (type: string) =>
 const pending = async () => (await t.propose()).id;
 
 describe("pnpm consent:approve / consent:deny against the API", () => {
+  it("points to the paired phone and leaves the action waiting", async () => {
+    const id = await pending();
+    await pairPhone(t);
+    const result = await cli(["approve", id], "approve");
+    expect(result.code).toBe(1);
+    expect(result.lines.at(-1)).toMatch(/paired phone/i);
+    expect((await t.get(id)).status).toBe("pending_approval");
+    expect((await cli(["deny", id], "deny")).code).toBe(0);
+  });
+
   it("tells the user when approval still needs the identical Claude Code call", async () => {
     const { id } = await t.propose({ hook_key: "b".repeat(64) });
     const result = await cli(["approve", id], "approve");

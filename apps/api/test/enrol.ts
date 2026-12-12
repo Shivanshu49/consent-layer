@@ -3,6 +3,7 @@ import {
   DEVICE_HEADER,
   deviceRequestMessage,
   formatDeviceProof,
+  gatewayHash,
   heldParamsMessage,
   pairingCode,
   pairingInput,
@@ -193,6 +194,18 @@ export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
       content_hash ?? (op === "approve" ? await paramsHash(target) : undefined);
     return answer(await challenge(op, target, hash), op, target, hash, options);
   };
+  const changeGateway = async (id: string, op: "confirm" | "revoke") => {
+    const { body } = await browser.fetch("GET", "/gateways");
+    const gateway = (body as Parameters<typeof gatewayHash>[0][]).find(
+      (g) => g.id === id,
+    );
+    if (!gateway) throw new Error("Unknown test gateway");
+    const content_hash = gatewayHash(gateway);
+    return browser.fetch("POST", `/gateways/${id}/${op}`, {
+      content_hash,
+      step_up: await stepUp(`${op}_gateway`, id, content_hash),
+    });
+  };
   return {
     browser,
     authenticator: key,
@@ -202,6 +215,7 @@ export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
     challenge,
     answer,
     stepUp,
+    changeGateway,
     paramsHash,
     device: {
       fingerprint,

@@ -171,6 +171,19 @@ describe("pairing a phone", () => {
     ]);
   });
 
+  it("finishes a terminal approval before activation and refuses one queued behind it", async () => {
+    const first = await t.propose();
+    const next = await t.propose({ params: { to: "second@example.com" } });
+    const { id, right } = await registered();
+    const replies = await t.contend(first.id, [
+      () => t.approve(first.id),
+      () => activate(id, right),
+      () => t.approve(next.id),
+    ]);
+    expect(replies.map((r) => r.status)).toEqual([200, 200, 403]);
+    expect((await t.get(next.id)).status).toBe("pending_approval");
+  });
+
   it("needs the code to activate", async () => {
     const { id } = await registered();
     expect((await activate(id)).status).toBe(400);

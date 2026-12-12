@@ -1,0 +1,227 @@
+import { expect, type Page } from "@playwright/test";
+import {
+  approver,
+  clearHeld,
+  cspViolations,
+  enrolAndActivate,
+  expectAccessible,
+  forgetPairing,
+  gateway,
+  pairPhone,
+  proposeHeld,
+  signIn,
+  test,
+  ulid,
+  virtualAuthenticator,
+} from "./helpers";
+
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+const rules = (page: Page) => page.getByRole("link", { name: "Rules" });
+const delay = {
+  id: "undo-sends",
+  effect: "delay",
+  action: "gmail.send",
+  when: [],
+};
+const deny = {
+  id: "no-exports",
+  effect: "deny",
+  action: "docs.export",
+  when: [],
+};
+async function upload(id: string, addDeny = true) {
+  const res = await gateway("POST", "/policies/revisions", {
+    gateway_id: id,
+    policies: addDeny ? [delay, deny] : [delay],
+    limits: [],
+  });
+  expect(res.status).toBe(200);
+  return (res.body as { id: string }).id;
+}
+
+async function phone(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await clearHeld();
+  const auth = await virtualAuthenticator(page);
+  await pairPhone(page);
+  return auth;
+}
+
+async function inspect(page: Page, name: string) {
+  await page.waitForLoadState("networkidle");
+  await expectAccessible(page);
+  for (const width of [390, 1280, 1920]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
+    await page.emulateMedia({
+      reducedMotion: "reduce",
+      colorScheme: width === 1280 ? "dark" : "light",
+    });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({
+        path: `${process.env.SCREENSHOT_DIR}/${name}-${width}.png`,
+        fullPage: true,
+      });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+}
+
+test("the paired phone resumes after a passkey, never after a cancelled prompt", async ({
+  page,
+}) => {
+  const auth = await phone(page);
+  await button(page, "Stop everything").click();
+  const resume = button(page, "Turn off kill switch");
+  await expect(resume).toBeVisible();
+  await inspect(page, "switch");
+  await auth.setVerified(false);
+  await resume.click();
+  await expect(page.getByText(/Cancelled or timed out/)).toBeVisible();
+  expect((await approver("GET", "/kill-switch")).body).toEqual({
+    kill_switch: true,
+  });
+  await auth.setVerified(true);
+  await resume.click();
+  await expect(button(page, "Stop everything")).toBeFocused();
+  expect((await approver("GET", "/kill-switch")).body).toEqual({
+    kill_switch: false,
+  });
+  expect(await cspViolations(page)).toEqual([]);
+});
+
+test("review, reject or confirm the verified revision and change its gateway", async ({
+  page,
+}) => {
+  const auth = await phone(page);
+  const id = ulid();
+  const revision = await upload(id);
+  await rules(page).click();
+  await page.getByRole("button").filter({ hasText: revision }).click();
+  await expect(page.locator("main")).toContainText(
+    '+ deny policy "no-exports"',
+  );
+  await inspect(page, "revision");
+  await auth.setVerified(false);
+  await button(page, "Confirm revision").click();
+  await expect(page.getByText(/Cancelled or timed out/)).toBeVisible();
+  await auth.setVerified(true);
+  await button(page, "Reject revision").click();
+  await expect(page.getByText("Revision rejected.")).toBeVisible();
+  expect(
+    (await approver("GET", `/policies/revisions/${revision}`)).body,
+  ).toMatchObject({ status: "superseded" });
+
+  const next = await upload(id);
+  await page.reload();
+  await page.getByRole("button").filter({ hasText: next }).click();
+  await button(page, "Confirm revision").click();
+  await expect(page.getByText("Revision confirmed.")).toBeVisible();
+  expect(
+    (await approver("GET", `/policies/revisions/${next}`)).body,
+  ).toMatchObject({ status: "confirmed" });
+  await button(page, "Gateways").click();
+  await page.getByRole("button").filter({ hasText: id }).click();
+  await inspect(page, "gateway");
+  await button(page, "Revoke gateway").click();
+  await expect(page.getByText("Gateway revoked.")).toBeVisible();
+  await page.getByRole("button").filter({ hasText: id }).click();
+  await button(page, "Confirm gateway").click();
+  await expect(page.getByText("Gateway confirmed.")).toBeVisible();
+
+  const original = await upload(id, false);
+  await button(page, "Revisions").click();
+  await page.getByRole("button").filter({ hasText: original }).click();
+  await expect(page.locator("main")).toContainText(
+    '- deny policy "no-exports"',
+  );
+  await button(page, "Confirm revision").click();
+  await expect(page.getByText("Revision confirmed.")).toBeVisible();
+  expect(await cspViolations(page)).toEqual([]);
+});
+
+test("a changed rule set cannot be confirmed or rejected and a lost key cannot change a gateway", async ({
+  page,
+}) => {
+  await phone(page);
+  const id = ulid();
+  const revision = await upload(id);
+  await page.route(`**/api/policies/revisions/${revision}`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...((await response.json()) as object), policies: [] },
+    });
+  });
+  await rules(page).click();
+  await page.getByRole("button").filter({ hasText: revision }).click();
+  await expect(page.locator("main").getByRole("alert")).toContainText(
+    /review|hash/i,
+  );
+  await expect(button(page, "Confirm revision")).toHaveCount(0);
+  await expect(button(page, "Reject revision")).toHaveCount(0);
+  await button(page, "Gateways").click();
+  await page.getByRole("button").filter({ hasText: id }).click();
+  await forgetPairing(page);
+  await button(page, "Confirm gateway").click();
+  await expect(page.locator("main").getByRole("alert")).toContainText(
+    "Re-pair",
+  );
+  await upload(id, false);
+});
+
+test("after the last phone is removed its stored key cannot hide the terminal controls", async ({
+  page,
+}) => {
+  await clearHeld();
+  const auth = await virtualAuthenticator(page);
+  const { passkeyId } = await pairPhone(page);
+  await expect(rules(page)).toBeVisible();
+  expect((await approver("POST", `/passkeys/${passkeyId}/revoke`)).status).toBe(
+    200,
+  );
+  await auth.remove();
+  await virtualAuthenticator(page);
+  await enrolAndActivate(page);
+  await proposeHeld();
+  await signIn(page);
+  await expect(button(page, "Copy approve command")).toBeVisible();
+  await expect(rules(page)).toHaveCount(0);
+});
+
+test("the paired owner's desktop directs them to the phone and cannot open the controls", async ({
+  page,
+  browser,
+}) => {
+  await phone(page);
+  const held = await proposeHeld();
+  const computer = await browser.newPage();
+  try {
+    await virtualAuthenticator(computer);
+    await enrolAndActivate(computer);
+    await signIn(computer);
+    await expect(
+      computer.getByText("Approve on your paired phone."),
+    ).toBeVisible();
+    await expect(button(computer, "Copy approve command")).toHaveCount(0);
+    await expect(rules(computer)).toHaveCount(0);
+    await computer.goto("/rules");
+    await expect(computer.locator("main")).toContainText("paired phone");
+    await expect(button(computer, "Gateways")).toHaveCount(0);
+    await button(computer, "Stop everything").click();
+    await expect(
+      computer.getByText("Turn it off on your paired phone."),
+    ).toBeVisible();
+    await expect(button(computer, "Turn off kill switch")).toHaveCount(0);
+    expect((await approver("GET", `/actions/${held}`)).body).toMatchObject({
+      status: "cancelled",
+    });
+    await page.reload();
+    await button(page, "Turn off kill switch").click();
+    await expect(button(page, "Stop everything")).toBeVisible();
+  } finally {
+    await computer.close();
+  }
+});

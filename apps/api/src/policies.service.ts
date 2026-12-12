@@ -15,6 +15,7 @@ import { ulid } from "ulid";
 import type { AuditLog } from "./audit.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { type Db, gateways, policyRevisions } from "./db.js";
+import { requireTrustedDisplay } from "./enrollments.js";
 import type { Via } from "./step-up.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -209,6 +210,7 @@ export class PoliciesService {
    */
   async reject(id: string, via?: Via, shown?: string): Promise<RevisionView> {
     return this.db.transaction(async (tx) => {
+      await requireTrustedDisplay(tx, via);
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
         .update(policyRevisions)
@@ -221,7 +223,7 @@ export class PoliciesService {
         )
         .returning();
       if (row) {
-        if (via?.via === "token" && row.contentHash !== shown)
+        if (row.contentHash !== shown)
           throw new ConflictError(
             "Cannot reject: the rules differ from those you reviewed. Review them again.",
           );
@@ -253,6 +255,7 @@ export class PoliciesService {
     via?: Via,
   ): Promise<RevisionView> {
     return this.db.transaction(async (tx) => {
+      await requireTrustedDisplay(tx, via);
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
         .select()
@@ -297,7 +300,12 @@ export class PoliciesService {
   }
 
   /** A revision with what confirming it would change against the active one. */
-  async get(id: string): Promise<RevisionView & { diff: PolicySetDiff }> {
+  async get(
+    id: string,
+    session: boolean,
+  ): Promise<
+    RevisionView & { diff: PolicySetDiff; confirmed_revision?: string | null }
+  > {
     const [row] = await this.db
       .select()
       .from(policyRevisions)
@@ -306,6 +314,7 @@ export class PoliciesService {
     const active = await this.latest(this.db, "confirmed");
     return {
       ...viewOf(row),
+      ...(session ? { confirmed_revision: active?.id ?? null } : {}),
       diff: diffPolicySets(active?.content ?? EMPTY_POLICY_SET, row.content),
     };
   }
@@ -319,11 +328,38 @@ export class PoliciesService {
     return rows.map(viewOf);
   }
 
-  async listGateways() {
+  /** Phone lists only headers. Fetch both sets of rules when the user opens a revision. */
+  async pendingPage(limit: number, after?: string) {
     const rows = await this.db
-      .select()
-      .from(gateways)
-      .orderBy(desc(gateways.lastSeenAt));
+      .select({
+        id: policyRevisions.id,
+        gateway: policyRevisions.proposedBy,
+        created: policyRevisions.createdAt,
+      })
+      .from(policyRevisions)
+      .where(
+        and(
+          eq(policyRevisions.status, "pending"),
+          after ? lt(policyRevisions.id, after) : undefined,
+        ),
+      )
+      .orderBy(desc(policyRevisions.id))
+      .limit(limit);
+    return rows.map((r) => ({
+      id: r.id,
+      proposed_by: r.gateway,
+      created_at: r.created.toISOString(),
+    }));
+  }
+
+  async listGateways(limit?: number, after?: string) {
+    const query = this.db.select().from(gateways);
+    const rows = limit
+      ? await query
+          .where(after ? lt(gateways.id, after) : undefined)
+          .orderBy(desc(gateways.id))
+          .limit(limit)
+      : await query.orderBy(desc(gateways.lastSeenAt));
     return rows.map(gatewayView);
   }
 
@@ -342,7 +378,8 @@ export class PoliciesService {
   /** Approver scope: this gateway shares the user's limits from now on. */
   async confirmGateway(id: string, via?: Via, shown?: string) {
     return this.db.transaction(async (tx) => {
-      if (via?.via === "token") await this.checkGateway(tx, id, shown);
+      await requireTrustedDisplay(tx, via);
+      await this.checkGateway(tx, id, shown);
       const [row] = await tx
         .update(gateways)
         .set({ confirmedAt: new Date(this.now()) })

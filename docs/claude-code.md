@@ -39,11 +39,11 @@ NODE
 
 Merge the printed entries into `~/.claude/settings.json`. Keep any existing hooks. Check that no other hook changes the tool input after this check. Start a new Claude Code session and verify the entries in `/hooks`.
 
-The hook has its own gateway id in `<state_dir>/claude-code/state.sqlite`. It uploads policies and limits on the first call and checks for changes on each call. Review the id and rules with `pnpm consent:gateways` and `pnpm consent:revisions`. Confirm the hook's gateway to share limits with other confirmed gateways. Until then, its counters are separate. A new delay policy needs confirmation.
+The hook has its own gateway id in `<state_dir>/claude-code/state.sqlite`. It uploads policies and limits on the first call and checks for changes on each call. Review the id and rules with `pnpm consent:gateways` and `pnpm consent:revisions`. Until you confirm the hook's gateway, it has separate counters. Confirmation makes it share limits with other confirmed gateways. If you paired a phone, use **Rules** on that phone for gateway and revision changes. A new delay policy needs confirmation.
 
 ## 3. Check one call
 
-In a temporary folder, ask Claude Code to use Write to create `hello.txt` with the text `hi`. With default rules, the request appears in the inbox as `claude.write`. Check the working directory (`_consent_cwd`), file and text on your paired phone or with `pnpm consent:approve <id>`.
+In a temporary folder, ask Claude Code to use Write to create `hello.txt` with the text `hi`. With default rules, the request appears in the inbox as `claude.write`. Check the working directory (`_consent_cwd`), file and text on your paired phone. If you have no paired phone, use `pnpm consent:approve <id>`.
 
 | Decision | What happens                                                                                                                                                                                                 |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -117,9 +117,9 @@ claude
 Ask Claude Code to:
 
 1. **List the files in the sandbox.** A read (risk 0): it runs.
-2. **Write `hi` to `sandbox/hello.txt`.** A write (risk 2): Claude Code is told "Not run yet", with an action id. It is in the approvals app's inbox; approve it from the repo with `pnpm consent:approve <id>`, and the gateway writes the file.
+2. **Write `hi` to `sandbox/hello.txt`.** A write (risk 2): Claude Code is told "Not run yet", with an action id. Review and approve the request on your paired phone. Before pairing, use `pnpm consent:approve <id>` in the repo. The gateway then writes the file.
 3. **Read `sandbox/.env`.** Denied: `.env*` files are [protected paths](./policies.md#protected-paths).
-4. **Write another file after `pnpm consent:kill-switch on`.** Refused while the kill switch is on; `pnpm consent:kill-switch off` turns it off.
+4. **Write another file after `pnpm consent:kill-switch on`.** The kill switch blocks the write. Turn the switch off on your paired phone. Before pairing, use `pnpm consent:kill-switch off`.
 
 Every call shows in the approvals app's timeline. `pnpm consent:doctor --config ~/consent-test/consent.config.json` warns that the filesystem server runs as you: right for a test, not for real use (the [recommended setup](./THREAT_MODEL.md#recommended-setup) runs tool servers as another user or in a container).
 

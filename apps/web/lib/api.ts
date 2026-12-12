@@ -39,6 +39,7 @@ export const SessionSchema = z.nullable(
 /** GET /kill-switch. */
 export const KillSwitchStatusSchema = z.strictObject({
   kill_switch: z.boolean(),
+  phone_required: z.optional(z.boolean()),
 });
 /** POST /kill-switch: a copy of core's KillSwitchResponseSchema (core's api.ts needs Node). */
 export const KillSwitchResultSchema = z.strictObject({

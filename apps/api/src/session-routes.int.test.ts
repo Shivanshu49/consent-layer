@@ -420,6 +420,7 @@ describe("routes a browser session can call", () => {
 
   it("the check itself catches each kind of loosening (approver token, no proof needed)", async () => {
     const w = await world(true);
+    await t.user("POST", `/passkeys/${w.phone.passkeyId}/revoke`);
     const before = await state();
     await t.user("POST", `/policies/revisions/${w.pendingRevision.id}/reject`, {
       content_hash: w.pendingRevision.content_hash,
@@ -472,7 +473,8 @@ async function validProof(
   // Revisions name the body's hash; an approval names the params shown (any hash will do here:
   // the device key check comes first).
   const hash = spec.hash
-    ? (body as { content_hash?: string } | undefined)?.content_hash
+    ? ((body as { content_hash?: string } | undefined)?.content_hash ??
+      "0".repeat(64))
     : spec.shown
       ? "0".repeat(64)
       : undefined;
@@ -538,6 +540,7 @@ describe("desktop sessions never loosen anything, however they were opened", () 
         );
         const reply = await client.fetch(method, path, {
           ...(body as object | undefined),
+          ...(hash ? { content_hash: hash } : {}),
           step_up: proof,
         });
         expect(reply.status, `${as}: ${label}`).toBe(403);
@@ -559,7 +562,7 @@ describe("desktop sessions never loosen anything, however they were opened", () 
     });
   }
 
-  it("still lets a desktop session read, deny, cancel and stop, and the approver key loosen", async () => {
+  it("still lets a desktop session read, deny, cancel and stop, and refuses a terminal approval while paired", async () => {
     const w = await world(false);
     for (const c of CASES.filter((c) => c.session === "allowed" && !c.device)) {
       const [method, path, body] = c.call(w);
@@ -568,6 +571,6 @@ describe("desktop sessions never loosen anything, however they were opened", () 
       expect(reply.status, c.route).not.toBe(403);
     }
     const again = await world(false);
-    expect((await t.approve(again.pendingAction)).status).toBe(200);
+    expect((await t.approve(again.pendingAction)).status).toBe(403);
   });
 });
