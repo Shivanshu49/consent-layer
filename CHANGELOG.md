@@ -95,6 +95,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Security
 
+- P2.1b2b review (1 medium, 6 low, 4 nits), all fixed:
+  - **The phone approves only the params it showed (M1).** Approve appears only once every param has been read and hashed; a failed read (timeout, `5xx`, the phone's clock) says "Couldn't load the full action. Approve stays off until it loads." with Retry. The approve step-up's challenge names the sha256 of core `heldParamsMessage` over the params the phone read, signed by the device key, and the API refuses (`409`) unless it is the held params' own.
+  - **Approver tokens are bound to one request, and the CLIs read the API's address from the environment only (L1).** A token carries `req`, core `requestBinding(method, path with query, body)`, and the API refuses it for any other request. `CONSENT_API_URL`/`API_PORT` are no longer read from `.env`, which an agent can write; `CONSENT_WEB_ORIGINS` still is.
+  - **`consent:phone check` reads foreground serves (L2):** what a `tailscale serve` or `funnel` running in a terminal publishes (`Foreground`) is checked with the rest, and a `TCPForward` to the API's port is a problem. Tests use saved `serve status` answers.
+  - **Only the code your own phone shows is safe to type (L3):** the docs no longer claim a code shown elsewhere cannot match; the pairing page's used/expired screen says "Don't type any code in your terminal. Press Ctrl-C there."; `--phone` prints the QR code only, the link as text with `--show-link`.
+  - **Keys are cut where values are (L4)** (400, none with everything shown) and counted ("N key(s) were cut").
+  - **A request time kept far ahead of the clock goes back to now (L5)**, in the page and the service worker, with a console warning.
+  - **A new pairing's key replaces the old one only once the API takes it (L6):** kept as `pending-key` until a proof signed with it verifies after sign-in; a failed pairing leaves the working key.
+  - Nits: the phone says "Tap Show everything to see it all."; the inbox's Deny retries without the proof on `DEVICE_KEY`; `--reset` records `push.unsubscribed` (`reset`); the approval review is keyed on the action id.
+
 - P2.1b2b closes the step-up redirect (an agent driving the desktop browser can no longer turn your tap into an approval of another action: a desktop session cannot get a challenge, and a phone approval needs a key only the phone's browser holds) and, for phone passkeys, the enrolment swap (no desktop browser takes part, and the typed pairing code binds the device key to this pairing). docs/THREAT_MODEL.md says what stays open.
 
 - Re-check of the P2.1c review fixes (1 medium, 4 low), all fixed:

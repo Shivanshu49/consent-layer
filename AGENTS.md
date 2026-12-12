@@ -266,3 +266,14 @@ Plan: `docs/design/plans/2026-12-11-p2.1b2b-phone.md`; design section 11.4 (buil
 | Package | Pinned      | Licence | Maintenance (checked 2026-12-11)                                                                                                                                                                                |
 | ------- | ----------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `uqr`   | 0.1.3 (api) | MIT     | unjs (maintainers pi0 and antfu), no dependencies. 0.1.0–0.1.2 in 2023-08, 0.1.3 on 2026-04-03; small and finished rather than busy. Only `consent:enroll --phone` uses it, to draw the pairing link's QR code. |
+
+## Agreed decisions (2026-12-12, P2.1b2b review)
+
+An independent review found 1 medium, 6 low and 4 nits. All fixed before the push, one commit per group:
+
+- **The phone approves only what it showed (M1):** Approve exists only when `GET /actions/:id/params` answered `held: true` and the params hashed; otherwise "Couldn't load the full action. Approve stays off until it loads." and Retry, never Approve over the preview. The approve step-up's `content_hash` is the sha256 of core `heldParamsMessage(params)`; `@StepUp({ shown: true })` requires the challenge to name one, and `approve()` refuses (`409`, "not the ones this phone showed") unless it is the held params' (credentials masked, as `/params` sends them). The approver key needs none.
+- **Approver tokens are bound (L1):** `req` = core `requestBinding(method, path with query, body)` (canonical JSON; `null` for GET, `{}` for a POST without a body), required by the API for the approver scope (`401` otherwise). Gateway and forwarder tokens stay unbound. The CLIs take the API's address from the environment only (`CONSENT_API_URL`, else `API_PORT`, else 3001), never `.env`; `CONSENT_WEB_ORIGINS` may still come from `.env`.
+- **`consent:phone check` (L2)** merges `Foreground` configs with the background one; a `TCPForward` to the API's port is a problem (fix for a foreground one: Ctrl-C in its terminal).
+- **Pairing (L3):** only the code your own phone shows is safe to type; the used/expired screen says to type nothing and press Ctrl-C; `--phone` prints the QR code only (`--show-link` for the text).
+- **Keys (L4)** use the values' clip and are counted. **`last-at` (L5)** more than `DEVICE_WINDOW_MS` ahead resets to now (warned). **Pending device key (L6):** `pending-key` until `GET /push/waiting` takes a proof signed with it (after sign-in, on `/pair` and when the app opens); a pending key refused for 15 minutes is dropped.
+- **Nits:** core `PHONE_SHOW_ALL` replaces the `--full` hint on the phone; the inbox's Deny retries without the proof on `DEVICE_KEY`; `reset()` records `push.unsubscribed` (`reset`); `<Review key={id}>`.
