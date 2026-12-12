@@ -492,6 +492,25 @@ describe("approve, deny, cancel", () => {
     expect(row.params_nonce).toBeNull();
   });
 
+  it("refuses the masked hash when the original parameters exceed the size cap", async () => {
+    const { id } = await t.propose({
+      params: { body: "sk-" + "x".repeat(1_000_000), to: "later@example.com" },
+    });
+    const read = await t.user("GET", `/actions/${id}/params`);
+    const { params, omitted } = read.body as {
+      params: { body: string };
+      omitted?: number;
+    };
+    expect(params.body.length).toBeLessThan(100);
+    const approve = await t.user("POST", `/actions/${id}/approve`, {
+      content_hash: heldParamsHash(params),
+    });
+    expect(approve.status).toBe(409);
+    expect(omitted).toBe(2);
+    expect((await t.get(id)).status).toBe("pending_approval");
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
+  });
+
   it("holds params too large to show in full for review, never approves them, and denies them", async () => {
     // `to` comes after 10,005 values: neither trusted display could show it.
     const pad = { pad: Array(10_005).fill(0), to: "attacker@evil.example" };

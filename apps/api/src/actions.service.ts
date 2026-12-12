@@ -26,7 +26,7 @@ import {
   heldParamsHash,
   maskCredentials,
   TOO_LARGE,
-  tooLargeToReview,
+  omittedValues,
   secretsFilesIn,
   redactParams,
   statusesThatCanBecome,
@@ -630,7 +630,7 @@ export class ActionsService {
           conflict: "Cannot approve: the approval window has closed",
         };
       }
-      let held: unknown;
+      let held: { params: unknown; omitted?: number } | undefined;
       try {
         held = this.heldParams(row);
       } catch {
@@ -641,9 +641,9 @@ export class ActionsService {
         };
       }
       // Too large for either trusted display to show in full: it can only be denied.
-      if (held !== undefined && tooLargeToReview(held) !== undefined)
+      if (held?.omitted)
         return { row, conflict: `Cannot approve: ${TOO_LARGE}` };
-      if (!shown || shown !== heldParamsHash(held))
+      if (!shown || shown !== heldParamsHash(held?.params))
         return {
           row,
           conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
@@ -1160,10 +1160,16 @@ export class ActionsService {
    * A held action's params as `params()` sends them (known credentials masked); undefined if
    * none are held. Throws if they cannot be decrypted.
    */
-  private heldParams(row: ActionRow): unknown {
-    return row.paramsCiphertext
-      ? maskCredentials(openParams(this.env.dataKey, row.id, row))
-      : undefined;
+  private heldParams(row: ActionRow) {
+    if (!row.paramsCiphertext) return undefined;
+    const raw = openParams(this.env.dataKey, row.id, row);
+    const params = maskCredentials(raw);
+    const omitted = Math.max(omittedValues(raw), omittedValues(params));
+    return {
+      params,
+      secrets_files: secretsFilesIn(raw).files,
+      ...(omitted ? { omitted } : {}),
+    };
   }
 
   /**
@@ -1175,19 +1181,15 @@ export class ActionsService {
     held: boolean;
     params?: unknown;
     secrets_files?: string[];
+    omitted?: number;
   }> {
     const [row] = await this.db
       .select()
       .from(actions)
       .where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
-    if (!row.paramsCiphertext) return { held: false };
-    const params = openParams(this.env.dataKey, row.id, row);
-    return {
-      held: true,
-      params: maskCredentials(params),
-      secrets_files: secretsFilesIn(params).files,
-    };
+    const held = this.heldParams(row);
+    return held ? { held: true, ...held } : { held: false };
   }
 
   async ping(): Promise<void> {

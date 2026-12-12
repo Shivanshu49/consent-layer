@@ -237,7 +237,7 @@ test("phone pairing", async ({ page, context }) => {
 });
 
 test("signed-in shell and kill switch", async ({ page, context }) => {
-  await approver("POST", "/kill-switch", { on: false });
+  await clearHeld();
   await virtualAuthenticator(page);
   await enrolAndActivate(page);
   await signIn(page);

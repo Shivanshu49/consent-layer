@@ -91,11 +91,15 @@ const matchesHash = (r: RevisionView) =>
   policySetHash({ policies: r.policies, limits: r.limits }) === r.content_hash;
 
 /** A held action's params, decrypted by the API, known credential formats masked. */
-const ParamsSchema = z.object({
-  held: z.boolean(),
-  params: z.unknown().optional(),
-  secrets_files: z.array(z.string()).optional(),
-});
+const ParamsSchema = z.discriminatedUnion("held", [
+  z.object({ held: z.literal(false) }),
+  z.object({
+    held: z.literal(true),
+    params: z.record(z.string(), z.unknown()),
+    secrets_files: z.array(z.string()).optional(),
+    omitted: z.int().positive().optional(),
+  }),
+]);
 
 const GatewayShownSchema = z.object({
   id: z.string(),
@@ -256,14 +260,24 @@ async function decideAction(
     await io.call("GET", `/actions/${id}/params`),
   );
   const shown = held.held
-    ? describeParams(held.params, held.secrets_files ?? [], full)
+    ? describeParams(
+        held.params,
+        held.secrets_files ?? [],
+        full,
+        undefined,
+        held.omitted,
+      )
     : [
         "Its params are gone (it has just ended); the redacted preview:",
         ...describePreview(a.params_preview),
       ];
   for (const line of shown) io.print(line);
   // What cannot be shown in full cannot be approved (the API refuses too); deny still works.
-  if (op === "approve" && held.held && tooLargeToReview(held.params)) {
+  if (
+    op === "approve" &&
+    held.held &&
+    (held.omitted || tooLargeToReview(held.params))
+  ) {
     io.print(TOO_LARGE);
     return 1;
   }

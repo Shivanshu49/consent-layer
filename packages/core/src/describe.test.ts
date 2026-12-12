@@ -93,6 +93,17 @@ describe("describe: the trusted displays' text, shared by the terminal and the p
     expect(describePreview(pad)).toContain("  …(6 more values not shown)");
   });
 
+  it("counts an empty container under an empty key as a value, unlike the root", () => {
+    for (const empty of [[], {}]) {
+      const params = { pad: Array(10_000).fill(0), "": empty };
+      expect(tooLargeToReview(params)).toBe("more than 10,000 values");
+      expect(describeParams(params, [])).toContain(
+        "  …(1 more value not shown)",
+      );
+    }
+    expect(describeParams({}, [])).toContain("  (none)");
+  });
+
   it("10,000 values exactly are shown, all of them", () => {
     const params = { pad: Array(9_999).fill(0), to: "a@example.com" };
     expect(tooLargeToReview(params)).toBeUndefined();

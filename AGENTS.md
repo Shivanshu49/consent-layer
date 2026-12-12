@@ -286,3 +286,4 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Request binding (4).** The shared verifier refuses an approver token unless the caller supplies a matching request binding.
 - **Missing approval hash (5).** The passkey guard refuses an approval without a hash. The action service checks the hash independently for every approval.
 - **API examples (6).** Use `pnpm consent:approve` to sign the full approval request in the terminal.
+- **Review limits after masking (1, follow-up).** Use the larger omitted count from the original and masked parameters. Send it as `omitted` when positive. Count empty containers even under an empty key. Both displays require a parameter object for a held action.

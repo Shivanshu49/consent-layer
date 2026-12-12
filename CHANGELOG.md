@@ -81,7 +81,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
-- Both trusted displays say how many values they could not show. An oversized action can only be denied.
+- Both trusted displays say how many values they could not show. An oversized action can only be denied, even when credential masking makes the text shorter. Both displays refuse approval if the API omits the held parameters.
 - The API guide uses `pnpm consent:approve` to review and sign an approval.
 - The passkey guard and action service each refuse approval if the review hash is missing.
 - `verifyServiceToken` requires a matching request binding for the approver scope.

@@ -153,6 +153,15 @@ describe("with a device key", () => {
     expect(header(sent[0]!.init)).toBeNull();
   });
 
+  it("refuses an incomplete held response before hashing it", async () => {
+    for (const params of [undefined, null, [], "bad"]) {
+      answering({ held: true, params });
+      await expect(readParams(ID, await paired())).rejects.toBeInstanceOf(
+        ApiError,
+      );
+    }
+  });
+
   it("reading params sends the request proof", async () => {
     const sent = answering({ held: false });
     expect(await readParams(ID, await paired())).toEqual({ held: false });

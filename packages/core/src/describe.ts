@@ -130,7 +130,7 @@ function flatten(root: unknown): Flat {
       for (let i = kids.length - 1; i >= 0; i--)
         stack.push([kids[i]![1], path, kids[i]![0], depth + 1]);
       // An empty list or object is a value of its own (the top level's is nothing to show).
-      if (kids.length > 0 || path === "") continue;
+      if (kids.length > 0 || depth === 0) continue;
     }
     if (path === null) {
       omitted++;
@@ -159,6 +159,9 @@ function flatten(root: unknown): Flat {
 export function tooLargeToReview(params: unknown): string | undefined {
   return flatten(params).over;
 }
+
+/** Masking can shorten a value. Keep the original count for the trusted displays. */
+export const omittedValues = (params: unknown) => flatten(params).omitted;
 
 const notShown = (omitted: number) =>
   `  …(${count(omitted)} more ${omitted === 1 ? "value" : "values"} not shown)`;
@@ -250,10 +253,14 @@ export function describeParams(
   full = false,
   // How this display shows everything: the terminal's flag by default (the phone: PHONE_SHOW_ALL).
   showAll = "Run it again with --full to see everything.",
+  originalOmitted = 0,
 ): string[] {
   const clip = full ? Number.POSITIVE_INFINITY : VALUE_CLIP;
   const lines = secretsFiles.flatMap(secretsBanner);
-  const { entries, omitted } = flatten(params);
+  const { entries, omitted: maskedOmitted } = flatten(params);
+  // Masking preserves the leaf order. Stop at whichever cap came first.
+  const omitted = Math.max(originalOmitted, maskedOmitted);
+  entries.length = Math.max(0, entries.length + maskedOmitted - omitted);
   lines.push(
     omitted
       ? "Parameters (too many to show them all; decrypted for you; credentials masked):"

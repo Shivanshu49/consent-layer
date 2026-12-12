@@ -376,7 +376,11 @@ describe("confirming means typing the operation's word", () => {
   });
 
   it("refuses to approve a preview or an incomplete reply", async () => {
-    for (const reply of [{ held: false }, { held: true }]) {
+    for (const reply of [
+      { held: false },
+      { held: true },
+      { held: true, params: null },
+    ]) {
       const t = fake(
         {
           [`GET /actions/${ID}`]: action(),
@@ -696,6 +700,33 @@ describe("consent:approve shows every param, decrypted by the API (H3)", () => {
     expect(t.lines).toContain("  cwd: /work");
     expect(t.lines).toContain("  n: 2");
     expect(t.lines.join("\n")).not.toContain("[redacted]");
+  });
+
+  it("keeps the original review cap even if masking shrinks the parameters", async () => {
+    const routes = {
+      [`GET /actions/${ID}`]: action(),
+      [`GET /actions/${ID}/params`]: {
+        held: true,
+        params: {
+          subject: "Hi",
+          body: "[secret: sk-… 1000003 chars]",
+          to: "hidden@example.com",
+        },
+        omitted: 2,
+      },
+      [`POST /actions/${ID}/approve`]: action({ status: "executing" }),
+      [`POST /actions/${ID}/deny`]: action({ status: "denied" }),
+    };
+    const t = fake(routes, ["approve"]);
+    expect(await run(["approve", ID, "--full"], t.io)).toBe(1);
+    expect(t.lines).toContain("  subject: Hi");
+    expect(t.lines).toContain("  …(2 more values not shown)");
+    expect(t.lines.join(" ")).not.toContain("hidden@example.com");
+    expect(t.lines).toContain(
+      "This action is too large to show in full. You can only deny it.",
+    );
+    expect(t.posts()).toEqual([]);
+    expect(await run(["deny", ID], fake(routes, ["deny"]).io)).toBe(0);
   });
 
   it("refuses to approve what it cannot show in full, says so, and still denies it", async () => {

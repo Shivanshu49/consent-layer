@@ -248,6 +248,22 @@ test.describe("on a paired phone", () => {
     });
   });
 
+  test("masking a long credential does not make the action approvable", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    const { id } = await held({
+      body: "sk-" + "x".repeat(1_000_000),
+      to: "later@example.com",
+    });
+    await page.goto(`/approvals/${id}`);
+    await expect(page.getByText(TOO_LARGE)).toBeVisible();
+    await expect(lines(page)).toContainText("…(2 more values not shown)");
+    await expect(approve(page)).toHaveCount(0);
+    await deny(page).click();
+    await expect.poll(() => statusOf(id)).toBe("denied");
+  });
+
   test("too large to show in full: says how many values it left out, no Approve, Deny still works", async ({
     page,
   }) => {
@@ -362,6 +378,10 @@ test.describe("on a paired phone", () => {
   });
 
   for (const [failure, fail] of [
+    [
+      "the API omits the held parameters",
+      (route: Route) => route.fulfill({ json: { held: true } }),
+    ],
     [
       "the read of every param times out",
       (route: Route) => route.abort("timedout"),

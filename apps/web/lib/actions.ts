@@ -40,11 +40,15 @@ export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);
 
 /** GET /actions/:id/params: every held param, decrypted (a paired phone's request proof only). */
-export const ParamsSchema = z.object({
-  held: z.boolean(),
-  params: z.optional(z.unknown()),
-  secrets_files: z.optional(z.array(z.string())),
-});
+export const ParamsSchema = z.discriminatedUnion("held", [
+  z.object({ held: z.literal(false) }),
+  z.object({
+    held: z.literal(true),
+    params: z.record(z.string(), z.unknown()),
+    secrets_files: z.optional(z.array(z.string())),
+    omitted: z.optional(z.int().check(z.gt(0))),
+  }),
+]);
 export type Params = z.infer<typeof ParamsSchema>;
 
 const REDACTED = "[redacted]";

@@ -135,7 +135,8 @@ function Review({ id }: { id: string }) {
       if (now.status === "pending_approval" && key)
         try {
           read = await readParams(id);
-          if (read.held && tooLargeToReview(read.params)) large = true;
+          if (read.held && (read.omitted || tooLargeToReview(read.params)))
+            large = true;
           else if (read.held) hash = await paramsHash(read.params);
         } catch (err) {
           if (keyRefused(err)) refused = true;
@@ -258,6 +259,7 @@ function Review({ id }: { id: string }) {
             params.secrets_files ?? [],
             full,
             PHONE_SHOW_ALL,
+            params.omitted,
           ),
         ]
       : describeAction(action);
