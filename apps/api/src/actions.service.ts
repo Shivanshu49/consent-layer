@@ -1157,11 +1157,6 @@ export class ActionsService {
   }
 
   /**
-   * The approval view's payload: a held action's params, decrypted, every one of them (core
-   * maskCredentials masks only known credential formats), and the secrets files it names (shown
-   * under a warning). Nothing once the action has ended: its params are gone.
-   */
-  /**
    * A held action's params as `params()` sends them (known credentials masked); undefined if
    * none are held. Throws if they cannot be decrypted.
    */
@@ -1171,6 +1166,11 @@ export class ActionsService {
       : undefined;
   }
 
+  /**
+   * The approval view's payload: a held action's params, decrypted, every one of them (core
+   * maskCredentials masks only known credential formats), and the secrets files it names (shown
+   * under a warning). Nothing once the action has ended: its params are gone.
+   */
   async params(id: string): Promise<{
     held: boolean;
     params?: unknown;

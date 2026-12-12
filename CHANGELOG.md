@@ -82,6 +82,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Changed
 
 - Both trusted displays say how many values they could not show. An oversized action can only be denied.
+- The API guide uses `pnpm consent:approve` to review and sign an approval.
 - The passkey guard and action service each refuse approval if the review hash is missing.
 - `verifyServiceToken` requires a matching request binding for the approver scope.
 - Approver tokens work once. The API stores each used id until expiry in `approver_tokens_seen` (migration `0013`). Sign a fresh token for each request.
