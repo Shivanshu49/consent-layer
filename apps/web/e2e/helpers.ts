@@ -149,9 +149,11 @@ export function cspViolations(page: Page): Promise<string[]> {
  * A passkey authenticator in this page (Chrome DevTools Protocol): it answers at once, as a
  * platform authenticator with a biometric that passes unless setVerified(false).
  */
-export async function virtualAuthenticator(
-  page: Page,
-): Promise<{ setVerified(verified: boolean): Promise<void> }> {
+export async function virtualAuthenticator(page: Page): Promise<{
+  setVerified(verified: boolean): Promise<void>;
+  /** Takes the authenticator away, with its passkeys (the session stays). */
+  remove(): Promise<void>;
+}> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send(
@@ -172,6 +174,11 @@ export async function virtualAuthenticator(
       await cdp.send("WebAuthn.setUserVerified", {
         authenticatorId,
         isUserVerified,
+      });
+    },
+    remove: async () => {
+      await cdp.send("WebAuthn.removeVirtualAuthenticator", {
+        authenticatorId,
       });
     },
   };
@@ -205,12 +212,16 @@ export async function phoneLink(): Promise<{ id: string; url: string }> {
 }
 
 /**
- * The device key's fingerprint this page's browser keeps in IndexedDB, or null. Never creates the
- * database: an empty one would have no store for the app to open.
+ * The device key's fingerprint this page's browser keeps in IndexedDB, or null: the key in use, or
+ * with `"pending-key"` a pairing's key the API has not taken yet. Never creates the database: an
+ * empty one would have no store for the app to open.
  */
-export function storedFingerprint(page: Page): Promise<string | null> {
+export function storedFingerprint(
+  page: Page,
+  slot: "key" | "pending-key" = "key",
+): Promise<string | null> {
   return page.evaluate(
-    () =>
+    (slot) =>
       new Promise<string | null>((resolve) => {
         const open = indexedDB.open("consent-layer");
         open.onupgradeneeded = () => open.transaction?.abort();
@@ -222,10 +233,7 @@ export function storedFingerprint(page: Page): Promise<string | null> {
             resolve(null);
             return;
           }
-          const read = db
-            .transaction("device")
-            .objectStore("device")
-            .get("key");
+          const read = db.transaction("device").objectStore("device").get(slot);
           read.onsuccess = () => {
             db.close();
             const kept = read.result as { fingerprint?: unknown } | undefined;
@@ -236,6 +244,7 @@ export function storedFingerprint(page: Page): Promise<string | null> {
           read.onerror = () => resolve(null);
         };
       }),
+    slot,
   );
 }
 
@@ -262,6 +271,9 @@ export async function pairPhone(
   };
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/:\d+\/$/);
+  // Signed in with the new passkey: the API took its key, which is now the one in use.
+  expect(await storedFingerprint(page)).toBe(device_key);
+  expect(await storedFingerprint(page, "pending-key")).toBeNull();
   return { fingerprint: device_key, passkeyId };
 }
 

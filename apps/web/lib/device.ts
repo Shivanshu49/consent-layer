@@ -11,7 +11,9 @@ import {
  * The phone's device key: ECDSA P-256, made at pairing by this browser, with a private key that
  * can never be exported. It lives in IndexedDB (database `consent-layer`, store `device`): the
  * key under `"key"`, the time of the last request proof under `"last-at"`. The service worker
- * reads the same record (Task 7). Pairing again replaces it.
+ * reads the same record (Task 7). Pairing again keeps the new key under `"pending-key"` and
+ * replaces the old one only once the API takes a proof signed with the new one
+ * (`confirmPendingKey`): a pairing that fails leaves the working key in place.
  */
 export const DEVICE_DB = "consent-layer";
 export const DEVICE_STORE = "device";
@@ -22,10 +24,18 @@ export interface StoredKey {
   fingerprint: string;
 }
 
+/** A key made at a pairing the API has not confirmed yet. */
+export interface PendingKey extends StoredKey {
+  madeAt: number;
+}
+
 /** Where the key is kept: IndexedDB in the browser, a Map in the unit tests. */
 export interface KeyStore {
   get(): Promise<StoredKey | undefined>;
   put(k: StoredKey): Promise<void>;
+  getPending(): Promise<PendingKey | undefined>;
+  /** `null` drops the pending key. */
+  putPending(k: PendingKey | null): Promise<void>;
   /** The time for the next request proof: `max(now, last + 1)`, kept for the next call. */
   nextAt(now: number): Promise<number>;
 }
@@ -119,6 +129,22 @@ export const browserStore: KeyStore = {
     transact<undefined>("readwrite", (store) => {
       store.put(k, "key");
     }),
+  getPending: () =>
+    transact<PendingKey | undefined>("readonly", (store, report) => {
+      const read = store.get("pending-key");
+      read.onsuccess = () =>
+        report(
+          isStoredKey(read.result) &&
+            typeof (read.result as PendingKey).madeAt === "number"
+            ? (read.result as PendingKey)
+            : undefined,
+        );
+    }),
+  putPending: (k) =>
+    transact<undefined>("readwrite", (store) => {
+      if (k) store.put(k, "pending-key");
+      else store.delete("pending-key");
+    }),
   nextAt: (now) =>
     transact<number>("readwrite", (store, report) => {
       const read = store.get("last-at");
@@ -188,9 +214,14 @@ export async function createDeviceKey(store: KeyStore = browserStore): Promise<{
   return {
     publicKey: base64url(spki),
     fingerprint,
+    // Pending until the API confirms the pairing (confirmPendingKey): the key in use stays.
     keep: async () => {
       try {
-        await store.put({ privateKey: pair.privateKey, fingerprint });
+        await store.putPending({
+          privateKey: pair.privateKey,
+          fingerprint,
+          madeAt: Date.now(),
+        });
       } catch {
         throw new NoKeyStore();
       }
@@ -207,6 +238,31 @@ export async function deviceKey(
   } catch {
     return null;
   }
+}
+
+/** The pending key (a pairing not confirmed yet), or null. */
+export async function pendingKey(
+  store: KeyStore = browserStore,
+): Promise<PendingKey | null> {
+  try {
+    return (await store.getPending()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Makes the pending key the one in use (the API took it). False with nothing pending. */
+export async function promotePendingKey(
+  store: KeyStore = browserStore,
+): Promise<boolean> {
+  const pending = await pendingKey(store);
+  if (!pending) return false;
+  await store.put({
+    privateKey: pending.privateKey,
+    fingerprint: pending.fingerprint,
+  });
+  await store.putPending(null);
+  return true;
 }
 
 /** The code the phone shows, to type in the terminal: core's, from the token and the fingerprint. */
@@ -238,8 +294,10 @@ export async function deviceProof(
   body: unknown,
   now = Date.now(),
   store: KeyStore = browserStore,
+  // The key to sign with: the one in use by default (a pending one to confirm it).
+  signWith?: StoredKey,
 ): Promise<string | null> {
-  const key = await deviceKey(store);
+  const key = signWith ?? (await deviceKey(store));
   if (!key) return null;
   const at = await store.nextAt(now);
   return formatDeviceProof({

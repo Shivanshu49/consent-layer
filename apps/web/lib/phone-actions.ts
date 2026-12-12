@@ -7,6 +7,8 @@ import {
   browserStore,
   deviceKey,
   deviceProof,
+  pendingKey,
+  promotePendingKey,
   signStepUp,
 } from "./device";
 import {
@@ -29,6 +31,40 @@ async function proofHeaders(
 ): Promise<Record<string, string>> {
   const proof = await deviceProof(method, path, body, Date.now(), store);
   return proof ? { [DEVICE_HEADER]: proof } : {};
+}
+
+/** A pending key the API keeps refusing is dropped after this: the pairing can no longer finish. */
+export const PENDING_FOR_MS = 15 * 60_000;
+const WAITING = "/push/waiting";
+
+/**
+ * A new pairing's key replaces the one in use only once the API takes a request proof signed
+ * with it (`GET /push/waiting`, read-only): the session's passkey is then the new one, activated
+ * with this key. Refused (`DEVICE_KEY`: the pairing failed, or this session is another passkey's),
+ * the old key stays, and the pending one is dropped once it is older than PENDING_FOR_MS; any
+ * other answer keeps both for the next try. True once the new key is in use.
+ */
+export async function confirmPendingKey(
+  store: KeyStore = browserStore,
+  now = Date.now(),
+): Promise<boolean> {
+  const pending = await pendingKey(store);
+  if (!pending) return false;
+  try {
+    const proof = await deviceProof("GET", WAITING, null, now, store, pending);
+    await api("GET", WAITING, z.unknown(), undefined, {
+      headers: proof ? { [DEVICE_HEADER]: proof } : {},
+    });
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      err.code === "DEVICE_KEY" &&
+      now - pending.madeAt > PENDING_FOR_MS
+    )
+      await store.putPending(null).catch(() => {});
+    return false;
+  }
+  return promotePendingKey(store);
 }
 
 const Challenge = z.object({

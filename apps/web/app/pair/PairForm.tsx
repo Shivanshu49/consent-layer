@@ -19,6 +19,7 @@ import {
   runPrepared,
   signInWithPasskey,
 } from "../../lib/passkey";
+import { confirmPendingKey } from "../../lib/phone-actions";
 import auth from "../auth.module.css";
 import styles from "./pair.module.css";
 
@@ -164,7 +165,8 @@ export function PairForm() {
     setDetail("");
     try {
       // Made just before the press spends the code, and kept in this browser only once the
-      // passkey exists: a link that fails never replaces the key of an earlier pairing.
+      // passkey exists, as pending: it replaces the key of an earlier pairing only once the API
+      // takes it, after sign-in (confirmPendingKey), so a pairing that fails changes nothing.
       made.current ??= await createDeviceKey();
       opened.current ??= await api("POST", "/enrollments/redeem", Redeemed, {
         code: code.current,
@@ -223,6 +225,8 @@ export function PairForm() {
     setDetail("");
     try {
       await signInWithPasskey();
+      // Signed in with the new passkey: its key is in use from now on, if the API takes it.
+      await confirmPendingKey().catch(() => false);
       // Stays pending until the app opens: success is the next page.
       router.replace("/");
     } catch (err) {

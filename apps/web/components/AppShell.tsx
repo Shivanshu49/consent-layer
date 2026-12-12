@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import * as z from "zod/mini";
 import { ApiError, SessionSchema, api } from "../lib/api";
+import { confirmPendingKey } from "../lib/phone-actions";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
 import { KillSwitchBar } from "./KillSwitchBar";
@@ -28,7 +29,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     api("GET", "/auth/get-session", SessionSchema).then(
-      (session) => (session ? setSignedIn(true) : router.replace("/sign-in")),
+      (session) => {
+        if (!session) return router.replace("/sign-in");
+        setSignedIn(true);
+        // A pairing confirmed since (signed in with its passkey): its key replaces the old one.
+        void confirmPendingKey().catch(() => {});
+      },
       // Can't check: show the page; the kill switch bar says what is wrong.
       () => setSignedIn(true),
     );

@@ -10,23 +10,34 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type KeyStore,
+  type PendingKey,
   type StoredKey,
   createDeviceKey,
   deviceKey,
   deviceProof,
   iosOutsideHomeScreen,
   nextDeviceAt,
+  pendingKey,
   phoneCode,
+  promotePendingKey,
   signStepUp,
 } from "./device";
 
 /** IndexedDB's part, in memory: the unit tests run WebCrypto in Node. */
-function memoryStore(): KeyStore & { key?: StoredKey } {
+function memoryStore(): KeyStore & {
+  key?: StoredKey;
+  pending?: PendingKey;
+} {
   let last = 0;
-  const store: KeyStore & { key?: StoredKey } = {
+  const store: KeyStore & { key?: StoredKey; pending?: PendingKey } = {
     get: () => Promise.resolve(store.key),
     put: (k) => {
       store.key = k;
+      return Promise.resolve();
+    },
+    getPending: () => Promise.resolve(store.pending),
+    putPending: (k) => {
+      store.pending = k ?? undefined;
       return Promise.resolve();
     },
     nextAt: (now) => Promise.resolve((last = Math.max(now, last + 1))),
@@ -39,6 +50,7 @@ async function paired() {
   const store = memoryStore();
   const made = await createDeviceKey(store);
   await made.keep();
+  await promotePendingKey(store);
   const publicKey = createPublicKey({
     key: Buffer.from(made.publicKey, "base64url"),
     format: "der",
@@ -60,12 +72,14 @@ describe("the device key", () => {
   it("is P-256, kept with a private key that cannot be exported, fingerprinted by its SPKI", async () => {
     const store = memoryStore();
     const made = await createDeviceKey(store);
-    // Nothing is kept until the pairing worked.
-    expect(store.key).toBeUndefined();
+    // Nothing is kept until the passkey exists, and then only as pending.
+    expect(store.pending).toBeUndefined();
     await made.keep();
-    expect(store.key?.privateKey.extractable).toBe(false);
-    expect(store.key?.privateKey.usages).toEqual(["sign"]);
-    expect(store.key?.fingerprint).toBe(made.fingerprint);
+    expect(store.key).toBeUndefined();
+    expect(store.pending?.privateKey.extractable).toBe(false);
+    expect(store.pending?.privateKey.usages).toEqual(["sign"]);
+    expect(store.pending?.fingerprint).toBe(made.fingerprint);
+    await promotePendingKey(store);
     const spki = Buffer.from(made.publicKey, "base64url");
     expect(made.fingerprint).toBe(
       createHash("sha256").update(spki).digest("hex"),
@@ -118,9 +132,30 @@ describe("the device key", () => {
     const broken: KeyStore = {
       get: () => Promise.reject(new Error("refused")),
       put: () => Promise.reject(new Error("refused")),
+      getPending: () => Promise.reject(new Error("refused")),
+      putPending: () => Promise.reject(new Error("refused")),
       nextAt: () => Promise.reject(new Error("refused")),
     };
     expect(await deviceKey(broken)).toBeNull();
+    expect(await pendingKey(broken)).toBeNull();
+    expect(await promotePendingKey(broken)).toBe(false);
+  });
+});
+
+describe("a new pairing's key", () => {
+  it("is kept as pending: the key in use stays until the pairing is confirmed, then it is replaced", async () => {
+    const { store, made: old } = await paired();
+    const made = await createDeviceKey(store);
+    await made.keep();
+    expect((await deviceKey(store))?.fingerprint).toBe(old.fingerprint);
+    expect(store.pending?.fingerprint).toBe(made.fingerprint);
+    expect(store.pending?.madeAt).toBeGreaterThan(0);
+    expect(await promotePendingKey(store)).toBe(true);
+    expect((await deviceKey(store))?.fingerprint).toBe(made.fingerprint);
+    expect(store.pending).toBeUndefined();
+    // Nothing pending: nothing changes.
+    expect(await promotePendingKey(store)).toBe(false);
+    expect((await deviceKey(store))?.fingerprint).toBe(made.fingerprint);
   });
 });
 

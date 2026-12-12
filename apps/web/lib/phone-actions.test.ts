@@ -6,9 +6,17 @@ import {
 } from "@consent-layer/core/phone";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { type KeyStore, type StoredKey, createDeviceKey } from "./device";
+import {
+  type KeyStore,
+  type PendingKey,
+  type StoredKey,
+  createDeviceKey,
+  deviceKey,
+  promotePendingKey,
+} from "./device";
 import {
   approveWithPhone,
+  confirmPendingKey,
   denyWithPhone,
   paramsHash,
   prepareApproval,
@@ -24,6 +32,7 @@ const SHOWN = "ab".repeat(32);
 /** IndexedDB's part, in memory (as in device.test.ts). */
 function memoryStore(): KeyStore {
   let key: StoredKey | undefined;
+  let pending: PendingKey | undefined;
   let last = 0;
   return {
     get: () => Promise.resolve(key),
@@ -31,14 +40,39 @@ function memoryStore(): KeyStore {
       key = k;
       return Promise.resolve();
     },
+    getPending: () => Promise.resolve(pending),
+    putPending: (k) => {
+      pending = k ?? undefined;
+      return Promise.resolve();
+    },
     nextAt: (now) => Promise.resolve((last = Math.max(now, last + 1))),
   };
 }
 
+/** A store whose pairing the API confirmed. */
 async function paired(): Promise<KeyStore> {
   const store = memoryStore();
   await (await createDeviceKey(store)).keep();
+  await promotePendingKey(store);
   return store;
+}
+
+/** A fetch that answers every call with this status and body, and keeps what was sent. */
+function replying(status: number, body: unknown) {
+  const sent: { url: string; init: RequestInit }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init: RequestInit) => {
+      sent.push({ url, init });
+      return Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }),
+  );
+  return sent;
 }
 
 /** A fetch that answers every call with `body`, and keeps what was sent. */
@@ -124,6 +158,68 @@ describe("with a device key", () => {
     expect(await readParams(ID, await paired())).toEqual({ held: false });
     expect(sent[0]!.url).toBe(`/api/actions/${ID}/params`);
     expect(parseDeviceProof(header(sent[0]!.init) ?? "")).not.toBeNull();
+  });
+});
+
+describe("a new pairing's key is used only once the API takes it", () => {
+  const MINUTE = 60_000;
+  /** A phone with a working key, then a second pairing whose key is pending. */
+  async function repairing() {
+    const store = await paired();
+    const old = (await deviceKey(store))!.fingerprint;
+    const made = await createDeviceKey(store);
+    await made.keep();
+    return { store, old, fresh: made.fingerprint };
+  }
+
+  it("a proof signed with the pending key that the API takes (GET /push/waiting): it replaces the old key", async () => {
+    const { store, fresh } = await repairing();
+    const sent = replying(200, { waiting: 0, newest: null });
+    expect(await confirmPendingKey(store)).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.url).toBe("/api/push/waiting");
+    expect(parseDeviceProof(header(sent[0]!.init) ?? "")?.key).toBe(fresh);
+    expect((await deviceKey(store))?.fingerprint).toBe(fresh);
+    expect(await store.getPending()).toBeUndefined();
+  });
+
+  it("refused (the pairing failed, or this session is another passkey's): the old key stays; dropped once the pairing can't finish", async () => {
+    const { store, old, fresh } = await repairing();
+    replying(403, { message: "Re-pair this phone", code: "DEVICE_KEY" });
+    expect(await confirmPendingKey(store)).toBe(false);
+    expect((await deviceKey(store))?.fingerprint).toBe(old);
+    expect((await store.getPending())?.fingerprint).toBe(fresh);
+    expect(await confirmPendingKey(store, Date.now() + 16 * MINUTE)).toBe(
+      false,
+    );
+    expect(await store.getPending()).toBeUndefined();
+    expect((await deviceKey(store))?.fingerprint).toBe(old);
+  });
+
+  it("an answer that says nothing about the key (signed out, 5xx, offline): both stay, for the next try", async () => {
+    const { store, old, fresh } = await repairing();
+    for (const [status, body] of [
+      [401, { message: "Sign in" }],
+      [503, { message: "down" }],
+    ] as const) {
+      replying(status, body);
+      expect(await confirmPendingKey(store, Date.now() + 16 * MINUTE)).toBe(
+        false,
+      );
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("offline"))),
+    );
+    expect(await confirmPendingKey(store)).toBe(false);
+    expect((await deviceKey(store))?.fingerprint).toBe(old);
+    expect((await store.getPending())?.fingerprint).toBe(fresh);
+  });
+
+  it("nothing pending: no request at all", async () => {
+    const sent = replying(200, {});
+    expect(await confirmPendingKey(await paired())).toBe(false);
+    expect(sent).toEqual([]);
   });
 });
 

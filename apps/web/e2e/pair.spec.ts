@@ -6,9 +6,12 @@ import {
   cspViolations,
   enrolmentLink,
   expectAccessible,
+  pairPhone,
   phoneLink,
+  proposeHeld,
   storedFingerprint,
   test,
+  ulid,
   virtualAuthenticator,
 } from "./helpers";
 
@@ -92,8 +95,10 @@ test("a phone pairs: Pair, its passkey, the code to type in the terminal, then s
   const { pairing_token } = (await (await redeemed).json()) as {
     pairing_token: string;
   };
-  const fingerprint = await storedFingerprint(page);
+  // Pending until the API takes it after sign-in; nothing replaced yet.
+  const fingerprint = await storedFingerprint(page, "pending-key");
   expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+  expect(await storedFingerprint(page)).toBeNull();
   const code = pairingCode(
     createHash("sha256")
       .update(pairingInput({ token: pairing_token, fingerprint: fingerprint! }))
@@ -145,7 +150,7 @@ test("the same link again says it was used, and makes no key", async ({
   await expect(used).toBeVisible();
   await expect(used).toBeFocused();
   await expect(pairButton(second)).toHaveCount(0);
-  expect(await storedFingerprint(second)).toBeNull();
+  expect(await storedFingerprint(second, "pending-key")).toBeNull();
   await expectAccessible(second);
   await other.close();
 });
@@ -175,7 +180,7 @@ test("in an iPhone's Safari tab: Home Screen first, the link to copy, no key mad
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
   await expectAccessible(page);
   expect(sent).toEqual([]);
-  expect(await storedFingerprint(page)).toBeNull();
+  expect(await storedFingerprint(page, "pending-key")).toBeNull();
   expect(await cspViolations(page)).toEqual([]);
 });
 
@@ -199,7 +204,9 @@ test("in the Home Screen app: the pasted link pairs; sign-in leads there", async
   await expect(
     page.getByRole("heading", { name: "Type this code in your terminal" }),
   ).toBeVisible();
-  expect(await storedFingerprint(page)).toMatch(/^[0-9a-f]{64}$/);
+  expect(await storedFingerprint(page, "pending-key")).toMatch(
+    /^[0-9a-f]{64}$/,
+  );
 });
 
 test("without a link, outside the Home Screen app: how to get one, nothing to press", async ({
@@ -241,7 +248,7 @@ test("a cancelled passkey says so; trying again reuses the same key and spends t
     createHash("sha256")
       .update(Buffer.from(device_key, "base64url"))
       .digest("hex"),
-  ).toBe(await storedFingerprint(page));
+  ).toBe(await storedFingerprint(page, "pending-key"));
 });
 
 test("user activation: a retry after a cancelled passkey asks for the passkey straight away, with no new options until a minute has passed", async ({
@@ -307,7 +314,7 @@ test("links for the other page: a computer's on /pair, a phone's on /enroll", as
   );
   await expect(refused).toBeFocused();
   await expect(pairButton(page)).toHaveCount(0);
-  expect(await storedFingerprint(page)).toBeNull();
+  expect(await storedFingerprint(page, "pending-key")).toBeNull();
 
   const phone = await phoneLink();
   await page.goto(phone.url.replace("/pair#", "/enroll#"));
@@ -332,4 +339,35 @@ test("the main button sits in the thumb zone on a phone, at least 48 px high", a
   expect(box?.height).toBeGreaterThanOrEqual(48);
   // The lower third of the screen.
   expect(box!.y).toBeGreaterThan((844 * 2) / 3);
+});
+
+test("a second pairing that fails leaves this phone's working key in place", async ({
+  page,
+}) => {
+  const before = await virtualAuthenticator(page);
+  const first = await pairPhone(page);
+  // A new link, with another authenticator (one refuses a second passkey for the site): the
+  // passkey is made and the phone shows its code, but the terminal never takes it.
+  await before.remove();
+  await virtualAuthenticator(page);
+  const { id, url } = await phoneLink();
+  await page.goto(url);
+  await pairButton(page).click();
+  await expect(page.getByText(/^[0-9A-Z]{4} [0-9A-Z]{4}$/)).toBeVisible();
+  const fresh = await storedFingerprint(page, "pending-key");
+  expect(fresh).toMatch(/^[0-9a-f]{64}$/);
+  expect(fresh).not.toBe(first.fingerprint);
+  for (let i = 0; i < 3; i++)
+    await approver("POST", `/enrollments/${id}/activate`, {
+      pairing_code: "0000 0000",
+    });
+  // Back in the app, still signed in with the first passkey: the API refuses the new key, and the
+  // first one stays in use and still signs.
+  const waiting = page.waitForResponse("**/api/push/waiting");
+  await page.goto("/");
+  expect((await waiting).status()).toBe(403);
+  expect(await storedFingerprint(page)).toBe(first.fingerprint);
+  const held = await proposeHeld({ agent: `pair-again-${ulid()}`, risk: 2 });
+  await page.goto(`/approvals/${held}`);
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();
 });
