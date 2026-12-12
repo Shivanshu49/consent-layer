@@ -35,10 +35,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       (session) => {
         if (!session) return router.replace("/sign-in");
         setSignedIn(true);
-        // A pairing confirmed since (signed in with its passkey): its key replaces the old one.
-        void confirmPendingKey()
-          .catch(() => false)
-          .then(checkWaitingNotifications);
       },
       // Can't check: show the page; the kill switch bar says what is wrong.
       () => setSignedIn(true),
@@ -47,6 +43,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!signedIn) return;
+    // Check on either path into the app, after promoting any newly paired key.
+    void confirmPendingKey()
+      .catch(() => false)
+      .then(checkWaitingNotifications);
     const onVisible = () => {
       if (document.visibilityState === "visible")
         void checkWaitingNotifications();

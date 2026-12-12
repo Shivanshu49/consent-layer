@@ -448,6 +448,64 @@ test.describe("on a paired phone", () => {
     });
   }
 
+  test("a local denial silently updates the count and opens the remaining action", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    await clearHeld();
+    const { push, notifications } = await withWorker(page);
+    const first = await proposeHeld();
+    const second = await proposeHeld();
+    await page.goto(`/approvals/${first}`);
+    const deny = page.getByRole("button", { name: "Deny", exact: true });
+    await expect(deny).toBeVisible();
+    expect(await push()).toMatchObject({ body: "2 actions waiting" });
+    await deny.click();
+    await expect.poll(notifications).toMatchObject([
+      {
+        tag: TAG,
+        body: "1 action waiting",
+        silent: true,
+        renotify: false,
+        url: `/approvals/${second}`,
+      },
+    ]);
+  });
+
+  test("a worker upgrade clears a stale notice even if the old worker missed the check", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    await clearHeld();
+    const { push, notifications } = await withWorker(page);
+    await proposeHeld();
+    await push();
+    await clearHeld();
+    // A new script URL forces a worker upgrade without a navigation or a push.
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("/sw.js?upgrade");
+    });
+    await expect.poll(notifications).toEqual([]);
+  });
+
+  test("opening the app still clears the notice if only the session check fails", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    await clearHeld();
+    const { push, notifications } = await withWorker(page);
+    await proposeHeld();
+    await push();
+    await clearHeld();
+    await page.route("**/api/auth/get-session", (route) =>
+      route.fulfill({ status: 503 }),
+    );
+    const session = page.waitForResponse("**/api/auth/get-session");
+    await page.reload();
+    expect((await session).status()).toBe(503);
+    await expect.poll(notifications).toEqual([]);
+  });
+
   test("open and return to the app clear only our tag without another push", async ({
     page,
   }) => {

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { forTerminal } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
   and,
@@ -30,10 +29,10 @@ export type PushTransport = (
 export const fetchTransport: PushTransport = (url, init) =>
   fetch(url, { ...init, redirect: "error" });
 
-/** The worker uses the count and the id. Keep the agent for older clients. */
+/** Older workers print the agent field on the lock screen. It must be fixed text. */
 export interface Waiting {
   waiting: number;
-  newest: { id: string; agent: string } | null;
+  newest: { id: string; agent: "Consent Layer" } | null;
 }
 
 /**
@@ -283,7 +282,6 @@ export class Push {
     const [newest] = await this.db
       .select({
         id: actions.id,
-        agent: actions.agent,
         n: sql`count(*) over ()`.mapWith(Number),
       })
       .from(actions)
@@ -292,9 +290,7 @@ export class Push {
       .limit(1);
     return {
       waiting: newest?.n ?? 0,
-      newest: newest
-        ? { id: newest.id, agent: forTerminal(newest.agent, 60) }
-        : null,
+      newest: newest ? { id: newest.id, agent: "Consent Layer" } : null,
     };
   }
 }

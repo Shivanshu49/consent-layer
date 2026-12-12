@@ -138,8 +138,10 @@ notifications** button: tap it and allow them. Once the API has the subscription
 and a small "Notifications on" line sits below the list. One notification shows the number of waiting actions. It hides agent names,
 tool names, paths and content. Tap it to review a single action or open the inbox.
 
-When you open the app, return to it, approve or deny, the phone checks the count.
-If nothing waits, the phone clears the notification without a push.
+The phone checks the count when you open or return to the app, approve or deny.
+It also checks after a service worker update. If nothing waits, the phone clears
+the notification without a push. If actions remain, it silently updates the count
+and link. This check does not bring back a notification you dismissed.
 If the phone cannot read the count, it keeps the notification. Open the app again
 when the API is available.
 

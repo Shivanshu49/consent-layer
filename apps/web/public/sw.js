@@ -1,4 +1,4 @@
-// Every push shows a notification. The app can also ask us to close a stale one.
+// Every push shows a notification. Local checks only update or close existing ones.
 // Both use the phone's signed read. No push payload, fetch handler or cache.
 "use strict";
 
@@ -129,45 +129,52 @@ async function waiting() {
 
 async function updateNotification(push) {
   const state = await waiting().catch(() => null);
-  if (!push) {
-    if (state?.count === 0) {
-      const shown = await self.registration.getNotifications({ tag: TAG });
-      for (const notification of shown) notification.close();
-    }
-    return;
-  }
-
-  // Chrome can show its own default message if a push finishes without a notification.
+  if (!push && !state) return;
   const count = state?.count;
   const empty = count === 0;
+  const url = count === 1 ? approvalUrl(state.newest.id) : "/";
   const body =
     count === undefined
       ? GENERIC
       : empty
         ? "Nothing is waiting"
         : `${count} ${count === 1 ? "action" : "actions"} waiting`;
+  if (!push) {
+    const shown = await self.registration.getNotifications({ tag: TAG });
+    if (empty) {
+      for (const notification of shown) notification.close();
+      return;
+    }
+    // Leave a dismissed or already current notification alone.
+    if (shown.every((n) => n.body === body && n.data?.url === url)) return;
+  }
+
+  // Chrome can show its own default message if a push finishes without a notification.
+  const silent = !push || empty;
   await self.registration.showNotification(TITLE, {
     body,
     tag: TAG,
-    renotify: !empty,
-    ...(empty && { silent: true }),
+    renotify: !silent,
+    ...(silent && { silent: true }),
     icon: "/icon-192.png",
-    data: { url: count === 1 ? approvalUrl(state.newest.id) : "/" },
+    data: { url },
   });
 }
 
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) =>
-  event.waitUntil(self.clients.claim()),
-);
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+  // The previous worker may have ignored the opening check.
+  update(event);
+});
 
 // An old push must finish before a later decision clears its notification.
 let updates = Promise.resolve();
 function update(event) {
-  updates = updates
-    .catch(() => {})
-    .then(() => updateNotification(event.type === "push"));
-  event.waitUntil(updates);
+  const push = event.type === "push";
+  updates = updates.catch(() => {}).then(() => updateNotification(push));
+  // A browser that blocks notification access must still be able to activate the worker.
+  event.waitUntil(push ? updates : updates.catch(() => {}));
 }
 
 self.addEventListener("push", update);

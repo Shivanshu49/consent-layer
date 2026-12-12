@@ -8,18 +8,26 @@ const source = readFileSync(
 );
 const TAG = "consent-layer-waiting";
 const origin = "https://localhost";
+const id = "01KC0000000000000000000000";
 
 /** Run the shipped worker with a fake registration. Playwright covers the signed read. */
 function worker() {
   const listeners = new Map<string, (event: unknown) => void>();
   const closed = [vi.fn(), vi.fn()];
+  const shown = closed.map((close) => ({
+    tag: TAG,
+    close,
+    body: "1 action waiting",
+    data: { url: `/approvals/${id}` },
+  }));
   const getNotifications = vi.fn(({ tag }: { tag: string }) =>
-    Promise.resolve(tag === TAG ? closed.map((close) => ({ tag, close })) : []),
+    Promise.resolve(tag === TAG ? shown : []),
   );
   const showNotification = vi.fn();
   const scope = {
     self: {
       location: { origin },
+      clients: { claim: vi.fn().mockResolvedValue(undefined) },
       registration: { getNotifications, showNotification },
       addEventListener: (name: string, handler: (event: unknown) => void) =>
         listeners.set(name, handler),
@@ -51,16 +59,44 @@ describe("the phone notification", () => {
     expect(w.showNotification).not.toHaveBeenCalled();
   });
 
-  it("keeps the notification when something waits or the read fails", async () => {
+  it("checks on activation in case an older worker ignored the opening check", async () => {
+    const w = worker();
+    await w.dispatch("activate");
+    for (const close of w.closed) expect(close).toHaveBeenCalledOnce();
+    expect(w.showNotification).not.toHaveBeenCalled();
+  });
+
+  it("leaves a current or dismissed notification alone and keeps it on a failed read", async () => {
     const w = worker();
     w.waiting
-      .mockResolvedValueOnce({ count: 1, newest: {} })
-      .mockRejectedValueOnce(new Error("offline"));
+      .mockResolvedValueOnce({ count: 1, newest: { id } })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ count: 2, newest: { id } });
     await w.dispatch("message");
     await w.dispatch("message");
-    expect(w.waiting).toHaveBeenCalledTimes(2);
+    w.getNotifications.mockResolvedValueOnce([]);
+    await w.dispatch("message");
+    expect(w.waiting).toHaveBeenCalledTimes(3);
     for (const close of w.closed) expect(close).not.toHaveBeenCalled();
     expect(w.showNotification).not.toHaveBeenCalled();
+  });
+
+  it("silently updates the destination even when the count stays at one", async () => {
+    const w = worker();
+    const next = "01KC0000000000000000000001";
+    w.waiting.mockResolvedValueOnce({ count: 1, newest: { id: next } });
+    await w.dispatch("message");
+    expect(w.showNotification).toHaveBeenCalledTimes(1);
+    expect(w.showNotification).toHaveBeenCalledWith(
+      "Consent Layer",
+      expect.objectContaining({
+        tag: TAG,
+        body: "1 action waiting",
+        silent: true,
+        renotify: false,
+        data: { url: `/approvals/${next}` },
+      }),
+    );
   });
 
   it("a push always shows a notification, silent at zero", async () => {

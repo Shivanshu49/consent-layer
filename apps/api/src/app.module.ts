@@ -112,8 +112,8 @@ export interface Api {
 }
 
 /**
- * Builds the API: migrates Postgres, starts the BullMQ worker (unless `timers` is given, as in
- * tests) and the once-a-minute sweep. Call `app.listen()` to serve.
+ * Builds the API and migrates Postgres. Call `app.listen()` to start serving and run
+ * the timer worker, push recovery and the once-a-minute sweep.
  */
 export async function createApi(
   env: ApiEnv,
@@ -156,7 +156,6 @@ export async function createApi(
     now,
     (exceptPasskeyId) => push.notify(exceptPasskeyId),
   );
-  const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
   const auth = createAuth(db, env, enrollments, audit, signInFailures);
@@ -165,7 +164,6 @@ export async function createApi(
   const logger = new Logger("Sweep");
   const warn = (err: unknown) =>
     logger.warn(err instanceof Error ? err.name : "sweep failed");
-  await push.resume().catch(warn);
   /** Failed sign-ins and step-ups of the minutes that ended (all of them, on shutdown). */
   const flushFailures = async (all = false) => {
     const signIns = signInFailures.entries(all);
@@ -201,8 +199,6 @@ export async function createApi(
       flushFailures().catch(warn),
     ]);
   };
-  const sweep = setInterval(() => void sweepOnce(), SWEEP_MS);
-  sweep.unref();
 
   const app = await NestFactory.create<NestExpressApplication>(
     AppModule.register(
@@ -229,6 +225,15 @@ export async function createApi(
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });
   app.use(bodyErrorHandler);
+
+  // A recovered push or an overdue expiry can prompt an immediate GET /push/waiting.
+  let worker: ReturnType<typeof startTimerWorker> | undefined;
+  let sweep: NodeJS.Timeout | undefined;
+  app.getHttpServer().once("listening", () => {
+    void push.resume().catch(warn);
+    if (bull) worker = startTimerWorker(env.redisUrl, service);
+    sweep = setInterval(() => void sweepOnce(), SWEEP_MS).unref();
+  });
 
   return {
     app,

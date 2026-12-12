@@ -81,12 +81,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
-- The phone clears its notification when you open or return to the app with an empty inbox. It also clears it after the last approval or denial. Decisions elsewhere trigger a silent "Nothing is waiting" update.
-- The API remembers changes during the 15-second push window and sends one update at the end. Migration `0014` adds the pending flag.
+- The phone clears its notification when the inbox is empty. It checks when you open or return to the app, approve or deny, and when a new worker takes over. A failed session check no longer skips the opening check. If actions remain, the phone silently updates the existing count and link. A decision elsewhere that empties the inbox triggers a silent "Nothing is waiting" update.
+- The API remembers changes during the 15-second push window and sends one update at the end. After a restart, it waits until it can answer the phone before it sends pending pushes. Migration `0014` adds the pending flag.
 
 ### Changed
 
-- The lock screen shows the waiting count and fixed text only. Agent names stay in the app.
+- The lock screen shows the waiting count and fixed text only. The API sends the fixed label "Consent Layer" to older workers that display the agent field.
 - Both trusted displays say how many values they could not show. An oversized action can only be denied, even when credential masking makes the text shorter. Both displays refuse approval if the API omits the held parameters.
 - The API guide uses `pnpm consent:approve` to review and sign an approval.
 - The passkey guard and action service each refuse approval if the review hash is missing.

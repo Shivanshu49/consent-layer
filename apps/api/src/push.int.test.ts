@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { forTerminal } from "@consent-layer/core";
 import {
   afterAll,
   afterEach,
@@ -294,7 +293,7 @@ describe("sending", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("a new API instance recovers the pending push for a quick terminal decision", async () => {
+  it("a restarted API recovers a pending decision only once it can answer the phone", async () => {
     await subscribed();
     const { id } = await t.propose({ params: fresh() });
     await vi.waitFor(() => expect(sent).toHaveLength(1));
@@ -312,6 +311,8 @@ describe("sending", () => {
       },
     });
     try {
+      expect(sent).toHaveLength(1);
+      await next.app.listen(0, "127.0.0.1");
       await vi.waitFor(() => expect(sent).toHaveLength(2));
       expect(sent[1]!.url).toBe(FCM);
       await t.sweep();
@@ -331,7 +332,7 @@ describe("sending", () => {
 });
 
 describe("what is waiting", () => {
-  it("the count and the newest ask's id and agent (cleaned and cut), never its action; only for the phone", async () => {
+  it("gives the phone the count and newest id with fixed text for older workers", async () => {
     const phone = await pairPhone(t);
     const waiting = async () => {
       const reply = await phone.request("GET", "/push/waiting");
@@ -342,23 +343,18 @@ describe("what is waiting", () => {
     const first = await t.propose({ params: fresh() });
     expect(await waiting()).toEqual({
       waiting: 1,
-      newest: { id: first.id, agent: "test-agent" },
+      newest: { id: first.id, agent: "Consent Layer" },
     });
 
     t.clock.advance(1_000);
-    const hostile = `\u202ex\x1b[31m${"a".repeat(100)}`;
-    const second = await t.proposeRaw({ agent: hostile, params: fresh() });
-    const body = await waiting();
-    expect(body).toEqual({
-      waiting: 2,
-      newest: {
-        id: second.id,
-        agent: forTerminal(hostile, 60),
-      },
+    const second = await t.proposeRaw({
+      agent: "/private/mail.send",
+      params: fresh(),
     });
-    for (const c of ["\u202e", "\x1b"])
-      expect(body.newest!.agent).not.toContain(c);
-    expect(Array.from(body.newest!.agent).length).toBeLessThanOrEqual(60);
+    expect(await waiting()).toEqual({
+      waiting: 2,
+      newest: { id: second.id, agent: "Consent Layer" },
+    });
 
     const noProof = await phone.browser.fetch("GET", "/push/waiting");
     expect(noProof.status).toBe(403);
