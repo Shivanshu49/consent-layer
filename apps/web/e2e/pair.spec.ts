@@ -3,6 +3,7 @@ import { pairingCode, pairingInput } from "@consent-layer/core/phone";
 import { type Page, expect } from "@playwright/test";
 import {
   approver,
+  clearHeld,
   cspViolations,
   enrolmentLink,
   expectAccessible,
@@ -367,6 +368,8 @@ test("a second pairing that fails leaves this phone's working key in place", asy
   await page.goto("/");
   expect((await waiting).status()).toBe(403);
   expect(await storedFingerprint(page)).toBe(first.fingerprint);
+  // An earlier spec can leave the kill switch on: off, as the other specs that propose do.
+  await clearHeld();
   const held = await proposeHeld({ agent: `pair-again-${ulid()}`, risk: 2 });
   await page.goto(`/approvals/${held}`);
   await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();
