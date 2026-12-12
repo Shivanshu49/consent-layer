@@ -1,15 +1,12 @@
-// Consent Layer's service worker: one job, showing a notification when a push arrives. A push is
-// always empty (the API sends no payload, and this never reads one): it asks the API what is
-// waiting, signed with this phone's device key, and shows one notification under one tag, so a
-// new one replaces the last. No fetch handler, no cache.
+// Every push shows a notification. Local checks only update or close existing ones.
+// Both use the phone's signed read. No push payload, fetch handler or cache.
 "use strict";
 
 const DB = "consent-layer";
 const STORE = "device";
 const TAG = "consent-layer-waiting";
 const TITLE = "Consent Layer";
-const GENERIC =
-  "Something is waiting for your approval. Open Consent Layer to see it.";
+const GENERIC = "Open Consent Layer to check for waiting actions.";
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const TIMEOUT_MS = 10000;
 
@@ -94,7 +91,7 @@ function base64url(bytes) {
     .replace(/=+$/, "");
 }
 
-/** The count and the newest agent, or why not: throws on anything it can't trust. */
+/** The count and the id for the tap destination. Never show agent-supplied text. */
 async function waiting() {
   const key = await readKey();
   if (
@@ -125,47 +122,65 @@ async function waiting() {
   const count = body && body.waiting;
   const newest = body && body.newest;
   if (!Number.isSafeInteger(count) || count < 0) throw new Error("bad reply");
-  if (
-    newest !== null &&
-    (typeof newest !== "object" || typeof newest.agent !== "string")
-  )
+  if (count === 0 ? newest !== null : typeof newest?.id !== "string")
     throw new Error("bad reply");
   return { count, newest };
 }
 
-/** "3 actions waiting · claude-code": the count and the newest agent, nothing else. */
-async function notification() {
-  try {
-    const { count, newest } = await waiting();
-    if (count === 0 || !newest)
-      return { body: "Nothing is waiting now.", url: "/" };
-    return {
-      body: `${count} ${count === 1 ? "action" : "actions"} waiting · ${newest.agent.slice(0, 60)}`,
-      url: count === 1 ? approvalUrl(newest.id) : "/",
-    };
-  } catch {
-    return { body: GENERIC, url: "/" };
+async function updateNotification(push) {
+  const state = await waiting().catch(() => null);
+  if (!push && !state) return;
+  const count = state?.count;
+  const empty = count === 0;
+  const url = count === 1 ? approvalUrl(state.newest.id) : "/";
+  const body =
+    count === undefined
+      ? GENERIC
+      : empty
+        ? "Nothing is waiting"
+        : `${count} ${count === 1 ? "action" : "actions"} waiting`;
+  if (!push) {
+    const shown = await self.registration.getNotifications({ tag: TAG });
+    if (empty) {
+      for (const notification of shown) notification.close();
+      return;
+    }
+    // Leave a dismissed or already current notification alone.
+    if (shown.every((n) => n.body === body && n.data?.url === url)) return;
   }
+
+  // Chrome can show its own default message if a push finishes without a notification.
+  const silent = !push || empty;
+  await self.registration.showNotification(TITLE, {
+    body,
+    tag: TAG,
+    renotify: !silent,
+    ...(silent && { silent: true }),
+    icon: "/icon-192.png",
+    data: { url },
+  });
 }
 
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) =>
-  event.waitUntil(self.clients.claim()),
-);
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+  // The previous worker may have ignored the opening check.
+  update(event);
+});
 
-// Every push shows a notification: one that shows nothing can get the subscription cancelled.
-self.addEventListener("push", (event) => {
-  event.waitUntil(
-    notification().then(({ body, url }) =>
-      self.registration.showNotification(TITLE, {
-        body,
-        tag: TAG,
-        renotify: true,
-        icon: "/icon-192.png",
-        data: { url },
-      }),
-    ),
-  );
+// An old push must finish before a later decision clears its notification.
+let updates = Promise.resolve();
+function update(event) {
+  const push = event.type === "push";
+  updates = updates.catch(() => {}).then(() => updateNotification(push));
+  // A browser that blocks notification access must still be able to activate the worker.
+  event.waitUntil(push ? updates : updates.catch(() => {}));
+}
+
+self.addEventListener("push", update);
+self.addEventListener("message", (event) => {
+  if (event.origin === self.location.origin && event.data === "check-waiting")
+    update(event);
 });
 
 self.addEventListener("notificationclick", (event) => {

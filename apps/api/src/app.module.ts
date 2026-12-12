@@ -112,8 +112,8 @@ export interface Api {
 }
 
 /**
- * Builds the API: migrates Postgres, starts the BullMQ worker (unless `timers` is given, as in
- * tests) and the once-a-minute sweep. Call `app.listen()` to serve.
+ * Builds the API and migrates Postgres. Call `app.listen()` to start serving and run
+ * the timer worker, push recovery and the once-a-minute sweep.
  */
 export async function createApi(
   env: ApiEnv,
@@ -154,9 +154,8 @@ export async function createApi(
     limiter,
     audit,
     now,
-    () => push.notify(),
+    (exceptPasskeyId) => push.notify(exceptPasskeyId),
   );
-  const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
   const auth = createAuth(db, env, enrollments, audit, signInFailures);
@@ -184,6 +183,7 @@ export async function createApi(
         .catch(warn),
       stepUps.sweep().catch(warn),
       devices.sweep().catch(warn),
+      push.resume().catch(warn),
       // Token verification uses wall time, independent of the action timers.
       db
         .delete(approverTokensSeen)
@@ -199,8 +199,6 @@ export async function createApi(
       flushFailures().catch(warn),
     ]);
   };
-  const sweep = setInterval(() => void sweepOnce(), SWEEP_MS);
-  sweep.unref();
 
   const app = await NestFactory.create<NestExpressApplication>(
     AppModule.register(
@@ -228,6 +226,15 @@ export async function createApi(
   app.useBodyParser("json", { limit: "5mb" });
   app.use(bodyErrorHandler);
 
+  // A recovered push or an overdue expiry can prompt an immediate GET /push/waiting.
+  let worker: ReturnType<typeof startTimerWorker> | undefined;
+  let sweep: NodeJS.Timeout | undefined;
+  app.getHttpServer().once("listening", () => {
+    void push.resume().catch(warn);
+    if (bull) worker = startTimerWorker(env.redisUrl, service);
+    sweep = setInterval(() => void sweepOnce(), SWEEP_MS).unref();
+  });
+
   return {
     app,
     service,
@@ -237,6 +244,7 @@ export async function createApi(
     sweep: sweepOnce,
     close: async () => {
       clearInterval(sweep);
+      push.close();
       await service.flushRefusals().catch(() => undefined);
       await flushFailures(true).catch(() => undefined);
       await audit.settled();

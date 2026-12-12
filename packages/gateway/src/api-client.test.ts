@@ -23,7 +23,12 @@ afterEach(async () => {
   );
 });
 
-type Reply = { status: number; body?: unknown; delayMs?: number };
+type Reply = {
+  status: number;
+  body?: unknown;
+  delayMs?: number;
+  location?: string;
+};
 
 /**
  * A stub API answering each request with `reply(path)`, recording what it was sent. Every stub
@@ -39,6 +44,7 @@ async function stub(reply: (path: string) => Reply) {
       seen.push({ path, auth: req.headers.authorization, body });
       const r = reply(path);
       setTimeout(() => {
+        if (r.location) res.setHeader("location", r.location);
         res.writeHead(r.status, { "content-type": "application/json" });
         res.end(JSON.stringify(r.body ?? {}));
       }, r.delayMs ?? 0);
@@ -65,6 +71,19 @@ const proposeReply = {
 };
 
 describe("httpConsentApi", () => {
+  it("never forwards a signed request or tool input through a redirect", async () => {
+    const { url, seen } = await stub((path) =>
+      path === "/copy" ? { status: 200 } : { status: 307, location: "/copy" },
+    );
+    const api = httpConsentApi({ url, secret });
+    await expect(api.withdraw(ID)).rejects.toBeInstanceOf(ApiRejectedError);
+    expect(await api.health()).toBe(false);
+    expect(seen.map((s) => s.path)).toEqual([
+      `/actions/${ID}/withdraw`,
+      "/health",
+    ]);
+  });
+
   it("signs every request with a fresh service token and parses the reply", async () => {
     const { url, seen } = await stub(() => ({
       status: 200,

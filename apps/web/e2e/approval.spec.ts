@@ -242,6 +242,7 @@ test.describe("on a paired phone", () => {
       }),
     ).toBeFocused();
     await expect(approve(page)).toHaveCount(0);
+    await expect(page.locator("main pre")).toContainText(/Status\s+denied/);
     expect(await statusOf(id)).toBe("denied");
     expect(await eventOf(agent, "action.denied")).toMatchObject({
       via: "device",

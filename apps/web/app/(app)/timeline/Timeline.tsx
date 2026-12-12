@@ -1,5 +1,6 @@
 "use client";
 
+import { HOOK_WAITING } from "@consent-layer/core/describe";
 import { STATUS_WORDS } from "@consent-layer/core/action-words";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -434,7 +435,9 @@ function Row({
   const name = plain(action.action, CAP.name);
   const when = whenOf(action.created_at);
   const words =
-    STATUS_WORDS.get(action.status) ?? plain(action.status, CAP.name);
+    action.hook && action.status === "executing"
+      ? HOOK_WAITING
+      : (STATUS_WORDS.get(action.status) ?? plain(action.status, CAP.name));
   return (
     <li className={styles.row}>
       <p ref={statusRef} tabIndex={-1} className={styles.status}>
@@ -454,9 +457,13 @@ function Row({
           <span className={styles.countdown}>
             <Countdown
               to={action.execute_at}
-              running="Runs in"
-              ended="Due now"
-              spokenEnd={`${name} is due now.`}
+              running={action.hook ? "Retry in" : "Runs in"}
+              ended={action.hook ? "Retry now" : "Due now"}
+              spokenEnd={
+                action.hook
+                  ? `Claude Code can retry ${name} now.`
+                  : `${name} is due now.`
+              }
               label={name}
               announce={announce}
               onEnd={onDue}

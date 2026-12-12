@@ -5,7 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 import * as z from "zod/mini";
 import { ApiError, SessionSchema, api } from "../lib/api";
-import { confirmPendingKey } from "../lib/phone-actions";
+import {
+  checkWaitingNotifications,
+  confirmPendingKey,
+} from "../lib/phone-actions";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
 import { KillSwitchBar } from "./KillSwitchBar";
@@ -32,13 +35,25 @@ export function AppShell({ children }: { children: ReactNode }) {
       (session) => {
         if (!session) return router.replace("/sign-in");
         setSignedIn(true);
-        // A pairing confirmed since (signed in with its passkey): its key replaces the old one.
-        void confirmPendingKey().catch(() => {});
       },
       // Can't check: show the page; the kill switch bar says what is wrong.
       () => setSignedIn(true),
     );
   }, [router]);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    // Check on either path into the app, after promoting any newly paired key.
+    void confirmPendingKey()
+      .catch(() => false)
+      .then(checkWaitingNotifications);
+    const onVisible = () => {
+      if (document.visibilityState === "visible")
+        void checkWaitingNotifications();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [signedIn]);
 
   async function signOut() {
     setSigningOut(true);

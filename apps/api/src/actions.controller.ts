@@ -175,6 +175,7 @@ export class ActionsController {
       parse(Ulid, id),
       req.consentVia,
       terminalHash(req) ?? req.consentShown,
+      req.consentDevice?.passkeyId,
     );
   }
 
@@ -188,7 +189,11 @@ export class ActionsController {
   @Effect("tightens")
   @DeviceProof("optional")
   deny(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.actions.deny(parse(Ulid, id), req.consentVia);
+    return this.actions.deny(
+      parse(Ulid, id),
+      req.consentVia,
+      req.consentDevice?.passkeyId,
+    );
   }
 
   // --- kill switch: anyone may stop, only the approver may resume ----------------------------

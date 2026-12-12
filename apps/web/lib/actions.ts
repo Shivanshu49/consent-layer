@@ -1,4 +1,5 @@
 import { STATUS_WORDS } from "@consent-layer/core/action-words";
+import { HOOK_WAITING } from "@consent-layer/core/describe";
 import * as z from "zod/mini";
 // Also sets Zod's jitless mode (the CSP blocks its eval probe) before any schema here parses.
 import { plain } from "./api";
@@ -19,6 +20,7 @@ export const CAP = {
 /** An action as GET /actions sends it (never params). */
 export const ActionSchema = z.looseObject({
   id: z.string().check(z.regex(ULID)),
+  hook: z.optional(z.boolean()),
   agent: z.string(),
   server: z.string(),
   tool: z.string(),
@@ -224,6 +226,8 @@ export function crossing(
 /** What happened to an action no longer waiting: "Expired. Nothing was run." only from a read. */
 export function outcome(now: Action): string {
   if (now.status === "expired") return "Expired. Nothing was run.";
+  if (now.hook && now.status === "executing")
+    return `It is now ${HOOK_WAITING}.`;
   const words = STATUS_WORDS.get(now.status) ?? plain(now.status, CAP.name);
   const why = now.status_reason
     ? ` (${plain(now.status_reason, CAP.reason)})`

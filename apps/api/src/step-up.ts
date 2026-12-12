@@ -196,7 +196,11 @@ export class StepUps {
     op: LooseningOp,
     target: string,
     contentHash?: string,
-  ): Promise<{ via: Via & { via: "passkey" }; contentHash: string | null }> {
+  ): Promise<{
+    via: Via & { via: "passkey" };
+    contentHash: string | null;
+    device: { passkeyId: string; fingerprint: string };
+  }> {
     const fail = async (
       reason: string,
       refusal: () => Error = () => new ForbiddenException(REFUSED),
@@ -298,6 +302,7 @@ export class StepUps {
         device: ref(device.data.key),
       },
       contentHash: challenge.contentHash,
+      device: { passkeyId: key.id, fingerprint: device.data.key },
     };
   }
 

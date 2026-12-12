@@ -147,6 +147,7 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
               credential: "c",
             },
             contentHash: null,
+            device: { passkeyId: "phone", fingerprint: "fingerprint" },
           }),
       },
     );

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { forTerminal } from "@consent-layer/core";
 import {
   afterAll,
   afterEach,
@@ -16,11 +15,13 @@ import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import {
   BODY,
   DELAY_SENDS,
+  GATEWAY,
   READ_CALL,
   type TestApi,
   proposal,
   startTestApi,
 } from "../test/harness.js";
+import { createApi } from "./app.module.js";
 import { ref } from "./enrollments.js";
 import { type PushTransport, type Waiting, fetchTransport } from "./push.js";
 import { vapidPublicKey } from "./web-push.js";
@@ -143,7 +144,7 @@ describe("sending", () => {
     await vi.waitFor(() => expect(sent).toHaveLength(1));
   });
 
-  it("at most one push per subscription every 15 s: a burst of asks sends one to each phone, later ones in the window none", async () => {
+  it("a burst of asks sends one push per phone, then one more at 15 s without a new ask", async () => {
     await subscribed();
     const other = await pairPhone(t);
     expect((await subscribe(other, `${FCM}-other`)).status).toBe(200);
@@ -158,17 +159,167 @@ describe("sending", () => {
 
     t.clock.advance(14_999);
     await t.proposeRaw({ params: fresh() });
-    await settle();
+    await t.sweep();
     expect(sent).toHaveLength(2);
 
     t.clock.advance(1);
-    await t.proposeRaw({ params: fresh() });
+    await Promise.all([t.sweep(), t.sweep()]);
     await vi.waitFor(() => expect(sent).toHaveLength(4));
-    await settle();
+    expect(
+      sent
+        .slice(2)
+        .map((s) => s.url)
+        .sort(),
+    ).toEqual([FCM, `${FCM}-other`]);
+    t.clock.advance(15_000);
+    await t.sweep();
     expect(sent).toHaveLength(4);
     // The phone reads the real count when the push arrives.
     const waiting = await other.request("GET", "/push/waiting");
-    expect((waiting.body as Waiting).waiting).toBe(7);
+    expect((waiting.body as Waiting).waiting).toBe(6);
+  });
+
+  it.each([
+    "approve",
+    "deny",
+    "expire",
+    "late approval",
+    "late denial",
+    "cancel",
+    "withdraw",
+    "kill switch",
+    "file switch",
+    "gateway revoked",
+  ])(
+    "%s removes a waiting action and sends one empty push",
+    async (decision) => {
+      const phone = await subscribed();
+      const { id } = await t.propose({ params: fresh() });
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      t.clock.advance(15_000);
+      switch (decision) {
+        case "approve":
+          expect((await t.approve(id)).status).toBe(200);
+          break;
+        case "deny":
+          await t.service.deny(id);
+          break;
+        case "expire":
+          t.clock.advance(t.env.askExpiryMs);
+          await t.sweep();
+          break;
+        case "late approval":
+        case "late denial":
+          t.clock.advance(t.env.askExpiryMs);
+          expect(
+            (decision === "late approval"
+              ? await t.approve(id)
+              : await t.user("POST", `/actions/${id}/deny`)
+            ).status,
+          ).toBe(409);
+          break;
+        case "cancel":
+          await t.service.cancel(id);
+          break;
+        case "withdraw":
+          await t.service.withdraw(id);
+          break;
+        case "kill switch":
+          await t.killSwitch(true);
+          break;
+        case "file switch":
+          await t.service.cancelHeld();
+          break;
+        case "gateway revoked":
+          expect((await t.changeGateway(GATEWAY, "revoke")).status).toBe(200);
+          break;
+      }
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]!.init.body).toBeUndefined();
+      expect((await phone.request("GET", "/push/waiting")).body).toEqual({
+        waiting: 0,
+        newest: null,
+      });
+    },
+  );
+
+  it.each(["approve", "deny"])(
+    "a phone's %s updates the other phone only",
+    async (decision) => {
+      const phone = await subscribed();
+      const other = await pairPhone(t);
+      expect((await subscribe(other, `${FCM}-other`)).status).toBe(200);
+      const { id } = await t.propose({ params: fresh() });
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      t.clock.advance(15_000);
+      const reply =
+        decision === "approve"
+          ? await phone.browser.fetch("POST", `/actions/${id}/approve`, {
+              step_up: await phone.stepUp("approve", id),
+            })
+          : await phone.request("POST", `/actions/${id}/deny`);
+      expect(reply.status).toBe(200);
+      await vi.waitFor(() =>
+        expect(sent.slice(2).map((s) => s.url)).toEqual([`${FCM}-other`]),
+      );
+    },
+  );
+
+  it("a refused approval, staged-only changes and an empty kill switch send nothing", async () => {
+    await subscribed();
+    const { id } = await t.propose({ params: fresh() });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    t.clock.advance(15_000);
+    expect(
+      (
+        await t.user("POST", `/actions/${id}/approve`, {
+          content_hash: "0".repeat(64),
+        })
+      ).status,
+    ).toBe(409);
+    const staged = await t.propose({
+      params: fresh(),
+      policies: [DELAY_SENDS],
+    });
+    expect(staged.status).toBe("staged");
+    await t.service.cancel(staged.id);
+    await settle();
+    expect(sent).toHaveLength(1);
+    await t.killSwitch(true);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    t.clock.advance(15_000);
+    await t.killSwitch(true);
+    await settle();
+    expect(sent).toHaveLength(2);
+  });
+
+  it("a restarted API recovers a pending decision only once it can answer the phone", async () => {
+    await subscribed();
+    const { id } = await t.propose({ params: fresh() });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await t.service.deny(id);
+    await settle();
+    expect(sent).toHaveLength(1);
+    t.clock.advance(15_000);
+    const next = await createApi(t.env, {
+      timers: t.timers,
+      now: t.clock.now,
+      logLevels: ["error", "warn"],
+      pushTransport: (url, init) => {
+        sent.push({ url, init });
+        return Promise.resolve({ status: 201 });
+      },
+    });
+    try {
+      expect(sent).toHaveLength(1);
+      await next.app.listen(0, "127.0.0.1");
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]!.url).toBe(FCM);
+      await t.sweep();
+      expect(sent).toHaveLength(2);
+    } finally {
+      await next.close();
+    }
   });
 
   it("only to active phone passkeys' subscriptions", async () => {
@@ -181,7 +332,7 @@ describe("sending", () => {
 });
 
 describe("what is waiting", () => {
-  it("the count and the newest ask's id and agent (cleaned and cut), never its action; only for the phone", async () => {
+  it("gives the phone the count and newest id with fixed text for older workers", async () => {
     const phone = await pairPhone(t);
     const waiting = async () => {
       const reply = await phone.request("GET", "/push/waiting");
@@ -192,23 +343,18 @@ describe("what is waiting", () => {
     const first = await t.propose({ params: fresh() });
     expect(await waiting()).toEqual({
       waiting: 1,
-      newest: { id: first.id, agent: "test-agent" },
+      newest: { id: first.id, agent: "Consent Layer" },
     });
 
     t.clock.advance(1_000);
-    const hostile = `\u202ex\x1b[31m${"a".repeat(100)}`;
-    const second = await t.proposeRaw({ agent: hostile, params: fresh() });
-    const body = await waiting();
-    expect(body).toEqual({
-      waiting: 2,
-      newest: {
-        id: second.id,
-        agent: forTerminal(hostile, 60),
-      },
+    const second = await t.proposeRaw({
+      agent: "/private/mail.send",
+      params: fresh(),
     });
-    for (const c of ["\u202e", "\x1b"])
-      expect(body.newest!.agent).not.toContain(c);
-    expect(Array.from(body.newest!.agent).length).toBeLessThanOrEqual(60);
+    expect(await waiting()).toEqual({
+      waiting: 2,
+      newest: { id: second.id, agent: "Consent Layer" },
+    });
 
     const noProof = await phone.browser.fetch("GET", "/push/waiting");
     expect(noProof.status).toBe(403);

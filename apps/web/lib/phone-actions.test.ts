@@ -139,6 +139,19 @@ describe("without a device key", () => {
     expect(sent[0]!.url).toBe(`/api/actions/${ID}/deny`);
     expect(header(sent[0]!.init)).toBeNull();
   });
+
+  it("a blocked service worker cannot turn a successful denial into an error", async () => {
+    const sent = answering(ACTION);
+    vi.stubGlobal("navigator", {
+      get serviceWorker() {
+        throw new DOMException("Blocked by browser settings", "SecurityError");
+      },
+    });
+    await expect(
+      denyWithPhone(ID, { store: memoryStore() }),
+    ).resolves.toBeUndefined();
+    expect(sent).toHaveLength(1);
+  });
 });
 
 describe("with a device key", () => {
