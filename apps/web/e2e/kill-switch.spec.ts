@@ -326,52 +326,124 @@ test.describe("signed in", () => {
   });
 });
 
-test.describe("signed in, at phone width", () => {
-  test.use({ storageState: SESSION, viewport: { width: 390, height: 844 } });
-
-  test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
-
-  test.beforeEach(async () => {
-    expect((await approver("POST", "/kill-switch", { on: false })).status).toBe(
-      200,
+/**
+ * Wider glyphs than the fonts the bar was laid out with: DejaVu Sans (CI's fallback, where the
+ * status once wrapped to three lines), else the monospace font. A constructed sheet, so the
+ * page's CSP (no inline styles) still applies to everything else.
+ */
+async function forceWideFont(page: Page) {
+  await page.addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(
+      '* { font-family: "DejaVu Sans", monospace !important; }',
     );
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
+}
+
+/** The bar's height, the lines each of its two texts takes, and whether the status is cut. */
+const compactLayout = (page: Page) =>
+  bar(page).evaluate((section) => {
+    // Distinct tops of the glyph boxes of every text node inside `el`.
+    const lines = (el: Element) => {
+      const tops = new Set<number>();
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects())
+          if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+      return tops.size;
+    };
+    const status = section.querySelector("strong")!;
+    const button = section.querySelector("button")!;
+    return {
+      height: Math.round(section.getBoundingClientRect().height),
+      statusLines: lines(status),
+      stopLines: lines(button),
+      statusCut: status.scrollWidth > status.clientWidth,
+      stopCut: button.scrollWidth > button.clientWidth,
+    };
   });
 
-  test("the bar is one compact line: the status, then Stop everything, second in Tab order", async ({
-    page,
-  }) => {
-    await page.goto("/");
-    await expectWordsAndIcon(page, "Kill switch off");
-    expect((await bar(page).boundingBox())!.height).toBeLessThanOrEqual(64);
-    const status = (await bar(page)
-      .getByText("Kill switch off")
-      .boundingBox())!;
-    const button = (await stop(page).boundingBox())!;
-    expect(button.height).toBeGreaterThanOrEqual(44);
-    expect(
-      Math.abs(status.y + status.height / 2 - (button.y + button.height / 2)),
-    ).toBeLessThanOrEqual(4);
-    // The note is hidden from sight only: screen readers still get it.
-    await expect(bar(page)).toMatchAriaSnapshot(
-      "- paragraph: Stop everything blocks every agent action and cancels what is waiting.",
-    );
-    await expectAccessible(page);
-    await page.keyboard.press("Tab");
-    await expect(
-      page.getByRole("link", { name: "Skip to main content" }),
-    ).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(stop(page)).toBeFocused();
-    await page.keyboard.press("Enter");
-    // On, there is room: what it did and the command to turn it off show in full.
-    await expect(
-      bar(page).getByText(/Agents can't run anything/),
-    ).toBeVisible();
-    await expect(
-      bar(page).getByText("pnpm consent:kill-switch off", { exact: true }),
-    ).toBeVisible();
+for (const width of [390, 320]) {
+  test.describe(`signed in, at phone width (${width} px)`, () => {
+    test.use({ storageState: SESSION, viewport: { width, height: 844 } });
+
+    test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
+
+    test.beforeEach(async () => {
+      expect(
+        (await approver("POST", "/kill-switch", { on: false })).status,
+      ).toBe(200);
+    });
+
+    for (const wide of [false, true]) {
+      test(`the bar is one compact line${wide ? " with a wide font" : ""}: the status, then Stop everything, second in Tab order`, async ({
+        page,
+      }) => {
+        if (wide) await forceWideFont(page);
+        await page.goto("/");
+        await expectWordsAndIcon(page, "Kill switch off");
+        const at = `at ${width} px${wide ? " with a wide font" : ""}`;
+        const layout = await compactLayout(page);
+        expect(
+          layout.statusLines,
+          `"Kill switch off" wraps onto ${layout.statusLines} lines ${at}`,
+        ).toBe(1);
+        expect(
+          layout.stopLines,
+          `"Stop everything" wraps onto ${layout.stopLines} lines ${at}`,
+        ).toBe(1);
+        expect(
+          layout.height,
+          `the bar is ${layout.height} px tall ${at} (limit 64)`,
+        ).toBeLessThanOrEqual(64);
+        expect(layout.stopCut, `"Stop everything" is cut ${at}`).toBe(false);
+        // The wide font must not fit, or the cut would go untested.
+        if (wide)
+          expect(
+            layout.statusCut,
+            `"Kill switch off" fits ${at}: the wide font did not apply`,
+          ).toBe(true);
+        const box = (await bar(page).boundingBox())!;
+        const status = (await bar(page)
+          .getByText("Kill switch off")
+          .boundingBox())!;
+        const button = (await stop(page).boundingBox())!;
+        expect(button.height).toBeGreaterThanOrEqual(44);
+        expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+        expect(
+          Math.abs(
+            status.y + status.height / 2 - (button.y + button.height / 2),
+          ),
+        ).toBeLessThanOrEqual(4);
+        // Cut or not, screen readers get the whole status, and the note hidden from sight.
+        await expect(bar(page)).toMatchAriaSnapshot(`
+          - paragraph:
+            - strong: Kill switch off
+          - paragraph: Stop everything blocks every agent action and cancels what is waiting.
+        `);
+        await expectAccessible(page);
+        await page.keyboard.press("Tab");
+        await expect(
+          page.getByRole("link", { name: "Skip to main content" }),
+        ).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(stop(page)).toBeFocused();
+        await page.keyboard.press("Enter");
+        // On, there is room: what it did and the command to turn it off show in full.
+        await expect(
+          bar(page).getByText(/Agents can't run anything/),
+        ).toBeVisible();
+        await expect(
+          bar(page).getByText("pnpm consent:kill-switch off", { exact: true }),
+        ).toBeVisible();
+      });
+    }
   });
-});
+}
 
 test.describe("signed in, at phone width, the check failing", () => {
   test.use({ storageState: SESSION, viewport: { width: 390, height: 844 } });

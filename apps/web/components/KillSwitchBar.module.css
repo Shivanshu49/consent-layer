@@ -94,6 +94,15 @@
     flex: 1 1 auto;
   }
 
+  /* Never wraps, whatever the fonts: cut with an ellipsis instead. Only the look is cut; the
+     full words stay in the accessibility tree. */
+  .compact .status strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .compact .stop {
     flex: none;
     min-height: var(--tap-min);

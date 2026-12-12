@@ -87,6 +87,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `verifyServiceToken` requires a matching request binding for the approver scope.
 - Approver tokens work once. The API stores each used id until expiry in `approver_tokens_seen` (migration `0013`). Sign a fresh token for each request.
 - The API checks the content hash from `consent:approve`, `consent:revisions` and `consent:gateways`. If the content changes, review it again before you confirm.
+- At phone width the kill switch bar stays on one line with any font: the status text is cut with an ellipsis instead of wrapping. Screen readers still read the full status. The e2e test runs at 390 and 320 px, also with a wide font forced.
 
 - `CONSENT_BROWSER_APPROVALS` is removed: ignored, with a warning at startup. Only a paired phone's step-up loosens from a session; a desktop session cannot ask for a challenge.
 - `POST /actions/:id/deny` takes an optional device proof (one that is sent must verify; the audit then says `via: "device"` and names the phone). `GET /actions/:id/params` is open to a session with a device proof. `POST /step-up` needs one and answers `{id, options, expires_at}`; the step-up proof carries the device key's signature.
