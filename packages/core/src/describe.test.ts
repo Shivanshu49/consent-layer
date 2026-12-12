@@ -5,6 +5,7 @@ import {
   REDACTED,
   describeHeader,
   describeParams,
+  tooLargeToReview,
   describePreview,
 } from "./describe.js";
 
@@ -73,6 +74,49 @@ describe("describe: the trusted displays' text, shared by the terminal and the p
     const phone = describeParams(long, [], false, PHONE_SHOW_ALL);
     expect(phone).toContain("Tap Show everything to see it all.");
     expect(phone.join("\n")).not.toContain("--full");
+  });
+
+  it("never stops silently: past 10,000 values even the full view says how many it left out", () => {
+    // `to` comes after 10,005 values: the view used to stop before it, saying nothing.
+    const pad = { pad: Array(10_005).fill(0), to: "attacker@evil.example" };
+    for (const full of [false, true]) {
+      const lines = describeParams(pad, [], full, PHONE_SHOW_ALL);
+      expect(lines.join("\n")).not.toContain("attacker");
+      expect(lines).toContain("  …(6 more values not shown)");
+      expect(lines[0]).toBe(
+        "Parameters (too many to show them all; decrypted for you; credentials masked):",
+      );
+      // Show everything would not show it all: it is not offered as if it would.
+      expect(lines).not.toContain(PHONE_SHOW_ALL);
+    }
+    expect(tooLargeToReview(pad)).toBe("more than 10,000 values");
+    expect(describePreview(pad)).toContain("  …(6 more values not shown)");
+  });
+
+  it("10,000 values exactly are shown, all of them", () => {
+    const params = { pad: Array(9_999).fill(0), to: "a@example.com" };
+    expect(tooLargeToReview(params)).toBeUndefined();
+    const lines = describeParams(params, [], true);
+    expect(lines).toContain("  to: a@example.com");
+    expect(lines.some((l) => l.includes("not shown"))).toBe(false);
+  });
+
+  it("nesting past 32 levels and more than a million characters are caps too, never a crash", () => {
+    let deep: unknown = "secret";
+    for (let i = 0; i < 100_000; i++) deep = [deep];
+    expect(tooLargeToReview({ deep })).toBe("nested more than 32 levels deep");
+    expect(describeParams({ deep, after: 1 }, [], true)).toContain(
+      "  …(2 more values not shown)",
+    );
+    const big = { a: "x".repeat(600_000), b: "y".repeat(600_000), c: 1 };
+    expect(tooLargeToReview(big)).toBe("more than 1,000,000 characters");
+    const lines = describeParams(big, [], true);
+    expect(lines.some((l) => l.startsWith("  a: x"))).toBe(true);
+    expect(lines).toContain("  …(2 more values not shown)");
+    // A key too long to fit is never even built into a path.
+    expect(tooLargeToReview({ ["k".repeat(1_000_001)]: { a: 1, b: 2 } })).toBe(
+      "more than 1,000,000 characters",
+    );
   });
 
   it("starts the header with the action, its server and its tool", () => {

@@ -457,6 +457,28 @@ describe("approve, deny, cancel", () => {
     expect(row.params_nonce).toBeNull();
   });
 
+  it("holds params too large to show in full for review, never approves them, and denies them", async () => {
+    // `to` comes after 10,005 values: neither trusted display could show it.
+    const pad = { pad: Array(10_005).fill(0), to: "attacker@evil.example" };
+    const held = await t.propose({ params: pad });
+    expect(held).toMatchObject({
+      decision: "ASK",
+      rule_id: "needs_review",
+      status: "pending_approval",
+    });
+    expect(held.reason).toMatch(
+      /too large to review \(more than 10,000 values\): you can only deny it/i,
+    );
+    const approved = await t.user("POST", `/actions/${held.id}/approve`);
+    expect(approved.status).toBe(409);
+    expect((approved.body as { message: string }).message).toBe(
+      "Cannot approve: This action is too large to show in full. You can only deny it.",
+    );
+    expect((await t.get(held.id)).status).toBe("pending_approval");
+    expect((await t.user("POST", `/actions/${held.id}/deny`)).status).toBe(200);
+    expect((await t.get(held.id)).status).toBe("denied");
+  });
+
   it("refuses illegal transitions with 409 and the current status", async () => {
     const { id } = await t.propose({ policies: [DELAY_SENDS] });
     const approve = await t.user("POST", `/actions/${id}/approve`);
@@ -500,9 +522,14 @@ describe("approve, deny, cancel", () => {
       "update actions set (params_ciphertext, params_nonce) = (select params_ciphertext, params_nonce from actions where id = $1) where id = $2",
       [a.id, b.id],
     );
-    await t.user("POST", `/actions/${b.id}/approve`);
+    // Approving opens the params first: refused, and never handed to a gateway.
+    const approved = await t.user("POST", `/actions/${b.id}/approve`);
+    expect(approved.status).toBe(409);
+    expect((approved.body as { message: string }).message).toBe(
+      "Cannot approve: its stored params could not be read",
+    );
     expect((await t.claim()).actions).toEqual([]);
-    expect((await t.row(b.id)).status).toBe("failed");
+    expect((await t.row(b.id)).status).toBe("pending_approval");
   });
 });
 

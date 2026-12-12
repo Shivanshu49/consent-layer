@@ -19,6 +19,7 @@ import {
   type RevisionView,
   STATUS_WORDS,
   RevisionViewSchema,
+  TOO_LARGE,
   Ulid,
   approverSecretFile,
   describeAction,
@@ -31,6 +32,7 @@ import {
   readKeyFile,
   row,
   safe,
+  tooLargeToReview,
   when,
   words,
 } from "@consent-layer/core";
@@ -254,6 +256,11 @@ async function decideAction(
         ...describePreview(a.params_preview),
       ];
   for (const line of shown) io.print(line);
+  // What cannot be shown in full cannot be approved (the API refuses too); deny still works.
+  if (op === "approve" && held.held && tooLargeToReview(held.params)) {
+    io.print(TOO_LARGE);
+    return 1;
+  }
   const ok = await typed(
     io,
     op,

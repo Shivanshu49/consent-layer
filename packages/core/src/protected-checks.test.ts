@@ -129,11 +129,11 @@ describe("decide(): rules 1b and 1c under a time budget, off the main thread", (
     const write = await timed(
       call("fs.write_many", 2, { paths: lotsOfLongPaths }),
     );
-    expect(write).toMatchObject({
-      decision: "ASK",
-      rule_id: "needs_review",
-      reason: "Check took too long, needs your review.",
-    });
+    // 4 MB of paths is also too large to show in full: that note follows the timeout's.
+    expect(write).toMatchObject({ decision: "ASK", rule_id: "needs_review" });
+    expect(write.reason).toMatch(
+      /^Check took too long, needs your review; too large to review/,
+    );
     const command = await timed(
       call("shell.exec", 3, { command: lotsOfCommands }),
     );

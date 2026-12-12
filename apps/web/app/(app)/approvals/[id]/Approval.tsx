@@ -4,7 +4,9 @@ import {
   describeAction,
   describeHeader,
   PHONE_SHOW_ALL,
+  TOO_LARGE,
   describeParams,
+  tooLargeToReview,
 } from "@consent-layer/core/describe";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -73,6 +75,8 @@ function Review({ id }: { id: string }) {
   const [params, setParams] = useState<Params | null>(null);
   // The sha256 of the params shown (paramsHash): Approve exists only once every param is.
   const [shown, setShown] = useState<string | null>(null);
+  // Too large to show in full (core REVIEW_LIMITS): it can only be denied.
+  const [tooLarge, setTooLarge] = useState(false);
   // Bumped by Retry: read the action and its params again.
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -125,12 +129,14 @@ function Review({ id }: { id: string }) {
       const key = await deviceKey();
       let read: Params | null = null;
       let hash: string | null = null;
+      let large = false;
       let refused = false;
       let failed = "";
       if (now.status === "pending_approval" && key)
         try {
           read = await readParams(id);
-          if (read.held) hash = await paramsHash(read.params);
+          if (read.held && tooLargeToReview(read.params)) large = true;
+          else if (read.held) hash = await paramsHash(read.params);
         } catch (err) {
           if (keyRefused(err)) refused = true;
           else
@@ -142,6 +148,7 @@ function Review({ id }: { id: string }) {
       setError(failed);
       setParams(read);
       setShown(hash);
+      setTooLarge(large);
       setAction(now);
       setLoading(false);
       // A Retry that loaded every param: say so, and start the reader at the top of the lines.
@@ -310,7 +317,10 @@ function Review({ id }: { id: string }) {
                 {status}
               </p>
             )}
-            {deciding && hasKey && !complete && (
+            {deciding && hasKey && tooLarge && (
+              <p className={styles.status}>{TOO_LARGE}</p>
+            )}
+            {deciding && hasKey && !complete && !tooLarge && (
               <div className={styles.incomplete}>
                 <p className={styles.status}>{INCOMPLETE}</p>
                 <Button

@@ -26,6 +26,8 @@ import {
   isTerminal,
   heldParamsMessage,
   maskCredentials,
+  TOO_LARGE,
+  tooLargeToReview,
   secretsFilesIn,
   redactParams,
   statusesThatCanBecome,
@@ -207,6 +209,17 @@ export function view(row: ActionRow) {
   };
 }
 export type ActionView = ReturnType<typeof view>;
+
+/** The sha256 of held params as `GET /actions/:id/params` sends them; null if there are none. */
+function heldParamsHash(params: unknown): string | null {
+  if (params === undefined) return null;
+  try {
+    return createHash("sha256").update(heldParamsMessage(params)).digest("hex");
+  } catch {
+    // Params canonical JSON cannot hold (a lone surrogate): no phone could have named them.
+    return null;
+  }
+}
 
 const WITHDRAWN: Record<WithdrawReason, string> = {
   lost_reply:
@@ -629,7 +642,20 @@ export class ActionsService {
           conflict: "Cannot approve: the approval window has closed",
         };
       }
-      if (shown !== undefined && shown !== this.heldParamsHash(row))
+      let held: unknown;
+      try {
+        held = this.heldParams(row);
+      } catch {
+        // Tampered or copied from another action (AAD): nothing to approve, and never run.
+        return {
+          row,
+          conflict: "Cannot approve: its stored params could not be read",
+        };
+      }
+      // Too large for either trusted display to show in full: it can only be denied.
+      if (held !== undefined && tooLargeToReview(held) !== undefined)
+        return { row, conflict: `Cannot approve: ${TOO_LARGE}` };
+      if (shown !== undefined && shown !== heldParamsHash(held))
         return {
           row,
           conflict:
@@ -1146,21 +1172,14 @@ export class ActionsService {
    * maskCredentials masks only known credential formats), and the secrets files it names (shown
    * under a warning). Nothing once the action has ended: its params are gone.
    */
-  /** The sha256 of a held action's params as `params()` sends them; null if none are held. */
-  private heldParamsHash(row: ActionRow): string | null {
-    if (!row.paramsCiphertext) return null;
-    try {
-      return createHash("sha256")
-        .update(
-          heldParamsMessage(
-            maskCredentials(openParams(this.env.dataKey, row.id, row)),
-          ),
-        )
-        .digest("hex");
-    } catch {
-      // Params canonical JSON cannot hold (a lone surrogate): no phone could have named them.
-      return null;
-    }
+  /**
+   * A held action's params as `params()` sends them (known credentials masked); undefined if
+   * none are held. Throws if they cannot be decrypted.
+   */
+  private heldParams(row: ActionRow): unknown {
+    return row.paramsCiphertext
+      ? maskCredentials(openParams(this.env.dataKey, row.id, row))
+      : undefined;
   }
 
   async params(id: string): Promise<{

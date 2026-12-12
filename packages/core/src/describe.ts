@@ -72,27 +72,104 @@ const keyPoints = (indent: string, path: string, full = false): string[] =>
       ]
     : [];
 
-function flatten(value: unknown, path: string, out: [string, unknown][]) {
-  if (out.length > 10_000) return;
-  if (Array.isArray(value)) {
-    if (value.length === 0 && path) out.push([path, value]);
-    value.forEach((item, i) => flatten(item, `${path}[${i}]`, out));
-  } else if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length === 0 && path) out.push([path, value]);
-    for (const [key, item] of entries)
-      flatten(item, path ? `${path}.${key}` : key, out);
-  } else out.push([path, value]);
+/**
+ * The most the trusted displays show of one action: values (leaves, and empty lists and objects),
+ * nesting, and characters (keys and values). Past any of them the action is too large to review:
+ * the view says how many values it left out, and it can only be denied (decide() asks about it,
+ * the API refuses to approve it, and neither display offers Approve).
+ */
+export const REVIEW_LIMITS = {
+  values: 10_000,
+  depth: 32,
+  chars: 1_000_000,
+} as const;
+
+/** What the phone and the terminal say in place of Approve for such an action. */
+export const TOO_LARGE =
+  "This action is too large to show in full. You can only deny it.";
+
+const count = (n: number) => n.toLocaleString("en-US");
+
+interface Flat {
+  entries: [string, unknown][];
+  /** Values counted but not shown: every one after the first cap was hit. */
+  omitted: number;
+  /** Which cap was hit first, in words. */
+  over?: string;
 }
+
+/**
+ * Every value with its path (`a.b[0]`), in order, until a REVIEW_LIMITS cap: from there on values
+ * are only counted, never dropped silently. A loop, not recursion, so no nesting overflows it, and
+ * a path is built only when it can still fit, so long keys cannot blow it up.
+ */
+function flatten(root: unknown): Flat {
+  const entries: [string, unknown][] = [];
+  let omitted = 0;
+  let chars = 0;
+  let over: string | undefined;
+  // [value, its parent's path (null: not shown), what it adds to that path, depth]
+  const stack: [unknown, string | null, string, number][] = [[root, "", "", 0]];
+  while (stack.length > 0) {
+    const [value, parent, step, depth] = stack.pop()!;
+    let path: string | null = null;
+    if (parent !== null && over === undefined) {
+      if (depth > REVIEW_LIMITS.depth)
+        over = `nested more than ${REVIEW_LIMITS.depth} levels deep`;
+      else if (parent.length + step.length > REVIEW_LIMITS.chars - chars)
+        over = `more than ${count(REVIEW_LIMITS.chars)} characters`;
+      else path = parent + step;
+    }
+    if (value !== null && typeof value === "object") {
+      const kids: [string, unknown][] = Array.isArray(value)
+        ? value.map((item, i) => [`[${i}]`, item])
+        : Object.entries(value).map(([key, item]) => [
+            path ? `.${key}` : key,
+            item,
+          ]);
+      for (let i = kids.length - 1; i >= 0; i--)
+        stack.push([kids[i]![1], path, kids[i]![0], depth + 1]);
+      // An empty list or object is a value of its own (the top level's is nothing to show).
+      if (kids.length > 0 || path === "") continue;
+    }
+    if (path === null) {
+      omitted++;
+      continue;
+    }
+    const text =
+      typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+    if (entries.length >= REVIEW_LIMITS.values)
+      over = `more than ${count(REVIEW_LIMITS.values)} values`;
+    else if (chars + path.length + text.length > REVIEW_LIMITS.chars)
+      over = `more than ${count(REVIEW_LIMITS.chars)} characters`;
+    if (over !== undefined) {
+      omitted++;
+      continue;
+    }
+    chars += path.length + text.length;
+    entries.push([path, value]);
+  }
+  return { entries, omitted, ...(over === undefined ? {} : { over }) };
+}
+
+/**
+ * Why `params` is too large for the trusted displays to show in full (a REVIEW_LIMITS cap, in
+ * words), or undefined. Such an action can only be denied.
+ */
+export function tooLargeToReview(params: unknown): string | undefined {
+  return flatten(params).over;
+}
+
+const notShown = (omitted: number) =>
+  `  …(${count(omitted)} more ${omitted === 1 ? "value" : "values"} not shown)`;
 
 /** describeParams' last line on the phone, which has a button instead of --full. */
 export const PHONE_SHOW_ALL = "Tap Show everything to see it all.";
 
 /** The redacted preview the API keeps for every action. */
 export function describePreview(preview: unknown): string[] {
-  const entries: [string, unknown][] = [];
-  flatten(preview, "", entries);
-  if (entries.length === 0)
+  const { entries, omitted } = flatten(preview);
+  if (entries.length === 0 && omitted === 0)
     return ["Consent Layer can't show this action's details."];
   const lines = [
     "Parameters (only what the tool's manifest lets Consent Layer show):",
@@ -116,6 +193,7 @@ export function describePreview(preview: unknown): string[] {
   });
   if (entries.length > MAX_PARAM_LINES)
     lines.push(`  …(${entries.length - MAX_PARAM_LINES} more lines)`);
+  if (omitted) lines.push(notShown(omitted));
   if (cut) lines.push(`${cut} value(s) were cut (…).`);
   if (cutKeys) lines.push(`${cutKeys} key(s) were cut (…).`);
   if (hidden) lines.push(`${hidden} field(s) are hidden ([redacted]).`);
@@ -175,12 +253,13 @@ export function describeParams(
 ): string[] {
   const clip = full ? Number.POSITIVE_INFINITY : VALUE_CLIP;
   const lines = secretsFiles.flatMap(secretsBanner);
+  const { entries, omitted } = flatten(params);
   lines.push(
-    "Parameters (all of them, decrypted for you; credentials masked):",
+    omitted
+      ? "Parameters (too many to show them all; decrypted for you; credentials masked):"
+      : "Parameters (all of them, decrypted for you; credentials masked):",
   );
-  const entries: [string, unknown][] = [];
-  flatten(params, "", entries);
-  if (entries.length === 0) lines.push("  (none)");
+  if (entries.length === 0 && omitted === 0) lines.push("  (none)");
   let budget = full ? Number.POSITIVE_INFINITY : MAX_PARAM_LINES;
   let left = 0;
   let cut = 0;
@@ -227,9 +306,11 @@ export function describeParams(
     for (const part of parts) show("    | ", part, "      ");
   }
   if (left) lines.push(`  …(${left} more lines)`);
+  // Past a REVIEW_LIMITS cap even the full view leaves values out, and says so.
+  if (omitted) lines.push(notShown(omitted));
   if (cut) lines.push(`${cut} value(s) or line(s) were cut (…).`);
   if (cutKeys) lines.push(`${cutKeys} key(s) were cut (…).`);
-  if (left || cut || cutKeys) lines.push(showAll);
+  if ((left || cut || cutKeys) && !omitted) lines.push(showAll);
   if (masked)
     lines.push(
       `${masked} credential(s) are masked ([secret: …]): only their kind and length are shown.`,

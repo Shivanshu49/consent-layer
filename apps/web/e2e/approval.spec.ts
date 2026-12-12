@@ -32,6 +32,8 @@ const repairText = (id: string) =>
 
 const INCOMPLETE =
   "Couldn't load the full action. Approve stays off until it loads.";
+const TOO_LARGE =
+  "This action is too large to show in full. You can only deny it.";
 const lines = (page: Page) => page.locator("main pre");
 const retry = (page: Page) => page.getByRole("button", { name: "Retry" });
 const approve = (page: Page) => page.getByRole("button", { name: "Approve" });
@@ -240,6 +242,45 @@ test.describe("on a paired phone", () => {
       }),
     ).toBeFocused();
     await expect(approve(page)).toHaveCount(0);
+    expect(await statusOf(id)).toBe("denied");
+    expect(await eventOf(agent, "action.denied")).toMatchObject({
+      via: "device",
+    });
+  });
+
+  test("too large to show in full: says how many values it left out, no Approve, Deny still works", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    // `to` comes after 10,005 values: even Show everything stops before it.
+    const { agent, id } = await held({
+      pad: Array(10_005).fill(0),
+      to: "attacker@evil.example",
+    });
+    expect(
+      (
+        (await approver("GET", `/actions/${id}`)).body as {
+          rule_id: string;
+          reason: string;
+        }
+      ).reason,
+    ).toMatch(/too large to review/i);
+    await page.goto(`/approvals/${id}`);
+    await expect(page.getByText(TOO_LARGE)).toBeVisible();
+    await expect(lines(page)).toContainText("…(6 more values not shown)");
+    await expect(approve(page)).toHaveCount(0);
+    await expect(retry(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "Show everything" }).click();
+    await expect(lines(page)).toContainText("…(6 more values not shown)");
+    await expect(lines(page)).not.toContainText("attacker");
+    await expect(approve(page)).toHaveCount(0);
+    await expectAccessible(page);
+    await deny(page).click();
+    await expect(
+      page.locator("main p[tabindex='-1']", {
+        hasText: "mail.send denied. Nothing was sent.",
+      }),
+    ).toBeFocused();
     expect(await statusOf(id)).toBe("denied");
     expect(await eventOf(agent, "action.denied")).toMatchObject({
       via: "device",
