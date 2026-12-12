@@ -81,30 +81,28 @@
   display: none;
 }
 
-/* Phone width, off or checking: one row, the status then a smaller Stop everything (still
-   44 px). The note is hidden from sight only, so screen readers still read it. On, and when
-   the check failed, the bar keeps its full layout: what it says matters more there. */
+/* Phone width, off or checking: the status then a smaller Stop everything (still 44 px), on one
+   row when both fit, else Stop everything under the status at full width. The status is never
+   cut or wrapped. The note is hidden from sight only, so screen readers still read it. On, and
+   when the check failed, the bar keeps its full layout: what it says matters more there. */
 @media (max-width: 40rem) {
   .compact {
-    flex-wrap: nowrap;
     padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   }
 
-  .compact .state {
-    flex: 1 1 auto;
+  /* Sharing a row, the status takes 999 parts of the spare width and the button 1, so the
+     button keeps its own width; alone on its row, the button takes it all. */
+  .compact .state,
+  .compact .skeleton {
+    flex: 999 1 auto;
   }
 
-  /* Never wraps, whatever the fonts: cut with an ellipsis instead. Only the look is cut; the
-     full words stay in the accessibility tree. */
   .compact .status strong {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .compact .stop {
-    flex: none;
+    flex: 1 0 auto;
     min-height: var(--tap-min);
     padding: 0 var(--space-3);
     white-space: nowrap;

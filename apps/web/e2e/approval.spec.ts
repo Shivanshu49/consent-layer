@@ -267,6 +267,8 @@ test.describe("on a paired phone", () => {
   test("too large to show in full: says how many values it left out, no Approve, Deny still works", async ({
     page,
   }) => {
+    // The accessibility check of the full view reads 10,000+ lines: close to 30 s on its own.
+    test.slow();
     await asPhone(page);
     // `to` comes after 10,005 values: even Show everything stops before it.
     const { agent, id } = await held({

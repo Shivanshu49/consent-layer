@@ -341,7 +341,7 @@ async function forceWideFont(page: Page) {
   });
 }
 
-/** The bar's height, the lines each of its two texts takes, and whether the status is cut. */
+/** Where the compact bar's status and Stop everything sit, and whether either is wrapped or cut. */
 const compactLayout = (page: Page) =>
   bar(page).evaluate((section) => {
     // Distinct tops of the glyph boxes of every text node inside `el`.
@@ -358,14 +358,31 @@ const compactLayout = (page: Page) =>
     };
     const status = section.querySelector("strong")!;
     const button = section.querySelector("button")!;
+    const box = section.getBoundingClientRect();
+    const s = status.getBoundingClientRect();
+    const b = button.getBoundingClientRect();
+    const style = getComputedStyle(section);
+    const inner =
+      section.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight);
     return {
-      height: Math.round(section.getBoundingClientRect().height),
+      height: Math.round(box.height),
       statusLines: lines(status),
       stopLines: lines(button),
-      statusCut: status.scrollWidth > status.clientWidth,
-      stopCut: button.scrollWidth > button.clientWidth,
+      // Cut by its own box or by the bar's edge.
+      statusCut:
+        status.scrollWidth > status.clientWidth || s.right > box.right - 1,
+      stopCut: button.scrollWidth > button.clientWidth || b.right > box.right,
+      stopHeight: b.height,
+      sideBySide: Math.abs(s.top + s.height / 2 - (b.top + b.height / 2)) <= 4,
+      stopUnder: b.top >= s.bottom,
+      stopFullWidth: b.width >= inner - 1,
     };
   });
+
+// Two rows: 24 px status, 12 px gap, 44 px button, 8 px padding above and below, 1 px borders.
+const TWO_ROWS_PX = 98;
 
 for (const width of [390, 320]) {
   test.describe(`signed in, at phone width (${width} px)`, () => {
@@ -380,7 +397,7 @@ for (const width of [390, 320]) {
     });
 
     for (const wide of [false, true]) {
-      test(`the bar is one compact line${wide ? " with a wide font" : ""}: the status, then Stop everything, second in Tab order`, async ({
+      test(`the bar is compact${wide ? " with a wide font" : ""}: the whole status, then Stop everything beside or under it, second in Tab order`, async ({
         page,
       }) => {
         if (wide) await forceWideFont(page);
@@ -396,30 +413,35 @@ for (const width of [390, 320]) {
           layout.stopLines,
           `"Stop everything" wraps onto ${layout.stopLines} lines ${at}`,
         ).toBe(1);
-        expect(
-          layout.height,
-          `the bar is ${layout.height} px tall ${at} (limit 64)`,
-        ).toBeLessThanOrEqual(64);
+        expect(layout.statusCut, `"Kill switch off" is cut ${at}`).toBe(false);
         expect(layout.stopCut, `"Stop everything" is cut ${at}`).toBe(false);
-        // The wide font must not fit, or the cut would go untested.
+        expect(layout.stopHeight).toBeGreaterThanOrEqual(44);
+        if (layout.sideBySide) {
+          expect(
+            layout.height,
+            `one row, but the bar is ${layout.height} px tall ${at} (limit 64)`,
+          ).toBeLessThanOrEqual(64);
+        } else {
+          expect(
+            layout.stopUnder,
+            `"Stop everything" is neither beside nor under the status ${at}`,
+          ).toBe(true);
+          expect(
+            layout.stopFullWidth,
+            `"Stop everything" is under the status but not full width ${at}`,
+          ).toBe(true);
+          expect(
+            layout.height,
+            `two rows, but the bar is ${layout.height} px tall ${at} (limit ${TWO_ROWS_PX})`,
+          ).toBeLessThanOrEqual(TWO_ROWS_PX);
+        }
+        // The wide font must not fit on one row, or the two-row layout would go untested.
         if (wide)
           expect(
-            layout.statusCut,
-            `"Kill switch off" fits ${at}: the wide font did not apply`,
-          ).toBe(true);
-        const box = (await bar(page).boundingBox())!;
-        const status = (await bar(page)
-          .getByText("Kill switch off")
-          .boundingBox())!;
-        const button = (await stop(page).boundingBox())!;
-        expect(button.height).toBeGreaterThanOrEqual(44);
-        expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
-        expect(
-          Math.abs(
-            status.y + status.height / 2 - (button.y + button.height / 2),
-          ),
-        ).toBeLessThanOrEqual(4);
-        // Cut or not, screen readers get the whole status, and the note hidden from sight.
+            layout.sideBySide,
+            `status and "Stop everything" share a row ${at}: the wide font did not apply`,
+          ).toBe(false);
+        // Screen readers get the whole status, and the note hidden from sight.
         await expect(bar(page)).toMatchAriaSnapshot(`
           - paragraph:
             - strong: Kill switch off
