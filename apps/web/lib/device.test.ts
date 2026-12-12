@@ -1,4 +1,5 @@
 import {
+  DEVICE_WINDOW_MS,
   deviceRequestMessage,
   pairingCode,
   pairingInput,
@@ -14,6 +15,7 @@ import {
   deviceKey,
   deviceProof,
   iosOutsideHomeScreen,
+  nextDeviceAt,
   phoneCode,
   signStepUp,
 } from "./device";
@@ -172,6 +174,27 @@ describe("what the phone signs", () => {
     )?.at;
     expect(new Set(ats).size).toBe(2);
     expect(Math.max(...(ats as number[]))).toBeLessThan(next!);
+  });
+
+  it("the next time is max(now, last + 1), unless the last is past the API's window ahead: then now, and it says so", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const now = 1_800_000_000_000;
+    expect(nextDeviceAt(undefined, now)).toBe(now);
+    expect(nextDeviceAt("junk", now)).toBe(now);
+    expect(nextDeviceAt(now - 5, now)).toBe(now);
+    expect(nextDeviceAt(now, now)).toBe(now + 1);
+    // A clock that went back a little: still strictly later, still inside the window.
+    expect(nextDeviceAt(now + DEVICE_WINDOW_MS, now)).toBe(
+      now + DEVICE_WINDOW_MS + 1,
+    );
+    expect(warn).not.toHaveBeenCalled();
+    // Saved while the clock was far ahead (or set by hand): every proof would be refused for
+    // ever. Back to now.
+    expect(nextDeviceAt(now + DEVICE_WINDOW_MS + 1, now)).toBe(now);
+    expect(nextDeviceAt(now + 86_400_000, now)).toBe(now);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("reset to now");
+    warn.mockRestore();
   });
 
   it("a step-up signature covers the challenge, operation, target, hash and expiry", async () => {

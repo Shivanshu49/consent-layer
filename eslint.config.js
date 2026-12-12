@@ -38,6 +38,7 @@ export default defineConfig(
           "AbortSignal",
           "btoa",
           "URL",
+          "console",
         ].map((name) => [name, "readonly"]),
       ),
     },

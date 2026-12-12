@@ -58,13 +58,28 @@ const readKey = () =>
     read.onsuccess = () => report(read.result);
   });
 
-/** `max(now, last + 1)`, shared with the page: two requests never sign the same time. */
+/** The API's clock window (core `DEVICE_WINDOW_MS`). */
+const WINDOW_MS = 120_000;
+
+/**
+ * `max(now, last + 1)`, shared with the page: two requests never sign the same time. A kept time
+ * past the window ahead goes back to now (lib/device.ts `nextDeviceAt`).
+ */
 const nextAt = (now) =>
   transact("readwrite", (store, report) => {
     const read = store.get("last-at");
     read.onsuccess = () => {
-      const last = typeof read.result === "number" ? read.result : 0;
-      const at = Math.max(now, last + 1);
+      const last =
+        typeof read.result === "number" && Number.isFinite(read.result)
+          ? read.result
+          : 0;
+      let at = Math.max(now, last + 1);
+      if (last > now + WINDOW_MS) {
+        console.warn(
+          "Consent Layer: the last request time kept on this phone was ahead of its clock; reset to now.",
+        );
+        at = now;
+      }
       store.put(at, "last-at");
       report(at);
     };

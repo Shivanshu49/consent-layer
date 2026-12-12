@@ -421,6 +421,31 @@ test.describe("on a paired phone", () => {
     });
   });
 
+  test("a request time kept far ahead of the clock goes back to now: the notification still says what is waiting", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    await clearHeld();
+    const { push } = await withWorker(page);
+    const agent = `push-clock-${ulid()}`;
+    await proposeHeld({ agent });
+    // As if a proof was signed while the phone's clock was a day ahead.
+    await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open("consent-layer");
+          open.onerror = reject;
+          open.onsuccess = () => {
+            const tx = open.result.transaction("device", "readwrite");
+            tx.objectStore("device").put(Date.now() + 86_400_000, "last-at");
+            tx.oncomplete = resolve;
+            tx.onerror = reject;
+          };
+        }),
+    );
+    expect(await push()).toMatchObject({ body: `1 action waiting · ${agent}` });
+  });
+
   test("without the device key or the session: the generic text and the inbox", async ({
     page,
   }) => {

@@ -1,4 +1,5 @@
 import {
+  DEVICE_WINDOW_MS,
   deviceRequestMessage,
   formatDeviceProof,
   pairingCode,
@@ -89,6 +90,23 @@ const isStoredKey = (v: unknown): v is StoredKey =>
   typeof (v as StoredKey).fingerprint === "string" &&
   /^[0-9a-f]{64}$/.test((v as StoredKey).fingerprint);
 
+/**
+ * The time for the next request proof, after `last` (the one kept): `max(now, last + 1)`. A
+ * `last` more than the API's window ahead of now (kept while the clock was far ahead) would have
+ * every proof refused until the clock caught up: it goes back to now, and says so. public/sw.js
+ * does the same.
+ */
+export function nextDeviceAt(last: unknown, now: number): number {
+  const kept = typeof last === "number" && Number.isFinite(last) ? last : 0;
+  if (kept > now + DEVICE_WINDOW_MS) {
+    console.warn(
+      "Consent Layer: the last request time kept on this phone was ahead of its clock; reset to now.",
+    );
+    return now;
+  }
+  return Math.max(now, kept + 1);
+}
+
 /** IndexedDB. `nextAt` reads and writes in one readwrite transaction: two tabs never share an `at`. */
 export const browserStore: KeyStore = {
   get: () =>
@@ -105,8 +123,7 @@ export const browserStore: KeyStore = {
     transact<number>("readwrite", (store, report) => {
       const read = store.get("last-at");
       read.onsuccess = () => {
-        const last = typeof read.result === "number" ? read.result : 0;
-        const at = Math.max(now, last + 1);
+        const at = nextDeviceAt(read.result, now);
         store.put(at, "last-at");
         report(at);
       };
