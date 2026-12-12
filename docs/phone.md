@@ -67,7 +67,8 @@ cookies and push in one place. Restart the API and the approvals app.
 pnpm consent:phone check
 ```
 
-It reads `tailscale status --json` and `tailscale serve status --json`, changes nothing, and
+It reads `tailscale status --json` and `tailscale serve status --json` (what `--bg` set up, and
+what each `tailscale serve` or `funnel` running in a terminal publishes), changes nothing, and
 says "Ready for the phone." when all is right. Otherwise it exits 1 and each problem says what
 to do:
 
@@ -76,7 +77,7 @@ to do:
 | Tailscale isn't installed here / isn't running        | Step 1.                                                                                                                                                                                |
 | `CONSENT_WEB_ORIGINS is …`                            | Step 3: exactly `https://<machine>.<tailnet>.ts.net`, nothing else. Restart the API and the app.                                                                                       |
 | Tailscale Serve doesn't send … to the app             | Step 2.                                                                                                                                                                                |
-| … goes to the API                                     | Remove that handler (`tailscale serve status` shows it). The phone reaches the API through the app.                                                                                    |
+| … goes to the API / Port … forwards TCP to the API    | Remove that handler or forward (the command shown, or Ctrl-C in the terminal running it). The phone reaches the API through the app.                                                   |
 | … goes to another service: it shares the app's origin | Another path on the app's address can read its cookies. Remove it with the command shown.                                                                                              |
 | Funnel is on                                          | `tailscale funnel reset`. Funnel on another port of this machine is a problem too: a public service on this machine's name receives the approvals app's cookies. Turn it off as shown. |
 | Couldn't read Tailscale's answer                      | Update Tailscale, then run the check again.                                                                                                                                            |

@@ -1,0 +1,18 @@
+{
+  "TCP": { "443": { "HTTPS": true }, "8443": { "HTTPS": true } },
+  "Web": {
+    "laptop.tail1234.ts.net:443": {
+      "Handlers": { "/": { "Proxy": "http://127.0.0.1:3000" } }
+    }
+  },
+  "Foreground": {
+    "4f3a9c2e1b7d": {
+      "TCP": { "8443": { "HTTPS": true } },
+      "Web": {
+        "laptop.tail1234.ts.net:8443": {
+          "Handlers": { "/": { "Proxy": "http://127.0.0.1:3001" } }
+        }
+      }
+    }
+  }
+}

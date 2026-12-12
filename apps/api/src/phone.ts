@@ -38,8 +38,10 @@ const unreadable = (command: string) =>
 const State = z.looseObject({ BackendState: z.string() });
 const Self = z.looseObject({ Self: z.looseObject({ DNSName: z.string() }) });
 /** `ipn.ServeConfig`, the parts the check reads. */
-const Serve = z.looseObject({
-  TCP: z.record(z.string(), z.unknown()).optional(),
+const ServeConfig = z.looseObject({
+  TCP: z
+    .record(z.string(), z.looseObject({ TCPForward: z.string().optional() }))
+    .optional(),
   Web: z
     .record(
       z.string(),
@@ -52,6 +54,14 @@ const Serve = z.looseObject({
     .optional(),
   AllowFunnel: z.record(z.string(), z.boolean()).optional(),
 });
+/** With `Foreground`: what each `tailscale serve`/`funnel` running in a terminal publishes. */
+const Serve = ServeConfig.extend({
+  Foreground: z.record(z.string(), ServeConfig).optional(),
+});
+const FOREGROUND =
+  "It comes from a tailscale serve or funnel running in a terminal: stop it there (Ctrl-C).";
+const LOOPBACK =
+  "The API must stay on loopback: the phone reaches it through the app.";
 
 /** Tailscale's state and this machine's name (`host`, only when it is running and named). */
 function checkStatus(input: Settings & { status: unknown }): {
@@ -96,57 +106,84 @@ function checkServe(
   if (!serve.success) return [unreadable("tailscale serve status --json")];
   const origin = `https://${host}`;
   const mine = `${host}:443`;
-  const web = serve.data.Web ?? {};
+  // The background config and every foreground one: all of them are served at once.
+  const configs = [
+    { config: serve.data, foreground: false },
+    ...Object.values(serve.data.Foreground ?? {}).map((config) => ({
+      config,
+      foreground: true,
+    })),
+  ];
   const fix = `Run: tailscale serve --bg http://127.0.0.1:${input.appPort}`;
   const app = [
     `http://127.0.0.1:${input.appPort}`,
     `http://localhost:${input.appPort}`,
   ];
-  const toApi = (proxy: string | undefined) => {
-    if (!proxy) return false;
-    const url = URL.parse(proxy.includes("://") ? proxy : `http://${proxy}`);
+  const toApi = (target: string | undefined) => {
+    if (!target) return false;
+    if (/^\d+$/.test(target)) return Number(target) === input.apiPort;
+    const url = URL.parse(target.includes("://") ? target : `http://${target}`);
     return url !== null && Number(url.port) === input.apiPort;
   };
 
   const findings: Finding[] = [];
-  const root = web[mine]?.Handlers?.["/"];
-  if (!root)
+  const roots = configs.flatMap(({ config }) => {
+    const root = config.Web?.[mine]?.Handlers?.["/"];
+    return root ? [root] : [];
+  });
+  if (roots.length === 0)
     findings.push(
       problem(`Tailscale Serve doesn't send ${origin} to the app. ${fix}`),
     );
-  else if (toApi(root.Proxy)) {
-    // said below, with every other handler to the API
-  } else if (root.Proxy === undefined)
-    findings.push(
-      problem(`${origin} goes to something other than the app. ${fix}`),
-    );
-  else if (app.includes(root.Proxy))
-    findings.push(ok(`${origin} goes to the app (${root.Proxy}).`));
-  else
-    findings.push(
-      problem(`${origin} goes to ${root.Proxy}, not the app. ${fix}`),
-    );
+  for (const root of roots)
+    if (toApi(root.Proxy)) {
+      // said below, with every other handler to the API
+    } else if (root.Proxy === undefined)
+      findings.push(
+        problem(`${origin} goes to something other than the app. ${fix}`),
+      );
+    else if (app.includes(root.Proxy))
+      findings.push(ok(`${origin} goes to the app (${root.Proxy}).`));
+    else
+      findings.push(
+        problem(`${origin} goes to ${root.Proxy}, not the app. ${fix}`),
+      );
 
-  for (const [hostPort, site] of Object.entries(web))
-    for (const [path, handler] of Object.entries(site.Handlers ?? {})) {
-      const url = `https://${hostPort.replace(/:443$/, "")}${path === "/" ? "" : path}`;
-      if (toApi(handler.Proxy))
+  for (const { config, foreground } of configs) {
+    for (const [hostPort, site] of Object.entries(config.Web ?? {}))
+      for (const [path, handler] of Object.entries(site.Handlers ?? {})) {
+        const url = `https://${hostPort.replace(/:443$/, "")}${path === "/" ? "" : path}`;
+        if (toApi(handler.Proxy))
+          findings.push(
+            problem(
+              `${url} goes to the API (${handler.Proxy}). ${LOOPBACK} ${foreground ? FOREGROUND : "Remove that handler (tailscale serve status shows it)."}`,
+            ),
+          );
+        else if (hostPort === mine && path !== "/")
+          findings.push(
+            problem(
+              `${url} goes to another service: it shares the app's origin and its cookies. ${foreground ? FOREGROUND : `Remove it: tailscale serve --https=443 --set-path=${path} off`}`,
+            ),
+          );
+      }
+    for (const [port, handler] of Object.entries(config.TCP ?? {}))
+      if (toApi(handler.TCPForward))
         findings.push(
           problem(
-            `${url} goes to the API (${handler.Proxy}). The API must stay on loopback: the phone reaches it through the app. Remove that handler (tailscale serve status shows it).`,
+            `Port ${port} forwards TCP to the API (${handler.TCPForward}). ${LOOPBACK} ${foreground ? FOREGROUND : `Remove it: tailscale serve --tcp=${port} off`}`,
           ),
         );
-      else if (hostPort === mine && path !== "/")
-        findings.push(
-          problem(
-            `${url} goes to another service: it shares the app's origin and its cookies. Remove it: tailscale serve --https=443 --set-path=${path} off`,
-          ),
-        );
-    }
+  }
 
-  const funnel = Object.entries(serve.data.AllowFunnel ?? {})
-    .filter(([, on]) => on)
-    .map(([hostPort]) => hostPort);
+  const funnel = [
+    ...new Set(
+      configs.flatMap(({ config }) =>
+        Object.entries(config.AllowFunnel ?? {})
+          .filter(([, on]) => on)
+          .map(([hostPort]) => hostPort),
+      ),
+    ),
+  ];
   for (const hostPort of funnel) {
     const [name, port] = [
       hostPort.slice(0, hostPort.lastIndexOf(":")),
@@ -166,12 +203,14 @@ function checkServe(
 
   // TCP is this machine's (every name it has); Web is per name. A cookie goes to every port of a
   // name, so each other port served here gets the app's cookies, inside the tailnet.
-  const ports = new Set([
-    ...Object.keys(serve.data.TCP ?? {}),
-    ...Object.keys(web)
-      .filter((hostPort) => hostPort.startsWith(`${host}:`))
-      .map((hostPort) => hostPort.slice(host.length + 1)),
-  ]);
+  const ports = new Set(
+    configs.flatMap(({ config }) => [
+      ...Object.keys(config.TCP ?? {}),
+      ...Object.keys(config.Web ?? {})
+        .filter((hostPort) => hostPort.startsWith(`${host}:`))
+        .map((hostPort) => hostPort.slice(host.length + 1)),
+    ]),
+  );
   for (const port of [...ports].sort((a, b) => Number(a) - Number(b)))
     if (port !== "443" && !funnel.includes(`${host}:${port}`))
       findings.push(

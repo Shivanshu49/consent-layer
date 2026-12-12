@@ -1,0 +1,18 @@
+{
+  "TCP": { "443": { "HTTPS": true } },
+  "Web": {
+    "laptop.tail1234.ts.net:443": {
+      "Handlers": { "/": { "Proxy": "http://127.0.0.1:3000" } }
+    }
+  },
+  "Foreground": {
+    "77aa88bb99cc": {
+      "TCP": {
+        "9443": {
+          "TCPForward": "localhost:3001",
+          "TerminateTLS": "laptop.tail1234.ts.net"
+        }
+      }
+    }
+  }
+}

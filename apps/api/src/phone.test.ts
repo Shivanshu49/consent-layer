@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   type PhoneFinding,
@@ -28,6 +29,17 @@ const serve = (
   Web: { [`${HOST}:443`]: { Handlers: handlers } },
   ...over,
 });
+
+/** Saved `tailscale serve status --json` answers (test/fixtures/tailscale). */
+const fixture = (name: string): unknown =>
+  JSON.parse(
+    readFileSync(
+      new URL(`../test/fixtures/tailscale/${name}.json`, import.meta.url),
+      "utf8",
+    ),
+  );
+const FOREGROUND =
+  "It comes from a tailscale serve or funnel running in a terminal: stop it there (Ctrl-C).";
 
 const check = (over: Partial<Parameters<typeof checkPhone>[0]> = {}) =>
   checkPhone({
@@ -194,6 +206,54 @@ describe("checkPhone", () => {
       ),
     ).toEqual([
       `https://${HOST}:8443 goes to the API (http://localhost:3001). ${api}`,
+    ]);
+  });
+
+  it("a TCP forward to the API's port, in the background or the foreground: a problem", () => {
+    expect(
+      problems(check({ serve: fixture("serve-tcp-forward-api") })),
+    ).toEqual([
+      "Port 3001 forwards TCP to the API (127.0.0.1:3001). The API must stay on loopback: the phone reaches it through the app. Remove it: tailscale serve --tcp=3001 off",
+    ]);
+    expect(
+      problems(check({ serve: fixture("serve-foreground-tcp-forward-api") })),
+    ).toEqual([
+      `Port 9443 forwards TCP to the API (localhost:3001). The API must stay on loopback: the phone reaches it through the app. ${FOREGROUND}`,
+    ]);
+    // A bare port is the API's port too.
+    expect(
+      problems(
+        check({
+          serve: serve(undefined, {
+            TCP: { "443": { HTTPS: true }, "7000": { TCPForward: "3001" } },
+          }),
+        }),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("reads what a tailscale serve or funnel running in a terminal (Foreground) publishes too", () => {
+    // `tailscale serve 3000` in a terminal: the app, while it runs.
+    expect(problems(check({ serve: fixture("serve-foreground-app") }))).toEqual(
+      [],
+    );
+    // `tailscale funnel 3000` in a terminal: on the public internet.
+    expect(
+      problems(check({ serve: fixture("serve-foreground-funnel") })),
+    ).toEqual([
+      "Funnel is on: the app is on the public internet. Turn it off: tailscale funnel reset.",
+    ]);
+    // A second serve, in a terminal, to the API.
+    expect(problems(check({ serve: fixture("serve-foreground-api") }))).toEqual(
+      [
+        `https://${HOST}:8443 goes to the API (http://127.0.0.1:3001). The API must stay on loopback: the phone reaches it through the app. ${FOREGROUND}`,
+      ],
+    );
+    // A foreground config Tailscale's schema doesn't match: can't read, never ok.
+    expect(
+      problems(check({ serve: { ...serve(), Foreground: { s: { TCP: 1 } } } })),
+    ).toEqual([
+      "Couldn't read Tailscale's answer (tailscale serve status --json). Update Tailscale, then run this again.",
     ]);
   });
 

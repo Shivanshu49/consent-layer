@@ -1,0 +1,11 @@
+{
+  "TCP": {
+    "443": { "HTTPS": true },
+    "3001": { "TCPForward": "127.0.0.1:3001" }
+  },
+  "Web": {
+    "laptop.tail1234.ts.net:443": {
+      "Handlers": { "/": { "Proxy": "http://127.0.0.1:3000" } }
+    }
+  }
+}
