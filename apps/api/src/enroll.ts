@@ -1,11 +1,11 @@
 /**
- * `pnpm consent:enroll [--phone] [--reset]`: prints a one-time link that adds a passkey to the
+ * `pnpm consent:enroll [--phone [--light] [--show-link]] [--reset]`: prints a one-time link that adds a passkey to the
  * approvals app, waits for the passkey, shows what it says it is and asks whether to activate it.
  * A new passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It
  * signs with the approver key, so run it from your own shell, never one an agent controls, and open
  * the link in a browser profile no agent controls. `--phone` pairs a phone instead: a QR code of a
- * `/pair` link (`--light` draws it for a light terminal background), and the code the phone then
- * shows, typed here. `--reset` first removes every passkey and session (a lost or stolen device).
+ * `/pair` link (`--light` draws it for a light terminal background; the link as text only with
+ * `--show-link`), and the code the phone then shows, typed here. `--reset` first removes every passkey and session (a lost or stolen device).
  */
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -147,19 +147,24 @@ export function linkLifetime(expiresAt: string, now: number): string {
   return `for ${minutes} minute${minutes === 1 ? "" : "s"} (until ${time})`;
 }
 
-/** What consent:enroll prints once it has a link (already checked by enrollmentLink). */
+/**
+ * What consent:enroll prints once it has a link (already checked by enrollmentLink). A phone's
+ * link is the QR code only, unless `showLink`: text on screen is easier to copy than a QR code.
+ */
 export function linkInstructions({
   phone,
   link,
   expiresAt,
   now,
   light = false,
+  showLink = false,
 }: {
   phone: boolean;
   link: string;
   expiresAt: string;
   now: number;
   light?: boolean;
+  showLink?: boolean;
 }): string {
   const lifetime = linkLifetime(expiresAt, now);
   const waiting =
@@ -169,11 +174,15 @@ export function linkInstructions({
       "",
       ...qrLines(link, { light }),
       "",
-      `  ${forTerminal(link)}`,
-      "",
+      ...(showLink ? [`  ${forTerminal(link)}`, ""] : []),
       `Scan this with your phone's camera. Don't open it on this computer. On an iPhone, the page tells you to add Consent Layer to your Home Screen first. It works once, ${lifetime}.`,
       "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
       "If the camera can't read it and your terminal has a light background, press Ctrl-C and run pnpm consent:enroll --phone --light.",
+      ...(showLink
+        ? []
+        : [
+            "No camera? Press Ctrl-C and run pnpm consent:enroll --phone --show-link, then type the link on your phone.",
+          ]),
       "",
       `Waiting for the phone ${waiting}`,
     ].join("\n");
@@ -458,6 +467,7 @@ if (
           expiresAt: expires_at,
           now: Date.now(),
           light: process.argv.includes("--light"),
+          showLink: process.argv.includes("--show-link"),
         }),
       );
       const outcome = await confirmPasskey({

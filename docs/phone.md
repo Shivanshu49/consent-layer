@@ -110,7 +110,10 @@ pnpm consent:enroll --phone
 2. On an iPhone: the page asks you to add Consent Layer to your Home Screen first (Share, then
    Add to Home Screen), and to open it from there. Only the Home Screen app gets notifications.
 3. Tap **Pair this phone**, and make a passkey when the phone asks.
-4. Type the code that the phone shows into the terminal, within 5 minutes.
+4. Type the code that **your phone** shows into the terminal, within 5 minutes. Only that code is
+   safe to type: a code from anywhere else (another page, the computer, a message) can belong to
+   someone else's pairing, and typing it pairs their device instead. If your phone shows no code,
+   type nothing and press Ctrl-C.
 5. Sign in on the phone with that passkey.
 
 If it fails:
@@ -119,8 +122,11 @@ If it fails:
   (for a light terminal background).
 - The phone can't open the page: check that the Tailscale app on the phone is connected, with
   the same account as the computer.
-- "This link was used or has expired": run `pnpm consent:enroll --phone` again. The link works
-  once, for 10 minutes.
+- No camera, or the QR code won't scan at all: press Ctrl-C and run
+  `pnpm consent:enroll --phone --show-link`, which prints the link as text too. Type it on the phone.
+- "This link was used or has expired": type no code in the terminal. Press Ctrl-C there and run
+  `pnpm consent:enroll --phone` again. The link works once, for 10 minutes. If you did not open it
+  yourself, someone else may have read the QR code off your screen.
 
 ## 7. Turn on notifications
 

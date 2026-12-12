@@ -13,7 +13,7 @@ import {
 } from "./helpers";
 
 const USED =
-  "This link was used or has expired. Run pnpm consent:enroll --phone for a new one.";
+  "This link was used or has expired. Don't type any code in your terminal. Press Ctrl-C there, then run pnpm consent:enroll --phone for a new one.";
 const DONE =
   "You have 5 minutes. Then sign in here with the passkey you just made.";
 

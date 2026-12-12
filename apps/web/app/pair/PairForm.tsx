@@ -390,7 +390,8 @@ export function PairForm() {
         >
           {state === "used" ? (
             <>
-              This link was used or has expired. Run{" "}
+              This link was used or has expired. Don&apos;t type any code in
+              your terminal. Press Ctrl-C there, then run{" "}
               <code>pnpm consent:enroll --phone</code> for a new one.
             </>
           ) : (

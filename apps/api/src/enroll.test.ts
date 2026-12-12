@@ -331,6 +331,30 @@ describe("how long the link works", () => {
       "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
     );
   });
+
+  it("--phone prints the QR code only; the link as text needs --show-link (what's on screen can be copied)", () => {
+    const link = "https://me.tail1.ts.net/pair#CODE123";
+    const hidden = linkInstructions({
+      phone: true,
+      link,
+      expiresAt: at(10),
+      now,
+    });
+    expect(hidden).not.toContain("pair#");
+    expect(hidden).not.toContain("CODE123");
+    expect(hidden).toContain(
+      "No camera? Press Ctrl-C and run pnpm consent:enroll --phone --show-link, then type the link on your phone.",
+    );
+    const shown = linkInstructions({
+      phone: true,
+      link,
+      expiresAt: at(10),
+      now,
+      showLink: true,
+    });
+    expect(shown).toContain(`  ${link}`);
+    expect(shown).not.toContain("--show-link");
+  });
 });
 
 describe("consent:enroll --reset asks for the word first (fifth review, L6)", () => {
