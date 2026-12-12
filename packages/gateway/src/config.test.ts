@@ -545,6 +545,14 @@ describe("approver secret and protected paths", () => {
     const config = await loadConfig(file);
     const spec = protectedPathsFor(config, file, {}, "/home/u");
     expect(spec.base_dir).toBe(dir);
+    const protectedFiles = [
+      "/home/u/.claude/settings.json",
+      "/home/u/.claude/settings.local.json",
+      join(dir, ".claude/settings.json"),
+      join(dir, ".claude/settings.local.json"),
+      join(import.meta.dirname, "../dist"),
+      join(import.meta.dirname, "../../core/dist"),
+    ];
     expect(spec.paths.map((p) => p.path)).toEqual([
       "/home/u/.config/consent-layer",
       file,
@@ -563,12 +571,14 @@ describe("approver secret and protected paths", () => {
       "/home/u/.config/consent-layer/postgres.password",
       "/home/u/.config/consent-layer/postgres-app.password",
       join(dir, "manifests"),
+      ...protectedFiles,
     ]);
     // Keys and credentials are secret: a directory that holds one may not even be read.
     expect(spec.paths.filter((p) => !p.secret).map((p) => p.path)).toEqual([
       file,
       join(dir, ".consent-layer"),
       join(dir, "manifests"),
+      ...protectedFiles,
     ]);
     // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
     expect(spec.cli_files).toEqual(

@@ -20,11 +20,14 @@ export const Ulid = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/, "a ULID");
 const Name = z.string().min(1).max(200);
 const Params = z.record(z.string(), z.unknown());
 const Instant = z.iso.datetime({ offset: true });
+const HookKey = z.string().regex(/^[0-9a-f]{64}$/);
 
 /** One tools/call, as the gateway saw it, for the API to decide and record. */
 export const ProposeRequestSchema = z.strictObject({
   id: Ulid,
   gateway_id: Ulid,
+  /** Keyed fingerprint of a hook's session, working directory and exact tool call. */
+  hook_key: HookKey.optional(),
   agent: Name,
   server: Name,
   tool: Name,
@@ -65,6 +68,8 @@ export type ProposeResponse = z.infer<typeof ProposeResponseSchema>;
 
 export const ClaimRequestSchema = z.strictObject({
   gateway_id: Ulid,
+  /** A hook may claim only this call. A regular gateway poll never receives hook calls. */
+  hook: z.strictObject({ id: Ulid, key: HookKey }).optional(),
   /** Upstream servers this gateway can execute on. */
   servers: z.array(Name).max(100),
   /** Long-poll: how long the API may hold the request open when nothing is ready. */

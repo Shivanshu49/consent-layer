@@ -91,14 +91,14 @@ const HttpServer = z.strictObject(
   },
 );
 
+const Servers = z
+  .array(z.union([StdioServer, HttpServer]))
+  .refine(
+    (servers) => new Set(servers.map((s) => s.name)).size === servers.length,
+    "server names must be unique",
+  );
 export const ConfigSchema = z.strictObject({
-  servers: z
-    .array(z.union([StdioServer, HttpServer]))
-    .min(1)
-    .refine(
-      (servers) => new Set(servers.map((s) => s.name)).size === servers.length,
-      "server names must be unique",
-    ),
+  servers: Servers.min(1),
   /** Directory of user-local manifests, relative to this file. */
   manifests_dir: z.string().min(1).optional(),
   /** The Consent Layer API (apps/api). The service secret comes from CONSENT_SERVICE_SECRET. */
@@ -140,6 +140,7 @@ export type Config = z.infer<typeof ConfigSchema> & {
 export async function loadConfig(
   path: string,
   env: NodeJS.ProcessEnv = process.env,
+  mode: "gateway" | "hook" = "gateway",
 ): Promise<Config> {
   const file = resolve(path);
   let raw: unknown;
@@ -155,7 +156,12 @@ export async function loadConfig(
           : String(err);
     throw new Error(`Cannot read ${file}: ${detail}`, { cause: err });
   }
-  const result = ConfigSchema.safeParse(raw);
+  // A standalone hook starts no upstream processes.
+  const schema =
+    mode === "hook"
+      ? ConfigSchema.extend({ servers: Servers.default([]) })
+      : ConfigSchema;
+  const result = schema.safeParse(raw);
   if (!result.success)
     throw new Error(`Invalid ${file}:\n${z.prettifyError(result.error)}`);
 
@@ -353,9 +359,19 @@ export function protectedPathsFor(
   configFile: string,
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
+  cwd: string = config.dir,
 ): ProtectedPaths {
+  const settings = new Set([
+    join(home, ".claude"),
+    join(config.dir, ".claude"),
+    join(cwd, ".claude"),
+    ...(env.CLAUDE_PROJECT_DIR
+      ? [join(env.CLAUDE_PROJECT_DIR, ".claude")]
+      : []),
+    ...(env.CLAUDE_CONFIG_DIR ? [resolve(env.CLAUDE_CONFIG_DIR)] : []),
+  ]);
   return {
-    base_dir: config.dir,
+    base_dir: cwd,
     home_dir: home,
     paths: [
       // Secret: reading a directory that holds one is refused too (a search over ~ would read it).
@@ -370,6 +386,20 @@ export function protectedPathsFor(
       ...(config.manifests_dir
         ? [{ path: config.manifests_dir, label: "your Action Manifests" }]
         : []),
+      ...[...settings].flatMap((dir) =>
+        ["settings.json", "settings.local.json"].map((name) => ({
+          path: join(dir, name),
+          label: "the Claude Code hook settings",
+        })),
+      ),
+      {
+        path: join(import.meta.dirname, "../dist"),
+        label: "the Consent Layer hook",
+      },
+      {
+        path: join(import.meta.dirname, "../../core/dist"),
+        label: "the Consent Layer rules",
+      },
     ],
     cli_files: CLI_FILES,
   };

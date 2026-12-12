@@ -47,6 +47,14 @@ const events = async (type: string) =>
 const pending = async () => (await t.propose()).id;
 
 describe("pnpm consent:approve / consent:deny against the API", () => {
+  it("tells the user when approval still needs the identical Claude Code call", async () => {
+    const { id } = await t.propose({ hook_key: "b".repeat(64) });
+    const result = await cli(["approve", id], "approve");
+    expect(result.lines).toContain(
+      "Approved. If Claude Code stopped waiting, retry the same call in that session.",
+    );
+  });
+
   it("approves on the typed word, audited as the approver key", async () => {
     const id = await pending();
     const { code, lines } = await cli(["approve", id], "approve");

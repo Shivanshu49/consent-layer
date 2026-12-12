@@ -57,7 +57,7 @@ Any agent (Claude, ChatGPT, OpenClaw, LangGraph, AIOS, Tilo…)
    Real tool (Gmail, Slack…)   Phone app (approve / deny, kill switch)
 ```
 
-Consent Layer only sees tools routed through its gateway. An agent's built-in tools (Claude Code's Bash, Edit, Write, WebFetch, …) bypass it until an agent-native adapter exists; the first, a Claude Code hook, is planned next after the phone milestone. Until then, turn them off for agents behind Consent Layer ([Claude Code](./docs/claude-code.md)).
+Install the [Claude Code hook](./docs/claude-code.md) to check built-in tools and MCP calls outside the gateway. The hook uses the same approval inbox, rules and audit log. Claude Code runs the tool. Without the hook, Consent Layer sees only calls through its gateway.
 
 ## Quickstart
 

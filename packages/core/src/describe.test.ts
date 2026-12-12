@@ -30,6 +30,20 @@ const action: ActionShown = {
 };
 
 describe("describe: the trusted displays' text, shared by the terminal and the phone", () => {
+  it("does not promise automatic execution for a delayed hook", () => {
+    expect(
+      describeHeader({
+        ...action,
+        hook: true,
+        status: "staged",
+        execute_at: "2026-12-12T00:00:00.000Z",
+      }).join("\n"),
+    ).toContain("retry after");
+    expect(
+      describeHeader({ ...action, hook: true, status: "executing" }).join("\n"),
+    ).toContain("waiting for Claude Code");
+  });
+
   it("shows a look-alike letter as it is and spelled out as code points", () => {
     const lines = describeParams({ to: "bob@pаypal.com" }, []);
     expect(lines).toContain("  to: bob@pаypal.com");

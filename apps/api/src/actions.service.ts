@@ -42,9 +42,11 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   lte,
   notInArray,
+  notLike,
   or,
   sql,
 } from "drizzle-orm";
@@ -88,6 +90,8 @@ const STATUS_FOR: Record<DecisionKind, ActionStatus> = {
   DENY: "denied",
 };
 const HELD: ActionStatus[] = ["staged", "pending_approval"];
+const awaitingHook = (row: ActionRow) =>
+  !row.gatewayId && row.dedupeKey?.startsWith("hook:");
 /** GET /agents lists at most this many. */
 const MAX_AGENTS = 200;
 
@@ -186,6 +190,7 @@ function proposedEntry(
 export function view(row: ActionRow) {
   return {
     id: row.id,
+    ...(awaitingHook(row) ? { hook: true } : {}),
     agent: row.agent,
     server: row.server,
     tool: row.tool,
@@ -402,12 +407,14 @@ export class ActionsService {
     // transaction, so the global lock is never held while they run.
     const checks = await checksFor(req, req.protected_paths);
     const now = this.now();
-    const dedupe = dedupeKey(
+    const callHash = dedupeKey(
       this.env.dataKey,
       req.server,
       req.tool,
       req.params,
     );
+    // A regular dedupe key is base64url. A hook also binds an exact retry to its session.
+    const dedupe = req.hook_key ? `hook:${req.hook_key}:${callHash}` : callHash;
     const { row, duplicate, apiKill, created } = await this.db.transaction(
       async (tx) => {
         const apiKill = await this.killSwitch(tx, "share");
@@ -430,10 +437,25 @@ export class ActionsService {
             .where(
               and(
                 eq(actions.dedupeKey, dedupe),
-                inArray(actions.status, HELD),
+                req.hook_key
+                  ? eq(actions.proposedBy, req.gateway_id)
+                  : undefined,
                 or(
-                  isNull(actions.expiresAt),
-                  gt(actions.expiresAt, new Date(now)),
+                  and(
+                    inArray(actions.status, HELD),
+                    or(
+                      isNull(actions.expiresAt),
+                      gt(actions.expiresAt, new Date(now)),
+                    ),
+                  ),
+                  // After approval or the delay, a hook still needs the original action id.
+                  req.hook_key
+                    ? and(
+                        eq(actions.status, "executing"),
+                        isNull(actions.gatewayId),
+                        gt(actions.leaseExpiresAt, new Date(now)),
+                      )
+                    : undefined,
                 ),
               ),
             )
@@ -763,7 +785,9 @@ export class ActionsService {
       await this.move(tx, row, "failed", {
         statusReason: row.gatewayId
           ? "the gateway did not report a result in time"
-          : "no gateway picked the action up in time",
+          : awaitingHook(row)
+            ? "Claude Code did not retry the call in time"
+            : "no gateway picked the action up in time",
       });
     });
   }
@@ -843,6 +867,7 @@ export class ActionsService {
   private async tryClaim({
     gateway_id,
     servers,
+    hook,
   }: ClaimRequest): Promise<ClaimResponse> {
     return this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
@@ -858,6 +883,15 @@ export class ActionsService {
             isNull(actions.gatewayId),
             // Only the gateway that proposed it, which checks it against its own record.
             eq(actions.proposedBy, gateway_id),
+            hook
+              ? and(
+                  eq(actions.id, hook.id),
+                  like(actions.dedupeKey, `hook:${hook.key}:%`),
+                )
+              : or(
+                  isNull(actions.dedupeKey),
+                  notLike(actions.dedupeKey, "hook:%"),
+                ),
             inArray(actions.server, servers),
             gt(actions.leaseExpiresAt, new Date(now)),
           ),

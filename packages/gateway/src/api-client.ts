@@ -92,6 +92,7 @@ export function httpConsentApi({
     try {
       res = await fetch(`${base}${path}`, {
         method,
+        redirect: "manual",
         headers: {
           authorization: `Bearer ${signServiceToken(secret, "gateway")}`,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -159,6 +160,7 @@ export function httpConsentApi({
     health: async () => {
       try {
         const res = await fetch(`${base}/health`, {
+          redirect: "manual",
           signal: AbortSignal.timeout(timeoutMs),
         });
         return res.ok;

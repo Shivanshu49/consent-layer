@@ -14,7 +14,12 @@
       "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"]
     },
     "test:e2e": {
-      "dependsOn": ["^build", "build", "@consent-layer/api#build"],
+      "dependsOn": [
+        "^build",
+        "build",
+        "@consent-layer/api#build",
+        "@consent-layer/gateway#build"
+      ],
       "cache": false,
       "passThroughEnv": [
         "DOCKER_HOST",

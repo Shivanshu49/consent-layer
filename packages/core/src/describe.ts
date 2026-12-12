@@ -8,10 +8,14 @@ import { forTerminal } from "./terminal.js";
 
 /** What a preview shows in place of a value it must not show. */
 export const REDACTED = "[redacted]";
+export const HOOK_APPROVED =
+  "Approved. If Claude Code stopped waiting, retry the same call in that session.";
+export const HOOK_WAITING = "waiting for Claude Code";
 
 /** The fields of an action the trusted displays read. */
 export interface ActionShown {
   id: string;
+  hook?: boolean;
   agent: string;
   server: string;
   tool: string;
@@ -206,10 +210,11 @@ export function describePreview(preview: unknown): string[] {
 /** Who asked, why, and what was decided: everything but the params. */
 export function describeHeader(a: ActionShown): string[] {
   let status = words(STATUS_WORDS, a.status);
+  if (a.hook && a.status === "executing") status = HOOK_WAITING;
   if (a.status === "pending_approval" && a.expires_at)
     status += `, expires ${when(a.expires_at)}`;
   if (a.status === "staged" && a.execute_at)
-    status += `, runs ${when(a.execute_at)}`;
+    status += `, ${a.hook ? "retry after" : "runs"} ${when(a.execute_at)}`;
   if (a.status_reason) status += ` (${safe(a.status_reason)})`;
   return [
     row(

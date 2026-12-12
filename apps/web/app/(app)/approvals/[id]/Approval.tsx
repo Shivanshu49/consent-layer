@@ -3,6 +3,7 @@
 import {
   describeAction,
   describeHeader,
+  HOOK_APPROVED,
   PHONE_SHOW_ALL,
   TOO_LARGE,
   describeParams,
@@ -196,7 +197,7 @@ function Review({ id }: { id: string }) {
       }
       if (gone) return;
       if (Date.now() < until) timer = setTimeout(() => void check(), POLL_MS);
-      else end("Still running after 10 minutes. Check the timeline later.");
+      else end("No result after 10 minutes. Check the timeline later.");
     };
     timer = setTimeout(() => void check(), POLL_MS);
     return () => {
@@ -214,7 +215,9 @@ function Review({ id }: { id: string }) {
     setDetail("");
     try {
       await runPrepared(prepared, () => prepareApproval(id, shown));
-      settle("approved", "Approved. Running…");
+      // The decision succeeded even if the next status poll cannot reach the API.
+      if (action) setAction({ ...action, status: "executing" });
+      settle("approved", action?.hook ? HOOK_APPROVED : "Approved. Running…");
     } catch (err) {
       setPhase("idle");
       if (keyRefused(err)) dropKey();
@@ -235,6 +238,7 @@ function Review({ id }: { id: string }) {
     setDetail("");
     try {
       await denyWithPhone(id, { proof: proof.current });
+      if (action) setAction({ ...action, status: "denied" });
       settle("ended", `${name} denied. Nothing was sent.`);
     } catch (err) {
       setPhase("idle");

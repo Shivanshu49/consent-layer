@@ -70,7 +70,9 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 
 ## What we do not defend against yet
 
-**Tools that do not go through the gateway.** Consent Layer sees only tool calls routed through the gateway. An agent's built-in tools (Claude Code's Bash, Read, Edit, Write and WebFetch, an IDE agent's terminal and file edits) bypass it: no decision, no inbox, no audit. That stays so until an agent-native adapter routes them (the milestone after P2.1b2b, starting with a Claude Code `PreToolUse` hook); until then, turn those tools off for an agent you put behind Consent Layer ([Claude Code](./claude-code.md)).
+**Calls outside the gateway and installed hooks.** The [Claude Code hook](./claude-code.md) covers tools that Claude Code submits to `PreToolUse`. Other agents' native tools and work outside these events still bypass it. A disabled hook, an unsafe additional hook that rewrites input or a client that ignores failures can bypass checks. Use a trusted configuration with [failure blocking](https://code.claude.com/docs/en/hooks) and reserve the server name `consent-layer` for your gateway. Without server metadata, the hook can check only the name.
+
+**Claude Code runs the tool.** One approval covers one matching call in the same session and directory. A file, a command dependency or an MCP server can change before execution. Result events can be absent. The API marks an overdue action failed, which cannot prove whether a side effect occurred. Check the actual destination before repeating it. The hook records that a tool returned content until the next user prompt. It cannot detect copied values across prompts. Keep the hook, its configuration, state and keys outside agent-controlled directories. Protected paths block direct access through checked tools. A process with your OS permissions can still change settings or run code without the hook.
 
 **An agent with shell access as the same OS user.** `chmod 600` protects against other users, not against the user's own processes. An approved shell command, or any tool that runs code, can do the following:
 

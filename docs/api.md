@@ -254,6 +254,12 @@ Everything the gateway scope can do either records, runs what was already decide
 
 A move the lifecycle does not allow is a `409` with the current `status`. Every transition happens under the action's row lock, and approve, fire, claim and propose also take the settings row that the kill switch locks exclusively, so cancel vs. timer, approve vs. expiry and double execution cannot race (`apps/api/src/races.int.test.ts`).
 
+## Claude Code calls
+
+The [hook](./claude-code.md) uses the gateway scope. Its `POST /actions` includes `hook_key`, a 64-character lowercase hex HMAC of the session, agent, working directory, tool, MCP identity and input. The API also checks the proposing gateway and its own hash of the call. A matching retry returns the same action while it is held or ready for its first claim. The retry counts once toward the action limits.
+
+For these calls, `POST /executions/claim` needs `hook: { id, key }` alongside `gateway_id`, `servers` and `wait_ms`. A normal gateway poll cannot claim them. A row lock permits one claim. The action view includes `hook: true` while Claude Code still needs to claim the call. In this state, `executing` means ready to retry. An unused approval or elapsed delay expires after `EXECUTION_LEASE_SEC`. Once claimed, the same time limit applies to the result.
+
 ## Push notifications
 
 The phone uses one notification with the tag `consent-layer-waiting`. The service worker signs `GET /push/waiting` with the device key and sends the session cookie. The response gives the count and the newest request from one database snapshot. The worker uses the id to open a single request. Otherwise, a tap opens the inbox. Only the count and fixed text appear on the lock screen. Older workers display `newest.agent`, so the API sets it to `"Consent Layer"` for every request.

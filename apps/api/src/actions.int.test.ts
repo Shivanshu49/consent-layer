@@ -58,6 +58,96 @@ describe("HTTP boundary", () => {
   });
 });
 
+describe("a held tool call from a hook", () => {
+  const key = "a".repeat(64);
+  const claim = (id: string, binding = key) =>
+    t.call("POST", "/executions/claim", {
+      gateway_id: GATEWAY,
+      servers: ["mail"],
+      wait_ms: 0,
+      hook: { id, key: binding },
+    });
+
+  it("keeps retries separate from other sessions, gateways and ordinary MCP calls", async () => {
+    const first = await t.propose({ hook_key: key });
+    const again = await t.propose({ hook_key: key });
+    expect(again).toMatchObject({ id: first.id, duplicate: true });
+    for (const over of [
+      {},
+      { hook_key: "b".repeat(64) },
+      { hook_key: key, gateway_id: OTHER_GATEWAY },
+      { hook_key: key, params: { to: "other@example.com" } },
+    ]) {
+      expect((await t.proposeRaw(over)).id).not.toBe(first.id);
+    }
+    expect((await claim(first.id, "%")).status).toBe(400);
+  });
+
+  it("hands one approval to one matching retry, never to a gateway poll", async () => {
+    const { id } = await t.propose({ hook_key: key });
+    expect((await t.approve(id)).status).toBe(200);
+    expect((await t.claim()).actions).toEqual([]);
+    expect((await claim(id, "b".repeat(64))).body).toMatchObject({
+      actions: [],
+    });
+    expect(await t.propose({ hook_key: key })).toMatchObject({
+      id,
+      duplicate: true,
+      status: "executing",
+    });
+    const results = await Promise.all([claim(id), claim(id)]);
+    expect(results.map((r) => r.body)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          actions: [expect.objectContaining({ id, via: "approval" })],
+        }),
+        expect.objectContaining({ actions: [] }),
+      ]),
+    );
+    expect((await t.propose({ hook_key: key })).id).not.toBe(id);
+  });
+
+  it("preserves the undo window and invalidates a due retry when the kill switch turns on", async () => {
+    const { id } = await t.propose({ hook_key: key, policies: [DELAY_SENDS] });
+    expect((await claim(id)).body).toMatchObject({ actions: [] });
+    t.clock.advance(120_000);
+    await t.service.fire(id);
+    expect(await t.proposeRaw({ hook_key: key })).toMatchObject({
+      id,
+      decision: "DELAY",
+      status: "executing",
+    });
+    await t.killSwitch(true);
+    expect((await claim(id)).body).toEqual({ kill_switch: true, actions: [] });
+    await t.killSwitch(false);
+    expect((await claim(id)).body).toMatchObject({ actions: [] });
+  });
+
+  it("allows one retry after a delay and expires an unused approval", async () => {
+    const { id } = await t.propose({ hook_key: key, policies: [DELAY_SENDS] });
+    t.clock.advance(120_000);
+    await t.service.fire(id);
+    expect((await claim(id)).body).toMatchObject({
+      actions: [{ id, via: "undo_window" }],
+    });
+    expect((await claim(id)).body).toMatchObject({ actions: [] });
+
+    const ask = await t.propose({ hook_key: key });
+    expect((await t.approve(ask.id)).status).toBe(200);
+    expect(await t.get(ask.id)).toMatchObject({
+      hook: true,
+      status: "executing",
+    });
+    t.clock.advance(600_000);
+    expect((await claim(ask.id)).body).toMatchObject({ actions: [] });
+    await t.service.sweep();
+    expect(await t.get(ask.id)).toMatchObject({
+      status: "failed",
+      status_reason: "Claude Code did not retry the call in time",
+    });
+  });
+});
+
 describe("token scopes: an agent holding the gateway's secret cannot approve", () => {
   it("refuses approve, deny, cancel and reads with a gateway token (403), and nothing moves", async () => {
     const { id } = await t.propose();

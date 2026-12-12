@@ -11,6 +11,7 @@ import {
   type ActionShown,
   EMPTY_POLICY_SET,
   EffectivePoliciesSchema,
+  HOOK_APPROVED,
   KillSwitchResponseSchema,
   type Limit,
   type Policy,
@@ -64,6 +65,7 @@ const ACTS_ON: Record<Op, "pending_approval" | "staged"> = {
 const ActionShownSchema = z
   .object({
     id: z.string(),
+    hook: z.boolean().optional(),
     agent: z.string(),
     server: z.string(),
     tool: z.string(),
@@ -226,7 +228,7 @@ async function listHeld(io: Io, op: Op, after?: string): Promise<Exit> {
   }
   for (const a of actions)
     io.print(
-      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  ${op === "cancel" ? `runs ${when(a.execute_at)}` : `expires ${when(a.expires_at)}`}`,
+      `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  ${op === "cancel" ? `${a.hook ? "retry after" : "runs"} ${when(a.execute_at)}` : `expires ${when(a.expires_at)}`}`,
     );
   io.print(`Review one with: pnpm consent:${op} <id>`);
   const last = actions.at(-1);
@@ -296,7 +298,9 @@ async function decideAction(
     {
       approve: "Not approved. Nothing was sent.",
       deny: "Not denied. Nothing was sent.",
-      cancel: `Not cancelled. Nothing was sent: it still runs ${when(a.execute_at)}.`,
+      cancel: a.hook
+        ? `Not cancelled. Claude Code can retry after ${when(a.execute_at)}.`
+        : `Not cancelled. Nothing was sent: it still runs ${when(a.execute_at)}.`,
     }[op],
   );
   if (!ok) return 1;
@@ -307,7 +311,7 @@ async function decideAction(
   );
   io.print(
     {
-      approve: "Approved: it runs now.",
+      approve: a.hook ? HOOK_APPROVED : "Approved: it runs now.",
       deny: "Denied: it will not run.",
       cancel: "Cancelled: it will not run.",
     }[op],
