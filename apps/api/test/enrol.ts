@@ -3,6 +3,7 @@ import {
   DEVICE_HEADER,
   deviceRequestMessage,
   formatDeviceProof,
+  heldParamsMessage,
   pairingCode,
   pairingInput,
   stepUpMessage,
@@ -170,20 +171,28 @@ export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
       ),
     },
   });
-  /** A step-up proof for `op` on `target`, the phone's way: challenge, passkey, device key. */
+  /** The sha256 of `id`'s held params as this phone reads them: what its approval names. */
+  const paramsHash = async (id: string) => {
+    const read = await request("GET", `/actions/${id}/params`);
+    expect(read.status).toBe(200);
+    return createHash("sha256")
+      .update(heldParamsMessage((read.body as { params?: unknown }).params))
+      .digest("hex");
+  };
+  /**
+   * A step-up proof for `op` on `target`, the phone's way: challenge, passkey, device key. An
+   * approval names the hash of the params this phone reads, as its page does, unless given one.
+   */
   const stepUp = async (
     op: string,
     target: string,
     content_hash?: string,
     options?: Parameters<typeof answer>[4],
-  ) =>
-    answer(
-      await challenge(op, target, content_hash),
-      op,
-      target,
-      content_hash,
-      options,
-    );
+  ) => {
+    const hash =
+      content_hash ?? (op === "approve" ? await paramsHash(target) : undefined);
+    return answer(await challenge(op, target, hash), op, target, hash, options);
+  };
   return {
     browser,
     authenticator: key,
@@ -193,6 +202,7 @@ export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
     challenge,
     answer,
     stepUp,
+    paramsHash,
     device: {
       fingerprint,
       publicKey: spki.toString("base64url"),

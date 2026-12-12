@@ -467,9 +467,13 @@ async function validProof(
     params: id ? { id } : {},
     body,
   });
+  // Revisions name the body's hash; an approval names the params shown (any hash will do here:
+  // the device key check comes first).
   const hash = spec.hash
     ? (body as { content_hash?: string } | undefined)?.content_hash
-    : undefined;
+    : spec.shown
+      ? "0".repeat(64)
+      : undefined;
   const { session } = (await client.fetch("GET", "/auth/get-session")).body as {
     session: { id: string };
   };

@@ -23,7 +23,7 @@ import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
 import { type DeviceKeys, deviceKeyRefused } from "./device.js";
 import { ref } from "./enrollments.js";
-import type { LooseningOp, StepUps, Via } from "./step-up.js";
+import { type LooseningOp, NAMED, type StepUps, type Via } from "./step-up.js";
 import {
   ConflictError,
   NotFoundError,
@@ -70,6 +70,11 @@ export interface ScopedRequest {
   consentVia?: Via;
   /** Set by TokenGuard when a session sent a valid device proof (@DeviceProof routes). */
   consentDevice?: { passkeyId: string; fingerprint: string };
+  /**
+   * Set by TokenGuard on a `shown` @StepUp route: the held params' hash the phone's challenge
+   * named (what it showed). The route refuses unless it is the held params' own.
+   */
+  consentShown?: string;
   /** The path and query as the API received them (Express). */
   originalUrl?: string;
   url?: string;
@@ -81,6 +86,11 @@ export interface StepUpSpec {
   target: (req: ScopedRequest) => string;
   /** Bind the proof to the body's `content_hash` too (policy revisions). */
   hash?: boolean;
+  /**
+   * The challenge must name the hash of the params the phone was shown (approve); it reaches the
+   * route as `consentShown`.
+   */
+  shown?: boolean;
   /** Only when this holds (the kill switch: only turning it off). */
   when?: (req: ScopedRequest) => boolean;
 }
@@ -287,18 +297,22 @@ export class TokenGuard implements CanActivate {
     }
     if (!spec || (spec.when && !spec.when(req))) return;
     if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
-    const hash = spec.hash
-      ? isRecord(req.body) && typeof req.body.content_hash === "string"
-        ? req.body.content_hash
-        : ""
-      : undefined;
-    req.consentVia = await this.stepUps.verify(
+    const hash = spec.shown
+      ? NAMED
+      : spec.hash
+        ? isRecord(req.body) && typeof req.body.content_hash === "string"
+          ? req.body.content_hash
+          : ""
+        : undefined;
+    const { via, contentHash } = await this.stepUps.verify(
       session,
       proof,
       spec.op,
       spec.target(req),
       hash,
     );
+    req.consentVia = via;
+    if (spec.shown && contentHash) req.consentShown = contentHash;
   }
 }
 

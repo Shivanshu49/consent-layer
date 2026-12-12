@@ -86,7 +86,11 @@ describe("approve", () => {
     const fresh = await phone.stepUp("approve", a);
     expect((await approve(a, fresh)).status).toBe(200);
     expect((await approve(a, fresh)).status).toBe(403);
-    const wrongOp = await phone.stepUp("approve", "kill-switch");
+    const wrongOp = await phone.stepUp(
+      "approve",
+      "kill-switch",
+      "0".repeat(64),
+    );
     expect(
       (
         await phone.browser.fetch("POST", "/kill-switch", {
@@ -148,11 +152,12 @@ describe("approve", () => {
         })
       ).status,
     ).toBe(403);
-    const begun = await phone.challenge("approve", id);
+    const shown = await phone.paramsHash(id);
+    const begun = await phone.challenge("approve", id, shown);
     expect(
       (
         await phone.browser.fetch("POST", `/actions/${id}/approve`, {
-          step_up: phone.answer(begun, "approve", id, undefined, {
+          step_up: phone.answer(begun, "approve", id, shown, {
             authenticator: new SoftAuthenticator(),
           }),
         })
@@ -418,8 +423,13 @@ describe("the other loosening operations", () => {
   it("a session may ask for ten challenges a minute: past that 429, and nothing is created or dropped", async () => {
     const phone = await signedIn();
     const id = await pending();
+    const shown = await phone.paramsHash(id);
     const ask = () =>
-      phone.request("POST", "/step-up", { op: "approve", target: id });
+      phone.request("POST", "/step-up", {
+        op: "approve",
+        target: id,
+        content_hash: shown,
+      });
     const asked: Challenge[] = [];
     for (let i = 0; i < 10; i++) {
       const begun = await ask();
@@ -449,7 +459,7 @@ describe("the other loosening operations", () => {
     expect(
       (
         await phone.browser.fetch("POST", `/actions/${id}/approve`, {
-          step_up: phone.answer(asked[9]!, "approve", id),
+          step_up: phone.answer(asked[9]!, "approve", id, shown),
         })
       ).status,
     ).toBe(200);
@@ -478,12 +488,13 @@ describe("the other loosening operations", () => {
     const a = await signedIn();
     const b = await signedIn();
     const id = await pending();
-    const begun = await a.challenge("approve", id);
+    const shown = await a.paramsHash(id);
+    const begun = await a.challenge("approve", id, shown);
     for (let i = 0; i < 6; i++) await b.challenge("approve", ulid());
     expect(
       (
         await a.browser.fetch("POST", `/actions/${id}/approve`, {
-          step_up: a.answer(begun, "approve", id),
+          step_up: a.answer(begun, "approve", id, shown),
         })
       ).status,
     ).toBe(200);
@@ -492,16 +503,17 @@ describe("the other loosening operations", () => {
   it("keeps a session's five newest unanswered challenges; asking for more drops the oldest", async () => {
     const phone = await signedIn();
     const id = await pending();
+    const shown = await phone.paramsHash(id);
     const asked: Challenge[] = [];
     for (let i = 0; i < 7; i++)
-      asked.push(await phone.challenge("approve", id));
+      asked.push(await phone.challenge("approve", id, shown));
     const { rows } = await t.sql.query<{ id: string }>(
       "select id from auth_step_ups where consumed_at is null order by id",
     );
     expect(rows.map((r) => r.id)).toEqual(asked.slice(2).map((a) => a.id));
     const approve = (n: number) =>
       phone.browser.fetch("POST", `/actions/${id}/approve`, {
-        step_up: phone.answer(asked[n]!, "approve", id),
+        step_up: phone.answer(asked[n]!, "approve", id, shown),
       });
     expect((await approve(0)).status).toBe(403);
     expect((await approve(6)).status).toBe(200);
@@ -588,11 +600,12 @@ describe("desktop sessions never loosen", () => {
     const challenge = Buffer.from(ulid()).toString("base64url");
     const stepUpId = ulid();
     await t.sql.query(
-      "insert into auth_step_ups (id, session_id, op, target, challenge, created_at, expires_at) values ($1, $2, 'approve', $3, $4, $5, $6)",
+      "insert into auth_step_ups (id, session_id, op, target, content_hash, challenge, created_at, expires_at) values ($1, $2, 'approve', $3, $4, $5, $6, $7)",
       [
         stepUpId,
         rows[0]?.id,
         id,
+        "0".repeat(64),
         challenge,
         new Date(t.clock.now()),
         new Date(t.clock.now() + 60_000),

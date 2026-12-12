@@ -1,5 +1,5 @@
 import { describeParams } from "@consent-layer/core/describe";
-import { type Page, expect } from "@playwright/test";
+import { type Page, type Route, expect } from "@playwright/test";
 import {
   approver,
   auditOf,
@@ -29,7 +29,10 @@ const CLOCK =
 const repairText = (id: string) =>
   `This browser has no paired phone key, so it can't approve. On your phone, run pnpm consent:enroll --phone in your terminal and scan the code. On a computer, use your terminal: pnpm consent:approve ${id}.`;
 
+const INCOMPLETE =
+  "Couldn't load the full action. Approve stays off until it loads.";
 const lines = (page: Page) => page.locator("main pre");
+const retry = (page: Page) => page.getByRole("button", { name: "Retry" });
 const approve = (page: Page) => page.getByRole("button", { name: "Approve" });
 const deny = (page: Page) => page.getByRole("button", { name: "Deny" });
 const repair = (page: Page) =>
@@ -278,8 +281,50 @@ test.describe("on a paired phone", () => {
     await page.clock.install({ time: new Date(Date.now() + 180_000) });
     await page.goto(`/approvals/${id}`);
     await expect(pageAlert(page)).toHaveText(CLOCK);
+    await expect(page.getByText(INCOMPLETE)).toBeVisible();
+    await expect(approve(page)).toHaveCount(0);
+    await expect(deny(page)).toBeVisible();
     await expectAccessible(page);
   });
+
+  for (const [failure, fail] of [
+    [
+      "the read of every param times out",
+      (route: Route) => route.abort("timedout"),
+    ],
+    [
+      "the API fails the read (503)",
+      (route: Route) =>
+        route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            message: "Consent Layer could not process this request",
+          }),
+        }),
+    ],
+  ] as const)
+    test(`${failure}: no Approve over the preview alone; Retry loads every param, then Approve`, async ({
+      page,
+    }) => {
+      await asPhone(page);
+      const { id } = await held();
+      const params = `**/api/actions/${id}/params`;
+      await page.route(params, fail);
+      await page.goto(`/approvals/${id}`);
+      await expect(page.getByText(INCOMPLETE)).toBeVisible();
+      await expect(pageAlert(page)).not.toHaveText("");
+      await expect(deny(page)).toBeVisible();
+      await expect(approve(page)).toHaveCount(0);
+      await expect(lines(page)).not.toContainText("Parameters (all of them");
+      await expectAccessible(page);
+      await page.unroute(params);
+      await retry(page).click();
+      await expect(approve(page)).toBeVisible();
+      await expect(page.getByText(INCOMPLETE)).toHaveCount(0);
+      await expect(retry(page)).toHaveCount(0);
+      await expect(lines(page)).toContainText("Parameters (all of them");
+    });
 });
 
 test.describe("Re-pair this phone", () => {

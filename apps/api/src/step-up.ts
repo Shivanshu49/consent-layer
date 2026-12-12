@@ -85,6 +85,8 @@ export type Via =
   | { via: "passkey"; credential: string; channel: "phone"; device: string };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";
+/** For verify(): the challenge must name a content hash, which the route checks itself. */
+export const NAMED = "named";
 
 /**
  * Single-use proofs for loosening operations, from a paired phone only. A challenge is asked for
@@ -182,9 +184,11 @@ export class StepUps {
 
   /**
    * Checks and uses up a proof for exactly this operation. Returns how it was given (which phone
-   * passkey and device key); throws 403 otherwise (`DEVICE_KEY` for anything wrong with the device
-   * key; recorded as `auth.step_up.failed`), or 429 once this session has failed FAILURES_PER_MIN
-   * times this minute (summarised instead).
+   * passkey and device key) and the hash its challenge named; throws 403 otherwise (`DEVICE_KEY`
+   * for anything wrong with the device key; recorded as `auth.step_up.failed`), or 429 once this
+   * session has failed FAILURES_PER_MIN times this minute (summarised instead). `contentHash`: the
+   * one the challenge must name (revisions), or `"named"` for any, which the route then checks
+   * (approve: the params the phone was shown).
    */
   async verify(
     session: SessionInfo,
@@ -192,7 +196,7 @@ export class StepUps {
     op: LooseningOp,
     target: string,
     contentHash?: string,
-  ): Promise<Via & { via: "passkey" }> {
+  ): Promise<{ via: Via & { via: "passkey" }; contentHash: string | null }> {
     const fail = async (
       reason: string,
       refusal: () => Error = () => new ForbiddenException(REFUSED),
@@ -231,7 +235,9 @@ export class StepUps {
     if (
       challenge.op !== op ||
       challenge.target !== target ||
-      challenge.contentHash !== (contentHash ?? null)
+      (contentHash === NAMED
+        ? challenge.contentHash === null
+        : challenge.contentHash !== (contentHash ?? null))
     )
       return fail("challenge for another operation");
     const [key] = await this.db
@@ -285,10 +291,13 @@ export class StepUps {
       .set({ counter: result.authenticationInfo.newCounter })
       .where(eq(authPasskey.id, key.id));
     return {
-      via: "passkey",
-      credential: ref(key.credentialID),
-      channel: "phone",
-      device: ref(device.data.key),
+      via: {
+        via: "passkey",
+        credential: ref(key.credentialID),
+        channel: "phone",
+        device: ref(device.data.key),
+      },
+      contentHash: challenge.contentHash,
     };
   }
 

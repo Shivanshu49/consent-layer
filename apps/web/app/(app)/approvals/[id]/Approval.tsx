@@ -31,6 +31,7 @@ import {
 } from "../../../../lib/passkey";
 import {
   denyWithPhone,
+  paramsHash,
   prepareApproval,
   readParams,
 } from "../../../../lib/phone-actions";
@@ -42,6 +43,11 @@ const POLL_FOR_MS = 10 * 60_000;
 
 const keyRefused = (err: unknown) =>
   err instanceof ApiError && err.code === "DEVICE_KEY";
+
+const INCOMPLETE =
+  "Couldn't load the full action. Approve stays off until it loads.";
+const unsignable = (id: string) =>
+  `This action has text the phone can't sign for. Approve it in your terminal: ${approveCommand(id)}.`;
 
 type Phase = "idle" | "approving" | "denying" | "approved" | "ended";
 
@@ -63,6 +69,11 @@ function NotAnAction() {
 function Review({ id }: { id: string }) {
   const [action, setAction] = useState<Action | null>(null);
   const [params, setParams] = useState<Params | null>(null);
+  // The sha256 of the params shown (paramsHash): Approve exists only once every param is.
+  const [shown, setShown] = useState<string | null>(null);
+  // Bumped by Retry: read the action and its params again.
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(false);
   // This browser holds a device key the API has not refused: only then can it approve.
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [full, setFull] = useState(false);
@@ -73,6 +84,7 @@ function Review({ id }: { id: string }) {
   const [status, setStatus] = useState("");
   const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const linesRef = useRef<HTMLPreElement>(null);
   const focusStatus = useRef(false);
   const prepared = useRef<Prepared | null>(null);
   const busy = useRef(false);
@@ -88,6 +100,7 @@ function Review({ id }: { id: string }) {
     prepared.current = null;
     setHasKey(false);
     setParams(null);
+    setShown(null);
   };
   const settle = (next: Phase, text: string) => {
     setPhase(next);
@@ -109,24 +122,36 @@ function Review({ id }: { id: string }) {
       // Shown once the params are read too: the lines never change under the reader's eyes.
       const key = await deviceKey();
       let read: Params | null = null;
+      let hash: string | null = null;
       let refused = false;
+      let failed = "";
       if (now.status === "pending_approval" && key)
         try {
           read = await readParams(id);
+          if (read.held) hash = await paramsHash(read.params);
         } catch (err) {
           if (keyRefused(err)) refused = true;
-          else if (!gone) setError(reasonOf(err));
+          else
+            failed = err instanceof ApiError ? reasonOf(err) : unsignable(id);
         }
       if (gone) return;
       if (refused) dropKey();
       else setHasKey(key !== null);
+      setError(failed);
       setParams(read);
+      setShown(hash);
       setAction(now);
+      setLoading(false);
+      // A Retry that loaded every param: say so, and start the reader at the top of the lines.
+      if (attempt > 0 && hash) {
+        announce("Every parameter loaded.");
+        linesRef.current?.focus();
+      }
     })();
     return () => {
       gone = true;
     };
-  }, [id]);
+  }, [id, attempt, announce]);
 
   useEffect(() => {
     if (!focusStatus.current || !status) return;
@@ -172,13 +197,13 @@ function Review({ id }: { id: string }) {
 
   async function approve() {
     // Two taps in one task both run before React re-renders the button as pending.
-    if (busy.current) return;
+    if (busy.current || !shown) return;
     busy.current = true;
     setPhase("approving");
     setError("");
     setDetail("");
     try {
-      await runPrepared(prepared, () => prepareApproval(id));
+      await runPrepared(prepared, () => prepareApproval(id, shown));
       settle("approved", "Approved. Running…");
     } catch (err) {
       setPhase("idle");
@@ -223,6 +248,8 @@ function Review({ id }: { id: string }) {
         ]
       : describeAction(action);
   const first = action ? denyFirst(action) : false;
+  // Approve only over every param, read and hashed: never over the preview alone.
+  const complete = params?.held === true && shown !== null;
 
   const alert = (
     <>
@@ -250,7 +277,7 @@ function Review({ id }: { id: string }) {
         <>
           {/* The terminal's lines, each made safe by core, one block per line: a long one wraps
               under its value, not under the labels. */}
-          <pre className={styles.lines}>
+          <pre ref={linesRef} tabIndex={-1} className={styles.lines}>
             {lines.map((line, i) => (
               <span key={i} className={styles.line}>
                 {line}
@@ -275,6 +302,23 @@ function Review({ id }: { id: string }) {
               <p ref={statusRef} tabIndex={-1} className={styles.status}>
                 {status}
               </p>
+            )}
+            {deciding && hasKey && !complete && (
+              <div className={styles.incomplete}>
+                <p className={styles.status}>{INCOMPLETE}</p>
+                <Button
+                  variant="secondary"
+                  pending={loading}
+                  pendingLabel="Loading…"
+                  onClick={() => {
+                    prepared.current = null;
+                    setLoading(true);
+                    setAttempt((n) => n + 1);
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
             )}
             {deciding &&
               (closed ? (
@@ -307,7 +351,7 @@ function Review({ id }: { id: string }) {
                     >
                       Deny
                     </Button>
-                    {hasKey && (
+                    {hasKey && complete && (
                       <Button
                         variant={first ? "secondary" : "primary"}
                         block

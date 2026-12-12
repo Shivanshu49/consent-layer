@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -23,6 +24,7 @@ import {
   decide,
   withGatewayHold,
   isTerminal,
+  heldParamsMessage,
   maskCredentials,
   secretsFilesIn,
   redactParams,
@@ -608,7 +610,11 @@ export class ActionsService {
     return view(row);
   }
 
-  async approve(id: string, via?: Via): Promise<ActionView> {
+  /**
+   * `shown`: the hash of the held params a phone showed (core `heldParamsMessage` over them as
+   * `GET /actions/:id/params` sends them). Refused unless it is the held params' own.
+   */
+  async approve(id: string, via?: Via, shown?: string): Promise<ActionView> {
     const { row, conflict } = await this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
@@ -623,6 +629,12 @@ export class ActionsService {
           conflict: "Cannot approve: the approval window has closed",
         };
       }
+      if (shown !== undefined && shown !== this.heldParamsHash(row))
+        return {
+          row,
+          conflict:
+            "Cannot approve: these are not the ones this phone showed. Open the action again and review it.",
+        };
       const approved = await this.move(
         tx,
         row,
@@ -1134,6 +1146,23 @@ export class ActionsService {
    * maskCredentials masks only known credential formats), and the secrets files it names (shown
    * under a warning). Nothing once the action has ended: its params are gone.
    */
+  /** The sha256 of a held action's params as `params()` sends them; null if none are held. */
+  private heldParamsHash(row: ActionRow): string | null {
+    if (!row.paramsCiphertext) return null;
+    try {
+      return createHash("sha256")
+        .update(
+          heldParamsMessage(
+            maskCredentials(openParams(this.env.dataKey, row.id, row)),
+          ),
+        )
+        .digest("hex");
+    } catch {
+      // Params canonical JSON cannot hold (a lone surrogate): no phone could have named them.
+      return null;
+    }
+  }
+
   async params(id: string): Promise<{
     held: boolean;
     params?: unknown;

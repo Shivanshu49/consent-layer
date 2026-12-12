@@ -5,6 +5,7 @@ import {
   PAIRING_TTL_MS,
   deviceRequestMessage,
   formatDeviceProof,
+  heldParamsMessage,
   normalizePairingCode,
   pairingCode,
   pairingInput,
@@ -83,5 +84,28 @@ describe("phone: what the phone and the API sign, byte for byte the same", () =>
     expect(parseDeviceProof(`${KEY}.1000.${SIG.slice(1)}`)).toBeNull();
     expect(parseDeviceProof(`${KEY}.1000.${SIG}.x`)).toBeNull();
     expect(parseDeviceProof(undefined)).toBeNull();
+  });
+
+  it("names the held params the phone was shown, keys in any order, under its own purpose", () => {
+    const a = heldParamsMessage({
+      to: "bob@example.com",
+      n: 1,
+      list: [2, { b: 1, a: 0 }],
+    });
+    expect(a).toBe(
+      '{"params":{"list":[2,{"a":0,"b":1}],"n":1,"to":"bob@example.com"},"purpose":"consent-layer/held-params/v1"}',
+    );
+    expect(
+      heldParamsMessage({
+        list: [2, { a: 0, b: 1 }],
+        n: 1,
+        to: "bob@example.com",
+      }),
+    ).toBe(a);
+    // What the phone parsed back from the API's JSON names the same params.
+    expect(
+      heldParamsMessage(JSON.parse(JSON.stringify({ x: "é\u2028" }))),
+    ).toBe(heldParamsMessage({ x: "é\u2028" }));
+    expect(heldParamsMessage(undefined)).toBe(heldParamsMessage(null));
   });
 });

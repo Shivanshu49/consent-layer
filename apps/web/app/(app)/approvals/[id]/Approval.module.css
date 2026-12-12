@@ -90,3 +90,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* Every param could not be read: what that means, and Retry. */
+.incomplete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}

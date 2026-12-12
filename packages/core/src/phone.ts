@@ -58,6 +58,17 @@ export const stepUpMessage = (f: {
     expires_at: f.expires_at,
   });
 
+/**
+ * The held params a trusted display was shown (the API's `GET /actions/:id/params`, credentials
+ * masked): a phone's approval names their sha256, and the API refuses it unless it is the held
+ * params' own. A step-up's `content_hash` for `approve`.
+ */
+export const heldParamsMessage = (params: unknown) =>
+  canonicalJson({
+    purpose: "consent-layer/held-params/v1",
+    params: params ?? null,
+  });
+
 /** One request: its method, its API path with the query, its JSON body (null for none), its time. */
 export const deviceRequestMessage = (f: {
   method: string;

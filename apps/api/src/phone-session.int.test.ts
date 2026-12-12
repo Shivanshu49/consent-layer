@@ -268,6 +268,35 @@ describe("the phone approves", () => {
     ]);
   });
 
+  it("names the params it showed: a challenge for other params, or none, approves nothing", async () => {
+    const phone = await pairPhone(t);
+    const id = await pending();
+    const approve = async (step_up: unknown) =>
+      phone.browser.fetch("POST", `/actions/${id}/approve`, { step_up });
+    // Asked for, signed and answered correctly, but naming params that are not the held ones.
+    const wrong = await approve(
+      await phone.stepUp("approve", id, "0".repeat(64)),
+    );
+    expect(wrong.status).toBe(409);
+    expect((wrong.body as { message: string }).message).toMatch(
+      /not the ones this phone showed/,
+    );
+    // A challenge that names no params at all.
+    const begun = await phone.challenge("approve", id);
+    const none = await approve(phone.answer(begun, "approve", id));
+    expect(none.status).toBe(403);
+    expect(await statusOf(id)).toBe("pending_approval");
+    expect(await events("action.approved")).toEqual([]);
+    expect((await approve(await phone.stepUp("approve", id))).status).toBe(200);
+    expect(await statusOf(id)).toBe("executing");
+  });
+
+  it("the approver key still approves without naming params (the terminal shows them itself)", async () => {
+    const id = await pending();
+    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(200);
+    expect(await statusOf(id)).toBe("executing");
+  });
+
   it("without the device signature: refused with DEVICE_KEY, and that challenge is used up", async () => {
     const phone = await pairPhone(t);
     const id = await pending();

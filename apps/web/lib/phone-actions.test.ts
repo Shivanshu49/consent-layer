@@ -1,10 +1,16 @@
-import { DEVICE_HEADER, parseDeviceProof } from "@consent-layer/core/phone";
+import { createHash } from "node:crypto";
+import {
+  DEVICE_HEADER,
+  heldParamsMessage,
+  parseDeviceProof,
+} from "@consent-layer/core/phone";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { type KeyStore, type StoredKey, createDeviceKey } from "./device";
 import {
   approveWithPhone,
   denyWithPhone,
+  paramsHash,
   prepareApproval,
   pushServerKey,
   pushSubscribed,
@@ -13,6 +19,7 @@ import {
 } from "./phone-actions";
 
 const ID = "01KC0000000000000000000000";
+const SHOWN = "ab".repeat(32);
 
 /** IndexedDB's part, in memory (as in device.test.ts). */
 function memoryStore(): KeyStore {
@@ -81,7 +88,7 @@ describe("without a device key", () => {
   it("approving and reading params refuse with DEVICE_KEY, and nothing is sent", async () => {
     const sent = answering({});
     for (const call of [
-      () => approveWithPhone(ID, memoryStore()),
+      () => approveWithPhone(ID, SHOWN, memoryStore()),
       () => readParams(ID, memoryStore()),
     ]) {
       const err: unknown = await call().catch((e: unknown) => e);
@@ -120,6 +127,17 @@ describe("with a device key", () => {
   });
 });
 
+describe("the params shown", () => {
+  it("are named by the sha256 of core's held-params message, as the API computes it", async () => {
+    const params = { to: "bob@example.com", n: [1, { b: 2, a: 1 }] };
+    const expected = createHash("sha256")
+      .update(heldParamsMessage(params))
+      .digest("hex");
+    expect(await paramsHash(params)).toBe(expected);
+    expect(await paramsHash(JSON.parse(JSON.stringify(params)))).toBe(expected);
+  });
+});
+
 describe("user activation: run() asks for the passkey before anything it awaits", () => {
   it("prepareApproval gets the challenge with a proof; run() calls navigator.credentials.get at once", async () => {
     const sent = answering({
@@ -136,12 +154,14 @@ describe("user activation: run() asks for the passkey before anything it awaits"
         static parseCreationOptionsFromJSON = (o: unknown) => o;
       },
     );
-    const prepared = await prepareApproval(ID, await paired());
+    const prepared = await prepareApproval(ID, SHOWN, await paired());
     expect(sent).toHaveLength(1);
     expect(sent[0]!.url).toBe("/api/step-up");
+    // The challenge names the params this page showed.
     expect(JSON.parse(sent[0]!.init.body as string)).toEqual({
       op: "approve",
       target: ID,
+      content_hash: SHOWN,
     });
     expect(parseDeviceProof(header(sent[0]!.init) ?? "")).not.toBeNull();
     void prepared.run();

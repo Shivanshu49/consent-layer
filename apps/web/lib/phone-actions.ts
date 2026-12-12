@@ -1,4 +1,4 @@
-import { DEVICE_HEADER } from "@consent-layer/core/phone";
+import { DEVICE_HEADER, heldParamsMessage } from "@consent-layer/core/phone";
 import * as z from "zod/mini";
 import { ActionSchema, type Params, ParamsSchema } from "./actions";
 import { ApiError, api } from "./api";
@@ -38,16 +38,33 @@ const Challenge = z.object({
 });
 
 /**
- * The step-up challenge for approving `id` (asked for with the phone's request proof); run()
- * answers it with the phone's passkey and device key and approves.
+ * The sha256 of the held params this page shows (core's held-params message over them, as
+ * `GET /actions/:id/params` sent them): an approval names it, and the API refuses one that names
+ * anything but the held params. Throws for params canonical JSON cannot hold.
+ */
+export async function paramsHash(params: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(heldParamsMessage(params)),
+  );
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/**
+ * The step-up challenge for approving `id`, naming `shown` (paramsHash of the params the page
+ * showed), asked for with the phone's request proof; run() answers it with the phone's passkey
+ * and device key and approves.
  */
 export async function prepareApproval(
   id: string,
+  shown: string,
   store: KeyStore = browserStore,
 ): Promise<Prepared> {
   if (!(await deviceKey(store))) throw noKey();
   requireSupport();
-  const body = { op: "approve", target: id };
+  const body = { op: "approve", target: id, content_hash: shown };
   const challenge = await api("POST", "/step-up", Challenge, body, {
     headers: await proofHeaders("POST", "/step-up", body, store),
   });
@@ -66,7 +83,7 @@ export async function prepareApproval(
           challenge: challenge.options.challenge,
           op: "approve",
           target: id,
-          content_hash: null,
+          content_hash: shown,
           expires_at: challenge.expires_at,
         },
         store,
@@ -79,12 +96,13 @@ export async function prepareApproval(
   };
 }
 
-/** Approves `id` with this phone's passkey and device key. */
+/** Approves `id`, whose params the page showed (`shown`), with this phone's passkey and device key. */
 export async function approveWithPhone(
   id: string,
+  shown: string,
   store: KeyStore = browserStore,
 ): Promise<void> {
-  await (await prepareApproval(id, store)).run();
+  await (await prepareApproval(id, shown, store)).run();
 }
 
 /**

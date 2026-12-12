@@ -168,9 +168,14 @@ export class ActionsController {
   @Post("actions/:id/approve")
   @HttpCode(200)
   @Scopes("approver")
-  @StepUp({ op: "approve", target: routeId })
+  @StepUp({ op: "approve", target: routeId, shown: true })
   approve(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.actions.approve(parse(Ulid, id), req.consentVia);
+    // A phone's approval names the params it showed; the approver key's terminal shows them itself.
+    return this.actions.approve(
+      parse(Ulid, id),
+      req.consentVia,
+      req.consentShown,
+    );
   }
 
   /**
