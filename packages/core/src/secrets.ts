@@ -371,7 +371,10 @@ const Claims = z.strictObject({
   iat: z.int(),
   exp: z.int(),
   /** requestBinding() of the one request this token may make (approver tokens). */
-  req: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  req: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 
 /**
