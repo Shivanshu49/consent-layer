@@ -13,6 +13,8 @@ const ADDED =
   "Go back to your terminal and type activate to turn it on. You have 10 minutes. Then sign in here.";
 const USED =
   "This link was used or has expired. Run pnpm consent:enroll for a new one.";
+const LINUX =
+  "On Linux, the browser needs a passkey manager, such as Bitwarden, or Google Password Manager signed in to Chrome. Without one, Chrome asks only for a security key.";
 const NOT_ACTIVE =
   "This passkey is not active yet: answer the question in the terminal where you ran pnpm consent:enroll, then sign in.";
 
@@ -25,6 +27,7 @@ test("an enrolment link's code leaves the address bar at once, and is spent only
   await expect(page).toHaveURL(/\/enroll$/);
   expect(await page.evaluate(() => location.hash)).toBe("");
   await expect(page.getByRole("button", { name: "Add passkey" })).toBeVisible();
+  await expect(page.getByText(LINUX)).toBeVisible();
   await expectAccessible(page);
 
   // A second tab opened on the same link (a preview, a reload) before the first one pressed.
@@ -120,11 +123,29 @@ test("a cancelled passkey says so, and focus stays on the button", async ({
   await page.goto("/sign-in");
   const button = page.getByRole("button", { name: "Sign in with a passkey" });
   await button.click();
+  // A cancel and "no passkey for this address" look the same to the page.
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "No passkey was used. If you don't have one for this address yet, run pnpm consent:enroll.",
+  );
+  // Under it, the browser's own reason, for whoever is debugging.
+  await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();
+  await expect(button).toBeFocused();
+  await expect(button).not.toHaveAttribute("aria-busy");
+  await expectAccessible(page);
+});
+
+test("a cancelled passkey on /enroll says so, with the browser's reason under it", async ({
+  page,
+}) => {
+  const authenticator = await virtualAuthenticator(page);
+  await authenticator.setVerified(false);
+  const { url } = await enrolmentLink();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Add passkey" }).click();
   await expect(page.getByRole("main").getByRole("alert")).toHaveText(
     "Cancelled or timed out. Try again.",
   );
-  await expect(button).toBeFocused();
-  await expect(button).not.toHaveAttribute("aria-busy");
+  await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();
   await expectAccessible(page);
 });
 
@@ -170,7 +191,10 @@ test("an API error shows as plain text, capped at 300 characters", async ({
       route.fulfill({
         status: 400,
         contentType: "application/json",
-        body: JSON.stringify({ message: html + "y".repeat(5_000) }),
+        body: JSON.stringify({
+          message: html + "y".repeat(5_000),
+          code: "SOME_CODE",
+        }),
       }),
   );
   await page.goto("/sign-in");
@@ -180,6 +204,7 @@ test("an API error shows as plain text, capped at 300 characters", async ({
   const text = (await alert.textContent()) ?? "";
   expect(text).toHaveLength(300);
   expect(text.endsWith("y…")).toBe(true);
+  await expect(page.getByText("API refused: SOME_CODE")).toBeVisible();
   // Text, not markup: nothing was parsed or run.
   expect(await alert.evaluate((el) => el.childElementCount)).toBe(0);
   expect(await page.evaluate(() => "hacked" in window)).toBe(false);

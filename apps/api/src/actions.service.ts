@@ -23,7 +23,10 @@ import {
   decide,
   withGatewayHold,
   isTerminal,
+  heldParamsHash,
   maskCredentials,
+  TOO_LARGE,
+  omittedValues,
   secretsFilesIn,
   redactParams,
   statusesThatCanBecome,
@@ -235,6 +238,8 @@ export class ActionsService {
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
+    /** Called after a new ask is committed (web push); must not throw or wait. */
+    private readonly notify: () => void = () => undefined,
   ) {}
 
   close(): void {
@@ -517,6 +522,7 @@ export class ActionsService {
     );
 
     if (created) this.schedule(row);
+    if (created && row.status === "pending_approval") this.notify();
     return {
       id: row.id,
       decision: row.decision,
@@ -605,7 +611,11 @@ export class ActionsService {
     return view(row);
   }
 
-  async approve(id: string, via?: Via): Promise<ActionView> {
+  /**
+   * `shown`: the hash of the params the trusted display showed (core `heldParamsMessage` over them as
+   * `GET /actions/:id/params` sends them). Refused unless it is the held params' own.
+   */
+  async approve(id: string, via?: Via, shown?: string): Promise<ActionView> {
     const { row, conflict } = await this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
@@ -620,6 +630,24 @@ export class ActionsService {
           conflict: "Cannot approve: the approval window has closed",
         };
       }
+      let held: { params: unknown; omitted?: number } | undefined;
+      try {
+        held = this.heldParams(row);
+      } catch {
+        // Tampered or copied from another action (AAD): nothing to approve, and never run.
+        return {
+          row,
+          conflict: "Cannot approve: its stored params could not be read",
+        };
+      }
+      // Too large for either trusted display to show in full: it can only be denied.
+      if (held?.omitted)
+        return { row, conflict: `Cannot approve: ${TOO_LARGE}` };
+      if (!shown || shown !== heldParamsHash(held?.params))
+        return {
+          row,
+          conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
+        };
       const approved = await this.move(
         tx,
         row,
@@ -990,6 +1018,7 @@ export class ActionsService {
   async revokeGateway(
     id: string,
     via?: Via,
+    shown?: string,
   ): Promise<{
     id: string;
     confirmed: false;
@@ -999,6 +1028,7 @@ export class ActionsService {
     return this.db.transaction(async (tx) => {
       // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
       await this.killSwitch(tx, "update");
+      if (via?.via === "token") await this.policies.checkGateway(tx, id, shown);
       const [gateway] = await tx
         .update(gateways)
         .set({ confirmedAt: null })
@@ -1127,6 +1157,22 @@ export class ActionsService {
   }
 
   /**
+   * A held action's params as `params()` sends them (known credentials masked); undefined if
+   * none are held. Throws if they cannot be decrypted.
+   */
+  private heldParams(row: ActionRow) {
+    if (!row.paramsCiphertext) return undefined;
+    const raw = openParams(this.env.dataKey, row.id, row);
+    const params = maskCredentials(raw);
+    const omitted = Math.max(omittedValues(raw), omittedValues(params));
+    return {
+      params,
+      secrets_files: secretsFilesIn(raw).files,
+      ...(omitted ? { omitted } : {}),
+    };
+  }
+
+  /**
    * The approval view's payload: a held action's params, decrypted, every one of them (core
    * maskCredentials masks only known credential formats), and the secrets files it names (shown
    * under a warning). Nothing once the action has ended: its params are gone.
@@ -1135,19 +1181,15 @@ export class ActionsService {
     held: boolean;
     params?: unknown;
     secrets_files?: string[];
+    omitted?: number;
   }> {
     const [row] = await this.db
       .select()
       .from(actions)
       .where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
-    if (!row.paramsCiphertext) return { held: false };
-    const params = openParams(this.env.dataKey, row.id, row);
-    return {
-      held: true,
-      params: maskCredentials(params),
-      secrets_files: secretsFilesIn(params).files,
-    };
+    const held = this.heldParams(row);
+    return held ? { held: true, ...held } : { held: false };
   }
 
   async ping(): Promise<void> {

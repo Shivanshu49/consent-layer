@@ -122,7 +122,11 @@ consent-layer/
 - **Met:** the undo window is covered by the delay-queue integration tests, and the injected send is held in `examples/injection-demo` (P1.6). Default manifests moved to the backlog.
 
 ### Phase 2: Approvals app + dev launch (Weeks 5–8)
-- [ ] PWA: web push, exact previews, "why am I asked?"
+- [x] PWA: web push, exact previews, "why am I asked?" (P2.1b, P2.1c and P2.1b2b, done 2026-12-12: the phone shows every param as the terminal does, approves with its passkey and device key, and gets empty pushes)
+- [ ] Agent-native adapters (milestone after P2.1b2b): an agent's built-in tools go through the same rules, inbox, approvals and audit as gateway calls. Today they bypass Consent Layer.
+  - [ ] First, a Claude Code `PreToolUse` hook: it sends each built-in tool call (Bash, Write, Edit, WebFetch and others) to the API as a proposal, waits for the decision, and allows or blocks the call.
+  - To settle in its plan: a hook has a time limit, so an ASK that outlasts it is blocked with its action id, and the identical call is allowed once after approval; what a DELAY does in a hook; fail closed (API unreachable: reads only, as the gateway); calls Claude Code already sends through the gateway (`mcp__consent-layer__*`) are not proposed twice; the hook's settings and script become protected paths, since an agent that can edit them can remove the hook.
+- [ ] P2.1b2c (after the agent-native adapters): once a phone is paired, approving, turning the kill switch off and confirming rules need the phone; the approver key is kept for enrolment and recovery, and the phone gets screens for kill switch off, revisions and gateways.
 - [ ] Timeline with revert
 - [ ] Plain-English → JSON policies
 - [ ] `npx consent-layer init`
@@ -161,6 +165,7 @@ consent-layer/
 - **Done when:** first 10 paying teams
 
 ### Backlog (unscheduled; do not build yet)
+- [ ] The gateway and CLIs verify API replies (signed by the API) so a stand-in API on the port can't answer ALLOW.
 - [ ] Manifest undo spec (how to reverse an action), so the timeline's Revert can follow.
 - [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
 - [ ] FIDO MDS (the FIDO Alliance Metadata Service) for authenticator metadata: name authenticators from signed metadata instead of `consent:enroll`'s built-in table of 12 AAGUIDs (the community AAGUID list is unlicensed and is emptied on 2027-01-06), and consider requesting attestation so an AAGUID can be checked, not just reported.
@@ -189,6 +194,7 @@ consent-layer/
 - [ ] Enrolment by pasted code instead of a link fragment (P2.1b review): the page removes the code from the address bar once it has loaded, but the browser's history can keep the full link (the code is single-use and lasts 10 minutes).
 - [ ] `pnpm consent:audit acknowledge` (P2.1c review): approver-only, typed word, records the acknowledgement in the audit chain, for an anchor-file problem after a crash.
 - [ ] Timeline order by server insert sequence, not gateway ULID time (offline replays and clock skew can place rows inside already-loaded pages) (P2.1c re-check).
+- [ ] Turn off notifications in the app (P2.1b2b Task 7 review): a "Turn off notifications" button on the phone that unsubscribes the browser and deletes its subscription in the API, audited `push.unsubscribed` with reason `user`. Today notifications are turned off only in the browser's settings, and the API deletes the subscription when the push service answers 404 or 410 (`gone`).
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 
 > Targets and prices are working estimates; revise after launch data.

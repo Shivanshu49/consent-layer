@@ -7,6 +7,7 @@ import {
   type RevisionView,
   diffPolicySets,
   effectivePolicySet,
+  gatewayHash,
   policySetHash,
 } from "@consent-layer/core";
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
@@ -24,6 +25,16 @@ type RevisionRow = typeof policyRevisions.$inferSelect;
 const POLICY_LOCK = 0x434c0002;
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
+
+function gatewayView(g: typeof gateways.$inferSelect) {
+  return {
+    id: g.id,
+    confirmed: Boolean(g.confirmedAt),
+    confirmed_at: iso(g.confirmedAt),
+    first_seen_at: g.firstSeenAt.toISOString(),
+    last_seen_at: g.lastSeenAt.toISOString(),
+  };
+}
 
 function viewOf(row: RevisionRow): RevisionView {
   return {
@@ -196,7 +207,7 @@ export class PoliciesService {
    * Approver scope: dismisses a pending revision (say, a forged one that denies everything). This
    * loosens (its denies and limits stop applying), so a session needs a passkey proof for it.
    */
-  async reject(id: string, via?: Via): Promise<RevisionView> {
+  async reject(id: string, via?: Via, shown?: string): Promise<RevisionView> {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
@@ -210,6 +221,10 @@ export class PoliciesService {
         )
         .returning();
       if (row) {
+        if (via?.via === "token" && row.contentHash !== shown)
+          throw new ConflictError(
+            "Cannot reject: the rules differ from those you reviewed. Review them again.",
+          );
         await this.record(tx, "policies.rejected", "user", {
           revision_id: row.id,
           content_hash: row.contentHash,
@@ -309,18 +324,25 @@ export class PoliciesService {
       .select()
       .from(gateways)
       .orderBy(desc(gateways.lastSeenAt));
-    return rows.map((g) => ({
-      id: g.id,
-      confirmed: Boolean(g.confirmedAt),
-      confirmed_at: iso(g.confirmedAt),
-      first_seen_at: g.firstSeenAt.toISOString(),
-      last_seen_at: g.lastSeenAt.toISOString(),
-    }));
+    return rows.map(gatewayView);
+  }
+
+  /** Hold the row until the change commits so a new sighting cannot race the review. */
+  async checkGateway(tx: Tx, id: string, shown?: string) {
+    const [row] = await tx
+      .select()
+      .from(gateways)
+      .where(eq(gateways.id, id))
+      .for("update");
+    if (!row) throw new NotFoundError(`No gateway ${id}`);
+    if (gatewayHash(gatewayView(row)) !== shown)
+      throw new ConflictError("The gateway changed. Review it again.");
   }
 
   /** Approver scope: this gateway shares the user's limits from now on. */
-  async confirmGateway(id: string, via?: Via) {
+  async confirmGateway(id: string, via?: Via, shown?: string) {
     return this.db.transaction(async (tx) => {
+      if (via?.via === "token") await this.checkGateway(tx, id, shown);
       const [row] = await tx
         .update(gateways)
         .set({ confirmedAt: new Date(this.now()) })

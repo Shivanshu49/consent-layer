@@ -10,6 +10,7 @@ import {
   auditKeyFile,
   CredentialFileName,
   forwarderSecretFile,
+  vapidKeyFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
   loadServiceSecret,
@@ -18,6 +19,7 @@ import {
   readSecretFile,
   sessionSecretFile,
   signServiceToken,
+  requestBinding,
   verifyServiceToken,
   looksLikeCredential,
   secretsInConfig,
@@ -151,10 +153,15 @@ describe("token scopes", () => {
 
   it("never accepts a gateway token as an approver token, or the reverse, even with one key", () => {
     const gateway = signServiceToken(secret, "gateway");
-    const approver = signServiceToken(secret, "approver");
+    const binding = requestBinding("GET", "/actions");
+    const approver = signServiceToken(secret, "approver", Date.now(), binding);
     expect(verifyServiceToken(secret, gateway, "gateway")).toBe(true);
-    expect(verifyServiceToken(secret, approver, "approver")).toBe(true);
-    expect(verifyServiceToken(secret, gateway, "approver")).toBe(false);
+    expect(
+      verifyServiceToken(secret, approver, "approver", Date.now(), binding),
+    ).toBe(true);
+    expect(
+      verifyServiceToken(secret, gateway, "approver", Date.now(), binding),
+    ).toBe(false);
     expect(verifyServiceToken(secret, approver, "gateway")).toBe(false);
   });
 
@@ -168,6 +175,90 @@ describe("token scopes", () => {
       JSON.stringify({ sub: "approver", iat: now, exp: now + 1000 }),
     ).toString("base64url");
     expect(verifyServiceToken(secret, `${edited}.${sig}`, "approver")).toBe(
+      false,
+    );
+  });
+});
+
+describe("request binding", () => {
+  const secret = randomBytes(32);
+  const ID = "01KC0000000000000000000000";
+  const bound = (method: string, path: string, body?: unknown) =>
+    signServiceToken(
+      secret,
+      "approver",
+      Date.now(),
+      requestBinding(method, path, body),
+    );
+  const verifiesFor = (
+    token: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ) =>
+    verifyServiceToken(
+      secret,
+      token,
+      "approver",
+      Date.now(),
+      requestBinding(method, path, body),
+    );
+
+  it("gives identical approver requests signed in the same millisecond distinct token ids", () => {
+    const now = Date.now();
+    const binding = requestBinding("POST", "/kill-switch", { on: false });
+    const issue = () => signServiceToken(secret, "approver", now, binding);
+    const first = issue();
+    const second = issue();
+    expect(first === second).toBe(false);
+    for (const token of [first, second])
+      expect(verifyServiceToken(secret, token, "approver", now, binding)).toBe(
+        true,
+      );
+  });
+
+  it("a bound token verifies only for its own method, path with query and body", () => {
+    const approve = bound("POST", `/actions/${ID}/approve`);
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/approve`)).toBe(true);
+    // A POST without a body is {} on both sides; keys in any order are one body.
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/approve`, {})).toBe(
+      true,
+    );
+    expect(verifiesFor(approve, "POST", `/actions/${ID}/deny`)).toBe(false);
+    expect(verifiesFor(approve, "GET", `/actions/${ID}/approve`)).toBe(false);
+    expect(
+      verifiesFor(approve, "POST", `/actions/${ID}/approve`, { x: 1 }),
+    ).toBe(false);
+    const confirm = bound("POST", "/policies/revisions/r/confirm", {
+      content_hash: "a",
+      note: "b",
+    });
+    expect(
+      verifiesFor(confirm, "POST", "/policies/revisions/r/confirm", {
+        note: "b",
+        content_hash: "a",
+      }),
+    ).toBe(true);
+    const page = bound("GET", "/actions?after=a");
+    expect(verifiesFor(page, "GET", "/actions?after=a")).toBe(true);
+    expect(verifiesFor(page, "GET", "/actions?after=b")).toBe(false);
+    expect(verifiesFor(page, "GET", "/actions")).toBe(false);
+  });
+
+  it("a GET has no body, whatever is passed", () => {
+    expect(requestBinding("GET", "/audit", { a: 1 })).toBe(
+      requestBinding("GET", "/audit"),
+    );
+  });
+
+  it("requires a binding from both the approver token and its verifier", () => {
+    const plain = signServiceToken(secret, "approver");
+    expect(verifiesFor(plain, "GET", "/actions")).toBe(false);
+    expect(verifyServiceToken(secret, plain, "approver")).toBe(false);
+    const page = bound("GET", "/actions");
+    expect(verifyServiceToken(secret, page, "approver")).toBe(false);
+    // A binding no request can have (the API's answer to a body it can't bind) matches nothing.
+    expect(verifyServiceToken(secret, page, "approver", Date.now(), "")).toBe(
       false,
     );
   });
@@ -213,6 +304,12 @@ describe("approver secret file", () => {
     expect(
       forwarderSecretFile({ CONSENT_FORWARDER_SECRET_FILE: "/f" }, "/home/u"),
     ).toBe("/f");
+    expect(vapidKeyFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/vapid.key",
+    );
+    expect(vapidKeyFile({ CONSENT_VAPID_KEY_FILE: "/v" }, "/home/u")).toBe(
+      "/v",
+    );
   });
 
   it("reads a 0600 key file and refuses one others can read", () => {

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { type Manifest, tokenize } from "./manifest.js";
+import { REDACTED } from "./describe.js";
 import { isPathName } from "./protected-paths.js";
 
-export const REDACTED = "[redacted]";
+export { REDACTED };
 const MAX_STRING = 200;
 const MAX_ITEMS = 20;
 const MAX_DEPTH = 3;

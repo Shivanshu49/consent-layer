@@ -15,6 +15,9 @@ import {
   type ProposeResponse,
   ProposeResponseSchema,
   RevisionViewSchema,
+  gatewayHash,
+  heldParamsHash,
+  requestBinding,
   signServiceToken,
 } from "@consent-layer/core";
 import pg from "pg";
@@ -23,6 +26,8 @@ import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import type { ApiEnv } from "../src/env.js";
+import type { PushTransport } from "../src/push.js";
+import { newVapidKey, parseVapidKey } from "../src/web-push.js";
 
 /** Where the approvals app is served in tests (the passkey origin). */
 export const WEB_ORIGIN = "http://localhost:3000";
@@ -111,11 +116,14 @@ export async function startTestApi({
   env: overrides = {},
   realTimers = false,
   freshDatabase = false,
+  pushTransport,
 }: {
   env?: Partial<ApiEnv>;
   realTimers?: boolean;
   /** A database of its own (for tests that tamper with the audit log). */
   freshDatabase?: boolean;
+  /** Where the API's pushes go; the real fetch by default (no test subscribes). */
+  pushTransport?: PushTransport;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
   if (freshDatabase) {
@@ -142,9 +150,9 @@ export async function startTestApi({
     auditKey: randomBytes(32),
     sessionSecret: randomBytes(32),
     forwarderSecret: randomBytes(32),
+    vapidKey: parseVapidKey(newVapidKey()),
     webOrigins: [WEB_ORIGIN],
     rpId: "localhost",
-    browserApprovals: true,
     // An anchor file of its own per test API.
     auditAnchorFile: join(
       mkdtempSync(join(tmpdir(), "consent-anchor-")),
@@ -164,6 +172,7 @@ export async function startTestApi({
   const timers = new StubTimers();
   const api = await createApi(env, {
     logLevels: ["error", "warn"],
+    ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });
   await api.app.listen(0, "127.0.0.1");
@@ -171,9 +180,16 @@ export async function startTestApi({
   // The owner: tests inspect (and tamper with) the database through it.
   const sql = new pg.Pool({ connectionString: urlFor(database) });
 
+  // Approver tokens are bound to their one request, as the CLIs sign them.
   const tokens = {
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
-    approver: () => signServiceToken(env.approverSecret, "approver"),
+    approver: (method: string, path: string, body?: unknown) =>
+      signServiceToken(
+        env.approverSecret,
+        "approver",
+        Date.now(),
+        requestBinding(method, path, body),
+      ),
   };
   /** As the gateway by default; pass a token (or null for none) to test the guard. */
   const call = async (
@@ -196,14 +212,21 @@ export async function startTestApi({
   };
   /** As the user: approve, deny, cancel, read, kill switch. */
   const user = (method: "GET" | "POST", path: string, body?: unknown) =>
-    call(method, path, body, tokens.approver());
+    call(method, path, body, tokens.approver(method, path, body));
   const ok = async (
     method: "GET" | "POST",
     path: string,
     body?: unknown,
     as: keyof typeof tokens = "gateway",
   ) => {
-    const reply = await call(method, path, body, tokens[as]());
+    const reply = await call(
+      method,
+      path,
+      body,
+      as === "approver"
+        ? tokens.approver(method, path, body)
+        : tokens.gateway(),
+    );
     if (reply.status !== 200)
       throw new Error(
         `${method} ${path}: ${reply.status} ${JSON.stringify(reply.body)}`,
@@ -248,6 +271,22 @@ export async function startTestApi({
     tokens,
     call,
     user,
+    approve: async (id: string) => {
+      const { params } = await api.service.params(id);
+      return user("POST", `/actions/${id}/approve`, {
+        content_hash: heldParamsHash(params),
+      });
+    },
+    changeGateway: async (id: string, op: "confirm" | "revoke") => {
+      const { body } = await user("GET", "/gateways");
+      const gateway = (body as Parameters<typeof gatewayHash>[0][]).find(
+        (g) => g.id === id,
+      );
+      if (!gateway) throw new Error("Unknown test gateway");
+      return user("POST", `/gateways/${id}/${op}`, {
+        content_hash: gatewayHash(gateway),
+      });
+    },
     clock: {
       now: () => now,
       advance: (ms: number) => {
@@ -351,7 +390,7 @@ export async function startTestApi({
     reset: async () => {
       await sql.query("truncate actions, policy_revisions, gateways");
       await sql.query(
-        "truncate auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups",
+        "truncate push_subscriptions, auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
       );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.

@@ -28,6 +28,8 @@ const server = createServer((req, res) => {
               transports: ["internal"],
               created_at: "2026-11-28T10:00:00.000Z",
               activated_at: null,
+              channel: "desktop",
+              device_key: null,
             },
           }
         : {},

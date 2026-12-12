@@ -1,7 +1,10 @@
 import {
+  DEVICE_HEADER,
   IllegalTransitionError,
+  ReviewedContentSchema,
   type TokenScope,
-  verifyServiceToken,
+  requestBinding,
+  verifiedServiceClaims,
 } from "@consent-layer/core";
 import {
   type ArgumentsHost,
@@ -17,9 +20,13 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
-import type { LooseningOp, StepUps, Via } from "./step-up.js";
+import { type Db, approverTokensSeen } from "./db.js";
+import { type DeviceKeys, deviceKeyRefused } from "./device.js";
+import { ref } from "./enrollments.js";
+import { type LooseningOp, NAMED, type StepUps, type Via } from "./step-up.js";
 import {
   ConflictError,
   NotFoundError,
@@ -31,6 +38,7 @@ const SCOPES = "consent-layer/scopes";
 const BEARER_ONLY = "consent-layer/bearer-only";
 const STEP_UP = "consent-layer/step-up";
 const EFFECT = "consent-layer/effect";
+const DEVICE_PROOF = "consent-layer/device-proof";
 /** The route metadata TokenGuard reads (tests walk every route with it). */
 export const ROUTE_METADATA = {
   PUBLIC,
@@ -38,6 +46,7 @@ export const ROUTE_METADATA = {
   BEARER_ONLY,
   STEP_UP,
   EFFECT,
+  DEVICE_PROOF,
 } as const;
 const ALL_SCOPES: readonly TokenScope[] = ["gateway", "approver"];
 
@@ -62,6 +71,16 @@ export interface ScopedRequest {
   consentSession?: SessionInfo;
   /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
   consentVia?: Via;
+  /** Set by TokenGuard when a session sent a valid device proof (@DeviceProof routes). */
+  consentDevice?: { passkeyId: string; fingerprint: string };
+  /**
+   * Set by TokenGuard on a `shown` @StepUp route: the held params' hash the phone's challenge
+   * named (what it showed). The route refuses unless it is the held params' own.
+   */
+  consentShown?: string;
+  /** The path and query as the API received them (Express). */
+  originalUrl?: string;
+  url?: string;
 }
 
 export interface StepUpSpec {
@@ -70,6 +89,11 @@ export interface StepUpSpec {
   target: (req: ScopedRequest) => string;
   /** Bind the proof to the body's `content_hash` too (policy revisions). */
   hash?: boolean;
+  /**
+   * The challenge must name the hash of the params the phone was shown (approve); it reaches the
+   * route as `consentShown`.
+   */
+  shown?: boolean;
   /** Only when this holds (the kill switch: only turning it off). */
   when?: (req: ScopedRequest) => boolean;
 }
@@ -91,12 +115,20 @@ export type SessionEffect = "none" | "tightens";
  */
 export const Effect = (effect: SessionEffect) => SetMetadata(EFFECT, effect);
 
+/**
+ * A route a session may call only with a paired phone's request proof (`x-consent-device`, signed
+ * by its device key over this method, path and body): the held params, step-up challenges. A
+ * desktop session has no device key, so it gets 403 `DEVICE_KEY`. `"optional"` (deny): a session
+ * may call it without a proof, but a proof it sends must verify, and the audit then names the
+ * phone (`via: "device"`); a bad proof is refused, never taken as a session-only request. The
+ * approver key's Bearer token needs none.
+ */
+export const DeviceProof = (need: "required" | "optional" = "required") =>
+  SetMetadata(DEVICE_PROOF, need);
+
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const routeId = (req: ScopedRequest) => req.params?.id ?? "";
-
-export const BROWSER_APPROVALS_OFF =
-  "Approving and loosening from the browser are off (CONSENT_BROWSER_APPROVALS=off): use the approver key from your own terminal";
 
 /** Looks up the session behind a request's cookie. */
 export type SessionLookup = (
@@ -155,10 +187,11 @@ interface HttpResponse {
 
 /**
  * Every route needs `Authorization: Bearer <token>` of one of its @Scopes, each verified with its
- * own secret. A valid token of another scope is a 403 (a gateway token cannot approve), anything
+ * own secret (an approver token only for the request it was signed for). A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
  * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
- * CSRF checks; never as the gateway.
+ * CSRF checks, and on @DeviceProof routes with a paired phone's request proof; never as the
+ * gateway.
  */
 export class TokenGuard implements CanActivate {
   constructor(
@@ -166,9 +199,9 @@ export class TokenGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly sessions: SessionLookup = () => Promise.resolve(null),
     private readonly webOrigins: readonly string[] = [],
-    private readonly stepUps?: StepUps,
-    /** CONSENT_BROWSER_APPROVALS=off: no step-up operation from a session, proof or not. */
-    private readonly browserApprovals = true,
+    private readonly stepUps?: Pick<StepUps, "verify">,
+    private readonly devices?: DeviceKeys,
+    private readonly db?: Db,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -202,6 +235,15 @@ export class TokenGuard implements CanActivate {
         req.consentScope = "approver";
         req.consentSession = session;
         req.consentVia = { via: "session" };
+        const device = this.reflector.get<"required" | "optional" | undefined>(
+          DEVICE_PROOF,
+          context.getHandler(),
+        );
+        if (
+          device === "required" ||
+          (device === "optional" && req.headers[DEVICE_HEADER] !== undefined)
+        )
+          await this.deviceProof(req);
         await this.stepUp(spec, req, session);
         return true;
       }
@@ -210,20 +252,61 @@ export class TokenGuard implements CanActivate {
       typeof header === "string" && header.startsWith("Bearer ")
         ? header.slice("Bearer ".length)
         : undefined;
-    const verifies = (scope: TokenScope) =>
-      verifyServiceToken(this.secrets[scope], token, scope);
-    const scope = allowed.find(verifies);
-    if (scope) {
+    // An approver token is good for the one request it was signed for (requestBinding).
+    let request = "";
+    try {
+      request = requestBinding(
+        req.method,
+        req.originalUrl ?? req.url ?? "",
+        req.body,
+      );
+    } catch {
+      // A body canonical JSON cannot hold: no token is bound to it.
+    }
+    for (const scope of ALL_SCOPES) {
+      const claims = verifiedServiceClaims(
+        this.secrets[scope],
+        token,
+        scope,
+        Date.now(),
+        scope === "approver" ? request : undefined,
+      );
+      if (!claims) continue;
+      if (!allowed.includes(scope))
+        throw new ForbiddenException(
+          `A ${scope} token is not allowed to do this`,
+        );
+      if (scope === "approver") {
+        if (!claims.jti || !this.db) throw new UnauthorizedException();
+        const fresh = await this.db
+          .insert(approverTokensSeen)
+          .values({ id: claims.jti, expiresAt: new Date(claims.exp) })
+          .onConflictDoNothing()
+          .returning({ id: approverTokensSeen.id });
+        if (!fresh.length || claims.exp <= Date.now())
+          throw new UnauthorizedException("Invalid or expired token");
+        req.consentVia = { via: "token" };
+      }
       req.consentScope = scope;
-      if (scope === "approver") req.consentVia = { via: "token" };
       return true;
     }
-    const other = ALL_SCOPES.find((s) => !allowed.includes(s) && verifies(s));
-    if (other)
-      throw new ForbiddenException(
-        `A ${other} token is not allowed to do this`,
-      );
     throw new UnauthorizedException("Invalid or expired token");
+  }
+
+  /** For a session on a @DeviceProof route: the phone's proof for exactly this request. */
+  private async deviceProof(req: ScopedRequest): Promise<void> {
+    if (!this.devices) throw deviceKeyRefused();
+    const header = req.headers[DEVICE_HEADER];
+    const device = await this.devices.verifyRequest(
+      typeof header === "string" ? header : undefined,
+      {
+        method: req.method,
+        path: req.originalUrl ?? req.url ?? "",
+        body: req.method === "GET" ? null : (req.body ?? {}),
+      },
+    );
+    req.consentDevice = device;
+    req.consentVia = { via: "device", device: ref(device.fingerprint) };
   }
 
   /**
@@ -242,23 +325,37 @@ export class TokenGuard implements CanActivate {
       req.body = rest;
     }
     if (!spec || (spec.when && !spec.when(req))) return;
-    if (!this.browserApprovals)
-      throw new ForbiddenException(BROWSER_APPROVALS_OFF);
     if (!this.stepUps) throw new ForbiddenException("Step-up is unavailable");
-    const hash = spec.hash
-      ? isRecord(req.body) && typeof req.body.content_hash === "string"
-        ? req.body.content_hash
-        : ""
-      : undefined;
-    const { credential } = await this.stepUps.verify(
+    const hash = spec.shown
+      ? NAMED
+      : spec.hash
+        ? isRecord(req.body) && typeof req.body.content_hash === "string"
+          ? req.body.content_hash
+          : ""
+        : undefined;
+    const { via, contentHash } = await this.stepUps.verify(
       session,
       proof,
       spec.op,
       spec.target(req),
       hash,
     );
-    req.consentVia = { via: "passkey", credential };
+    if (spec.shown) {
+      if (!contentHash)
+        throw new ForbiddenException(
+          "Missing approval hash. Review the action again.",
+        );
+      req.consentShown = contentHash;
+    }
+    req.consentVia = via;
   }
+}
+
+/** Bearer requests bind their reviewed content in the signed body. */
+export function terminalHash(req: ScopedRequest): string | undefined {
+  return req.consentVia?.via === "token"
+    ? parse(ReviewedContentSchema, req.body).content_hash
+    : undefined;
 }
 
 /** Zod-validates external input; the error names paths and rules, never the values. */
@@ -314,6 +411,34 @@ export class ErrorFilter implements ExceptionFilter {
         .json({ message: "Consent Layer could not process this request" });
     }
   }
+}
+
+const requestLogger = new Logger("Request");
+
+/**
+ * One JSON line per request once it ends: method, path, status and milliseconds (`aborted` when
+ * the client left first). Never the query string (it can carry an enrolment handle), the body or
+ * a header. JSON.stringify escapes control characters.
+ */
+export function requestLog(
+  log: (line: string) => void = (line) => requestLogger.log(line),
+) {
+  return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const start = performance.now();
+    const path = (req.url ?? "").split("?", 1)[0]!.slice(0, 200);
+    res.once("close", () =>
+      log(
+        JSON.stringify({
+          method: req.method,
+          path,
+          status: res.statusCode,
+          ms: Math.round(performance.now() - start),
+          ...(res.writableFinished ? {} : { aborted: true }),
+        }),
+      ),
+    );
+    next();
+  };
 }
 
 /** Body-parser errors happen before Nest's filters; keep their messages (which quote the body) out. */

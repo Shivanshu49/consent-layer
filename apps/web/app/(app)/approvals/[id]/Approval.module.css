@@ -1,0 +1,100 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  max-width: 44rem;
+}
+
+.alert {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.alert:empty {
+  display: none;
+}
+
+.detail {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.skeleton {
+  align-self: stretch;
+  height: 20rem;
+  border-radius: var(--radius-control);
+  background: var(--skeleton);
+}
+
+/* The terminal's lines: its padding kept, long values wrapped rather than cut off-screen. */
+.lines {
+  align-self: stretch;
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+/* A wrapped line continues at the value column (12 characters), as the terminal lays it out. */
+.line {
+  display: block;
+  padding-left: 12ch;
+  text-indent: -12ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repair {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-strong);
+  overflow-wrap: anywhere;
+}
+
+/* Stays in view at the bottom of the screen while the lines scroll. */
+.decide {
+  position: sticky;
+  bottom: 0;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+/* The commands wrap here rather than run off a phone's screen. */
+.repair code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Every param could not be read: what that means, and Retry. */
+.incomplete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}

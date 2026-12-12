@@ -1,0 +1,66 @@
+/* Native list numbers: `list-style: none` would drop the list for VoiceOver in Safari. */
+.steps {
+  margin: 0;
+  padding-left: 1.5em;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.steps li {
+  padding-left: var(--space-1);
+}
+.steps li::marker {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* The one main action, with its error above it so the button does not move. On a phone it sits
+   at the bottom of the screen, in the thumb's reach. */
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+@media (max-width: 40rem) {
+  .actions {
+    margin-top: auto;
+  }
+}
+
+.pairing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 2.5rem;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+  font-variant-numeric: slashed-zero;
+  text-align: center;
+  padding: var(--space-5) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--code-bg);
+}
+
+.label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-weight: 600;
+}
+
+/* 16 px text: iOS zooms into anything smaller. */
+.field {
+  min-height: var(--decision-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}

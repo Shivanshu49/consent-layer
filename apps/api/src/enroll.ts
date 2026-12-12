@@ -1,10 +1,11 @@
 /**
- * `pnpm consent:enroll [--reset]`: prints a one-time link that adds a passkey to the approvals
- * app, waits for the passkey, shows what it says it is and asks whether to activate it. A new
- * passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It signs
- * with the approver key, so run it from your own shell, never one an agent controls, and open the
- * link in a browser profile no agent controls. `--reset` first removes every passkey and session
- * (a lost or stolen device).
+ * `pnpm consent:enroll [--phone [--light] [--show-link]] [--reset]`: prints a one-time link that adds a passkey to the
+ * approvals app, waits for the passkey, shows what it says it is and asks whether to activate it.
+ * A new passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It
+ * signs with the approver key, so run it from your own shell, never one an agent controls, and open
+ * the link in a browser profile no agent controls. `--phone` pairs a phone instead: a QR code of a
+ * `/pair` link (`--light` draws it for a light terminal background; the link as text only with
+ * `--show-link`), and the code the phone then shows, typed here. `--reset` first removes every passkey and session (a lost or stolen device).
  */
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,8 +17,10 @@ import {
   parseWebOrigins,
   readKeyFile,
 } from "@consent-layer/core";
+import { renderUnicodeCompact } from "uqr";
 import { z } from "zod";
-import { approverClient } from "./approver-client.js";
+import { ApiError, approverClient } from "./approver-client.js";
+import { cliEnv } from "./cli-env.js";
 import { knownProvider } from "./passkey-providers.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
@@ -40,6 +43,11 @@ export const PasskeySchema = z.object({
   transports: z.array(z.string()),
   created_at: z.string().nullable(),
   activated_at: z.string().nullable(),
+  channel: z.enum(["desktop", "phone"]),
+  device_key: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
 });
 export type Passkey = z.infer<typeof PasskeySchema>;
 const Status = z.discriminatedUnion("status", [
@@ -58,12 +66,16 @@ interface Connection {
   approverSecret: Buffer;
 }
 
-/** Issues the one-time link (after removing every passkey and session, with `reset`). */
+/**
+ * Issues the one-time link (after removing every passkey and session, with `reset`); a phone
+ * pairing link with `phone`.
+ */
 export async function enroll({
   apiUrl,
   approverSecret,
   reset = false,
-}: Connection & { reset?: boolean }): Promise<
+  phone = false,
+}: Connection & { reset?: boolean; phone?: boolean }): Promise<
   z.infer<typeof IssuedSchema> & { removed?: z.infer<typeof Removed> }
 > {
   const call = approverClient(apiUrl, approverSecret);
@@ -71,19 +83,27 @@ export async function enroll({
     ? Removed.parse(await call("POST", "/enrollments/reset"))
     : undefined;
   return {
-    ...IssuedSchema.parse(await call("POST", "/enrollments")),
+    ...IssuedSchema.parse(
+      await call(
+        "POST",
+        "/enrollments",
+        phone ? { channel: "phone" } : undefined,
+      ),
+    ),
     ...(removed ? { removed } : {}),
   };
 }
 
 /**
- * The link the API sent, if it is exactly `<an approvals app origin>/enroll#<code>`: something else
- * answering on the API's port (started while the API was down) cannot send you to another site,
- * or put escape sequences on your terminal.
+ * The link the API sent, if it is exactly `<an approvals app origin><path>#<code>` (`/enroll`, or
+ * `/pair` for a phone): something else answering on the API's port (started while the API was
+ * down) cannot send you to another site, or put escape sequences on your terminal.
  */
 export function enrollmentLink(
   url: string,
   origins: readonly string[],
+  path: "/enroll" | "/pair" = "/enroll",
+  originsFrom: "environment" | ".env" | "default" = "default",
 ): string {
   let parsed: URL | undefined;
   try {
@@ -91,21 +111,104 @@ export function enrollmentLink(
   } catch {
     // refused below
   }
+  // A well-formed link for an origin this terminal doesn't expect: CONSENT_WEB_ORIGINS differs.
+  if (
+    parsed?.href === url &&
+    /^https?:$/.test(parsed.protocol) &&
+    !origins.includes(parsed.origin)
+  )
+    throw new Error(
+      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (in .env, or exported in both), restart the API, then run pnpm consent:enroll${path === "/pair" ? " --phone" : ""} again.`,
+    );
   if (
     !parsed ||
     parsed.href !== url ||
     !origins.includes(parsed.origin) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
-    parsed.pathname !== "/enroll" ||
+    parsed.pathname !== path ||
     parsed.search !== "" ||
     !/^#[A-Za-z0-9_-]{43}$/.test(parsed.hash)
   )
     throw new Error(
-      `The API sent a link that is not ${origins.join(" or ")}/enroll#<code>, so it is not shown. If the API has CONSENT_WEB_ORIGINS set, set the same here; otherwise something else may be answering on the API's port.`,
+      `The API sent a link that is not ${origins.join(" or ")}${path}#<code>, so it is not shown. If the API has CONSENT_WEB_ORIGINS set, set the same here; otherwise something else may be answering on the API's port.`,
     );
   return url;
 }
+
+/** `for 10 minutes (until 17:45)`: how long a link works, in local 24-hour time. */
+export function linkLifetime(expiresAt: string, now: number): string {
+  const end = new Date(expiresAt);
+  if (Number.isNaN(end.getTime())) return `until ${forTerminal(expiresAt)}`;
+  const minutes = Math.max(1, Math.round((end.getTime() - now) / 60_000));
+  const time = [end.getHours(), end.getMinutes()]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  return `for ${minutes} minute${minutes === 1 ? "" : "s"} (until ${time})`;
+}
+
+/**
+ * What consent:enroll prints once it has a link (already checked by enrollmentLink). A phone's
+ * link is the QR code only, unless `showLink`: text on screen is easier to copy than a QR code.
+ */
+export function linkInstructions({
+  phone,
+  link,
+  expiresAt,
+  now,
+  light = false,
+  showLink = false,
+}: {
+  phone: boolean;
+  link: string;
+  expiresAt: string;
+  now: number;
+  light?: boolean;
+  showLink?: boolean;
+}): string {
+  const lifetime = linkLifetime(expiresAt, now);
+  const waiting =
+    "(Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...";
+  if (phone)
+    return [
+      "",
+      ...qrLines(link, { light }),
+      "",
+      ...(showLink ? [`  ${forTerminal(link)}`, ""] : []),
+      `Scan this with your phone's camera. Don't open it on this computer. On an iPhone, the page tells you to add Consent Layer to your Home Screen first. It works once, ${lifetime}.`,
+      "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
+      "If the camera can't read it and your terminal has a light background, press Ctrl-C and run pnpm consent:enroll --phone --light.",
+      ...(showLink
+        ? []
+        : [
+            "No camera? Press Ctrl-C and run pnpm consent:enroll --phone --show-link, then type the link on your phone.",
+          ]),
+      "",
+      `Waiting for the phone ${waiting}`,
+    ].join("\n");
+  return [
+    "Your browser saves the passkey in a passkey manager. On Linux, set one up first (Bitwarden, or Google Password Manager signed in to Chrome): without one, Chrome asks only for a security key.",
+    "",
+    `Open this link in a browser profile no agent controls, to add a passkey. It works once, ${lifetime}:`,
+    "",
+    `  ${forTerminal(link)}`,
+    "",
+    `Waiting for the passkey ${waiting}`,
+  ].join("\n");
+}
+
+/**
+ * The pairing link's QR code, two modules per character (half blocks), with the standard 4-module
+ * quiet zone. Light modules are drawn by default, which is right on a dark terminal; `light` draws
+ * the dark ones instead, for a light background. Each line through forTerminal.
+ */
+export const qrLines = (
+  link: string,
+  { light = false }: { light?: boolean } = {},
+): string[] =>
+  renderUnicodeCompact(link, { border: 4, invert: light })
+    .split("\n")
+    .map((line) => forTerminal(line));
 
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString() : "unknown";
@@ -122,6 +225,7 @@ export function describeNewPasskey(p: Passkey): string[] {
     `  AAGUID      ${forTerminal(p.aaguid ?? "none")}`,
     `  kind        ${p.device_type === "multiDevice" ? "synced (multi-device)" : "this device only"}${p.backed_up ? ", backed up" : ""}`,
     `  transports  ${forTerminal(p.transports.join(", ")) || "not reported"}`,
+    `  channel     ${p.channel}`,
     ...(recognised(p)
       ? []
       : [
@@ -130,9 +234,67 @@ export function describeNewPasskey(p: Passkey): string[] {
           "",
         ]),
     "You should have just approved this with your own device: your OS's fingerprint, face or PIN prompt, your phone, or your security key.",
-    "Activate it only if you just created it yourself, in a browser profile no agent controls.",
-    "If your browser said the link was used or had expired, someone else used it: answer N.",
+    ...(p.channel === "phone"
+      ? [
+          "If your phone shows no code, someone else used the link: press Ctrl-C, and this passkey is deleted within ten minutes.",
+        ]
+      : [
+          "Activate it only if you just created it yourself, in a browser profile no agent controls.",
+          "If your browser said the link was used or had expired, someone else used it: answer N.",
+        ]),
   ];
+}
+
+export const pairingQuestion = "Type the code your phone shows (XXXX XXXX): ";
+
+/** The API's answer to a typed pairing code. */
+export type PairingAnswer =
+  { ok: true } | { ok: false; message: string; attempts_left: number };
+
+/**
+ * Sends a typed pairing code. A 409 is the API's refusal (with the tries left: none means the
+ * pairing is cancelled); anything else is an error.
+ */
+export async function sendPairingCode(
+  call: ReturnType<typeof approverClient>,
+  id: string,
+  typed: string,
+): Promise<PairingAnswer> {
+  try {
+    await call("POST", `/enrollments/${id}/activate`, { pairing_code: typed });
+    return { ok: true };
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.httpStatus !== 409) throw err;
+    const left = z
+      .object({ attempts_left: z.int().min(0).max(3) })
+      .safeParse(err.reply);
+    return {
+      ok: false,
+      message: err.reason ?? "The pairing was refused.",
+      attempts_left: left.success ? left.data.attempts_left : 0,
+    };
+  }
+}
+
+/**
+ * Asks for the code the phone shows and sends it; asks again while the API allows. It never
+ * knows the expected code: the API compares, and cancels the pairing on the third wrong one.
+ */
+export async function confirmPairing({
+  ask,
+  print,
+  activate,
+}: {
+  ask: (question: string) => Promise<string>;
+  print: (line: string) => void;
+  activate: (typed: string) => Promise<PairingAnswer>;
+}): Promise<"activated" | "cancelled"> {
+  for (;;) {
+    const answer = await activate(await ask(pairingQuestion));
+    if (answer.ok) return "activated";
+    print(answer.message);
+    if (answer.attempts_left <= 0) return "cancelled";
+  }
 }
 
 /** An AAGUID in the built-in table: anything else (none, or one it does not know) is unknown. */
@@ -182,7 +344,7 @@ export async function confirmReset({
 }
 
 export type Outcome =
-  "activated" | "discarded" | "removed" | "expired" | "void";
+  "activated" | "discarded" | "cancelled" | "removed" | "expired" | "void";
 
 /**
  * Waits for the link's passkey, shows it and asks. Only "y" or "yes" activates a recognised
@@ -212,6 +374,12 @@ export async function confirmPasskey({
     if (status.status === "active") return "activated";
     if (status.status !== "registered") return status.status;
     for (const line of describeNewPasskey(status.passkey)) print(line);
+    if (status.passkey.channel === "phone")
+      return confirmPairing({
+        ask,
+        print,
+        activate: (typed) => sendPairingCode(call, id, typed),
+      });
     const answer = await ask(activationQuestion(status.passkey));
     if (activates(status.passkey, answer)) {
       await call("POST", `/enrollments/${id}/activate`);
@@ -225,6 +393,7 @@ export async function confirmPasskey({
 const SAID: Record<Outcome, string> = {
   activated: "Activated. Sign in to the approvals app with this passkey.",
   discarded: "Discarded: the passkey was deleted and can never be used.",
+  cancelled: "Nothing was paired.",
   removed:
     "That passkey is gone (discarded, expired or reset). Nothing was added.",
   expired:
@@ -236,8 +405,9 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  const settings = cliEnv(process.env, process.cwd());
   const connection = {
-    apiUrl: process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+    apiUrl: settings.apiUrl,
     approverSecret: readKeyFile(
       "CONSENT_APPROVER_SECRET_FILE",
       approverSecretFile(),
@@ -262,6 +432,7 @@ if (
     });
     try {
       const reset = process.argv.includes("--reset");
+      const phone = process.argv.includes("--phone");
       if (
         reset &&
         !(await confirmReset({
@@ -276,18 +447,28 @@ if (
       const { id, url, expires_at, removed } = await enroll({
         ...connection,
         reset,
+        phone,
       });
       issued = true;
       const link = enrollmentLink(
         url,
-        parseWebOrigins(process.env.CONSENT_WEB_ORIGINS).webOrigins,
+        parseWebOrigins(settings.webOrigins).webOrigins,
+        phone ? "/pair" : "/enroll",
+        settings.originsFrom,
       );
       if (removed)
         console.log(
           `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
         );
       console.log(
-        `Open this link in a browser profile no agent controls, to add a passkey. It works once, until ${forTerminal(expires_at)}:\n\n  ${forTerminal(link)}\n\nWaiting for the passkey (Ctrl-C stops waiting, exit code 130; a passkey added meanwhile stays inactive and is deleted after ten minutes)...`,
+        linkInstructions({
+          phone,
+          link,
+          expiresAt: expires_at,
+          now: Date.now(),
+          light: process.argv.includes("--light"),
+          showLink: process.argv.includes("--show-link"),
+        }),
       );
       const outcome = await confirmPasskey({
         ...connection,

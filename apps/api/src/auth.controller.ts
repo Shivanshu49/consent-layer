@@ -15,6 +15,7 @@ import { z } from "zod";
 import { ENROLLMENT_REFUSED, Enrollments } from "./enrollments.js";
 import {
   BearerOnly,
+  DeviceProof,
   Effect,
   Public,
   Scopes,
@@ -25,7 +26,17 @@ import { StepUps } from "./step-up.js";
 
 export const WEB_ORIGIN = "consent-layer/web-origin";
 
-const RedeemSchema = z.strictObject({ code: z.string().max(200) });
+const RedeemSchema = z.strictObject({
+  code: z.string().max(200),
+  /** A phone's device key (SPKI, base64url); checked by the enrolment, which says what is wrong. */
+  device_key: z.string().max(1_000).optional(),
+});
+const IssueSchema = z.strictObject({
+  channel: z.enum(["desktop", "phone"]).optional(),
+});
+const ActivateSchema = z.strictObject({
+  pairing_code: z.string().max(20).optional(),
+});
 /** Better Auth's own ids: short random strings. */
 const PasskeyId = z.string().regex(/^[\w-]{1,100}$/);
 
@@ -42,29 +53,37 @@ export class AuthController {
   ) {}
 
   /**
-   * A passkey challenge for one loosening operation (`{op, target, content_hash?}`); answer it
-   * and send the result as `step_up` with that operation. Sessions only.
+   * A challenge for one loosening operation (`{op, target, content_hash?}`), for a paired phone
+   * only (its request proof): answer it with the phone's passkey and device key and send the
+   * result as `step_up` with that operation. Sessions only.
    */
   @Post("step-up")
   @HttpCode(200)
   @Scopes("approver")
   @Effect("none")
+  @DeviceProof()
   stepUp(@Req() req: ScopedRequest, @Body() body: unknown) {
     if (!req.consentSession)
       throw new BadRequestException("Approver tokens need no step-up");
-    return this.stepUps.begin(req.consentSession, body);
+    return this.stepUps.begin(req.consentSession, body, req.consentDevice);
   }
 
-  /** A one-time link that adds a passkey: `<web origin>/enroll#<code>` (the fragment stays in the browser). */
+  /**
+   * A one-time link that adds a passkey: `<web origin>/enroll#<code>`, or `<web origin>/pair#<code>`
+   * to pair a phone (`{channel: "phone"}`). The fragment stays in the browser.
+   */
   @Post("enrollments")
   @HttpCode(200)
   @Scopes("approver")
   @BearerOnly()
-  async issue(@Req() req: ScopedRequest) {
+  async issue(@Req() req: ScopedRequest, @Body() body: unknown) {
+    const { channel = "desktop" } = parse(IssueSchema, body ?? {});
     const { id, code, expires_at } = await this.enrollments.issue(
       req.consentVia,
+      channel,
     );
-    return { id, url: `${this.webOrigin}/enroll#${code}`, expires_at };
+    const page = channel === "phone" ? "pair" : "enroll";
+    return { id, url: `${this.webOrigin}/${page}#${code}`, expires_at };
   }
 
   /** What `pnpm consent:enroll` polls: has the link added a passkey, and what does it say it is? */
@@ -75,13 +94,25 @@ export class AuthController {
     return this.enrollments.status(parse(Ulid, id));
   }
 
-  /** The terminal's yes: the link's new passkey may sign in and confirm from now on. */
+  /**
+   * The terminal's yes: the link's new passkey may sign in and confirm from now on. A phone's needs
+   * `{pairing_code}`, the code the phone shows.
+   */
   @Post("enrollments/:id/activate")
   @HttpCode(200)
   @Scopes("approver")
   @BearerOnly()
-  activate(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.enrollments.activate(parse(Ulid, id), req.consentVia);
+  activate(
+    @Param("id") id: string,
+    @Req() req: ScopedRequest,
+    @Body() body: unknown,
+  ) {
+    const { pairing_code } = parse(ActivateSchema, body ?? {});
+    return this.enrollments.activate(
+      parse(Ulid, id),
+      req.consentVia,
+      pairing_code,
+    );
   }
 
   /** The terminal's no: the link's new passkey is deleted. */
@@ -101,7 +132,10 @@ export class AuthController {
     return this.enrollments.list();
   }
 
-  /** `pnpm consent:passkeys revoke <id>`: removes one passkey and ends every session. */
+  /**
+   * `pnpm consent:passkeys remove <id>` (or `revoke`): removes one passkey, with a phone's device
+   * key, and ends every session.
+   */
   @Post("passkeys/:id/revoke")
   @HttpCode(200)
   @Scopes("approver")
@@ -119,9 +153,8 @@ export class AuthController {
   @HttpCode(200)
   @Public()
   async redeem(@Body() body: unknown) {
-    const opened = await this.enrollments.exchange(
-      parse(RedeemSchema, body).code,
-    );
+    const { code, device_key } = parse(RedeemSchema, body);
+    const opened = await this.enrollments.exchange(code, device_key);
     if (!opened) throw new UnauthorizedException(ENROLLMENT_REFUSED);
     return opened;
   }

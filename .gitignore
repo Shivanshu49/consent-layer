@@ -23,3 +23,6 @@ consent-layer/
 # Playwright output
 test-results/
 playwright-report/
+
+# Local Codex config
+.codex/

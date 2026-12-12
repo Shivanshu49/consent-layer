@@ -4,6 +4,7 @@
  * that N times, alternating the queue order, and checks every action ends in exactly one
  * consistent state, with the first in the queue winning.
  */
+import { heldParamsHash } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConflictError } from "./actions.service.js";
 import {
@@ -22,11 +23,19 @@ beforeAll(async () => {
 afterAll(() => t.close());
 beforeEach(() => t.reset());
 
+const params = (i: number) => ({
+  to: `r${i}@example.com`,
+  subject: "Hi",
+  body: `body ${i}`,
+});
+const approve = (id: string, i: number) =>
+  t.service.approve(id, { via: "token" }, heldParamsHash(params(i))!);
+
 const many = (extra = {}) =>
   Promise.all(
     Array.from({ length: N }, (_, i) =>
       t.propose({
-        params: { to: `r${i}@example.com`, subject: "Hi", body: `body ${i}` },
+        params: params(i),
         ...extra,
       }),
     ),
@@ -102,7 +111,10 @@ describe("race: approve after expiry", () => {
   it("is refused, records the expiry and drops the params", async () => {
     const { id } = await t.propose();
     t.clock.advance(3_600_000);
-    const res = await t.user("POST", `/actions/${id}/approve`);
+    const body = {
+      content_hash: heldParamsHash((await t.service.params(id)).params),
+    };
+    const res = await t.user("POST", `/actions/${id}/approve`, body);
     expect(res).toMatchObject({
       status: 409,
       body: {
@@ -113,7 +125,9 @@ describe("race: approve after expiry", () => {
     const row = await t.row(id);
     expect(row.status).toBe("expired");
     expect(row.params_ciphertext).toBeNull();
-    expect((await t.user("POST", `/actions/${id}/approve`)).status).toBe(409);
+    expect((await t.user("POST", `/actions/${id}/approve`, body)).status).toBe(
+      409,
+    );
     expect((await t.claim()).actions).toEqual([]);
   });
 
@@ -125,7 +139,7 @@ describe("race: approve after expiry", () => {
         id,
         both(
           i,
-          () => settle(t.service.approve(id)),
+          () => settle(approve(id, i)),
           async () => String(await t.service.expire(id)),
         ),
       );
@@ -147,7 +161,7 @@ describe("race: approve after expiry", () => {
         id,
         both(
           i,
-          () => settle(t.service.approve(id)),
+          () => settle(approve(id, i)),
           async () => String(await t.service.expire(id)),
         ),
       ),
@@ -161,7 +175,7 @@ describe("race: approve after expiry", () => {
 describe("race: double execution", () => {
   it("parallel claims (two processes of one gateway) never get the same action", async () => {
     const asks = await many();
-    for (const { id } of asks) await t.service.approve(id);
+    for (const [i, { id }] of asks.entries()) await approve(id, i);
     const rounds = await Promise.all([
       t.claim(GATEWAY),
       t.claim(GATEWAY),
@@ -196,7 +210,7 @@ describe("race: double execution", () => {
 
   it("the same result reported twice at once is applied once; a finished action is never handed out again", async () => {
     const { id } = await t.propose();
-    await t.service.approve(id);
+    expect((await t.approve(id)).status).toBe(200);
     expect(ids((await t.claim()).actions)).toEqual([id]);
     const report = () =>
       settle(t.service.report(id, { gateway_id: GATEWAY, status: "done" }));
@@ -220,7 +234,7 @@ describe("race: kill switch against approve and fire", () => {
     let kill: Promise<unknown> = Promise.resolve();
     asks.forEach(({ id }, i) => {
       if (i === N / 2) kill = t.service.setKillSwitch(true);
-      pending.push(settle(t.service.approve(id)));
+      pending.push(settle(approve(id, i)));
     });
     const [approvals] = await Promise.all([Promise.all(pending), kill]);
     const rows = await Promise.all(asks.map(({ id }) => t.row(id)));

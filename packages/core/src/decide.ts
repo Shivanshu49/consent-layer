@@ -1,3 +1,4 @@
+import { tooLargeToReview } from "./describe.js";
 import {
   DEFAULT_UNDO_WINDOW_SEC,
   type Manifest,
@@ -129,7 +130,8 @@ export const checksFor = (
  * 2. deny policy -> DENY. 3. blast-radius limit -> DENY.
  * 4. untrusted provenance and risk >= 2 -> ASK (risk 3, or any unreadable value -> DENY).
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
- * 4c. a value a rule could not read -> ASK (needs_review): never ALLOW, never a silent DENY.
+ * 4c. a value a rule could not read, or params too large for the trusted displays to show in
+ *     full (REVIEW_LIMITS) -> ASK (needs_review): never ALLOW, never a silent DENY.
  * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never rejects.
  * Rules 1b and 1c run in a worker under CHECK_BUDGET_MS: past it, a read still in rule 1b is
  * denied and anything else asked about ("check took too long"). The event loop never waits on them.
@@ -205,6 +207,11 @@ function evaluate(
   // command), and a command that mentions consent-layer. They never decide on their own: the call is asked about (never allowed, never
   // silently denied), unless a later rule denies it for its own reason.
   const review: string[] = [...(command.review ?? [])];
+  // Params the trusted displays cannot show in full: never approvable (the API refuses), so
+  // never allowed or delayed either. It can only be denied.
+  const large = tooLargeToReview(params);
+  if (large)
+    review.push(`too large to review (${large}): you can only deny it`);
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;

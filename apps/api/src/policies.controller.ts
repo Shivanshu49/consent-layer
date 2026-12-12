@@ -1,5 +1,5 @@
 import {
-  ConfirmRevisionSchema,
+  ReviewedContentSchema,
   RevisionUploadSchema,
   Ulid,
 } from "@consent-layer/core";
@@ -20,6 +20,7 @@ import {
   StepUp,
   parse,
   routeId,
+  terminalHash,
 } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
 
@@ -69,7 +70,7 @@ export class PoliciesController {
   confirm(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.confirm(
       parse(Ulid, id),
-      parse(ConfirmRevisionSchema, req.body).content_hash,
+      parse(ReviewedContentSchema, req.body).content_hash,
       req.consentVia,
     );
   }
@@ -83,7 +84,11 @@ export class PoliciesController {
   @Scopes("approver")
   @StepUp({ op: "reject_revision", target: routeId })
   reject(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.policies.reject(parse(Ulid, id), req.consentVia);
+    return this.policies.reject(
+      parse(Ulid, id),
+      req.consentVia,
+      terminalHash(req),
+    );
   }
 
   @Get("gateways")
@@ -98,7 +103,11 @@ export class PoliciesController {
   @Scopes("approver")
   @StepUp({ op: "confirm_gateway", target: routeId })
   confirmGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.policies.confirmGateway(parse(Ulid, id), req.consentVia);
+    return this.policies.confirmGateway(
+      parse(Ulid, id),
+      req.consentVia,
+      terminalHash(req),
+    );
   }
 
   /**
@@ -110,6 +119,10 @@ export class PoliciesController {
   @Scopes("approver")
   @StepUp({ op: "revoke_gateway", target: routeId })
   revokeGateway(@Param("id") id: string, @Req() req: ScopedRequest) {
-    return this.actions.revokeGateway(parse(Ulid, id), req.consentVia);
+    return this.actions.revokeGateway(
+      parse(Ulid, id),
+      req.consentVia,
+      terminalHash(req),
+    );
   }
 }

@@ -10,6 +10,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import {
   bigint,
   boolean,
+  check,
   customType,
   index,
   integer,
@@ -254,8 +255,20 @@ export const authPasskey = pgTable(
      * an inactive passkey cannot sign in or confirm anything, and is deleted after ten minutes.
      */
     activatedAt: instant(),
+    /** `phone` once a paired phone's activation copied its device key here; else `desktop`. */
+    channel: text().notNull().default("desktop"),
+    /** A paired phone's ECDSA P-256 public key (SPKI, base64url): its step-ups and requests are signed with it. */
+    devicePublicKey: text(),
+    /** sha256 (hex) of that key's SPKI: what the phone's signed requests name. */
+    deviceKeyFingerprint: text().unique(),
   },
-  (t) => [index("auth_passkey_user_idx").on(t.userId)],
+  (t) => [
+    index("auth_passkey_user_idx").on(t.userId),
+    check(
+      "auth_passkey_channel_check",
+      sql`${t.channel} in ('desktop', 'phone')`,
+    ),
+  ],
 );
 
 /** Better Auth's rate-limit counters, in the database so a restart does not reset them. */
@@ -273,20 +286,38 @@ export const authRateLimit = pgTable("auth_rate_limit", {
  * added (`credentialId`) and until when the terminal may activate it (`activateBy`). Only sha256
  * hashes of codes and handles are kept.
  */
-export const enrollmentCodes = pgTable("auth_enrollment_codes", {
-  codeHash: text().primaryKey(),
-  /** What `pnpm consent:enroll` asks about while it waits. */
-  id: text().unique(),
-  createdAt: instant().notNull(),
-  expiresAt: instant().notNull(),
-  redeemedAt: instant(),
-  handleHash: text().unique(),
-  handleExpiresAt: instant(),
-  consumedAt: instant(),
-  /** The passkey this enrolment added: one enrolment per credential id, ever. */
-  credentialId: text().unique(),
-  activateBy: instant(),
-});
+export const enrollmentCodes = pgTable(
+  "auth_enrollment_codes",
+  {
+    codeHash: text().primaryKey(),
+    /** What `pnpm consent:enroll` asks about while it waits. */
+    id: text().unique(),
+    createdAt: instant().notNull(),
+    expiresAt: instant().notNull(),
+    redeemedAt: instant(),
+    handleHash: text().unique(),
+    handleExpiresAt: instant(),
+    consumedAt: instant(),
+    /** The passkey this enrolment added: one enrolment per credential id, ever. */
+    credentialId: text().unique(),
+    activateBy: instant(),
+    /** `phone`: a `/pair` link, redeemed with a device key and activated with the code the phone shows. */
+    channel: text().notNull().default("desktop"),
+    /** The phone's device key, from the redeem until activation copies it to the passkey. */
+    devicePublicKey: text(),
+    /** sha256 of the code the phone shows (normalised); the token it is made from is never stored. */
+    pairingCodeHash: text(),
+    pairingExpiresAt: instant(),
+    /** Wrong codes typed so far: the third cancels the pairing. */
+    pairingAttempts: smallint().notNull().default(0),
+  },
+  (t) => [
+    check(
+      "auth_enrollment_codes_channel_check",
+      sql`${t.channel} in ('desktop', 'phone')`,
+    ),
+  ],
+);
 
 /** Step-up challenges: each bound to one session, operation and target, used at most once. */
 export const stepUps = pgTable("auth_step_ups", {
@@ -302,6 +333,41 @@ export const stepUps = pgTable("auth_step_ups", {
   expiresAt: instant().notNull(),
   consumedAt: instant(),
 });
+
+/**
+ * Phone request proofs already accepted, until their window ends: `sha256(fingerprint + "\n" +
+ * signed message)`. Keyed on the message, not the signature (an ECDSA signature can be rewritten
+ * into a second valid one). In Postgres, so a restart or a second API process remembers too.
+ */
+export const deviceRequestsSeen = pgTable("device_requests_seen", {
+  hash: text().primaryKey(),
+  expiresAt: instant().notNull(),
+});
+
+/** Only the signed id and expiry. Never store a bearer token. */
+export const approverTokensSeen = pgTable("approver_tokens_seen", {
+  id: text().primaryKey(),
+  expiresAt: instant().notNull(),
+});
+
+/**
+ * Where to send a paired phone its (empty) push notifications: the browser's push service URL,
+ * never logged. Deleted with the passkey, and when the push service answers 404 or 410.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    endpoint: text().primaryKey(),
+    passkeyId: text()
+      .notNull()
+      .references(() => authPasskey.id, { onDelete: "cascade" }),
+    // The database's clock: only the order counts (the newest five per passkey are kept).
+    createdAt: instant().notNull().defaultNow(),
+    /** The last push sent to it (the API's clock): at most one every 15 s. */
+    lastSentAt: instant(),
+  },
+  (t) => [index("push_subscriptions_passkey_idx").on(t.passkeyId)],
+);
 
 /** What Better Auth's Drizzle adapter reads and writes, by its model names. */
 export const authSchema = {
@@ -328,6 +394,9 @@ export const schema = {
   authRateLimit,
   enrollmentCodes,
   stepUps,
+  deviceRequestsSeen,
+  approverTokensSeen,
+  pushSubscriptions,
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
@@ -348,6 +417,12 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   );
   await db.execute(
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen to ${r}`,
+  );
+  await db.execute(
+    sql`grant select, insert, update, delete on push_subscriptions to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

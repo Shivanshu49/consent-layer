@@ -5,11 +5,18 @@ import { useEffect, useRef, useState } from "react";
 import * as z from "zod/mini";
 import { Button, buttonClass } from "../../components/Button";
 import { ApiError, api } from "../../lib/api";
-import { addPasskey, passkeyError } from "../../lib/passkey";
+import { addPasskey, errorDetail, passkeyError } from "../../lib/passkey";
 import styles from "../auth.module.css";
 
 type State =
-  "loading" | "missing" | "incomplete" | "ready" | "pending" | "used" | "done";
+  | "loading"
+  | "missing"
+  | "incomplete"
+  | "ready"
+  | "pending"
+  | "used"
+  | "phone"
+  | "done";
 
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const Redeemed = z.object({ handle: z.string(), expires_at: z.string() });
@@ -32,6 +39,7 @@ function takeCode() {
 export function EnrollForm() {
   const [state, setState] = useState<State>("loading");
   const [error, setError] = useState("");
+  const [detail, setDetail] = useState("");
   const handle = useRef<string | null>(null);
   const focusTarget = useRef<HTMLHeadingElement & HTMLParagraphElement>(null);
 
@@ -40,6 +48,7 @@ export function EnrollForm() {
       const { code, present } = takeCode();
       handle.current = null;
       setError("");
+      setDetail("");
       setState(code ? "ready" : present ? "incomplete" : "missing");
     };
     read();
@@ -49,7 +58,8 @@ export function EnrollForm() {
 
   // The button is gone in these states: move focus to what replaced it, so it is read out.
   useEffect(() => {
-    if (state === "done" || state === "used") focusTarget.current?.focus();
+    if (state === "done" || state === "used" || state === "phone")
+      focusTarget.current?.focus();
   }, [state]);
 
   async function add() {
@@ -57,6 +67,7 @@ export function EnrollForm() {
     if (!code) return;
     setState("pending");
     setError("");
+    setDetail("");
     try {
       // The code is spent here, on the press, never on load: a preview or a second tab that
       // opened the link and did nothing leaves it usable. The handle covers retries.
@@ -72,8 +83,13 @@ export function EnrollForm() {
         err.code !== "FORWARDER_MISMATCH"
       )
         setState("used");
-      else {
+      // A phone's link: nothing was spent, and only the phone can use it.
+      else if (err instanceof ApiError && err.code === "PHONE_LINK") {
+        setError(err.reason);
+        setState("phone");
+      } else {
         setError(passkeyError(err));
+        setDetail(errorDetail(err));
         setState("ready");
       }
     }
@@ -148,17 +164,29 @@ export function EnrollForm() {
           <p role="alert" className={`${styles.error} enter`}>
             {error}
           </p>
+          {detail && <p className={styles.detail}>{detail}</p>}
+          <p className={styles.hint}>
+            On Linux, the browser needs a passkey manager, such as Bitwarden, or
+            Google Password Manager signed in to Chrome. Without one, Chrome
+            asks only for a security key.
+          </p>
         </div>
       )}
-      {state === "used" && (
+      {(state === "used" || state === "phone") && (
         <p
           ref={focusTarget}
           tabIndex={-1}
           role="alert"
           className={`${styles.error} enter`}
         >
-          This link was used or has expired. Run{" "}
-          <code>pnpm consent:enroll</code> for a new one.
+          {state === "used" ? (
+            <>
+              This link was used or has expired. Run{" "}
+              <code>pnpm consent:enroll</code> for a new one.
+            </>
+          ) : (
+            error
+          )}
         </p>
       )}
     </>

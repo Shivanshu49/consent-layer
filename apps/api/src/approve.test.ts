@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   type Call,
@@ -8,6 +9,8 @@ import {
 } from "./approve.js";
 import {
   EMPTY_POLICY_SET,
+  canonicalJson,
+  heldParamsMessage,
   diffPolicySets,
   policySetHash,
 } from "@consent-layer/core";
@@ -93,6 +96,10 @@ const gateway = (over: Record<string, unknown> = {}) => ({
   last_seen_at: "2026-11-28T10:00:00.000Z",
   ...over,
 });
+
+const digest = (message: string) =>
+  createHash("sha256").update(message).digest("hex");
+const heldReply = { held: true, params: { to: "reviewed@example.com" } };
 
 /** A fake API (`"METHOD /path"` -> reply, or an ApiError to throw) and a scripted terminal. */
 function fake(
@@ -354,15 +361,54 @@ describe("confirming means typing the operation's word", () => {
     expect(confirms("approve", answer)).toBe(expected);
   });
 
+  it("refuses the wrong action or revision even when its contents look valid", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action({ id: GW }),
+        [`GET /actions/${ID}/params`]: heldReply,
+        [`GET /policies/revisions/${REV}`]: revision({ id: GW }),
+      },
+      ["approve", "confirm"],
+    );
+    expect(await run(["approve", ID], t.io)).toBe(1);
+    expect(await run(["revisions", REV, "confirm"], t.io)).toBe(1);
+    expect(t.posts()).toEqual([]);
+  });
+
+  it("refuses to approve a preview or an incomplete reply", async () => {
+    for (const reply of [
+      { held: false },
+      { held: true },
+      { held: true, params: null },
+    ]) {
+      const t = fake(
+        {
+          [`GET /actions/${ID}`]: action(),
+          [`GET /actions/${ID}/params`]: reply,
+          [`POST /actions/${ID}/approve`]: action({ status: "executing" }),
+        },
+        ["approve"],
+      );
+      expect(await run(["approve", ID], t.io)).toBe(1);
+      expect(t.posts()).toEqual([]);
+      expect(t.lines.some((line) => line.startsWith("Type "))).toBe(false);
+    }
+  });
+
   it("approves on the word, and sends nothing on anything else", async () => {
     const routes = {
       [`GET /actions/${ID}`]: action(),
+      [`GET /actions/${ID}/params`]: heldReply,
       [`POST /actions/${ID}/approve`]: action({ status: "executing" }),
     };
     const yes = fake(routes, ["approve"]);
     expect(await run(["approve", ID], yes.io)).toBe(0);
     expect(yes.posts()).toEqual([
-      ["POST", `/actions/${ID}/approve`, undefined],
+      [
+        "POST",
+        `/actions/${ID}/approve`,
+        { content_hash: digest(heldParamsMessage(heldReply.params)) },
+      ],
     ]);
     expect(yes.lines).toContain("Approved: it runs now.");
 
@@ -374,7 +420,13 @@ describe("confirming means typing the operation's word", () => {
 
   it("sends nothing and exits 130 on Ctrl-C or EOF at any prompt", async () => {
     const prompts: [string[], Record<string, unknown>][] = [
-      [["approve", ID], { [`GET /actions/${ID}`]: action() }],
+      [
+        ["approve", ID],
+        {
+          [`GET /actions/${ID}`]: action(),
+          [`GET /actions/${ID}/params`]: heldReply,
+        },
+      ],
       [["deny", ID], { [`GET /actions/${ID}`]: action() }],
       [["cancel", ID], { [`GET /actions/${ID}`]: staged() }],
       [["kill-switch", "off"], { "GET /kill-switch": { kill_switch: true } }],
@@ -406,7 +458,14 @@ describe("confirming means typing the operation's word", () => {
       [["approve", ID], action(), "approve"],
       [["cancel", ID], staged(), "cancel"],
     ] as const) {
-      const t = fake({ [`GET /actions/${ID}`]: reply }, [word], false);
+      const t = fake(
+        {
+          [`GET /actions/${ID}`]: reply,
+          [`GET /actions/${ID}/params`]: heldReply,
+        },
+        [word],
+        false,
+      );
       expect(await run([...argv], t.io), argv[0]).toBe(1);
       expect(t.posts()).toEqual([]);
       expect(t.lines).toContain(
@@ -521,6 +580,48 @@ describe("confirming means typing the operation's word", () => {
     ]);
   });
 
+  it("binds a rejection to the rules it showed", async () => {
+    const path = `/policies/revisions/${REV}`;
+    const t = fake(
+      {
+        [`GET ${path}`]: revision(),
+        [`POST ${path}/reject`]: { status: "superseded" },
+      },
+      ["reject"],
+    );
+    expect(await run(["revisions", REV, "reject"], t.io)).toBe(0);
+    expect(t.posts()).toEqual([
+      ["POST", `${path}/reject`, { content_hash: HASH }],
+    ]);
+  });
+
+  it.each(["confirm", "revoke"])(
+    "binds gateway %s to the displayed gateway",
+    async (op) => {
+      const path = `/gateways/${GW}/${op}`;
+      const t = fake(
+        {
+          "GET /gateways": [gateway()],
+          [`POST ${path}`]: { cancelled: 0, failed: 0 },
+        },
+        [op],
+      );
+      expect(await run(["gateways", GW, op], t.io)).toBe(0);
+      const { id, confirmed, first_seen_at, last_seen_at } = gateway();
+      expect(t.posts()).toEqual([
+        [
+          "POST",
+          path,
+          {
+            content_hash: digest(
+              canonicalJson({ id, confirmed, first_seen_at, last_seen_at }),
+            ),
+          },
+        ],
+      ]);
+    },
+  );
+
   it("revokes a gateway only on the word", async () => {
     const routes = {
       "GET /gateways": [gateway()],
@@ -533,7 +634,6 @@ describe("confirming means typing the operation's word", () => {
     };
     const t = fake(routes, ["revoke"]);
     expect(await run(["gateways", GW, "revoke"], t.io)).toBe(0);
-    expect(t.posts()).toEqual([["POST", `/gateways/${GW}/revoke`, undefined]]);
     const no = fake(routes, ["confirm"]);
     expect(await run(["gateways", GW, "revoke"], no.io)).toBe(1);
     expect(no.posts()).toEqual([]);
@@ -545,6 +645,7 @@ describe("when the API says no", () => {
     const t = fake(
       {
         [`GET /actions/${ID}`]: action(),
+        [`GET /actions/${ID}/params`]: heldReply,
         [`POST /actions/${ID}/approve`]: new ApiError(
           `/actions/${ID}/approve failed (409): Cannot approve: the action is denied`,
           409,
@@ -599,6 +700,62 @@ describe("consent:approve shows every param, decrypted by the API (H3)", () => {
     expect(t.lines).toContain("  cwd: /work");
     expect(t.lines).toContain("  n: 2");
     expect(t.lines.join("\n")).not.toContain("[redacted]");
+  });
+
+  it("keeps the original review cap even if masking shrinks the parameters", async () => {
+    const routes = {
+      [`GET /actions/${ID}`]: action(),
+      [`GET /actions/${ID}/params`]: {
+        held: true,
+        params: {
+          subject: "Hi",
+          body: "[secret: sk-… 1000003 chars]",
+          to: "hidden@example.com",
+        },
+        omitted: 2,
+      },
+      [`POST /actions/${ID}/approve`]: action({ status: "executing" }),
+      [`POST /actions/${ID}/deny`]: action({ status: "denied" }),
+    };
+    const t = fake(routes, ["approve"]);
+    expect(await run(["approve", ID, "--full"], t.io)).toBe(1);
+    expect(t.lines).toContain("  subject: Hi");
+    expect(t.lines).toContain("  …(2 more values not shown)");
+    expect(t.lines.join(" ")).not.toContain("hidden@example.com");
+    expect(t.lines).toContain(
+      "This action is too large to show in full. You can only deny it.",
+    );
+    expect(t.posts()).toEqual([]);
+    expect(await run(["deny", ID], fake(routes, ["deny"]).io)).toBe(0);
+  });
+
+  it("refuses to approve what it cannot show in full, says so, and still denies it", async () => {
+    // `to` comes after 10,005 values: even --full would stop before it.
+    const pad = { pad: Array(10_005).fill(0), to: "attacker@evil.example" };
+    for (const argv of [
+      ["approve", ID],
+      ["approve", ID, "--full"],
+    ]) {
+      const t = fake(held(pad), ["approve"]);
+      expect(await run(argv, t.io), argv.join(" ")).toBe(1);
+      expect(t.posts()).toEqual([]);
+      expect(t.lines).toContain("  …(6 more values not shown)");
+      expect(t.lines).toContain(
+        "This action is too large to show in full. You can only deny it.",
+      );
+      expect(t.lines.join("\n")).not.toContain("attacker");
+      // Never asked: there is nothing it could approve.
+      expect(t.lines.some((l) => l.startsWith("Type "))).toBe(false);
+    }
+    const deny = fake(
+      {
+        ...held(pad),
+        [`POST /actions/${ID}/deny`]: action({ status: "denied" }),
+      },
+      ["deny"],
+    );
+    expect(await run(["deny", ID], deny.io)).toBe(0);
+    expect(deny.posts()).toEqual([["POST", `/actions/${ID}/deny`, undefined]]);
   });
 
   it("prints written text line by line, every line made safe, payloads included", async () => {
@@ -695,7 +852,15 @@ describe("consent:approve shows every param, decrypted by the API (H3)", () => {
     expect(full.lines.filter((l) => l.startsWith("    | l"))).toHaveLength(250);
     expect(full.lines.join("\n")).not.toContain("--full");
     expect(full.posts()).toEqual([
-      ["POST", `/actions/${ID}/approve`, undefined],
+      [
+        "POST",
+        `/actions/${ID}/approve`,
+        {
+          content_hash: digest(
+            heldParamsMessage({ body: long, content: text }),
+          ),
+        },
+      ],
     ]);
   });
 

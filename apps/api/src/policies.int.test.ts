@@ -2,6 +2,7 @@ import {
   type Policy,
   type PolicySet,
   RevisionViewSchema,
+  gatewayHash,
   policySetHash,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
@@ -43,6 +44,34 @@ const to = (address: string) => ({
 });
 
 describe("revisions: only the approver confirms", () => {
+  it("requires the terminal to name the revision or gateway it reviewed", async () => {
+    const rev = await upload({ policies: [NO_EVIL], limits: [] });
+    for (const path of [
+      `/policies/revisions/${rev.id}/reject`,
+      `/gateways/${GATEWAY}/confirm`,
+      `/gateways/${GATEWAY}/revoke`,
+    ]) {
+      expect((await t.user("POST", path)).status, path).toBe(400);
+      expect(
+        (await t.user("POST", path, { content_hash: "0".repeat(64) })).status,
+        path,
+      ).toBe(409);
+    }
+    expect((await effective()).pending_revisions).toEqual([rev.id]);
+    const gateways = (await t.user("GET", "/gateways")).body as Parameters<
+      typeof gatewayHash
+    >[0][];
+    expect(gateways).toMatchObject([{ id: GATEWAY, confirmed: true }]);
+    const content_hash = gatewayHash(gateways[0]!);
+    t.clock.advance(1000);
+    const held = await t.proposeRaw(to("review@example.com"));
+    expect(
+      (await t.user("POST", `/gateways/${GATEWAY}/revoke`, { content_hash }))
+        .status,
+    ).toBe(409);
+    expect((await t.get(held.id)).status).toBe("pending_approval");
+  });
+
   it("refuses confirming a revision or a gateway with a gateway token", async () => {
     const rev = await upload({ policies: [DELAY_SENDS], limits: [] });
     expect(rev.status).toBe("pending");
@@ -137,11 +166,19 @@ describe("no upload can undo another gateway's pending tightening", () => {
       (await t.call("POST", `/policies/revisions/${forged.id}/reject`)).status,
     ).toBe(403);
     expect(
-      (await t.user("POST", `/policies/revisions/${forged.id}/reject`)).status,
+      (
+        await t.user("POST", `/policies/revisions/${forged.id}/reject`, {
+          content_hash: forged.content_hash,
+        })
+      ).status,
     ).toBe(200);
     expect((await t.proposeRaw(to("b@ok.com"))).decision).toBe("ASK");
     expect(
-      (await t.user("POST", `/policies/revisions/${forged.id}/reject`)).status,
+      (
+        await t.user("POST", `/policies/revisions/${forged.id}/reject`, {
+          content_hash: forged.content_hash,
+        })
+      ).status,
     ).toBe(409);
   });
 });
@@ -281,9 +318,7 @@ describe("gateways", () => {
     await confirm(rev.id, rev.content_hash);
     const third = ulid();
     await t.proposeRaw({ ...to("x@ok.com"), gateway_id: third });
-    expect((await t.user("POST", `/gateways/${third}/confirm`)).status).toBe(
-      200,
-    );
+    expect((await t.changeGateway(third, "confirm")).status).toBe(200);
     const list = (await t.user("GET", "/gateways")).body as {
       id: string;
       confirmed: boolean;
@@ -306,22 +341,25 @@ describe("revoking a gateway", () => {
     expect((await t.call("POST", `/gateways/${GATEWAY}/revoke`)).status).toBe(
       403,
     );
-    expect((await t.user("POST", `/gateways/${ulid()}/revoke`)).status).toBe(
-      404,
-    );
+    expect(
+      (
+        await t.user("POST", `/gateways/${ulid()}/revoke`, {
+          content_hash: "0".repeat(64),
+        })
+      ).status,
+    ).toBe(404);
   });
 
   it("un-confirms it, cancels its held actions and stops its due ones, and leaves other gateways alone", async () => {
     const other = ulid();
-    await t.user("POST", `/gateways/${other}/confirm`).catch(() => undefined);
     const pending = await t.proposeRaw(to("p@ok.com"));
     const due = await t.proposeRaw(to("d@ok.com"));
-    await t.user("POST", `/actions/${due.id}/approve`);
+    await t.approve(due.id);
     const othersHeld = await t.proposeRaw({
       ...to("o@ok.com"),
       gateway_id: other,
     });
-    const res = await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    const res = await t.changeGateway(GATEWAY, "revoke");
     expect(res).toMatchObject({
       status: 200,
       body: { id: GATEWAY, confirmed: false, cancelled: 1, failed: 1 },
@@ -348,12 +386,11 @@ describe("revoking a gateway", () => {
     await t.rules({ policies: [], limits: [twoPerHour] });
     const peer = ulid();
     // Two confirmed gateways share the budget: the peer uses one of the two.
-    await t.user("POST", `/gateways/${peer}/confirm`).catch(() => undefined);
     await t.proposeRaw({ ...to("peer@ok.com"), gateway_id: peer });
-    await t.user("POST", `/gateways/${peer}/confirm`);
+    await t.changeGateway(peer, "confirm");
     await t.proposeRaw(to("mine1@ok.com"));
     expect((await t.proposeRaw(to("mine2@ok.com"))).decision).toBe("DENY");
-    await t.user("POST", `/gateways/${GATEWAY}/revoke`);
+    await t.changeGateway(GATEWAY, "revoke");
     // Now counted on its own: its earlier action was cancelled by the revoke, so it starts empty.
     expect((await t.proposeRaw(to("mine3@ok.com"))).decision).toBe("ASK");
     expect((await t.proposeRaw(to("mine4@ok.com"))).decision).toBe("ASK");

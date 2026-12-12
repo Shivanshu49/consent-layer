@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
+import { requestBinding, verifyServiceToken } from "@consent-layer/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiError, approverClient } from "./approver-client.js";
 
@@ -8,6 +9,20 @@ import { ApiError, approverClient } from "./approver-client.js";
 let base = "";
 const server = createServer((req, res) => {
   res.setHeader("content-type", "application/json");
+  if (req.url?.startsWith("/token")) {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    req.on("end", () =>
+      res.end(
+        JSON.stringify({
+          token: (req.headers.authorization ?? "").replace(/^Bearer /, ""),
+          url: req.url,
+          body: body ? (JSON.parse(body) as unknown) : undefined,
+        }),
+      ),
+    );
+    return;
+  }
   if (req.url === "/echo") {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString()));
@@ -47,6 +62,38 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((done) => server.close(() => done())));
 
 describe("approverClient", () => {
+  it("signs each token for its one request: method, path with query, body", async () => {
+    const secret = randomBytes(32);
+    const call = approverClient(`${base}/`, secret);
+    const seen = (await call("POST", "/token/a?b=1", { op: "x" })) as {
+      token: string;
+      url: string;
+      body: unknown;
+    };
+    const verifies = (method: string, path: string, body?: unknown) =>
+      verifyServiceToken(
+        secret,
+        seen.token,
+        "approver",
+        Date.now(),
+        requestBinding(method, path, body),
+      );
+    expect(verifies("POST", seen.url, seen.body)).toBe(true);
+    expect(verifies("POST", "/token/a", seen.body)).toBe(false);
+    expect(verifies("POST", seen.url, {})).toBe(false);
+    expect(verifies("GET", seen.url)).toBe(false);
+    const read = (await call("GET", "/token/list")) as { token: string };
+    expect(
+      verifyServiceToken(
+        secret,
+        read.token,
+        "approver",
+        Date.now(),
+        requestBinding("GET", "/token/list"),
+      ),
+    ).toBe(true);
+  });
+
   it("makes the API's error message safe to print", async () => {
     const call = approverClient(base, randomBytes(32));
     await expect(call("GET", "/passkeys")).rejects.toThrow(

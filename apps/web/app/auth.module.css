@@ -19,6 +19,14 @@
   display: none;
 }
 
+/* What the browser or the API said, under the message: for whoever is debugging. */
+.detail {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .hint {
   color: var(--muted);
   font-size: var(--text-sm);

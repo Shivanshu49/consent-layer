@@ -8,6 +8,7 @@ import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
   ASKED_BY_WORDS,
+  type ActionShown,
   EMPTY_POLICY_SET,
   EffectivePoliciesSchema,
   KillSwitchResponseSchema,
@@ -15,20 +16,31 @@ import {
   type Policy,
   type PolicySet,
   type PolicySetDiff,
-  REDACTED,
-  RISK_WORDS,
   type RevisionView,
   STATUS_WORDS,
   RevisionViewSchema,
+  TOO_LARGE,
   Ulid,
   approverSecretFile,
+  describeAction,
+  describeHeader,
+  describeParams,
+  describePreview,
   diffPolicySets,
   forTerminal,
+  gatewayHash,
+  heldParamsHash,
   policySetHash,
   readKeyFile,
+  row,
+  safe,
+  tooLargeToReview,
+  when,
+  words,
 } from "@consent-layer/core";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
+import { cliEnv } from "./cli-env.js";
 import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 export type Call = ReturnType<typeof approverClient>;
@@ -69,8 +81,7 @@ const ActionShownSchema = z
     execute_at: z.string().nullable(),
     expires_at: z.string().nullable(),
   })
-  .loose();
-type ActionShown = z.infer<typeof ActionShownSchema>;
+  .loose() satisfies z.ZodType<ActionShown>;
 
 /** A revision as the API sends it. Its `diff` is not used: the CLI works the changes out itself. */
 const RevisionFetchedSchema = RevisionViewSchema.extend({
@@ -80,11 +91,15 @@ const matchesHash = (r: RevisionView) =>
   policySetHash({ policies: r.policies, limits: r.limits }) === r.content_hash;
 
 /** A held action's params, decrypted by the API, known credential formats masked. */
-const ParamsSchema = z.object({
-  held: z.boolean(),
-  params: z.unknown().optional(),
-  secrets_files: z.array(z.string()).optional(),
-});
+const ParamsSchema = z.discriminatedUnion("held", [
+  z.object({ held: z.literal(false) }),
+  z.object({
+    held: z.literal(true),
+    params: z.record(z.string(), z.unknown()),
+    secrets_files: z.array(z.string()).optional(),
+    omitted: z.int().positive().optional(),
+  }),
+]);
 
 const GatewayShownSchema = z.object({
   id: z.string(),
@@ -95,50 +110,10 @@ const GatewayShownSchema = z.object({
 });
 type GatewayShown = z.infer<typeof GatewayShownSchema>;
 
-const MAX_PARAM_LINES = 200;
-/** Without --full: longest value or line shown, in characters. */
-const VALUE_CLIP = 400;
 /** Longest line or question printed, after each field's own cap. */
 const LINE_MAX = 2_000;
 const NO_TERMINAL =
   "No terminal: nothing was sent. Run this in your own terminal.";
-
-// U+2028 and U+2029 are built with fromCharCode: written raw (or as escapes SWC writes out raw)
-// inside a regex literal, they end it.
-const LINE_BREAK = new RegExp(
-  `\\r\\n|[\\r\\n${String.fromCharCode(0x2028, 0x2029)}]`,
-  "g",
-);
-/** Line breaks shown as ⏎ (forTerminal would drop them and run the words together), then made safe. */
-const safe = (text: string, max?: number) =>
-  forTerminal(text.replace(LINE_BREAK, " ⏎ ").replace(/\t/g, " "), max);
-const words = <K>(map: ReadonlyMap<K, string>, key: K) =>
-  map.get(key) ?? safe(String(key));
-const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString() : "unknown";
-const row = (label: string, value: string) => `${label.padEnd(12)}${value}`;
-/**
- * Every character outside printable ASCII as <U+XXXX>: look-alike letters stand out, and so do a
- * real line break (`<U+000A>`) and a `⏎` or `…` typed into the value to look like one.
- */
-const codePoints = (text: string) =>
-  Array.from(text, (c) =>
-    /[\x20-\x7e]/.test(c)
-      ? c
-      : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`,
-  ).join("");
-/** Anything outside printable ASCII: such a key or value also gets a code-point line. */
-const UNUSUAL = /[^\x20-\x7e]/;
-/**
- * The code-point line for a key path with anything outside printable ASCII, cut as a value's is.
- * Keys inside a param are the agent's: an escape sequence in one hides text from `safe(path)`.
- */
-const keyPoints = (indent: string, path: string, full = false): string[] =>
-  UNUSUAL.test(path)
-    ? [
-        `${indent}key as code points: ${forTerminal(codePoints(full ? path : path.slice(0, VALUE_CLIP)), full ? Number.POSITIVE_INFINITY : 900)}`,
-      ]
-    : [];
 
 export const confirms = (word: string, answer: string) =>
   answer.trim().toLowerCase() === word;
@@ -157,155 +132,6 @@ async function typed(
   if (confirms(word, await io.ask(question))) return true;
   io.print(declined);
   return false;
-}
-
-function flatten(value: unknown, path: string, out: [string, unknown][]) {
-  if (out.length > 10_000) return;
-  if (Array.isArray(value)) {
-    if (value.length === 0 && path) out.push([path, value]);
-    value.forEach((item, i) => flatten(item, `${path}[${i}]`, out));
-  } else if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length === 0 && path) out.push([path, value]);
-    for (const [key, item] of entries)
-      flatten(item, path ? `${path}.${key}` : key, out);
-  } else out.push([path, value]);
-}
-
-function describePreview(preview: unknown): string[] {
-  const entries: [string, unknown][] = [];
-  flatten(preview, "", entries);
-  if (entries.length === 0)
-    return ["Consent Layer can't show this action's details."];
-  const lines = [
-    "Parameters (only what the tool's manifest lets Consent Layer show):",
-  ];
-  let cut = 0;
-  let hidden = 0;
-  entries.forEach(([path, value], i) => {
-    const text = typeof value === "string" ? value : String(value);
-    const shown = safe(text, 400);
-    if (text === REDACTED) hidden++;
-    if (shown.endsWith("…") || /^…\(\+\d+ more\)$/.test(text)) cut++;
-    if (i >= MAX_PARAM_LINES) return;
-    lines.push(`  ${safe(path)}: ${shown}`);
-    lines.push(...keyPoints("    ", path));
-    if (UNUSUAL.test(text))
-      lines.push(
-        `    as code points: ${forTerminal(codePoints(text.slice(0, 400)), 900)}`,
-      );
-  });
-  if (entries.length > MAX_PARAM_LINES)
-    lines.push(`  …(${entries.length - MAX_PARAM_LINES} more lines)`);
-  if (cut) lines.push(`${cut} value(s) were cut (…).`);
-  if (hidden) lines.push(`${hidden} field(s) are hidden ([redacted]).`);
-  return lines;
-}
-
-/** Who asked, why, and what was decided: everything but the params. */
-function describeHeader(a: ActionShown): string[] {
-  let status = words(STATUS_WORDS, a.status);
-  if (a.status === "pending_approval" && a.expires_at)
-    status += `, expires ${when(a.expires_at)}`;
-  if (a.status === "staged" && a.execute_at)
-    status += `, runs ${when(a.execute_at)}`;
-  if (a.status_reason) status += ` (${safe(a.status_reason)})`;
-  return [
-    row(
-      "Action",
-      `${safe(a.action)} (server "${safe(a.server)}", tool "${safe(a.tool)}")`,
-    ),
-    row("Agent", safe(a.agent)),
-    row("Status", status),
-    row("Risk", `${a.risk} · ${words(RISK_WORDS, a.risk)}`),
-    row("Asked by", words(ASKED_BY_WORDS, a.provenance)),
-    ...(a.provenance_detail ? [row("", safe(a.provenance_detail, 600))] : []),
-    row("Why", safe(a.reason, 600)),
-    row("Rule", safe(a.rule_id)),
-    row("Decision", safe(a.decision)),
-  ];
-}
-
-/** The action as the API keeps it once it has ended: the redacted preview only. */
-export function describeAction(a: ActionShown): string[] {
-  return [...describeHeader(a), ...describePreview(a.params_preview)];
-}
-
-/** The warning above a write to a secrets file, whose content is shown in full below it. */
-const secretsBanner = (file: string): string[] => [
-  `!!! WARNING: this writes a secrets file: ${safe(file)}`,
-  "!!! Its content is shown in full below (credentials masked). Check every line: an ssh config",
-  "!!! can run commands, authorized_keys lets someone log in, .npmrc changes what npm runs.",
-  "!!! Make sure no one else can see your screen.",
-];
-
-/**
- * Every param of a held action, decrypted: the trusted display shows what you approve. A value
- * with line breaks is shown line by line. Without `full`, values and lines are cut at VALUE_CLIP
- * characters and MAX_PARAM_LINES lines in all, and it says so; with it, nothing is cut. Every
- * piece goes through forTerminal, and anything outside printable ASCII, in a value or a key, is
- * spelled out as well.
- */
-export function describeParams(
-  params: unknown,
-  secretsFiles: readonly string[],
-  full = false,
-): string[] {
-  const clip = full ? Number.POSITIVE_INFINITY : VALUE_CLIP;
-  const lines = secretsFiles.flatMap(secretsBanner);
-  lines.push(
-    "Parameters (all of them, decrypted for you; credentials masked):",
-  );
-  const entries: [string, unknown][] = [];
-  flatten(params, "", entries);
-  if (entries.length === 0) lines.push("  (none)");
-  let budget = full ? Number.POSITIVE_INFINITY : MAX_PARAM_LINES;
-  let left = 0;
-  let cut = 0;
-  let masked = 0;
-  // `key`: the path printed in `prefix`, spelled out too when it needs it.
-  const show = (
-    prefix: string,
-    text: string,
-    pointsPrefix: string,
-    key?: string,
-  ) => {
-    if (budget <= 0) {
-      left++;
-      return;
-    }
-    budget--;
-    if (Array.from(text).length > clip) cut++;
-    lines.push(`${prefix}${safe(text, clip)}`);
-    if (key !== undefined) lines.push(...keyPoints(pointsPrefix, key, full));
-    if (UNUSUAL.test(text))
-      lines.push(
-        `${pointsPrefix}as code points: ${forTerminal(codePoints(full ? text : text.slice(0, VALUE_CLIP)), full ? Number.POSITIVE_INFINITY : 900)}`,
-      );
-  };
-  for (const [path, value] of entries) {
-    const text =
-      typeof value === "string"
-        ? value
-        : (JSON.stringify(value) ?? String(value));
-    masked += text.match(/\[secret: /g)?.length ?? 0;
-    const parts = text.split(LINE_BREAK);
-    if (parts.length === 1) {
-      show(`  ${safe(path)}: `, text, "    ", path);
-      continue;
-    }
-    if (parts.at(-1) === "") parts.pop();
-    show(`  ${safe(path)}: `, `(${parts.length} lines)`, "    ", path);
-    for (const part of parts) show("    | ", part, "      ");
-  }
-  if (left) lines.push(`  …(${left} more lines)`);
-  if (cut) lines.push(`${cut} value(s) or line(s) were cut (…).`);
-  if (left || cut) lines.push("Run it again with --full to see everything.");
-  if (masked)
-    lines.push(
-      `${masked} credential(s) are masked ([secret: …]): only their kind and length are shown.`,
-    );
-  return lines;
 }
 
 const applies = (a: "now" | "on_confirm") =>
@@ -418,6 +244,10 @@ async function decideAction(
   full: boolean,
 ): Promise<Exit> {
   const a = ActionShownSchema.parse(await io.call("GET", `/actions/${id}`));
+  if (a.id !== id) {
+    io.print("The API returned a different action. Nothing was sent.");
+    return 1;
+  }
   if (a.status !== ACTS_ON[op]) {
     for (const line of describeAction(a)) io.print(line);
     io.print(`Nothing to ${op}: it is ${words(STATUS_WORDS, a.status)}.`);
@@ -430,12 +260,33 @@ async function decideAction(
     await io.call("GET", `/actions/${id}/params`),
   );
   const shown = held.held
-    ? describeParams(held.params, held.secrets_files ?? [], full)
+    ? describeParams(
+        held.params,
+        held.secrets_files ?? [],
+        full,
+        undefined,
+        held.omitted,
+      )
     : [
         "Its params are gone (it has just ended); the redacted preview:",
         ...describePreview(a.params_preview),
       ];
   for (const line of shown) io.print(line);
+  // What cannot be shown in full cannot be approved (the API refuses too); deny still works.
+  if (
+    op === "approve" &&
+    held.held &&
+    (held.omitted || tooLargeToReview(held.params))
+  ) {
+    io.print(TOO_LARGE);
+    return 1;
+  }
+  const hash =
+    op === "approve" && held.held ? heldParamsHash(held.params) : null;
+  if (op === "approve" && !hash) {
+    io.print("Cannot verify the full action. Open it again and review it.");
+    return 1;
+  }
   const ok = await typed(
     io,
     op,
@@ -449,7 +300,11 @@ async function decideAction(
     }[op],
   );
   if (!ok) return 1;
-  await io.call("POST", `/actions/${id}/${op}`);
+  await io.call(
+    "POST",
+    `/actions/${id}/${op}`,
+    hash ? { content_hash: hash } : undefined,
+  );
   io.print(
     {
       approve: "Approved: it runs now.",
@@ -516,7 +371,7 @@ async function revisions(
     await io.call("GET", `/policies/revisions/${id}`),
   );
   // The hash you confirm must be the content you are shown: check it before showing anything.
-  if (!matchesHash(r)) {
+  if (r.id !== id || !matchesHash(r)) {
     io.print(
       "This revision's content does not match its hash: nothing shown, nothing sent.",
     );
@@ -566,15 +421,14 @@ async function revisions(
           "Not rejected. Nothing was sent.",
         );
   if (!ok) return 1;
-  if (op === "confirm") {
-    await io.call("POST", `/policies/revisions/${id}/confirm`, {
-      content_hash: r.content_hash,
-    });
-    io.print("Confirmed: these rules are in force now.");
-  } else {
-    await io.call("POST", `/policies/revisions/${id}/reject`);
-    io.print("Rejected: its rules no longer apply.");
-  }
+  await io.call("POST", `/policies/revisions/${id}/${op}`, {
+    content_hash: r.content_hash,
+  });
+  io.print(
+    op === "confirm"
+      ? "Confirmed: these rules are in force now."
+      : "Rejected: its rules no longer apply.",
+  );
   return 0;
 }
 
@@ -597,6 +451,7 @@ async function gateways(
     return 1;
   }
   for (const line of describeGateway(g)) io.print(line);
+  const review = { content_hash: gatewayHash(g) };
   if (op === "confirm") {
     const ok = await typed(
       io,
@@ -605,7 +460,7 @@ async function gateways(
       "Not confirmed. Nothing was sent.",
     );
     if (!ok) return 1;
-    await io.call("POST", `/gateways/${id}/confirm`);
+    await io.call("POST", `/gateways/${id}/confirm`, review);
     io.print(`Confirmed: gateway ${id} shares your limits.`);
     return 0;
   }
@@ -619,7 +474,7 @@ async function gateways(
   const r = z
     .object({ cancelled: z.int(), failed: z.int() })
     .loose()
-    .parse(await io.call("POST", `/gateways/${id}/revoke`));
+    .parse(await io.call("POST", `/gateways/${id}/revoke`, review));
   io.print(
     `Revoked: ${r.cancelled} held action(s) cancelled, ${r.failed} due action(s) stopped.`,
   );
@@ -717,7 +572,7 @@ if (
 ) {
   const main = async () => {
     const api = approverClient(
-      process.env.CONSENT_API_URL ?? "http://127.0.0.1:3001",
+      cliEnv(process.env, process.cwd()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
     );
     // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.

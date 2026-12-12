@@ -1,6 +1,8 @@
 import { ForbiddenException } from "@nestjs/common";
 import type { ExecutionContext } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   Effect,
@@ -9,6 +11,7 @@ import {
   StepUp,
   TokenGuard,
   csrfOk,
+  requestLog,
   sameOrigin,
 } from "./http.js";
 
@@ -88,7 +91,7 @@ class Routes {
   tightens() {}
 
   @Scopes("approver")
-  @StepUp({ op: "approve", target: () => "x" })
+  @StepUp({ op: "approve", target: () => "x", shown: true })
   loosens() {}
 }
 
@@ -100,7 +103,11 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
     () => Promise.resolve(session),
     ORIGINS,
   );
-  const run = (name: keyof Routes, req: Partial<ScopedRequest> = {}) => {
+  const run = (
+    name: keyof Routes,
+    req: Partial<ScopedRequest> = {},
+    activeGuard = guard,
+  ) => {
     const request: ScopedRequest = { method: "POST", headers: good, ...req };
     const context = {
       // Only its metadata is read; it is never called.
@@ -109,7 +116,7 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
       getClass: () => Routes,
       switchToHttp: () => ({ getRequest: () => request }),
     } as unknown as ExecutionContext;
-    return { request, result: guard.canActivate(context) };
+    return { request, result: activeGuard.canActivate(context) };
   };
 
   it("refuses an approver route nobody classified (fail closed)", async () => {
@@ -124,9 +131,68 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
     expect(request.consentVia).toEqual({ via: "session" });
   });
 
+  it("refuses a passkey approval when the verifier returns no hash", async () => {
+    const noHash = new TokenGuard(
+      { gateway: Buffer.alloc(32, 1), approver: Buffer.alloc(32, 2) },
+      new Reflector(),
+      () => Promise.resolve(session),
+      ORIGINS,
+      {
+        verify: () =>
+          Promise.resolve({
+            via: {
+              via: "passkey",
+              channel: "phone",
+              device: "d",
+              credential: "c",
+            },
+            contentHash: null,
+          }),
+      },
+    );
+    await expect(run("loosens", {}, noHash).result).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
   it("asks a @StepUp route for a proof (none configured here: refused)", async () => {
     await expect(run("loosens").result).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+});
+
+describe("requestLog", () => {
+  it("logs one JSON line per request: method, path, status, duration; never the query or the body", async () => {
+    const lines: string[] = [];
+    const log = requestLog((line) => lines.push(line));
+    const server = createServer((req, res) =>
+      log(req, res, () => {
+        res.statusCode = 400;
+        res.end("{}");
+      }),
+    );
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/auth/passkey/generate-register-options?context=handle-secret`,
+        { method: "POST", body: "body-secret" },
+      );
+      await res.text();
+      await expect.poll(() => lines.length).toBe(1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(lines[0]).not.toMatch(/secret/);
+    const entry = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(entry).toEqual({
+      method: "POST",
+      path: "/auth/passkey/generate-register-options",
+      status: 400,
+      ms: expect.any(Number) as number,
+    });
   });
 });

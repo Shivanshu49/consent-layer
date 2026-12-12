@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -57,6 +57,13 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     "audit.key": key(),
     "session.key": key(),
     "forwarder.key": key(),
+    // A P-256 private key, as consent:setup writes it.
+    "vapid.key": `${Buffer.from(
+      generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export(
+        { format: "jwk" },
+      ).d!,
+      "base64url",
+    ).toString("base64")}\n`,
     "data.key": key(),
     "database.url": postgres.getConnectionUri(),
     "redis.password": redisPassword,

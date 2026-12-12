@@ -71,6 +71,34 @@
       "when": 1796930330573,
       "tag": "0009_actions_agent_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796972536967,
+      "tag": "0010_phone_pairing",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796975355417,
+      "tag": "0011_device_requests_seen",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797015646571,
+      "tag": "0012_push_subscriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797057765761,
+      "tag": "0013_approver_tokens_seen",
+      "breakpoints": true
     }
   ]
 }

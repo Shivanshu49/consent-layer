@@ -57,6 +57,8 @@ Any agent (Claude, ChatGPT, OpenClaw, LangGraph, AIOS, Tilo…)
    Real tool (Gmail, Slack…)   Phone app (approve / deny, kill switch)
 ```
 
+Consent Layer only sees tools routed through its gateway. An agent's built-in tools (Claude Code's Bash, Edit, Write, WebFetch, …) bypass it until an agent-native adapter exists; the first, a Claude Code hook, is planned next after the phone milestone. Until then, turn them off for agents behind Consent Layer ([Claude Code](./docs/claude-code.md)).
+
 ## Quickstart
 
 > 🚧 Coming in v0.1
@@ -65,14 +67,15 @@ Any agent (Claude, ChatGPT, OpenClaw, LangGraph, AIOS, Tilo…)
 npx consent-layer init
 ```
 
-Then point your agent's MCP config at the Consent Layer gateway instead of the tool directly.
+Then point your agent's MCP config at the Consent Layer gateway instead of the tool directly: [Claude Desktop](./docs/claude-desktop.md) (macOS, Windows) or [Claude Code](./docs/claude-code.md) (also Linux).
 
 **From source, today:**
 
 1. **Keys and credentials:** `pnpm install && pnpm build && cp .env.example .env && pnpm consent:setup`. It creates `~/.config/consent-layer` (`chmod 700`) and every key, password and database URL the API, the gateway and `pnpm infra:up` read, each `chmod 600`. It never overwrites a file (`--rotate <name>` replaces one), never prints a value, and ends with `pnpm consent:doctor`.
 2. **Postgres and Redis:** `pnpm infra:up`. It refuses to start until step 1 has run.
 3. **The API:** [docs/api.md, "Run it"](./docs/api.md#run-it).
-4. **The approvals app:** `set -a; . ./.env; set +a; pnpm --filter @consent-layer/web start`, then open `http://localhost:3000` (not `127.0.0.1`: passkeys need the name) and add a passkey with `pnpm consent:enroll`. The inbox shows what waits for you (deny there), the timeline every action (cancel one still in its undo window, verify the audit log), and the kill switch goes on in one tap; you approve in your terminal (`pnpm consent:approve <id>`, which the inbox copies for you). See [docs/api.md, "The approvals app"](./docs/api.md#the-approvals-app).
+4. **The approvals app:** `set -a; . ./.env; set +a; pnpm --filter @consent-layer/web start`, then open `http://localhost:3000` (not `127.0.0.1`: passkeys need the name) and add a passkey with `pnpm consent:enroll`. On Linux, the browser needs a passkey manager first, such as Bitwarden, or Google Password Manager signed in to Chrome; without one, Chrome asks only for a security key. The inbox shows what waits for you (deny there), the timeline every action (cancel one still in its undo window, verify the audit log), and the kill switch goes on in one tap; you approve in your terminal (`pnpm consent:approve <id>`, which the inbox copies for you). See [docs/api.md, "The approvals app"](./docs/api.md#the-approvals-app).
+5. **Your phone (optional):** approve from your phone, with a notification when an agent asks, over your own Tailscale network, never the public internet: [docs/phone.md](./docs/phone.md).
 
 **See it now:** the [injection demo](./examples/injection-demo) runs an agent against a poisoned email twice, once straight to the tool (the email goes out) and once through Consent Layer (held, nothing sent): `pnpm install && pnpm build && pnpm demo`.
 

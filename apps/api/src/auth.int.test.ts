@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Browser, codeOf, withHost } from "../test/browser.js";
 import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
-import { signedInBrowser } from "../test/enrol.js";
+import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { confirmPasskey, enroll } from "./enroll.js";
 import { formatPasskeys, listPasskeys, revokePasskey } from "./passkeys.js";
 import { ref } from "./enrollments.js";
@@ -217,25 +217,29 @@ describe("a new passkey waits for the terminal (consent:enroll)", () => {
   });
 
   it("an inactive passkey cannot confirm a step-up, and is deleted after ten minutes", async () => {
-    const { browser, key } = await enrolled();
+    const phone = await pairPhone(t);
     const second = new SoftAuthenticator();
     const { id, url } = await issue();
-    expect((await browser.register(second, codeOf(url))).status).toBe(200);
-    const begun = await browser.fetch("POST", "/step-up", {
-      op: "kill_switch_off",
-      target: "kill-switch",
-    });
-    const { options } = begun.body as {
-      options: { allowCredentials: { id: string }[]; challenge: string };
+    expect((await phone.browser.register(second, codeOf(url))).status).toBe(
+      200,
+    );
+    const begun = await phone.challenge("kill_switch_off", "kill-switch");
+    const { allowCredentials } = begun.options as unknown as {
+      allowCredentials: { id: string }[];
     };
-    expect(options.allowCredentials.map((c) => c.id)).toEqual([key.id]);
-    const proof = {
-      id: (begun.body as { id: string }).id,
-      response: second.assert(options, browser.origin),
-    };
+    expect(allowCredentials.map((c) => c.id)).toEqual([phone.authenticator.id]);
+    const proof = phone.answer(
+      begun,
+      "kill_switch_off",
+      "kill-switch",
+      undefined,
+      {
+        authenticator: second,
+      },
+    );
     expect(
       (
-        await browser.fetch("POST", "/kill-switch", {
+        await phone.browser.fetch("POST", "/kill-switch", {
           on: false,
           step_up: proof,
         })

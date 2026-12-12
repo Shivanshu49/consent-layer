@@ -1,8 +1,14 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { canonicalJson } from "./canonical-json.js";
 import { tokenize } from "./manifest.js";
 import { looksSecret, maskCredentialText } from "./redact.js";
 
@@ -110,6 +116,17 @@ export function forwarderSecretFile(
   return (
     env.CONSENT_FORWARDER_SECRET_FILE ?? keyFile(env, home, "forwarder.key")
   );
+}
+
+/**
+ * Where the VAPID key lives by default: the API signs its push notifications to the phone with it
+ * (a P-256 private key). `CONSENT_VAPID_KEY_FILE` overrides it.
+ */
+export function vapidKeyFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return env.CONSENT_VAPID_KEY_FILE ?? keyFile(env, home, "vapid.key");
 }
 
 /**
@@ -358,7 +375,30 @@ const Claims = z.strictObject({
   sub: z.enum(["gateway", "approver", "forwarder"]),
   iat: z.int(),
   exp: z.int(),
+  jti: z.uuidv4().optional(),
+  /** requestBinding() of the one request this token may make (approver tokens). */
+  req: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
+
+/**
+ * The one request a token is for: sha256 of the method, the path with its query, and the JSON body
+ * (`null` for a GET, `{}` for a POST without one), canonical, so a token signed for one request
+ * never verifies for another. Throws for a body canonical JSON cannot hold.
+ */
+export const requestBinding = (method: string, path: string, body?: unknown) =>
+  createHash("sha256")
+    .update(
+      canonicalJson({
+        purpose: "consent-layer/token-request/v1",
+        method: method.toUpperCase(),
+        path,
+        body: method.toUpperCase() === "GET" ? null : (body ?? {}),
+      }),
+    )
+    .digest("hex");
 
 // The scope is in the MAC input too: a token never verifies for the other scope, whatever the key.
 const mac = (secret: Buffer, scope: TokenSubject, payload: string) =>
@@ -366,48 +406,77 @@ const mac = (secret: Buffer, scope: TokenSubject, payload: string) =>
     .update(`consent-layer/token/v1/${scope}\n${payload}`)
     .digest("base64url");
 
-/** Short-lived HMAC-SHA256 token, `<claims>.<mac>` in base64url, for `Authorization: Bearer`. */
+/**
+ * Short-lived HMAC-SHA256 token, `<claims>.<mac>` in base64url, for `Authorization: Bearer`;
+ * `request` (requestBinding()) limits it to that one request.
+ */
 export function signServiceToken(
   secret: Buffer,
   scope: TokenSubject,
   now = Date.now(),
+  request?: string,
 ): string {
   const payload = Buffer.from(
-    JSON.stringify({ sub: scope, iat: now, exp: now + SERVICE_TOKEN_TTL_MS }),
+    JSON.stringify({
+      sub: scope,
+      iat: now,
+      exp: now + SERVICE_TOKEN_TTL_MS,
+      ...(scope === "approver" ? { jti: randomUUID() } : {}),
+      ...(request === undefined ? {} : { req: request }),
+    }),
   ).toString("base64url");
   return `${payload}.${mac(secret, scope, payload)}`;
 }
 
 /**
  * True only for an untampered, unexpired token of exactly `scope`, signed with `secret`, no
- * longer-lived than SERVICE_TOKEN_TTL_MS.
+ * longer-lived than SERVICE_TOKEN_TTL_MS. Approver tokens require the matching requestBinding()
+ * even when the caller only wants to check the signature.
  */
 export function verifyServiceToken(
   secret: Buffer,
   token: unknown,
   scope: TokenSubject,
   now = Date.now(),
+  request?: string,
 ): boolean {
-  if (typeof token !== "string" || token.length > 512) return false;
+  return verifiedServiceClaims(secret, token, scope, now, request) !== null;
+}
+
+/** The guard uses the verified id and expiry to spend an approver token exactly once. */
+export function verifiedServiceClaims(
+  secret: Buffer,
+  token: unknown,
+  scope: TokenSubject,
+  now: number,
+  request?: string,
+): z.infer<typeof Claims> | null {
+  if (typeof token !== "string" || token.length > 512) return null;
   const [payload, sig, ...rest] = token.split(".");
-  if (!payload || !sig || rest.length > 0) return false;
+  if (!payload || !sig || rest.length > 0) return null;
   const expected = Buffer.from(mac(secret, scope, payload));
   const given = Buffer.from(sig);
   if (given.length !== expected.length || !timingSafeEqual(given, expected))
-    return false;
+    return null;
   let claims: unknown;
   try {
     claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   } catch {
-    return false;
+    return null;
   }
   const parsed = Claims.safeParse(claims);
-  if (!parsed.success) return false;
-  const { sub, iat, exp } = parsed.data;
-  return (
-    sub === scope &&
-    exp > now &&
-    iat <= now + MAX_SKEW_MS &&
-    exp - iat <= SERVICE_TOKEN_TTL_MS
-  );
+  if (!parsed.success) return null;
+  const { sub, iat, exp, req, jti } = parsed.data;
+  if (
+    sub !== scope ||
+    (scope === "approver" && (!jti || request === undefined)) ||
+    (request !== undefined && req !== request) ||
+    !(
+      exp > now &&
+      iat <= now + MAX_SKEW_MS &&
+      exp - iat <= SERVICE_TOKEN_TTL_MS
+    )
+  )
+    return null;
+  return parsed.data;
 }

@@ -1,0 +1,224 @@
+import { DEVICE_HEADER, heldParamsMessage } from "@consent-layer/core/phone";
+import * as z from "zod/mini";
+import { ActionSchema, type Params, ParamsSchema } from "./actions";
+import { ApiError, api } from "./api";
+import {
+  type KeyStore,
+  browserStore,
+  deviceKey,
+  deviceProof,
+  pendingKey,
+  promotePendingKey,
+  signStepUp,
+} from "./device";
+import {
+  type Prepared,
+  RequestOptions,
+  asPasskey,
+  requireSupport,
+} from "./passkey";
+
+/** Thrown before any request when this browser holds no device key: the page offers Re-pair. */
+const noKey = () =>
+  new ApiError(403, "This browser has no paired phone key.", "DEVICE_KEY");
+
+/** The `x-consent-device` header for one request, or none without a key. */
+async function proofHeaders(
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  store: KeyStore,
+): Promise<Record<string, string>> {
+  const proof = await deviceProof(method, path, body, Date.now(), store);
+  return proof ? { [DEVICE_HEADER]: proof } : {};
+}
+
+/** A pending key the API keeps refusing is dropped after this: the pairing can no longer finish. */
+export const PENDING_FOR_MS = 15 * 60_000;
+const WAITING = "/push/waiting";
+
+/**
+ * A new pairing's key replaces the one in use only once the API takes a request proof signed
+ * with it (`GET /push/waiting`, read-only): the session's passkey is then the new one, activated
+ * with this key. Refused (`DEVICE_KEY`: the pairing failed, or this session is another passkey's),
+ * the old key stays, and the pending one is dropped once it is older than PENDING_FOR_MS; any
+ * other answer keeps both for the next try. True once the new key is in use.
+ */
+export async function confirmPendingKey(
+  store: KeyStore = browserStore,
+  now = Date.now(),
+): Promise<boolean> {
+  const pending = await pendingKey(store);
+  if (!pending) return false;
+  try {
+    const proof = await deviceProof("GET", WAITING, null, now, store, pending);
+    await api("GET", WAITING, z.unknown(), undefined, {
+      headers: proof ? { [DEVICE_HEADER]: proof } : {},
+    });
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      err.code === "DEVICE_KEY" &&
+      now - pending.madeAt > PENDING_FOR_MS
+    )
+      await store.putPending(null).catch(() => {});
+    return false;
+  }
+  return promotePendingKey(store);
+}
+
+const Challenge = z.object({
+  id: z.string(),
+  options: RequestOptions,
+  expires_at: z.string(),
+});
+
+/**
+ * The sha256 of the held params this page shows (core's held-params message over them, as
+ * `GET /actions/:id/params` sent them): an approval names it, and the API refuses one that names
+ * anything but the held params. Throws for params canonical JSON cannot hold.
+ */
+export async function paramsHash(params: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(heldParamsMessage(params)),
+  );
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/**
+ * The step-up challenge for approving `id`, naming `shown` (paramsHash of the params the page
+ * showed), asked for with the phone's request proof; run() answers it with the phone's passkey
+ * and device key and approves.
+ */
+export async function prepareApproval(
+  id: string,
+  shown: string,
+  store: KeyStore = browserStore,
+): Promise<Prepared> {
+  if (!(await deviceKey(store))) throw noKey();
+  requireSupport();
+  const body = { op: "approve", target: id, content_hash: shown };
+  const challenge = await api("POST", "/step-up", Challenge, body, {
+    headers: await proofHeaders("POST", "/step-up", body, store),
+  });
+  return {
+    madeAt: Date.now(),
+    run: async () => {
+      const credential = asPasskey(
+        await navigator.credentials.get({
+          publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(
+            challenge.options,
+          ),
+        }),
+      );
+      const device = await signStepUp(
+        {
+          challenge: challenge.options.challenge,
+          op: "approve",
+          target: id,
+          content_hash: shown,
+          expires_at: challenge.expires_at,
+        },
+        store,
+      );
+      if (!device) throw noKey();
+      await api("POST", `/actions/${id}/approve`, ActionSchema, {
+        step_up: { id: challenge.id, response: credential.toJSON(), device },
+      });
+    },
+  };
+}
+
+/** Approves `id`, whose params the page showed (`shown`), with this phone's passkey and device key. */
+export async function approveWithPhone(
+  id: string,
+  shown: string,
+  store: KeyStore = browserStore,
+): Promise<void> {
+  await (await prepareApproval(id, shown, store)).run();
+}
+
+/**
+ * Denies `id`. A deny never needs the device key: with one (and `proof` not turned off, as after
+ * the API refused the key), it carries a request proof so the audit names the phone.
+ */
+export async function denyWithPhone(
+  id: string,
+  {
+    proof = true,
+    store = browserStore,
+  }: { proof?: boolean; store?: KeyStore } = {},
+): Promise<void> {
+  const path = `/actions/${id}/deny`;
+  await api(
+    "POST",
+    path,
+    ActionSchema,
+    {},
+    {
+      headers: proof ? await proofHeaders("POST", path, {}, store) : {},
+    },
+  );
+}
+
+/** The API's VAPID public key, as the bytes `pushManager.subscribe` takes. */
+export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
+  const { key } = await api("GET", "/push/key", z.object({ key: z.string() }));
+  const binary = atob(key.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+}
+
+/** Gives the API this phone's push endpoint, and nothing else, with its request proof. */
+export async function subscribeToPush(
+  endpoint: string,
+  store: KeyStore = browserStore,
+): Promise<void> {
+  if (!(await deviceKey(store))) throw noKey();
+  const path = "/push/subscriptions";
+  const body = { endpoint };
+  await api("POST", path, z.object({ ok: z.literal(true) }), body, {
+    headers: await proofHeaders("POST", path, body, store),
+  });
+}
+
+/**
+ * Whether the API still has this browser's push subscription. Sends the endpoint's sha256, never
+ * the endpoint (a URL ends up in logs and history), with this phone's request proof.
+ */
+export async function pushSubscribed(
+  endpoint: string,
+  store: KeyStore = browserStore,
+): Promise<boolean> {
+  if (!(await deviceKey(store))) throw noKey();
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(endpoint),
+  );
+  const hash = Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const path = `/push/subscriptions/mine?endpoint_sha256=${hash}`;
+  const { subscribed } = await api(
+    "GET",
+    path,
+    z.object({ subscribed: z.boolean() }),
+    undefined,
+    { headers: await proofHeaders("GET", path, null, store) },
+  );
+  return subscribed;
+}
+
+/** Every held param of `id`, decrypted: only with this phone's request proof. */
+export async function readParams(
+  id: string,
+  store: KeyStore = browserStore,
+): Promise<Params> {
+  if (!(await deviceKey(store))) throw noKey();
+  const path = `/actions/${id}/params`;
+  return api("GET", path, ParamsSchema, undefined, {
+    headers: await proofHeaders("GET", path, null, store),
+  });
+}

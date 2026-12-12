@@ -1,3 +1,4 @@
+import { stepUpMessage } from "@consent-layer/core";
 import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import {
   type AuthenticatorTransportFuture,
@@ -20,10 +21,10 @@ import { z } from "zod";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
 import { type Db, authPasskey, stepUps } from "./db.js";
+import { deviceKeyRefused, verifyDeviceSignature } from "./device.js";
 import { ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
-import { BROWSER_APPROVALS_OFF } from "./http.js";
 import { FAILURES_PER_MIN, FailureTally } from "./failures.js";
 
 /**
@@ -61,35 +62,49 @@ export const StepUpRequestSchema = z.strictObject({
 const ProofSchema = z.strictObject({
   id: z.string().min(1).max(100),
   response: z.object({ id: z.string().min(1).max(1024) }).loose(),
+  /** Read only after the challenge is used up: a bad one is a device failure, not "no proof". */
+  device: z.unknown().optional(),
+});
+
+/** The phone's device key's signature over the challenge (core `stepUpMessage`). */
+const DeviceSignatureSchema = z.strictObject({
+  key: z.string().regex(/^[0-9a-f]{64}$/),
+  signature: z.string().max(200),
 });
 
 /**
  * How an approver action was authorised, for its audit event: the approver key's Bearer token, a
- * browser session alone (reads and tightening), or a session with a passkey proof (loosening).
+ * browser session alone (reads and tightening), a session with a paired phone's request proof
+ * (deny), or a phone's step-up: its passkey and its device key (loosening). `credential` and
+ * `device` are short references, never the ids themselves.
  */
 export type Via =
   | { via: "token" }
   | { via: "session" }
-  | { via: "passkey"; credential: string };
+  | { via: "device"; device: string }
+  | { via: "passkey"; credential: string; channel: "phone"; device: string };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";
+/** For verify(): the challenge must name a content hash, which the route checks itself. */
+export const NAMED = "named";
 
 /**
- * Single-use passkey proofs for loosening operations. A challenge is bound to one session,
- * operation, target and (for revisions) content hash, expires after two minutes, and is used up
- * by the first attempt, right or wrong. An agent driving the signed-in browser cannot produce the
- * proof: it takes the user's authenticator with user verification.
+ * Single-use proofs for loosening operations, from a paired phone only. A challenge is asked for
+ * with the phone's request proof (so a desktop session never gets one), lists only that phone's
+ * passkey, is bound to one session, operation, target and (for revisions) content hash, expires
+ * after two minutes, and is used up by the first attempt, right or wrong. The proof is the phone
+ * passkey's assertion (user verification required) and its device key's signature over the
+ * challenge, operation, target, hash and expiry: an agent driving a signed-in browser has neither.
  *
  * A session may ask for CHALLENGES_PER_MIN challenges a minute; past that it gets 429, and nothing
  * is created or dropped. Within that budget it keeps its MAX_OUTSTANDING newest unanswered ones
  * (the oldest are dropped). A correct proof is never refused. Failed proofs are counted per
  * session: the first FAILURES_PER_MIN a minute are recorded one by one, the rest get 429 and one
  * summary (by the minute sweep). Both budgets only bound database rows; they protect nothing
- * else. An agent sharing the session (in the same browser, or holding its cookie) can always keep
- * the user from confirming there, by asking or failing on purpose: availability only, it can
- * never forge a confirmation. The user's way out is a session or profile it doesn't control, the
- * approver key, or (P2.1b2) the trusted display. Eviction is per session: another session's
- * challenges are never dropped.
+ * else. Asking needs the phone's device key, but anything holding the phone session's cookie can
+ * still fail proofs on purpose and keep the user from confirming there for a minute: availability
+ * only, it can never forge a confirmation. The user's way out is the approver key in the terminal.
+ * Eviction is per session: another session's challenges are never dropped.
  */
 export class StepUps {
   private readonly failures = new FailureTally();
@@ -98,18 +113,20 @@ export class StepUps {
   constructor(
     private readonly db: Db,
     private readonly audit: AuditLog,
-    private readonly env: Pick<ApiEnv, "webOrigins" | "rpId"> &
-      Partial<Pick<ApiEnv, "browserApprovals">>,
+    private readonly env: Pick<ApiEnv, "webOrigins" | "rpId">,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** A challenge for `op` on `target`, answerable by the owner's passkeys only. */
+  /**
+   * A challenge for `op` on `target`, answerable only by the passkey of the phone whose request
+   * proof asked for it (`device`, from the guard).
+   */
   async begin(
     session: SessionInfo,
     request: unknown,
-  ): Promise<{ id: string; options: unknown }> {
-    if (this.env.browserApprovals === false)
-      throw new ForbiddenException(BROWSER_APPROVALS_OFF);
+    device?: { passkeyId: string },
+  ): Promise<{ id: string; options: unknown; expires_at: string }> {
+    if (!device) throw deviceKeyRefused();
     // Counted before anything else, junk included: past the budget nothing is created or evicted.
     if (
       this.asked.record(ref(session.sessionId), this.now()) > CHALLENGES_PER_MIN
@@ -121,18 +138,19 @@ export class StepUps {
     if (!parsed.success)
       throw new BadRequestException(z.prettifyError(parsed.error));
     const { op, target, content_hash } = parsed.data;
-    // Active passkeys only: a new one waits for the terminal (pnpm consent:enroll).
+    // That phone's passkey, if it is still active.
     const keys = await this.db
       .select()
       .from(authPasskey)
       .where(
         and(
+          eq(authPasskey.id, device.passkeyId),
           eq(authPasskey.userId, session.userId),
+          eq(authPasskey.channel, "phone"),
           isNotNull(authPasskey.activatedAt),
         ),
       );
-    if (keys.length === 0)
-      throw new ForbiddenException("No passkey to confirm with");
+    if (keys.length === 0) throw deviceKeyRefused();
     const options = await generateAuthenticationOptions({
       rpID: this.env.rpId,
       userVerification: "required",
@@ -149,6 +167,7 @@ export class StepUps {
       })),
     });
     const id = nextId(this.now());
+    const expiresAt = new Date(this.now() + STEP_UP_TTL_MS);
     await this.db.insert(stepUps).values({
       id,
       sessionId: session.sessionId,
@@ -157,16 +176,19 @@ export class StepUps {
       contentHash: content_hash ?? null,
       challenge: options.challenge,
       createdAt: new Date(this.now()),
-      expiresAt: new Date(this.now() + STEP_UP_TTL_MS),
+      expiresAt,
     });
     await this.evictOldest(session);
-    return { id, options };
+    return { id, options, expires_at: expiresAt.toISOString() };
   }
 
   /**
-   * Checks and uses up a proof for exactly this operation. Returns which passkey gave it; throws
-   * 403 otherwise (recorded as `auth.step_up.failed`), or 429 once this session has failed
-   * FAILURES_PER_MIN times this minute (summarised instead).
+   * Checks and uses up a proof for exactly this operation. Returns how it was given (which phone
+   * passkey and device key) and the hash its challenge named; throws 403 otherwise (`DEVICE_KEY`
+   * for anything wrong with the device key; recorded as `auth.step_up.failed`), or 429 once this
+   * session has failed FAILURES_PER_MIN times this minute (summarised instead). `contentHash`: the
+   * one the challenge must name (revisions), or `"named"` for any, which the route then checks
+   * (approve: the params the phone was shown).
    */
   async verify(
     session: SessionInfo,
@@ -174,8 +196,11 @@ export class StepUps {
     op: LooseningOp,
     target: string,
     contentHash?: string,
-  ): Promise<{ credential: string }> {
-    const fail = async (reason: string): Promise<never> => {
+  ): Promise<{ via: Via & { via: "passkey" }; contentHash: string | null }> {
+    const fail = async (
+      reason: string,
+      refusal: () => Error = () => new ForbiddenException(REFUSED),
+    ): Promise<never> => {
       const count = this.failures.record(ref(session.sessionId), this.now());
       if (count > FAILURES_PER_MIN)
         throw new TooManyRequestsError(
@@ -188,7 +213,7 @@ export class StepUps {
           payload: { op, target, reason },
         },
       ]);
-      throw new ForbiddenException(REFUSED);
+      throw refusal();
     };
     const parsed = ProofSchema.safeParse(proof);
     if (!parsed.success) return fail("no proof");
@@ -210,7 +235,9 @@ export class StepUps {
     if (
       challenge.op !== op ||
       challenge.target !== target ||
-      challenge.contentHash !== (contentHash ?? null)
+      (contentHash === NAMED
+        ? challenge.contentHash === null
+        : challenge.contentHash !== (contentHash ?? null))
     )
       return fail("challenge for another operation");
     const [key] = await this.db
@@ -224,6 +251,26 @@ export class StepUps {
         ),
       );
     if (!key) return fail("unknown passkey");
+    // A phone passkey, with its own device key's signature over this very challenge.
+    const device = DeviceSignatureSchema.safeParse(parsed.data.device);
+    if (
+      !device.success ||
+      key.channel !== "phone" ||
+      !key.devicePublicKey ||
+      key.deviceKeyFingerprint !== device.data.key ||
+      !verifyDeviceSignature(
+        Buffer.from(key.devicePublicKey, "base64url"),
+        stepUpMessage({
+          challenge: challenge.challenge,
+          op: challenge.op,
+          target: challenge.target,
+          content_hash: challenge.contentHash,
+          expires_at: challenge.expiresAt.toISOString(),
+        }),
+        device.data.signature,
+      )
+    )
+      return fail("device key", deviceKeyRefused);
     const result = await verifyAuthenticationResponse({
       response: parsed.data.response as unknown as Parameters<
         typeof verifyAuthenticationResponse
@@ -243,7 +290,15 @@ export class StepUps {
       .update(authPasskey)
       .set({ counter: result.authenticationInfo.newCounter })
       .where(eq(authPasskey.id, key.id));
-    return { credential: ref(key.credentialID) };
+    return {
+      via: {
+        via: "passkey",
+        credential: ref(key.credentialID),
+        channel: "phone",
+        device: ref(device.data.key),
+      },
+      contentHash: challenge.contentHash,
+    };
   }
 
   /** Keeps the session's MAX_OUTSTANDING newest unanswered challenges; deletes the rest. */

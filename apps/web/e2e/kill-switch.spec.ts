@@ -326,6 +326,174 @@ test.describe("signed in", () => {
   });
 });
 
+/**
+ * Wider glyphs than the fonts the bar was laid out with: DejaVu Sans (CI's fallback, where the
+ * status once wrapped to three lines), else the monospace font. A constructed sheet, so the
+ * page's CSP (no inline styles) still applies to everything else.
+ */
+async function forceWideFont(page: Page) {
+  await page.addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(
+      '* { font-family: "DejaVu Sans", monospace !important; }',
+    );
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
+}
+
+/** Where the compact bar's status and Stop everything sit, and whether either is wrapped or cut. */
+const compactLayout = (page: Page) =>
+  bar(page).evaluate((section) => {
+    // Distinct tops of the glyph boxes of every text node inside `el`.
+    const lines = (el: Element) => {
+      const tops = new Set<number>();
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects())
+          if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+      return tops.size;
+    };
+    const status = section.querySelector("strong")!;
+    const button = section.querySelector("button")!;
+    const box = section.getBoundingClientRect();
+    const s = status.getBoundingClientRect();
+    const b = button.getBoundingClientRect();
+    const style = getComputedStyle(section);
+    const inner =
+      section.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight);
+    return {
+      height: Math.round(box.height),
+      statusLines: lines(status),
+      stopLines: lines(button),
+      // Cut by its own box or by the bar's edge.
+      statusCut:
+        status.scrollWidth > status.clientWidth || s.right > box.right - 1,
+      stopCut: button.scrollWidth > button.clientWidth || b.right > box.right,
+      stopHeight: b.height,
+      sideBySide: Math.abs(s.top + s.height / 2 - (b.top + b.height / 2)) <= 4,
+      stopUnder: b.top >= s.bottom,
+      stopFullWidth: b.width >= inner - 1,
+    };
+  });
+
+// Two rows: 24 px status, 12 px gap, 44 px button, 8 px padding above and below, 1 px borders.
+const TWO_ROWS_PX = 98;
+
+for (const width of [390, 320]) {
+  test.describe(`signed in, at phone width (${width} px)`, () => {
+    test.use({ storageState: SESSION, viewport: { width, height: 844 } });
+
+    test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
+
+    test.beforeEach(async () => {
+      expect(
+        (await approver("POST", "/kill-switch", { on: false })).status,
+      ).toBe(200);
+    });
+
+    for (const wide of [false, true]) {
+      test(`the bar is compact${wide ? " with a wide font" : ""}: the whole status, then Stop everything beside or under it, second in Tab order`, async ({
+        page,
+      }) => {
+        if (wide) await forceWideFont(page);
+        await page.goto("/");
+        await expectWordsAndIcon(page, "Kill switch off");
+        const at = `at ${width} px${wide ? " with a wide font" : ""}`;
+        const layout = await compactLayout(page);
+        expect(
+          layout.statusLines,
+          `"Kill switch off" wraps onto ${layout.statusLines} lines ${at}`,
+        ).toBe(1);
+        expect(
+          layout.stopLines,
+          `"Stop everything" wraps onto ${layout.stopLines} lines ${at}`,
+        ).toBe(1);
+        expect(layout.statusCut, `"Kill switch off" is cut ${at}`).toBe(false);
+        expect(layout.stopCut, `"Stop everything" is cut ${at}`).toBe(false);
+        expect(layout.stopHeight).toBeGreaterThanOrEqual(44);
+        if (layout.sideBySide) {
+          expect(
+            layout.height,
+            `one row, but the bar is ${layout.height} px tall ${at} (limit 64)`,
+          ).toBeLessThanOrEqual(64);
+        } else {
+          expect(
+            layout.stopUnder,
+            `"Stop everything" is neither beside nor under the status ${at}`,
+          ).toBe(true);
+          expect(
+            layout.stopFullWidth,
+            `"Stop everything" is under the status but not full width ${at}`,
+          ).toBe(true);
+          expect(
+            layout.height,
+            `two rows, but the bar is ${layout.height} px tall ${at} (limit ${TWO_ROWS_PX})`,
+          ).toBeLessThanOrEqual(TWO_ROWS_PX);
+        }
+        // The wide font must not fit on one row, or the two-row layout would go untested.
+        if (wide)
+          expect(
+            layout.sideBySide,
+            `status and "Stop everything" share a row ${at}: the wide font did not apply`,
+          ).toBe(false);
+        // Screen readers get the whole status, and the note hidden from sight.
+        await expect(bar(page)).toMatchAriaSnapshot(`
+          - paragraph:
+            - strong: Kill switch off
+          - paragraph: Stop everything blocks every agent action and cancels what is waiting.
+        `);
+        await expectAccessible(page);
+        await page.keyboard.press("Tab");
+        await expect(
+          page.getByRole("link", { name: "Skip to main content" }),
+        ).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(stop(page)).toBeFocused();
+        await page.keyboard.press("Enter");
+        // On, there is room: what it did and the command to turn it off show in full.
+        await expect(
+          bar(page).getByText(/Agents can't run anything/),
+        ).toBeVisible();
+        await expect(
+          bar(page).getByText("pnpm consent:kill-switch off", { exact: true }),
+        ).toBeVisible();
+      });
+    }
+  });
+}
+
+test.describe("signed in, at phone width, the check failing", () => {
+  test.use({ storageState: SESSION, viewport: { width: 390, height: 844 } });
+
+  test.beforeAll(({ browser }) => saveSignedInSession(browser, SESSION));
+
+  test("the bar keeps its full layout, and Stop everything fits inside its border", async ({
+    page,
+  }) => {
+    await page.route("**/api/kill-switch", (route) =>
+      route.request().method() === "GET" ? route.abort() : route.continue(),
+    );
+    await page.goto("/");
+    await expectWordsAndIcon(page, "Kill switch: couldn't check");
+    expect(
+      await stop(page).evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
+      ),
+    ).toBe(true);
+    const box = (await bar(page).boundingBox())!;
+    const button = (await stop(page).boundingBox())!;
+    expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(button.height).toBeGreaterThanOrEqual(44);
+  });
+});
+
 test("Sign out ends the session and says so", async ({ page }) => {
   await virtualAuthenticator(page);
   await enrolAndActivate(page);

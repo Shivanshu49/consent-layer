@@ -20,10 +20,11 @@ import {
   createAuth,
   getSession,
 } from "./auth.js";
+import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
-import { authVerification, openDb } from "./db.js";
+import { type Db, approverTokensSeen, authVerification, openDb } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
 import {
@@ -31,8 +32,11 @@ import {
   type SessionLookup,
   TokenGuard,
   bodyErrorHandler,
+  requestLog,
 } from "./http.js";
 import { PoliciesController } from "./policies.controller.js";
+import { PushController } from "./push.controller.js";
+import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, startTimerWorker } from "./timers.js";
 
@@ -45,6 +49,7 @@ export const CONTROLLERS = [
   PoliciesController,
   AuditController,
   AuthController,
+  PushController,
 ];
 
 @Module({})
@@ -59,8 +64,10 @@ export class AppModule {
       webOrigins: readonly string[];
       enrollments: Enrollments;
       stepUps: StepUps;
-      browserApprovals: boolean;
+      devices: DeviceKeys;
+      push: Push;
     },
+    db?: Db,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -71,6 +78,7 @@ export class AppModule {
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
         { provide: StepUps, useValue: browser?.stepUps },
+        { provide: Push, useValue: browser?.push },
         { provide: WEB_ORIGIN, useValue: browser?.webOrigins[0] },
         {
           provide: APP_GUARD,
@@ -81,7 +89,8 @@ export class AppModule {
               browser?.sessions,
               browser?.webOrigins,
               browser?.stepUps,
-              browser?.browserApprovals,
+              browser?.devices,
+              db,
             ),
           inject: [Reflector],
         },
@@ -112,7 +121,14 @@ export async function createApi(
     timers,
     now,
     logLevels = ["error", "warn", "log"],
-  }: { timers?: Timers; now?: () => number; logLevels?: LogLevel[] } = {},
+    pushTransport,
+  }: {
+    timers?: Timers;
+    now?: () => number;
+    logLevels?: LogLevel[];
+    /** Where pushes go (tests record them); fetch by default. */
+    pushTransport?: PushTransport;
+  } = {},
 ): Promise<Api> {
   const { db, close: closeDb } = await openDb(
     env.databaseUrl,
@@ -120,18 +136,16 @@ export async function createApi(
   );
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
-  // Opting in to browser approvals is recorded every time the API starts with it (no record, no
-  // start): the audit log shows when sessions could loosen anything.
-  if (env.browserApprovals)
-    await audit.appendNow([
-      {
-        event_type: "settings.browser_approvals",
-        actor: "system",
-        payload: { on: true, source: "CONSENT_BROWSER_APPROVALS" },
-      },
-    ]);
   const policies = new PoliciesService(db, audit, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
+  const push = new Push(
+    db,
+    audit,
+    env.vapidKey,
+    Math.round(env.askExpiryMs / 1000),
+    now,
+    pushTransport,
+  );
   const service = new ActionsService(
     db,
     env,
@@ -140,12 +154,14 @@ export async function createApi(
     limiter,
     audit,
     now,
+    () => push.notify(),
   );
   const worker = bull ? startTimerWorker(env.redisUrl, service) : undefined;
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
   const auth = createAuth(db, env, enrollments, audit, signInFailures);
   const stepUps = new StepUps(db, audit, env, now);
+  const devices = new DeviceKeys(db, now);
   const logger = new Logger("Sweep");
   const warn = (err: unknown) =>
     logger.warn(err instanceof Error ? err.name : "sweep failed");
@@ -157,7 +173,8 @@ export async function createApi(
   };
   /**
    * Once a minute: overdue held actions, audit checkpoints, used and expired step-ups and
-   * Better Auth challenges, passkeys left inactive, failure summaries.
+   * Better Auth challenges, phone request proofs past their window, passkeys left inactive,
+   * failure summaries.
    */
   const sweepOnce = async () => {
     await Promise.all([
@@ -166,6 +183,12 @@ export async function createApi(
         .then(() => audit.checkpointIfDue())
         .catch(warn),
       stepUps.sweep().catch(warn),
+      devices.sweep().catch(warn),
+      // Token verification uses wall time, independent of the action timers.
+      db
+        .delete(approverTokensSeen)
+        .where(lte(approverTokensSeen.expiresAt, new Date()))
+        .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
       // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
@@ -190,12 +213,16 @@ export async function createApi(
         webOrigins: env.webOrigins,
         enrollments,
         stepUps,
-        browserApprovals: env.browserApprovals,
+        devices,
+        push,
       },
+      db,
     ),
     { logger: logLevels },
   );
   const authHandler = toNodeHandler(auth);
+  // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
+  app.use(requestLog());
   app.use(authMiddleware(authHandler, env.webOrigins, env.forwarderSecret));
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });

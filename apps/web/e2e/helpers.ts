@@ -1,3 +1,4 @@
+import { gatewayHash } from "@consent-layer/core";
 import { type IncomingHttpHeaders, request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import {
   type TokenScope,
   readKeyFile,
+  requestBinding,
   signServiceToken,
 } from "@consent-layer/core/secrets";
 import AxeBuilder from "@axe-core/playwright";
@@ -32,11 +34,24 @@ export function freePort(): Promise<number> {
   });
 }
 
-/** A one-minute token signed with the throwaway key of that scope (what the CLI and gateway send). */
-export function token(scope: TokenScope): string {
+/**
+ * A one-minute token signed with the throwaway key of that scope (what the CLI and gateway send);
+ * an approver token is bound to its one request, as the CLI signs it.
+ */
+export function token(
+  scope: TokenScope,
+  method = "GET",
+  path = "/",
+  body?: unknown,
+): string {
   const file = scope === "approver" ? "approver.key" : "service.key";
   const dir = process.env.E2E_CONFIG_DIR ?? "";
-  return signServiceToken(readKeyFile(file, join(dir, file)), scope);
+  return signServiceToken(
+    readKeyFile(file, join(dir, file)),
+    scope,
+    Date.now(),
+    scope === "approver" ? requestBinding(method, path, body) : undefined,
+  );
 }
 
 /** Straight to the API with the approver key, as `pnpm consent:*` does. */
@@ -66,7 +81,7 @@ async function bearer(
   const res = await fetch(`${process.env.E2E_API_URL}${path}`, {
     method,
     headers: {
-      authorization: `Bearer ${token(scope)}`,
+      authorization: `Bearer ${token(scope, method, path, body)}`,
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -135,9 +150,11 @@ export function cspViolations(page: Page): Promise<string[]> {
  * A passkey authenticator in this page (Chrome DevTools Protocol): it answers at once, as a
  * platform authenticator with a biometric that passes unless setVerified(false).
  */
-export async function virtualAuthenticator(
-  page: Page,
-): Promise<{ setVerified(verified: boolean): Promise<void> }> {
+export async function virtualAuthenticator(page: Page): Promise<{
+  setVerified(verified: boolean): Promise<void>;
+  /** Takes the authenticator away, with its passkeys (the session stays). */
+  remove(): Promise<void>;
+}> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send(
@@ -160,7 +177,38 @@ export async function virtualAuthenticator(
         isUserVerified,
       });
     },
+    remove: async () => {
+      await cdp.send("WebAuthn.removeVirtualAuthenticator", {
+        authenticatorId,
+      });
+    },
   };
+}
+
+/** Changes the stored device key's fingerprint so it names no paired phone (as after re-pairing elsewhere). */
+export function forgetPairing(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("consent-layer");
+        open.onerror = () => reject(new Error("open"));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("device", "readwrite");
+          const store = tx.objectStore("device");
+          const read = store.get("key");
+          read.onsuccess = () =>
+            store.put(
+              { ...(read.result as object), fingerprint: "0".repeat(64) },
+              "key",
+            );
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+          tx.onerror = () => reject(new Error("write"));
+        };
+      }),
+  );
 }
 
 /** A new enrolment link, as `pnpm consent:enroll` gets it. */
@@ -181,6 +229,79 @@ export async function enrolAndActivate(page: Page): Promise<void> {
   expect((await approver("POST", `/enrollments/${id}/activate`)).status).toBe(
     200,
   );
+}
+
+/** A new phone pairing link, as `pnpm consent:enroll --phone` gets it. */
+export async function phoneLink(): Promise<{ id: string; url: string }> {
+  const res = await approver("POST", "/enrollments", { channel: "phone" });
+  expect(res.status).toBe(200);
+  return res.body as { id: string; url: string };
+}
+
+/**
+ * The device key's fingerprint this page's browser keeps in IndexedDB, or null: the key in use, or
+ * with `"pending-key"` a pairing's key the API has not taken yet. Never creates the database: an
+ * empty one would have no store for the app to open.
+ */
+export function storedFingerprint(
+  page: Page,
+  slot: "key" | "pending-key" = "key",
+): Promise<string | null> {
+  return page.evaluate(
+    (slot) =>
+      new Promise<string | null>((resolve) => {
+        const open = indexedDB.open("consent-layer");
+        open.onupgradeneeded = () => open.transaction?.abort();
+        open.onerror = () => resolve(null);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (!db.objectStoreNames.contains("device")) {
+            db.close();
+            resolve(null);
+            return;
+          }
+          const read = db.transaction("device").objectStore("device").get(slot);
+          read.onsuccess = () => {
+            db.close();
+            const kept = read.result as { fingerprint?: unknown } | undefined;
+            resolve(
+              typeof kept?.fingerprint === "string" ? kept.fingerprint : null,
+            );
+          };
+          read.onerror = () => resolve(null);
+        };
+      }),
+    slot,
+  );
+}
+
+/**
+ * Pairs this page as a phone with its authenticator, as the user does: the QR link, Pair this
+ * phone, the code it shows typed in the terminal (the approver API's activate), then Sign in.
+ */
+export async function pairPhone(
+  page: Page,
+): Promise<{ fingerprint: string; passkeyId: string }> {
+  const { id, url } = await phoneLink();
+  await page.goto(url);
+  await page.getByRole("button", { name: "Pair this phone" }).click();
+  // Typed as the phone shows it, with the space.
+  const code = page.getByText(/^[0-9A-Z]{4} [0-9A-Z]{4}$/);
+  await expect(code).toBeVisible();
+  const activated = await approver("POST", `/enrollments/${id}/activate`, {
+    pairing_code: await code.innerText(),
+  });
+  expect(activated.status).toBe(200);
+  const { id: passkeyId, device_key } = activated.body as {
+    id: string;
+    device_key: string;
+  };
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/:\d+\/$/);
+  // Signed in with the new passkey: the API took its key, which is now the one in use.
+  expect(await storedFingerprint(page)).toBe(device_key);
+  expect(await storedFingerprint(page, "pending-key")).toBeNull();
+  return { fingerprint: device_key, passkeyId };
 }
 
 /** Signs in with this page's authenticator and waits for the app. */
@@ -259,13 +380,17 @@ export interface HeldOptions {
   provenance_detail?: string;
   /** 3 by default; content the agent read at risk 3 is denied outright, so use 2 for that. */
   risk?: 2 | 3;
+  /** The gateway's own rules could not read a value: the API holds the call (gateway_review). */
+  hold_for_review?: string;
 }
 
 /**
  * A call proposed by a gateway that the API holds for approval (ASK): by default a risk-3
- * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`.
+ * `mail.send` to bob@example.com whose preview shows `to` and hides `subject`. The run's gateway
+ * is confirmed first, so a spec may propose more than 20 a minute.
  */
 export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
+  await confirmDelayPolicy();
   const res = await propose("mail", over);
   expect(res).toMatchObject({ decision: "ASK", status: "pending_approval" });
   return res.id;
@@ -275,7 +400,7 @@ let delaySends: Promise<void> | undefined;
 
 /**
  * Uploads a revision with one delay policy (`gmail.send`, 120 s undo window) and confirms it with
- * the approver key, once per run. It also confirms this run's gateway, which lifts the tight rate
+ * the approver key, once per worker. It also confirms this worker's gateway, which lifts the tight rate
  * limit on an unconfirmed gateway's proposals (20 a minute).
  */
 export function confirmDelayPolicy(): Promise<void> {
@@ -301,8 +426,36 @@ export function confirmDelayPolicy(): Promise<void> {
       );
       expect(confirm.status).toBe(200);
     }
+    // Directly too: after a failed test Playwright starts a new worker, whose new gateway id
+    // uploads rules already confirmed (nothing pending), so no revision confirms it.
+    const { body } = await approver("GET", "/gateways");
+    const current = (body as Parameters<typeof gatewayHash>[0][]).find(
+      (g) => g.id === GATEWAY_ID,
+    );
+    if (!current) throw new Error("Unknown test gateway");
+    expect(
+      (
+        await approver("POST", `/gateways/${GATEWAY_ID}/confirm`, {
+          content_hash: gatewayHash(current),
+        })
+      ).status,
+    ).toBe(200);
   })();
   return delaySends;
+}
+
+/**
+ * A `gmail.send` the delay policy would stage, held for approval instead because the gateway's
+ * own rules could not read a value: rule `gateway_review`, a value that needs review.
+ */
+export async function proposeForReview(): Promise<string> {
+  await confirmDelayPolicy();
+  const res = await propose("gmail", {
+    risk: 2,
+    hold_for_review: "couldn't read to, needs your review",
+  });
+  expect(res).toMatchObject({ decision: "ASK", status: "pending_approval" });
+  return res.id;
 }
 
 /** A `gmail.send` (risk 2) from the agent: staged behind the delay policy, Cancel-able. */
@@ -313,6 +466,40 @@ export async function proposeStaged(
   const res = await propose("gmail", { ...over, risk: 2 });
   expect(res).toMatchObject({ decision: "DELAY", status: "staged" });
   return { id: res.id, execute_at: res.execute_at ?? "" };
+}
+
+/** What the gateway does with an approved action: claims it, then reports how running it went. */
+export async function reportResult(
+  id: string,
+  status: "done" | "failed",
+): Promise<void> {
+  const claim = await gateway("POST", "/executions/claim", {
+    gateway_id: GATEWAY_ID,
+    servers: ["mail", "gmail"],
+    wait_ms: 0,
+  });
+  expect(claim.status).toBe(200);
+  const res = await gateway("POST", `/actions/${id}/result`, {
+    gateway_id: GATEWAY_ID,
+    status,
+  });
+  expect(res.status).toBe(200);
+}
+
+export interface AuditEvent {
+  event_type: string;
+  action_id: string | null;
+  payload: Record<string, unknown>;
+}
+
+/** One agent's audit events, oldest first (give each test its own agent). */
+export async function auditOf(agent: string): Promise<AuditEvent[]> {
+  const res = await approver(
+    "GET",
+    `/audit?agent=${encodeURIComponent(agent)}&limit=500`,
+  );
+  expect(res.status).toBe(200);
+  return (res.body as { events: AuditEvent[] }).events;
 }
 
 async function propose(
@@ -342,9 +529,65 @@ async function propose(
     ...(over.provenance_detail
       ? { provenance_detail: over.provenance_detail }
       : {}),
+    ...(over.hold_for_review ? { hold_for_review: over.hold_for_review } : {}),
     kill_switch: false,
     protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
   });
   expect(res.status).toBe(200);
   return res.body as { id: string; execute_at?: string };
+}
+
+/**
+ * Replaces the browser's push subscription with a fake one on `endpoint` (nothing reaches a real
+ * push service), and keeps what the page asked for, and whether it unsubscribed, on `window`.
+ */
+export async function fakePush(page: Page, endpoint: string) {
+  await page.addInitScript((endpoint) => {
+    const w = window as unknown as {
+      subscribed?: { userVisibleOnly: boolean; key: number[] };
+      unsubscribed?: boolean;
+    };
+    // Kept across reloads, as the browser keeps a real one (the "gone" test sets it too).
+    const KEPT = "fake-push-subscription";
+    const fake = {
+      endpoint,
+      unsubscribe: () => {
+        w.unsubscribed = true;
+        sessionStorage.removeItem(KEPT);
+        return Promise.resolve(true);
+      },
+    };
+    PushManager.prototype.subscribe = function (options) {
+      w.subscribed = {
+        userVisibleOnly: options?.userVisibleOnly === true,
+        key: Array.from(
+          new Uint8Array(options?.applicationServerKey as ArrayBuffer),
+        ),
+      };
+      sessionStorage.setItem(KEPT, "1");
+      return Promise.resolve(fake as unknown as PushSubscription);
+    };
+    PushManager.prototype.getSubscription = function () {
+      return Promise.resolve(
+        sessionStorage.getItem(KEPT)
+          ? (fake as unknown as PushSubscription)
+          : null,
+      );
+    };
+  }, endpoint);
+}
+
+/** Notifications denied for the app's origin, in this page's own browser context. */
+export async function blockNotifications(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  // Without the context id, CDP sets it for Chromium's default context, not this test's.
+  const { targetInfo } = await cdp.send("Target.getTargetInfo");
+  await cdp.send("Browser.setPermission", {
+    permission: { name: "notifications" },
+    setting: "denied",
+    origin: new URL(page.url()).origin,
+    ...(targetInfo.browserContextId
+      ? { browserContextId: targetInfo.browserContextId }
+      : {}),
+  });
 }

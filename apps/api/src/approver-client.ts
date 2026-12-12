@@ -1,4 +1,8 @@
-import { forTerminal, signServiceToken } from "@consent-layer/core";
+import {
+  forTerminal,
+  requestBinding,
+  signServiceToken,
+} from "@consent-layer/core";
 import { z } from "zod";
 
 /** The API said no: its HTTP status, and its message made safe to print. */
@@ -7,6 +11,8 @@ export class ApiError extends Error {
     message: string,
     readonly httpStatus: number,
     readonly reason?: string,
+    /** The API's whole reply (JSON), for fields beyond the message. Never printed as it is. */
+    readonly reply?: unknown,
   ) {
     super(message);
   }
@@ -15,7 +21,8 @@ export class ApiError extends Error {
 /**
  * The approver key's holder talking to the API from the terminal (`pnpm consent:enroll`,
  * `pnpm consent:passkeys`, `pnpm consent:approve` and friends). Each call signs a fresh
- * one-minute approver token.
+ * one-minute approver token bound to that one request (method, path with query, body): a token
+ * that leaks can do nothing else. `apiUrl` comes from the environment only (cliEnv).
  */
 export function approverClient(
   apiUrl: string,
@@ -38,10 +45,17 @@ export function approverClient(
       new Error(
         `Cannot reach the Consent Layer API at ${apiUrl}: is it running? (CONSENT_API_URL sets where)`,
       );
-    const res = await fetch(`${base}${path}`, {
+    const url = new URL(`${base}${path}`);
+    const token = signServiceToken(
+      approverSecret,
+      "approver",
+      Date.now(),
+      requestBinding(method, url.pathname + url.search, body),
+    );
+    const res = await fetch(url, {
       method,
       headers: {
-        authorization: `Bearer ${signServiceToken(approverSecret, "approver")}`,
+        authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -62,6 +76,7 @@ export function approverClient(
         `${path} failed (${res.status})${reason ? `: ${reason}` : ""}`,
         res.status,
         reason,
+        reply,
       );
     }
     return reply;

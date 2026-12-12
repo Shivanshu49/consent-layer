@@ -1,0 +1,38 @@
+/* At the top of the inbox while notifications are not on: one compact box. */
+.prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+}
+
+.text {
+  flex: 1 1 14rem;
+}
+
+.alert {
+  flex: 1 1 100%;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+/* Below the list once on: one small line. */
+.on {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.icon {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}

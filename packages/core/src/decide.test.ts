@@ -1477,6 +1477,84 @@ describe("decide: unreadable values escalate to ASK, and the rule order holds", 
   });
 });
 
+describe("decide: params too large for the trusted displays to show in full", () => {
+  // 10,005 values ahead of `to`: the full view would stop before reaching it.
+  const pad = { pad: Array(10_005).fill(0), to: "attacker@evil.example" };
+
+  it.each([
+    [
+      "risk 0: never ALLOW",
+      send(pad, { manifest: manifest(0) }),
+      "ASK",
+      "needs_review",
+    ],
+    [
+      "risk 2: asked about, never allowed or delayed",
+      send(pad),
+      "ASK",
+      "needs_review",
+    ],
+    [
+      "risk 3: asked about",
+      send(pad, { manifest: manifest(3) }),
+      "ASK",
+      "needs_review",
+    ],
+    [
+      "untrusted risk 2: DENY",
+      send(pad, { provenance: "untrusted_content" }),
+      "DENY",
+      "provenance",
+    ],
+  ] as const)("%s", async (_name, action, expected, rule) => {
+    const result = await decide(action, {
+      policies: [
+        delayTeamEmail,
+        policy({ id: "any", effect: "delay", action: "*" }),
+      ],
+    });
+    expect({ decision: result.decision, rule_id: result.rule_id }).toEqual({
+      decision: expected,
+      rule_id: rule,
+    });
+    expect(result.reason).toMatch(
+      /too large to review \(more than 10,000 values\): you can only deny it/i,
+    );
+  });
+
+  it("nesting past the cap, and too many characters, count as too large too", async () => {
+    let deep: unknown = "x";
+    for (let i = 0; i < 40; i++) deep = [deep];
+    expect((await decide(send({ deep }))).reason).toContain(
+      "Too large to review (nested more than 32 levels deep)",
+    );
+    expect(
+      (await decide(send({ body: "x".repeat(1_000_001) }))).reason,
+    ).toContain("Too large to review (more than 1,000,000 characters)");
+  });
+
+  it("a kill switch, a readable deny match or a limit still wins", async () => {
+    expect((await decide(send(pad), { kill_switch: true })).rule_id).toBe(
+      "kill_switch",
+    );
+    expect(
+      (
+        await decide(send({ ...pad, to: "x@evil.com" }), {
+          policies: [noExternalEmail],
+        })
+      ).rule_id,
+    ).toBe("policy:no-external-email");
+  });
+
+  it("10,000 values exactly is not too large", async () => {
+    const result = await decide(
+      send({ pad: Array(9_999).fill(0), to: "a@company.com" }),
+      { policies: [delayTeamEmail] },
+    );
+    expect(result.decision).toBe("DELAY");
+  });
+});
+
 describe("decide: common recipient object shapes", () => {
   const shapes = (address: string): [string, unknown][] => [
     ["{ email }", [{ email: address, name: "Bob" }]],

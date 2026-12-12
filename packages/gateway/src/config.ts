@@ -19,6 +19,7 @@ import {
   canonicalJson,
   credentialFile,
   forwarderSecretFile,
+  vapidKeyFile,
   keyDirectory,
   readSecretFile,
   secretsInConfig,
@@ -334,6 +335,7 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
       path: forwarderSecretFile(env, home),
       label: "the approvals app's forwarder key file",
     },
+    { path: vapidKeyFile(env, home), label: "the push notification key file" },
     // The database URLs, the Redis and Postgres passwords, the data key.
     ...Object.entries(CREDENTIAL_FILES).map(([kind, [, , label]]) => ({
       path: credentialFile(kind as CredentialKind, env, home),

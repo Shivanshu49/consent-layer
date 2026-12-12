@@ -1,5 +1,12 @@
 import { expect } from "@playwright/test";
-import { approver, cspViolations, raw, test, token } from "./helpers";
+import {
+  approver,
+  cspViolations,
+  expectAccessible,
+  raw,
+  test,
+  token,
+} from "./helpers";
 
 test("pages carry a fresh nonce on every script and break no CSP rule", async ({
   page,
@@ -58,10 +65,12 @@ test("an approver token is never forwarded: through the app the API sees a sessi
   request,
 }) => {
   const res = await request.get("/api/actions", {
-    headers: { authorization: `Bearer ${token("approver")}` },
+    headers: {
+      authorization: `Bearer ${token("approver", "GET", "/actions")}`,
+    },
   });
   expect(res.status()).toBe(401);
-  // Straight to the API the same token works.
+  // Straight to the API, a token signed for that request works.
   expect((await approver("GET", "/actions")).status).toBe(200);
 });
 
@@ -122,4 +131,19 @@ test("a normal fetch() with a JSON body reaches the API: it sends Content-Length
   // The API's schema refuses a code that long (400), not the proxy's limit (413).
   expect(big.status).toBe(400);
   expect(JSON.parse(big.body)).toMatchObject({ statusCode: 400 });
+});
+
+test("an unknown path: 404, a page that says so with the way back, and no CSP violation", async ({
+  page,
+}) => {
+  const res = await page.goto("/no-such-page");
+  expect(res?.status()).toBe(404);
+  await expect(
+    page.getByRole("heading", { name: "Page not found" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Go to the inbox" }),
+  ).toHaveAttribute("href", "/");
+  await expectAccessible(page);
+  expect(await cspViolations(page)).toEqual([]);
 });

@@ -27,7 +27,8 @@
     "consent:revisions": "node apps/api/dist/approve.js revisions",
     "consent:gateways": "node apps/api/dist/approve.js gateways",
     "consent:setup": "node apps/api/dist/setup.js",
-    "consent:doctor": "node apps/api/dist/doctor.js"
+    "consent:doctor": "node apps/api/dist/doctor.js",
+    "consent:phone": "node apps/api/dist/phone.js"
   },
   "devDependencies": {
     "@eslint/js": "^10",

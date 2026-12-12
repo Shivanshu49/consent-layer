@@ -8,3 +8,7 @@ PROMPTS.md
 apps/api/drizzle/meta/
 # Local planning workspace (git-ignored).
 .superpowers/
+# Local agent and tool files (git-ignored).
+HANDOFF.md
+.codex/
+.github/modernize/

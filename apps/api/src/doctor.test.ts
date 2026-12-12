@@ -10,7 +10,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
 
-const KEYS = ["approver", "service", "audit", "session", "forwarder", "data"];
+const KEYS = [
+  "approver",
+  "service",
+  "audit",
+  "session",
+  "forwarder",
+  "vapid",
+  "data",
+];
 const me = userInfo().username;
 const uid = process.getuid?.() ?? -1;
 
@@ -18,7 +26,7 @@ const uid = process.getuid?.() ?? -1;
 function setup({
   dirMode = 0o700,
   keyMode = 0o600,
-  env = "REDIS_URL=redis://127.0.0.1:6379\nAPI_PORT=3001\n",
+  env = "REDIS_URL=redis://127.0.0.1:6379\nAPI_PORT=3001\nCONSENT_DB_APP_USER=consent_app\nCONSENT_WEB_ORIGINS=http://localhost:3000\n",
   servers = [
     {
       name: "shell",
@@ -111,6 +119,72 @@ describe("consent:doctor", () => {
     expect(text).toContain("REDIS_URL has a password in it");
     for (const value of ["hunter2pass", "secretvalue", "redispass", "AAAAAAAA"])
       expect(text).not.toContain(value);
+  });
+
+  it("ends every missing key, credential or key directory line with the command that makes it", () => {
+    const input = setup({ redis: null });
+    const keyDir = join(input.home, ".config", "consent-layer");
+    for (const name of [
+      "forwarder.key",
+      "vapid.key",
+      "data.key",
+      "database.url",
+    ])
+      rmSync(join(keyDir, name));
+    const found = warnings(doctor(input));
+    for (const label of [
+      "forwarder key",
+      "vapid key",
+      "data key file",
+      "database URL file",
+    ])
+      expect(found).toContainEqual(
+        expect.stringMatching(
+          new RegExp(
+            `^(the )?${label} .*: missing\\. Run pnpm consent:setup\\.$`,
+          ),
+        ),
+      );
+    expect(found).toContainEqual(
+      expect.stringMatching(
+        /^Redis password .*: missing\..* Run pnpm consent:setup\.$/,
+      ),
+    );
+    rmSync(keyDir, { recursive: true });
+    expect(warnings(doctor(input))).toContainEqual(
+      `key directory ${keyDir}: missing. Run pnpm consent:setup.`,
+    );
+  });
+
+  it("warns about each name the API and pnpm infra:up read that is in neither .env nor the environment", () => {
+    const input = setup({ env: "API_PORT=3001\n" });
+    const dotenvPath = join(input.cwd, ".env");
+    const missing = (name: string) =>
+      expect.stringMatching(
+        new RegExp(
+          `^\\.env ${dotenvPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: no ${name}; .* read it\\. Copy its line from \\.env\\.example\\.$`,
+        ),
+      ) as unknown as string;
+    expect(warnings(doctor(input))).toEqual(
+      expect.arrayContaining([
+        missing("REDIS_URL"),
+        missing("CONSENT_DB_APP_USER"),
+        missing("CONSENT_WEB_ORIGINS"),
+      ]),
+    );
+    // The environment wins, as it does for the API.
+    const found = warnings(
+      doctor({
+        ...input,
+        env: { REDIS_URL: "redis://127.0.0.1:6379", CONSENT_DB_APP_USER: "a" },
+      }),
+    );
+    expect(found).toContainEqual(missing("CONSENT_WEB_ORIGINS"));
+    expect(found).not.toContainEqual(missing("REDIS_URL"));
+    expect(found).not.toContainEqual(missing("CONSENT_DB_APP_USER"));
+    expect(found).toContain(
+      `.env ${dotenvPath}: no CONSENT_WEB_ORIGINS; the API, the approvals app and the consent:* commands read it. Copy its line from .env.example.`,
+    );
   });
 
   it("warns when Redis has no password", () => {
