@@ -27,7 +27,7 @@ import {
   outcome,
   plain,
 } from "../../lib/actions";
-import { api, reasonOf } from "../../lib/api";
+import { ApiError, api, reasonOf } from "../../lib/api";
 import { deviceKey } from "../../lib/device";
 import { denyWithPhone } from "../../lib/phone-actions";
 import {
@@ -220,8 +220,14 @@ export function Inbox() {
     setDenyError("");
     setNotice("");
     try {
-      // With a device key it carries the phone's proof, so the audit names the phone.
-      await denyWithPhone(action.id);
+      // With a device key it carries the phone's proof, so the audit names the phone. A key the
+      // API refuses (re-paired elsewhere) never stops a deny: it goes again without the proof,
+      // as the approval page's does.
+      await denyWithPhone(action.id).catch((err: unknown) => {
+        if (err instanceof ApiError && err.code === "DEVICE_KEY")
+          return denyWithPhone(action.id, { proof: false });
+        throw err;
+      });
       settled.current.add(action.id);
       const rest = listRef.current.filter((a) => a.id !== action.id);
       setWaiting(rest);

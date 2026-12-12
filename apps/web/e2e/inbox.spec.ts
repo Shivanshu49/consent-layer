@@ -5,6 +5,7 @@ import {
   clearHeld,
   cspViolations,
   expectAccessible,
+  forgetPairing,
   pairPhone,
   proposeHeld,
   saveSignedInSession,
@@ -623,6 +624,34 @@ test.describe("on a paired phone", () => {
       (await auditOf(agent)).find((e) => e.event_type === "action.denied")
         ?.payload,
     ).toMatchObject({ via: "device" });
+    expect(await cspViolations(page)).toEqual([]);
+  });
+
+  test("a device key the API refuses never stops a deny: it goes again without the proof", async ({
+    page,
+  }) => {
+    await virtualAuthenticator(page);
+    await pairPhone(page);
+    const agent = `inbox-refused-${ulid()}`;
+    const id = await proposeHeld({ agent });
+    await page.goto("/");
+    await expect(deny(page)).toBeVisible();
+    // As after re-pairing elsewhere: the stored key no longer names a paired phone.
+    await forgetPairing(page);
+    const proofs: (string | null)[] = [];
+    await page.route(`**/api/actions/${id}/deny`, (route) => {
+      proofs.push(route.request().headers()["x-consent-device"] ?? null);
+      return route.continue();
+    });
+    await deny(page).click();
+    await expect(page.getByText(DENIED, { exact: true }).first()).toBeVisible();
+    expect(proofs).toHaveLength(2);
+    expect(proofs[0]).not.toBeNull();
+    expect(proofs[1]).toBeNull();
+    expect(
+      (await auditOf(agent)).find((e) => e.event_type === "action.denied")
+        ?.payload,
+    ).toMatchObject({ via: "session" });
     expect(await cspViolations(page)).toEqual([]);
   });
 });

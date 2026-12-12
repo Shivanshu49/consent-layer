@@ -3,6 +3,7 @@
 import {
   describeAction,
   describeHeader,
+  PHONE_SHOW_ALL,
   describeParams,
 } from "@consent-layer/core/describe";
 import Link from "next/link";
@@ -53,7 +54,8 @@ type Phase = "idle" | "approving" | "denying" | "approved" | "ended";
 
 /** The phone's trusted display for one action: every param, then Deny or Approve. */
 export function Approval({ id }: { id: string }) {
-  return isActionId(id) ? <Review id={id} /> : <NotAnAction />;
+  // Keyed on the id: nothing (a prepared challenge, the params shown) carries over to another.
+  return isActionId(id) ? <Review key={id} id={id} /> : <NotAnAction />;
 }
 
 function NotAnAction() {
@@ -244,7 +246,12 @@ function Review({ id }: { id: string }) {
     : params?.held
       ? [
           ...describeHeader(action),
-          ...describeParams(params.params, params.secrets_files ?? [], full),
+          ...describeParams(
+            params.params,
+            params.secrets_files ?? [],
+            full,
+            PHONE_SHOW_ALL,
+          ),
         ]
       : describeAction(action);
   const first = action ? denyFirst(action) : false;

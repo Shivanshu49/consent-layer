@@ -557,4 +557,21 @@ describe("the audit log", () => {
       /googleapis|endpoint/,
     );
   });
+
+  it("consent:enroll --reset: one push.unsubscribed per subscription it removes (reset), naming the passkey, never the endpoint", async () => {
+    const phone = await subscribed();
+    const cred = await credentialOf(phone.passkeyId);
+    expect((await subscribe(phone, `${FCM}-b`)).status).toBe(200);
+    expect((await t.user("POST", "/enrollments/reset")).status).toBe(200);
+    const reset = {
+      event_type: "push.unsubscribed",
+      actor: "user",
+      payload: { credential: cred, reason: "reset", via: "token" },
+    };
+    expect((await pushEvents()).slice(-2)).toEqual([reset, reset]);
+    expect(await subscriptions()).toEqual([]);
+    expect(JSON.stringify(await pushEvents())).not.toMatch(
+      /googleapis|endpoint/,
+    );
+  });
 });

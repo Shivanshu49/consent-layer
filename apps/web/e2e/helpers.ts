@@ -184,6 +184,32 @@ export async function virtualAuthenticator(page: Page): Promise<{
   };
 }
 
+/** Changes the stored device key's fingerprint so it names no paired phone (as after re-pairing elsewhere). */
+export function forgetPairing(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("consent-layer");
+        open.onerror = () => reject(new Error("open"));
+        open.onsuccess = () => {
+          const tx = open.result.transaction("device", "readwrite");
+          const store = tx.objectStore("device");
+          const read = store.get("key");
+          read.onsuccess = () =>
+            store.put(
+              { ...(read.result as object), fingerprint: "0".repeat(64) },
+              "key",
+            );
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+          tx.onerror = () => reject(new Error("write"));
+        };
+      }),
+  );
+}
+
 /** A new enrolment link, as `pnpm consent:enroll` gets it. */
 export async function enrolmentLink(): Promise<{ id: string; url: string }> {
   const res = await approver("POST", "/enrollments");

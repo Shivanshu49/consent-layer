@@ -1,4 +1,4 @@
-import { describeParams } from "@consent-layer/core/describe";
+import { PHONE_SHOW_ALL, describeParams } from "@consent-layer/core/describe";
 import { type Page, type Route, expect } from "@playwright/test";
 import {
   approver,
@@ -6,6 +6,7 @@ import {
   cspViolations,
   enrolAndActivate,
   expectAccessible,
+  forgetPairing,
   pairPhone,
   proposeForReview,
   proposeHeld,
@@ -119,8 +120,11 @@ test.describe("on a paired phone", () => {
     const text = (await shown.textContent()) ?? "";
     const shownLines = (await shown.innerText()).split("\n");
     expect(shownLines.some((l) => /^Risk {8}2 · /.test(l))).toBe(true);
-    for (const line of describeParams(params, [], false))
+    for (const line of describeParams(params, [], false, PHONE_SHOW_ALL))
       expect(shownLines).toContain(line);
+    // The phone's own words: it has no --full.
+    expect(shownLines).toContain("Tap Show everything to see it all.");
+    expect(text).not.toContain("--full");
     expect(text).toContain(`as code points: bob@p<U+0430>ypal.com`);
     expect(text).toContain("    | line1");
     expect(text).toContain("    | line2");
@@ -273,6 +277,35 @@ test.describe("on a paired phone", () => {
     expect(stepUps).toEqual(["POST"]);
   });
 
+  test("a challenge prepared for one action never carries over to another opened in the same page", async ({
+    page,
+  }) => {
+    const auth = await asPhone(page);
+    const a = await held({ to: "a@example.com", subject: "A", body: "a" });
+    const b = await held({ to: "b@example.com", subject: "B", body: "b" });
+    await page.goto(`/approvals/${a.id}`);
+    // A cancelled passkey keeps A's challenge for a retry.
+    await auth.setVerified(false);
+    await approve(page).click();
+    await expect(pageAlert(page)).toHaveText(CANCELLED);
+    await auth.setVerified(true);
+    // B, opened in the app without a page load.
+    await page.evaluate((id) => {
+      const next = (
+        window as unknown as {
+          next?: { router?: { push(href: string): void } };
+        }
+      ).next;
+      if (!next?.router) throw new Error("no app router");
+      next.router.push(`/approvals/${id}`);
+    }, b.id);
+    await expect(lines(page)).toContainText("b@example.com");
+    await approve(page).click();
+    await expect(page.getByText("Approved. Running…").first()).toBeVisible();
+    expect(await statusOf(b.id)).toBe("executing");
+    expect(await statusOf(a.id)).toBe("pending_approval");
+  });
+
   test("the phone's clock more than 2 minutes off says how to fix it", async ({
     page,
   }) => {
@@ -376,28 +409,7 @@ test.describe("Re-pair this phone", () => {
     await page.goto(`/approvals/${id}`);
     await expect(approve(page)).toBeVisible();
     // The stored key's fingerprint no longer names a paired phone (as after re-pairing elsewhere).
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          const open = indexedDB.open("consent-layer");
-          open.onerror = () => reject(new Error("open"));
-          open.onsuccess = () => {
-            const tx = open.result.transaction("device", "readwrite");
-            const store = tx.objectStore("device");
-            const read = store.get("key");
-            read.onsuccess = () =>
-              store.put(
-                { ...(read.result as object), fingerprint: "0".repeat(64) },
-                "key",
-              );
-            tx.oncomplete = () => {
-              open.result.close();
-              resolve();
-            };
-            tx.onerror = () => reject(new Error("write"));
-          };
-        }),
-    );
+    await forgetPairing(page);
     const denies: (string | null)[] = [];
     await page.route(`**/api/actions/${id}/deny`, (route) => {
       denies.push(route.request().headers()["x-consent-device"] ?? null);

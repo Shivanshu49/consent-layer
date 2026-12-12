@@ -85,6 +85,9 @@ function flatten(value: unknown, path: string, out: [string, unknown][]) {
   } else out.push([path, value]);
 }
 
+/** describeParams' last line on the phone, which has a button instead of --full. */
+export const PHONE_SHOW_ALL = "Tap Show everything to see it all.";
+
 /** The redacted preview the API keeps for every action. */
 export function describePreview(preview: unknown): string[] {
   const entries: [string, unknown][] = [];
@@ -167,6 +170,8 @@ export function describeParams(
   params: unknown,
   secretsFiles: readonly string[],
   full = false,
+  // How this display shows everything: the terminal's flag by default (the phone: PHONE_SHOW_ALL).
+  showAll = "Run it again with --full to see everything.",
 ): string[] {
   const clip = full ? Number.POSITIVE_INFINITY : VALUE_CLIP;
   const lines = secretsFiles.flatMap(secretsBanner);
@@ -224,8 +229,7 @@ export function describeParams(
   if (left) lines.push(`  …(${left} more lines)`);
   if (cut) lines.push(`${cut} value(s) or line(s) were cut (…).`);
   if (cutKeys) lines.push(`${cutKeys} key(s) were cut (…).`);
-  if (left || cut || cutKeys)
-    lines.push("Run it again with --full to see everything.");
+  if (left || cut || cutKeys) lines.push(showAll);
   if (masked)
     lines.push(
       `${masked} credential(s) are masked ([secret: …]): only their kind and length are shown.`,

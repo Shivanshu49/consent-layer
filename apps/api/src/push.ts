@@ -43,7 +43,8 @@ export interface Waiting {
  * Why a subscription went: the push service said it is gone (404/410), the passkey already had
  * five newer ones, another phone took over the endpoint, or the passkey was removed.
  */
-export type UnsubscribeReason = "gone" | "limit" | "moved" | "passkey_revoked";
+export type UnsubscribeReason =
+  "gone" | "limit" | "moved" | "passkey_revoked" | "reset";
 
 /** The audit event for a removed subscription: the passkey's reference, never the endpoint. */
 export const unsubscribed = (

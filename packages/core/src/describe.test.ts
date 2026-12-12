@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type ActionShown,
+  PHONE_SHOW_ALL,
   REDACTED,
   describeHeader,
   describeParams,
@@ -62,6 +63,16 @@ describe("describe: the trusted displays' text, shared by the terminal and the p
     expect(preview).toContain(`  ${medium}: w`);
     expect(preview.find((l) => l.endsWith(": v"))).toMatch(/^ {2}k{399}…: v$/);
     expect(preview).toContain("1 key(s) were cut (…).");
+  });
+
+  it("says how to see everything in the display's own words (the phone: Show everything)", () => {
+    const long = { body: "a".repeat(500) };
+    expect(describeParams(long, [])).toContain(
+      "Run it again with --full to see everything.",
+    );
+    const phone = describeParams(long, [], false, PHONE_SHOW_ALL);
+    expect(phone).toContain("Tap Show everything to see it all.");
+    expect(phone.join("\n")).not.toContain("--full");
   });
 
   it("starts the header with the action, its server and its tool", () => {

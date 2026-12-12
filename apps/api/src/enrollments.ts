@@ -686,6 +686,14 @@ export class Enrollments {
       const sessions = await tx
         .delete(authSession)
         .returning({ id: authSession.id });
+      // Their push subscriptions go with them (cascade): each recorded, as revoke() does.
+      const subscriptions = await tx
+        .select({ credential: authPasskey.credentialID })
+        .from(pushSubscriptions)
+        .innerJoin(
+          authPasskey,
+          eq(pushSubscriptions.passkeyId, authPasskey.id),
+        );
       const passkeys = await tx
         .delete(authPasskey)
         .returning({ id: authPasskey.id });
@@ -709,6 +717,11 @@ export class Enrollments {
           actor: "user",
           payload: { ...counts, ...via },
         },
+        ...subscriptions.map(({ credential }): AuditEntry => ({
+          event_type: "push.unsubscribed",
+          actor: "user",
+          payload: { credential: ref(credential), reason: "reset", ...via },
+        })),
       ]);
       return counts;
     });
