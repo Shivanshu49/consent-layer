@@ -4,6 +4,7 @@ import {
   REDACTED,
   describeHeader,
   describeParams,
+  describePreview,
 } from "./describe.js";
 
 const action: ActionShown = {
@@ -41,6 +42,26 @@ describe("describe: the trusted displays' text, shared by the terminal and the p
     const full = describeParams({ body: long }, [], true);
     expect(full).toContain(`  body: ${long}`);
     expect(full.some((l) => l.includes("were cut"))).toBe(false);
+  });
+
+  it("cuts a long key like a value (400), counts it, and shows it whole with everything", () => {
+    const medium = "k".repeat(300);
+    const kept = describeParams({ [medium]: "v" }, []);
+    expect(kept).toContain(`  ${medium}: v`);
+    expect(kept.some((l) => l.includes("were cut"))).toBe(false);
+    const long = "k".repeat(500);
+    const cut = describeParams({ [long]: "v" }, []);
+    expect(cut.find((l) => l.endsWith(": v"))).toMatch(/^ {2}k{399}…: v$/);
+    expect(cut).toContain("1 key(s) were cut (…).");
+    expect(cut).toContain("Run it again with --full to see everything.");
+    const full = describeParams({ [long]: "v" }, [], true);
+    expect(full).toContain(`  ${long}: v`);
+    expect(full.some((l) => l.includes("were cut"))).toBe(false);
+    // The redacted preview cuts and counts its keys the same way.
+    const preview = describePreview({ [long]: "v", [medium]: "w" });
+    expect(preview).toContain(`  ${medium}: w`);
+    expect(preview.find((l) => l.endsWith(": v"))).toMatch(/^ {2}k{399}…: v$/);
+    expect(preview).toContain("1 key(s) were cut (…).");
   });
 
   it("starts the header with the action, its server and its tool", () => {

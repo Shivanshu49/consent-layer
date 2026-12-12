@@ -95,14 +95,16 @@ export function describePreview(preview: unknown): string[] {
     "Parameters (only what the tool's manifest lets Consent Layer show):",
   ];
   let cut = 0;
+  let cutKeys = 0;
   let hidden = 0;
   entries.forEach(([path, value], i) => {
     const text = typeof value === "string" ? value : String(value);
-    const shown = safe(text, 400);
+    const shown = safe(text, VALUE_CLIP);
     if (text === REDACTED) hidden++;
     if (shown.endsWith("…") || /^…\(\+\d+ more\)$/.test(text)) cut++;
     if (i >= MAX_PARAM_LINES) return;
-    lines.push(`  ${safe(path)}: ${shown}`);
+    if (Array.from(path).length > VALUE_CLIP) cutKeys++;
+    lines.push(`  ${safe(path, VALUE_CLIP)}: ${shown}`);
     lines.push(...keyPoints("    ", path));
     if (UNUSUAL.test(text))
       lines.push(
@@ -112,6 +114,7 @@ export function describePreview(preview: unknown): string[] {
   if (entries.length > MAX_PARAM_LINES)
     lines.push(`  …(${entries.length - MAX_PARAM_LINES} more lines)`);
   if (cut) lines.push(`${cut} value(s) were cut (…).`);
+  if (cutKeys) lines.push(`${cutKeys} key(s) were cut (…).`);
   if (hidden) lines.push(`${hidden} field(s) are hidden ([redacted]).`);
   return lines;
 }
@@ -176,7 +179,13 @@ export function describeParams(
   let budget = full ? Number.POSITIVE_INFINITY : MAX_PARAM_LINES;
   let left = 0;
   let cut = 0;
+  let cutKeys = 0;
   let masked = 0;
+  // A key is cut where a value is, and counted apart.
+  const keyText = (path: string) => {
+    if (budget > 0 && Array.from(path).length > clip) cutKeys++;
+    return `  ${safe(path, clip)}: `;
+  };
   // `key`: the path printed in `prefix`, spelled out too when it needs it.
   const show = (
     prefix: string,
@@ -205,16 +214,18 @@ export function describeParams(
     masked += text.match(/\[secret: /g)?.length ?? 0;
     const parts = text.split(LINE_BREAK);
     if (parts.length === 1) {
-      show(`  ${safe(path)}: `, text, "    ", path);
+      show(keyText(path), text, "    ", path);
       continue;
     }
     if (parts.at(-1) === "") parts.pop();
-    show(`  ${safe(path)}: `, `(${parts.length} lines)`, "    ", path);
+    show(keyText(path), `(${parts.length} lines)`, "    ", path);
     for (const part of parts) show("    | ", part, "      ");
   }
   if (left) lines.push(`  …(${left} more lines)`);
   if (cut) lines.push(`${cut} value(s) or line(s) were cut (…).`);
-  if (left || cut) lines.push("Run it again with --full to see everything.");
+  if (cutKeys) lines.push(`${cutKeys} key(s) were cut (…).`);
+  if (left || cut || cutKeys)
+    lines.push("Run it again with --full to see everything.");
   if (masked)
     lines.push(
       `${masked} credential(s) are masked ([secret: …]): only their kind and length are shown.`,
