@@ -2,21 +2,27 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, createContext, useEffect, useState } from "react";
 import * as z from "zod/mini";
 import { ApiError, SessionSchema, api } from "../lib/api";
 import {
   checkWaitingNotifications,
   confirmPendingKey,
 } from "../lib/phone-actions";
+import { deviceKey } from "../lib/device";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
 import { KillSwitchBar } from "./KillSwitchBar";
 import { Mark } from "./SignedOut";
 
+/** Where the owner can confirm changes. The API enforces the rule on every change. */
+export type Display = "phone" | "other-device" | "terminal" | "checking";
+export const DisplayContext = createContext<Display>("checking");
+
 const PAGES = [
   ["/", "Inbox"],
   ["/timeline", "Timeline"],
+  ["/rules", "Rules"],
 ] as const;
 
 /**
@@ -27,6 +33,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const path = usePathname();
   const [signedIn, setSignedIn] = useState(false);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [required, setRequired] = useState<boolean | null>(null);
+  // Removing the last phone does not clear its browser's IndexedDB.
+  const display: Display =
+    required === false
+      ? "terminal"
+      : hasKey
+        ? "phone"
+        : required && hasKey === false
+          ? "other-device"
+          : "checking";
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
 
@@ -46,7 +63,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     // Check on either path into the app, after promoting any newly paired key.
     void confirmPendingKey()
       .catch(() => false)
-      .then(checkWaitingNotifications);
+      .then(async () => {
+        setHasKey(Boolean(await deviceKey()));
+        await checkWaitingNotifications();
+      });
     const onVisible = () => {
       if (document.visibilityState === "visible")
         void checkWaitingNotifications();
@@ -82,7 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </p>
         <div className={styles.barArea}>
           {signedIn ? (
-            <KillSwitchBar />
+            <KillSwitchBar display={display} onPairing={setRequired} />
           ) : (
             <div className={styles.skeleton} aria-hidden="true" />
           )}
@@ -90,7 +110,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         {signedIn && (
           // After the kill switch in the page order, so Stop everything stays the second Tab stop.
           <nav aria-label="Pages" className={styles.nav}>
-            {PAGES.map(([href, name]) => (
+            {PAGES.filter(
+              ([href]) => href !== "/rules" || display === "phone",
+            ).map(([href, name]) => (
               <Link
                 key={href}
                 href={href}
@@ -119,7 +141,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
       <main id="main" tabIndex={-1} className={styles.main}>
         {signedIn ? (
-          children
+          <DisplayContext value={display}>{children}</DisplayContext>
         ) : (
           <div className={styles.mainSkeleton} aria-hidden="true" />
         )}

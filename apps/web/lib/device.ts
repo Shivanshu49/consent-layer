@@ -169,8 +169,13 @@ function base64url(bytes: ArrayBuffer): string {
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 }
-const sha256hex = async (data: BufferSource) =>
-  hex(await crypto.subtle.digest("SHA-256", data));
+export const sha256hex = async (data: BufferSource | string) =>
+  hex(
+    await crypto.subtle.digest(
+      "SHA-256",
+      typeof data === "string" ? utf8(data) : data,
+    ),
+  );
 
 /**
  * True in an iPhone's or iPad's Safari tab: only iOS Safari defines `navigator.standalone`, and

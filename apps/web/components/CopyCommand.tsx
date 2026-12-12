@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button, type Variant } from "./Button";
 
-/** Copies a terminal command; the label says whether it worked. */
+/** Copies the command or ID shown next to this button. */
 export function CopyCommand({
   command,
   label = "Copy command",
@@ -22,7 +22,7 @@ export function CopyCommand({
       await navigator.clipboard.writeText(command);
       setCopied("Copied");
     } catch {
-      setCopied("Couldn't copy: select the command");
+      setCopied("Couldn't copy. Select the text above.");
     }
   }
 

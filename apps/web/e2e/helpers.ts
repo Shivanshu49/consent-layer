@@ -121,6 +121,7 @@ export function raw(
 }
 
 type Window = { cspViolations: string[] };
+const phones = new Set<string>();
 
 /**
  * Playwright's `test`, with every page of the context (a second tab too) recording CSP
@@ -138,6 +139,12 @@ export const test = base.extend({
       );
     });
     await use(context);
+    // Each test owns its phone. Leaving one paired would disable the next test's terminal.
+    for (const id of phones) {
+      const reply = await approver("POST", `/passkeys/${id}/revoke`);
+      expect([200, 404]).toContain(reply.status);
+      phones.delete(id);
+    }
   },
 });
 
@@ -282,6 +289,7 @@ export function storedFingerprint(
 export async function pairPhone(
   page: Page,
 ): Promise<{ fingerprint: string; passkeyId: string }> {
+  await confirmDelayPolicy();
   const { id, url } = await phoneLink();
   await page.goto(url);
   await page.getByRole("button", { name: "Pair this phone" }).click();
@@ -296,6 +304,7 @@ export async function pairPhone(
     id: string;
     device_key: string;
   };
+  phones.add(passkeyId);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/:\d+\/$/);
   // Signed in with the new passkey: the API took its key, which is now the one in use.
@@ -331,10 +340,14 @@ export async function saveSignedInSession(
   await context.close();
 }
 
-/** Turns the kill switch on and off again: every held action is cancelled, the inbox is empty. */
+/** Clear the test inbox without needing the approver key to resume while paired. */
 export async function clearHeld(): Promise<void> {
-  for (const on of [true, false])
-    expect((await approver("POST", "/kill-switch", { on })).status).toBe(200);
+  const reply = await gateway("POST", "/actions/cancel-held");
+  expect(reply.status).toBe(200);
+  if ((reply.body as { kill_switch: boolean }).kill_switch)
+    expect((await approver("POST", "/kill-switch", { on: false })).status).toBe(
+      200,
+    );
 }
 
 /** No WCAG 2.2 A/AA violation, in the light and the dark theme, once transitions are over. */

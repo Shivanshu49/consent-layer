@@ -91,7 +91,7 @@ export const NAMED = "named";
 /**
  * Single-use proofs for loosening operations, from a paired phone only. A challenge is asked for
  * with the phone's request proof (so a desktop session never gets one), lists only that phone's
- * passkey, is bound to one session, operation, target and (for revisions) content hash, expires
+ * passkey, is bound to one session, operation, target and (where applicable) content hash, expires
  * after two minutes, and is used up by the first attempt, right or wrong. The proof is the phone
  * passkey's assertion (user verification required) and its device key's signature over the
  * challenge, operation, target, hash and expiry: an agent driving a signed-in browser has neither.
@@ -103,7 +103,7 @@ export const NAMED = "named";
  * summary (by the minute sweep). Both budgets only bound database rows; they protect nothing
  * else. Asking needs the phone's device key, but anything holding the phone session's cookie can
  * still fail proofs on purpose and keep the user from confirming there for a minute: availability
- * only, it can never forge a confirmation. The user's way out is the approver key in the terminal.
+ * only, it can never forge a confirmation. Another session on the phone has its own budget.
  * Eviction is per session: another session's challenges are never dropped.
  */
 export class StepUps {

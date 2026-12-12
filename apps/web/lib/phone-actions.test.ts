@@ -20,6 +20,7 @@ import {
   denyWithPhone,
   paramsHash,
   prepareApproval,
+  prepareChange,
   pushServerKey,
   pushSubscribed,
   readParams,
@@ -257,6 +258,41 @@ describe("the params shown", () => {
 });
 
 describe("user activation: run() asks for the passkey before anything it awaits", () => {
+  it("binds the device proof to the choice, target and hash before asking for a passkey", async () => {
+    const sent = answering({
+      id: "challenge-1",
+      options: { challenge: "abc" },
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+    });
+    vi.stubGlobal("navigator", { credentials: {} });
+    vi.stubGlobal("PublicKeyCredential", {
+      parseRequestOptionsFromJSON: vi.fn(),
+      parseCreationOptionsFromJSON: vi.fn(),
+    });
+    const key = await paired();
+    for (const op of [
+      "confirm_revision",
+      "reject_revision",
+      "confirm_gateway",
+      "revoke_gateway",
+    ] as const) {
+      await prepareChange({ op, target: ID, content_hash: SHOWN }, key);
+      const req = sent.at(-1)!;
+      expect(req.url).toBe("/api/step-up");
+      expect(JSON.parse(req.init.body as string)).toEqual({
+        op,
+        target: ID,
+        content_hash: SHOWN,
+      });
+      expect(parseDeviceProof(header(req.init) ?? "")).not.toBeNull();
+    }
+    await prepareChange({ op: "kill_switch_off", target: "kill-switch" }, key);
+    expect(JSON.parse(sent.at(-1)!.init.body as string)).toEqual({
+      op: "kill_switch_off",
+      target: "kill-switch",
+    });
+  });
+
   it("prepareApproval gets the challenge with a proof; run() calls navigator.credentials.get at once", async () => {
     const sent = answering({
       id: "challenge-1",

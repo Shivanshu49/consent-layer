@@ -1,4 +1,4 @@
-import { RevisionViewSchema } from "@consent-layer/core";
+import { RevisionViewSchema, gatewayHash } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Challenge, pairPhone, signedInBrowser } from "../test/enrol.js";
@@ -26,7 +26,7 @@ const signedIn = (key = new SoftAuthenticator()) => pairPhone(t, key);
 /** A new ASK: each its own subject, so no two dedupe into one action. */
 const pending = async () =>
   (
-    await t.propose({
+    await t.proposeRaw({
       params: { to: "bob@example.com", subject: ulid(), body: "Hi" },
     })
   ).id;
@@ -55,6 +55,69 @@ const events = async (type: string) =>
       [mark, type],
     )
   ).rows.map((r) => r.payload);
+
+describe("paired phone required", () => {
+  it("blocks all six terminal changes and keeps reads, stops and recovery available", async () => {
+    const id = await pending();
+    const other = await pending();
+    const revision = await pendingRevision();
+    const first = await signedIn();
+    const last = await signedIn();
+    expect(
+      (await first.browser.fetch("GET", "/kill-switch")).body,
+    ).toMatchObject({
+      phone_required: true,
+    });
+    const refused = { status: 403, body: { code: "PHONE_REQUIRED" } };
+    expect(await t.approve(id)).toMatchObject(refused);
+    expect((await t.get(id)).status).toBe("pending_approval");
+    for (const op of ["confirm", "reject"])
+      expect(
+        await t.user("POST", `/policies/revisions/${revision.id}/${op}`, {
+          content_hash: revision.content_hash,
+        }),
+      ).toMatchObject(refused);
+    for (const op of ["confirm", "revoke"] as const)
+      expect(await t.changeGateway(GATEWAY, op)).toMatchObject(refused);
+    expect((await t.user("POST", `/actions/${other}/deny`)).status).toBe(200);
+    expect((await t.user("POST", `/actions/${id}/cancel`)).status).toBe(200);
+    expect((await t.user("POST", "/kill-switch", { on: true })).status).toBe(
+      200,
+    );
+    const resume = () => t.user("POST", "/kill-switch", { on: false });
+    expect(await resume()).toMatchObject(refused);
+    expect(await events("action.approved")).toEqual([]);
+    expect(await events("policies.rejected")).toEqual([]);
+    expect(await events("gateway.revoked")).toEqual([]);
+    expect(await events("kill_switch.off")).toEqual([]);
+    const remove = (key: string) => t.user("POST", `/passkeys/${key}/revoke`);
+    expect((await remove(first.passkeyId)).status).toBe(200);
+    expect(await resume()).toMatchObject(refused);
+    expect((await remove(last.passkeyId)).status).toBe(200);
+    expect((await resume()).status).toBe(200);
+  });
+
+  it("refuses a phone decision about a gateway that changed after review", async () => {
+    const id = await pending();
+    const phone = await signedIn();
+    const { body } = await t.user("GET", "/gateways");
+    const [gateway] = body as Parameters<typeof gatewayHash>[0][];
+    const content_hash = gatewayHash(gateway!);
+    const step_up = await phone.stepUp("revoke_gateway", GATEWAY, content_hash);
+    t.clock.advance(1);
+    await pending();
+    const reply = await phone.browser.fetch(
+      "POST",
+      `/gateways/${GATEWAY}/revoke`,
+      {
+        step_up,
+        content_hash,
+      },
+    );
+    expect(reply.status).toBe(409);
+    expect((await t.get(id)).status).toBe("pending_approval");
+  });
+});
 
 describe("approve", () => {
   it("needs a passkey proof from a session; with one it runs and records how", async () => {
@@ -300,14 +363,15 @@ describe("the other loosening operations", () => {
     expect(
       (await phone.browser.fetch("POST", `/gateways/${gw}/confirm`)).status,
     ).toBe(403);
-    const step_up = await phone.stepUp("confirm_gateway", gw);
+    const unbound = await phone.stepUp("confirm_gateway", gw);
     expect(
       (
         await phone.browser.fetch("POST", `/gateways/${gw}/confirm`, {
-          step_up,
+          step_up: unbound,
         })
       ).status,
-    ).toBe(200);
+    ).toBe(403);
+    expect((await phone.changeGateway(gw, "confirm")).status).toBe(200);
     expect(
       (await phone.browser.fetch("POST", `/gateways/${gw}/revoke`)).status,
     ).toBe(403);
@@ -316,14 +380,7 @@ describe("the other loosening operations", () => {
       [gw],
     );
     expect(rows[0]?.confirmed_at).not.toBeNull();
-    const revoke = await phone.stepUp("revoke_gateway", gw);
-    expect(
-      (
-        await phone.browser.fetch("POST", `/gateways/${gw}/revoke`, {
-          step_up: revoke,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await phone.changeGateway(gw, "revoke")).status).toBe(200);
     expect(await events("gateway.revoked")).toEqual([
       expect.objectContaining({ gateway_id: gw, via: "passkey" }),
     ]);
@@ -341,10 +398,17 @@ describe("the other loosening operations", () => {
         }
       ).pending_revisions,
     ).toEqual([revision.id]);
-    const step_up = await phone.stepUp("reject_revision", revision.id);
-    expect((await phone.browser.fetch("POST", path, { step_up })).status).toBe(
-      200,
-    );
+    const reject = async (content_hash: string) =>
+      phone.browser.fetch("POST", path, {
+        content_hash,
+        step_up: await phone.stepUp(
+          "reject_revision",
+          revision.id,
+          content_hash,
+        ),
+      });
+    expect((await reject("0".repeat(64))).status).toBe(409);
+    expect((await reject(revision.content_hash)).status).toBe(200);
     expect(await events("policies.rejected")).toEqual([
       expect.objectContaining({ revision_id: revision.id, via: "passkey" }),
     ]);

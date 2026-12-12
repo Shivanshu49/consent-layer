@@ -8,6 +8,9 @@ import {
   api,
 } from "../lib/api";
 import { KILL_SWITCH_CHANGED, type KillSwitchChange } from "../lib/use-polling";
+import { type Prepared, passkeyError, runPrepared } from "../lib/passkey";
+import { prepareChange } from "../lib/phone-actions";
+import type { Display } from "./AppShell";
 import { Button } from "./Button";
 import { CopyCommand } from "./CopyCommand";
 import styles from "./KillSwitchBar.module.css";
@@ -100,9 +103,16 @@ const Icon = ({ kind }: { kind: "off" | "on" | "unknown" | "stop" }) => (
 
 /**
  * The kill switch, at the top of every signed-in page. ON takes one tap (it only ever tightens);
- * OFF is never a button here: it needs the trusted display, so the bar shows the command.
+ * OFF needs the paired phone or, before pairing, the terminal.
  */
-export function KillSwitchBar() {
+export function KillSwitchBar({
+  display,
+  onPairing,
+}: {
+  display: Display;
+  onPairing: (required: boolean) => void;
+}) {
+  const prepared = useRef<Prepared | null>(null);
   const [view, setView] = useState<View>({ kind: "checking" });
   const [pending, setPending] = useState(false);
   const [alert, setAlert] = useState<ReactNode>(null);
@@ -140,11 +150,12 @@ export function KillSwitchBar() {
       // A tap on its way, or one finished since this check was sent, decides what the bar shows.
       const outdated = () => pendingRef.current || taps.current !== sentAfter;
       try {
-        const { kill_switch } = await api(
+        const { kill_switch, phone_required } = await api(
           "GET",
           "/kill-switch",
           KillSwitchStatusSchema,
         );
+        if (!stopped) onPairing(phone_required ?? false);
         const before = current.current.kind;
         // ON keeps the tap's counts.
         if (!outdated() && !(before === "on" && kill_switch)) {
@@ -189,13 +200,14 @@ export function KillSwitchBar() {
 
   // After a tap, or a check that removed the focused button, focus goes to the status text.
   useEffect(() => {
-    if (focusStatus.current && view.kind === "on") {
-      focusStatus.current = false;
-      statusRef.current?.focus();
-    }
+    if (view.kind !== "on") prepared.current = null;
+    if (!focusStatus.current) return;
+    focusStatus.current = false;
+    if (view.kind === "on") statusRef.current?.focus();
+    else barRef.current?.querySelector("button")?.focus();
   }, [view]);
 
-  async function stopEverything() {
+  async function setSwitch(on: boolean) {
     // Two clicks in one task both run before React re-renders the button as pending.
     if (pendingRef.current) return;
     pendingRef.current = true;
@@ -203,6 +215,16 @@ export function KillSwitchBar() {
     setAlert(null);
     setAnnouncement("");
     try {
+      if (!on) {
+        await runPrepared(prepared, () =>
+          prepareChange({ op: "kill_switch_off", target: "kill-switch" }),
+        );
+        focusStatus.current = true;
+        show({ kind: "off" });
+        setAnnouncement("The kill switch is now off.");
+        changed(false);
+        return;
+      }
       const result = await api("POST", "/kill-switch", KillSwitchResultSchema, {
         on: true,
       });
@@ -216,11 +238,13 @@ export function KillSwitchBar() {
       changed(result.kill_switch);
     } catch (err) {
       setAlert(
-        err instanceof ApiError &&
-          err.status === 401 &&
-          err.code !== "FORWARDER_MISMATCH"
-          ? SESSION_ENDED
-          : TAP_FAILED,
+        !on
+          ? passkeyError(err)
+          : err instanceof ApiError &&
+              err.status === 401 &&
+              err.code !== "FORWARDER_MISMATCH"
+            ? SESSION_ENDED
+            : TAP_FAILED,
       );
     } finally {
       taps.current += 1;
@@ -247,14 +271,37 @@ export function KillSwitchBar() {
               {summary(view)}
             </span>
           </p>
-          <p className={styles.note}>
-            Agents can't run anything. To turn it off, run this in your
-            terminal:
-          </p>
-          <div className={styles.command}>
-            <code>{OFF_COMMAND}</code>
-            <CopyCommand command={OFF_COMMAND} />
-          </div>
+          {display === "phone" ? (
+            <>
+              <p className={styles.note}>
+                Agents can act again after you confirm. Cancelled actions stay
+                cancelled.
+              </p>
+              <Button
+                variant="secondary"
+                pending={pending}
+                pendingLabel="Waiting for your passkey…"
+                onClick={() => void setSwitch(false)}
+              >
+                Turn off kill switch
+              </Button>
+            </>
+          ) : display === "other-device" ? (
+            <p className={styles.note}>Turn it off on your paired phone.</p>
+          ) : display === "terminal" ? (
+            <>
+              <p className={styles.note}>
+                Agents can't run anything. To turn it off, run this in your
+                terminal:
+              </p>
+              <div className={styles.command}>
+                <code>{OFF_COMMAND}</code>
+                <CopyCommand command={OFF_COMMAND} />
+              </div>
+            </>
+          ) : (
+            <p className={styles.note}>Checking for a paired phone…</p>
+          )}
         </div>
       ) : (
         <>
@@ -287,7 +334,7 @@ export function KillSwitchBar() {
             icon={<Icon kind="stop" />}
             pending={pending}
             pendingLabel="Stopping…"
-            onClick={() => void stopEverything()}
+            onClick={() => void setSwitch(true)}
           >
             Stop everything
           </Button>

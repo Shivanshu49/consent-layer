@@ -1,0 +1,134 @@
+import {
+  diffPolicySets,
+  gatewayMessage,
+  policyMessage,
+  reviewLines,
+} from "@consent-layer/core/policy-review";
+import * as z from "zod/mini";
+import { ApiError, api } from "./api";
+import { sha256hex } from "./device";
+
+const Id = z.string().check(z.regex(/^[0-9A-HJKMNP-TV-Z]{26}$/));
+const DateTime = z.iso.datetime({ offset: true });
+const Pending = z.object({ id: Id, proposed_by: Id, created_at: DateTime });
+const Gateway = z.object({
+  id: Id,
+  confirmed: z.boolean(),
+  first_seen_at: DateTime,
+  last_seen_at: DateTime,
+});
+export type Pending = z.infer<typeof Pending>;
+export type Gateway = z.infer<typeof Gateway>;
+
+// Reject unknown rule fields. The hash must cover exactly what the owner can read.
+const param = z.string().check(z.minLength(1), z.maxLength(64));
+const condition = z.union([
+  z.strictObject({
+    param,
+    op: z.enum([
+      "equals",
+      "not_equals",
+      "contains",
+      "not_contains",
+      "starts_with",
+      "not_starts_with",
+      "ends_with",
+      "not_ends_with",
+    ]),
+    value: z.string().check(z.minLength(1), z.maxLength(256)),
+  }),
+  z.strictObject({
+    param,
+    op: z.enum(["gt", "gte", "lt", "lte"]),
+    value: z.number(),
+  }),
+]);
+const fields = {
+  id: param.check(z.regex(/^[a-z0-9][a-z0-9_-]*$/)),
+  action: z.string().check(z.maxLength(128), z.regex(/^[a-z0-9_.*-]+$/)),
+};
+const policy = z.strictObject({
+  ...fields,
+  effect: z.enum(["deny", "delay"]),
+  when: z.array(condition).check(z.maxLength(10)),
+  reason: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
+});
+const per = z.enum(["minute", "hour", "day"]);
+const max = z.int().check(z.positive());
+const limit = z.union([
+  z.strictObject({ ...fields, max, per }),
+  z.strictObject({
+    ...fields,
+    max: z.number().check(z.positive()),
+    per,
+    sum: param,
+  }),
+  z.strictObject({
+    ...fields,
+    max,
+    items: z.array(param).check(z.minLength(1), z.maxLength(10)),
+  }),
+]);
+const Revision = z.object({
+  ...Pending.shape,
+  status: z.enum(["pending", "confirmed", "superseded"]),
+  content_hash: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  confirmed_revision: z.nullable(Id),
+  policies: z.array(policy).check(z.maxLength(1000)),
+  limits: z.array(limit).check(z.maxLength(1000)),
+});
+
+export const PAGE_SIZE = 20;
+export type Section = "Revisions" | "Gateways";
+export function readPage(section: Section, after?: string) {
+  const page = `limit=${PAGE_SIZE}${after ? `&after=${after}` : ""}`;
+  return section === "Revisions"
+    ? api(
+        "GET",
+        `/policies/revisions?status=pending&${page}`,
+        z.array(Pending).check(z.maxLength(PAGE_SIZE)),
+      )
+    : api(
+        "GET",
+        `/gateways?${page}`,
+        z.array(Gateway).check(z.maxLength(PAGE_SIZE)),
+      );
+}
+
+const changed = () =>
+  new ApiError(
+    409,
+    "The revision changed. Reload the list and review it again.",
+  );
+
+async function verified(id: string, status: "pending" | "confirmed") {
+  const revision = await api("GET", `/policies/revisions/${id}`, Revision);
+  if (
+    revision.id !== id ||
+    revision.status !== status ||
+    (await sha256hex(policyMessage(revision))) !== revision.content_hash
+  )
+    throw changed();
+  return revision;
+}
+
+/** Ignore the server's diff. Compare two verified sets, even for a rejection. */
+export async function readRevision(selected: Pending) {
+  const row = await verified(selected.id, "pending");
+  if (
+    row.proposed_by !== selected.proposed_by ||
+    row.created_at !== selected.created_at
+  )
+    throw changed();
+  const against = row.confirmed_revision;
+  const active = against
+    ? await verified(against, "confirmed")
+    : { policies: [], limits: [] };
+  return {
+    ...reviewLines(row, diffPolicySets(active, row)),
+    against,
+    hash: row.content_hash,
+  };
+}
+
+export const reviewGateway = (g: Gateway) => sha256hex(gatewayMessage(g));

@@ -27,9 +27,8 @@ const CYRILLIC_A = String.fromCharCode(0x430);
 const CANCELLED = "Cancelled or timed out. Try again.";
 const CLOCK =
   "Your phone's clock is more than 2 minutes off. Set date and time to automatic, then try again.";
-const repairText = (id: string) =>
-  `This browser has no paired phone key, so it can't approve. On your phone, run pnpm consent:enroll --phone in your terminal and scan the code. On a computer, use your terminal: pnpm consent:approve ${id}.`;
-
+const repairText =
+  "Open the action on your paired phone. To pair this phone again, run pnpm consent:enroll --phone in your terminal and scan the code.";
 const INCOMPLETE =
   "Couldn't load the full action. Approve stays off until it loads.";
 const TOO_LARGE =
@@ -441,7 +440,7 @@ test.describe("Re-pair this phone", () => {
     );
     await page.reload();
     await expect(repair(page)).toBeVisible();
-    await expect(page.getByText(repairText(id))).toBeVisible();
+    await expect(page.getByText(repairText)).toBeVisible();
     await expect(approve(page)).toHaveCount(0);
     // On a phone the commands wrap inside the panel.
     await page.setViewportSize({ width: 390, height: 844 });

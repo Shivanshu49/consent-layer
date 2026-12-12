@@ -13,8 +13,6 @@ import {
   EffectivePoliciesSchema,
   HOOK_APPROVED,
   KillSwitchResponseSchema,
-  type Limit,
-  type Policy,
   type PolicySet,
   type PolicySetDiff,
   type RevisionView,
@@ -39,6 +37,7 @@ import {
   when,
   words,
 } from "@consent-layer/core";
+import { reviewLines } from "@consent-layer/core/policy-review";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
@@ -136,30 +135,6 @@ async function typed(
   return false;
 }
 
-const applies = (a: "now" | "on_confirm") =>
-  a === "now" ? "applies now" : "applies on confirm";
-
-function describePolicy(sign: string, p: Policy, when?: string): string[] {
-  return [
-    `  ${sign} ${safe(p.effect)} policy "${safe(p.id, 64)}" on ${safe(p.action)}${when ? `  (${when})` : ""}`,
-    ...p.when.map(
-      (c) =>
-        `      when ${safe(c.param, 64)} ${safe(c.op, 64)} ${typeof c.value === "number" ? c.value : `"${safe(c.value, 400)}"`}`,
-    ),
-    ...(p.reason ? [`      reason: ${safe(p.reason)}`] : []),
-  ];
-}
-
-function describeLimit(sign: string, l: Limit, when?: string): string {
-  const what =
-    "items" in l
-      ? `at most ${l.max} values across ${safe(l.items.join(", "), 700)}`
-      : "sum" in l
-        ? `"${safe(l.sum, 64)}" totals at most ${l.max} per ${safe(l.per, 64)}`
-        : `at most ${l.max} per ${safe(l.per, 64)}`;
-  return `  ${sign} limit "${safe(l.id, 64)}" on ${safe(l.action)}: ${what}${when ? `  (${when})` : ""}`;
-}
-
 /**
  * A revision: its own rules, every one (checked against its hash by the caller), then what
  * confirming it changes against the confirmed revision `against` (both worked out here from
@@ -170,24 +145,7 @@ export function describeRevision(
   diff: PolicySetDiff,
   against: string | null,
 ): string[] {
-  const rules = [
-    ...r.policies.flatMap((p) => describePolicy("·", p)),
-    ...r.limits.map((l) => describeLimit("·", l)),
-  ];
-  const items = [
-    ...diff.added_policies.flatMap((c) =>
-      describePolicy("+", c.item, applies(c.applies)),
-    ),
-    ...diff.removed_policies.flatMap((c) =>
-      describePolicy("-", c.item, applies(c.applies)),
-    ),
-    ...diff.added_limits.map((c) =>
-      describeLimit("+", c.item, applies(c.applies)),
-    ),
-    ...diff.removed_limits.map((c) =>
-      describeLimit("-", c.item, applies(c.applies)),
-    ),
-  ];
+  const { rules, changes: items } = reviewLines(r, diff);
   return [
     row("Revision", safe(r.id)),
     row("Status", safe(r.status)),

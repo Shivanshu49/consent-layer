@@ -6,6 +6,7 @@ import {
   policySetHash,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
+import { pairPhone } from "../test/enrol.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   DELAY_SENDS,
@@ -44,6 +45,37 @@ const to = (address: string) => ({
 });
 
 describe("revisions: only the approver confirms", () => {
+  it("pages pending summaries and gateways by id and names the confirmed rules for review", async () => {
+    const active = await upload({ policies: [], limits: [] });
+    await confirm(active.id, active.content_hash);
+    const pair = await Promise.all(
+      [ulid(), ulid()].map((id) =>
+        upload({ policies: [NO_EVIL], limits: [] }, id),
+      ),
+    );
+    const { browser } = await pairPhone(t);
+    const read = async (path: string) =>
+      (await browser.fetch("GET", path)).body;
+    const path = "/policies/revisions?status=pending&limit=1";
+    for (const [url, expected] of [
+      [path, pair.map((r) => r.id)],
+      ["/gateways?limit=1", [GATEWAY, ...pair.map((r) => r.proposed_by)]],
+    ] as const) {
+      let page: string = url;
+      for (const id of [...expected].sort().reverse()) {
+        const rows = await read(page);
+        expect(rows).toMatchObject([{ id }]);
+        expect(rows).not.toHaveProperty("0.policies");
+        page = `${url}&after=${id}`;
+      }
+      expect(await read(page)).toEqual([]);
+    }
+    expect(await read(`/policies/revisions/${pair[0]!.id}`)).toMatchObject({
+      confirmed_revision: active.id,
+    });
+    expect((await browser.fetch("GET", "/gateways?limit=0")).status).toBe(400);
+  });
+
   it("requires the terminal to name the revision or gateway it reviewed", async () => {
     const rev = await upload({ policies: [NO_EVIL], limits: [] });
     for (const path of [

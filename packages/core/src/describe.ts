@@ -57,7 +57,7 @@ export const row = (label: string, value: string) =>
  * Every character outside printable ASCII as <U+XXXX>: look-alike letters stand out, and so do a
  * real line break (`<U+000A>`) and a `⏎` or `…` typed into the value to look like one.
  */
-const codePoints = (text: string) =>
+export const codePoints = (text: string) =>
   Array.from(text, (c) =>
     /[\x20-\x7e]/.test(c)
       ? c

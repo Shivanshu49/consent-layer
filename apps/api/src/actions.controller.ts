@@ -201,8 +201,8 @@ export class ActionsController {
   @Get("kill-switch")
   @Scopes("gateway", "approver")
   @Effect("none")
-  async getKillSwitch() {
-    return { kill_switch: await this.actions.getKillSwitch() };
+  getKillSwitch(@Req() req: ScopedRequest) {
+    return this.actions.getKillSwitch(Boolean(req.consentSession));
   }
 
   @Post("kill-switch")

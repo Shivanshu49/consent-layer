@@ -162,6 +162,23 @@ If it fails:
 
 To turn notifications off, turn them off for the site in the phone's settings.
 
+## 8. Review changes on your phone
+
+After you activate a phone, use a paired phone for these changes. Each change needs
+your passkey and a signature from that phone. Cancelling the passkey prompt changes nothing.
+
+- In **Inbox**, select **Review and approve**. Check every parameter before you tap **Approve**.
+- To resume after a stop, tap **Turn off kill switch**. Cancelled actions stay cancelled.
+- In **Rules**, select **Revisions** and choose a pending revision. Check the changes and the
+  proposed rules. **Confirm revision** also confirms its gateway. **Reject revision** removes
+  the restrictions that the pending revision added.
+- In **Rules**, select **Gateways**. Check the ID and when the API first and last saw it.
+  **Confirm gateway** lets the gateway share your limits. **Revoke gateway** gives it separate
+  counters and cancels its held actions.
+
+If the details change, go back to the list and review them again. The desktop and terminal can
+still deny, cancel and stop actions. The terminal also lets you list, add and remove passkeys.
+
 ## A lost or replaced phone
 
 ```sh
@@ -170,7 +187,8 @@ pnpm consent:passkeys remove <id>
 ```
 
 `remove` deletes the phone's passkey, its device key and its notifications, and ends every
-session. To use a new phone, pair it (step 6). If an approval page says **Re-pair this phone**,
+session. Terminal approvals return only when you remove the last paired phone.
+To use a new phone, pair it (step 6). If an approval page says **Re-pair this phone**,
 that browser has lost its device key: pair it again as below.
 
 ### Pair the same phone again

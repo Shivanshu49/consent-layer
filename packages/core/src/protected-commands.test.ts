@@ -636,18 +636,29 @@ describe("rule 1c stays linear, and asks about what is too long to read", () => 
     );
   });
 
-  it("reads 60 KB of adversarial text in linear time", () => {
-    const units = ["base64 ", "printf ", "tr -a ", "{a,b}", "x;"];
+  it.each([
+    "base64 ",
+    "printf ",
+    "tr -a ",
+    "{a,b}",
+    "x;",
     // Fourth review: each of these was quadratic (eval 13,000 deep ran for minutes).
-    units.push("eval ", "node ", "ssh h ", "bash -c x ", "sh -c ", "/a");
-    for (const unit of units) {
-      const text = unit.repeat(Math.floor(60_000 / unit.length));
-      const start = performance.now();
-      shell(text);
-      // Linear, not fast (quadratic took seconds to minutes): decide() gives rules 1b and 1c
-      // 50 ms in a worker, then fails closed.
-      expect(performance.now() - start, unit).toBeLessThan(5000);
-    }
+    "eval ",
+    "node ",
+    "ssh h ",
+    "bash -c x ",
+    "sh -c ",
+    "/a",
+  ])("reads 60 KB of adversarial text in linear time: %j", (unit) => {
+    const text = unit.repeat(Math.floor(60_000 / unit.length));
+    const start = performance.now();
+    shell(text);
+    // Linear, not fast (quadratic took seconds to minutes): decide() gives rules 1b and 1c
+    // 50 ms in a worker, then fails closed.
+    expect(performance.now() - start, unit).toBeLessThan(5000);
+  });
+
+  it("reads a long glob path in linear time", () => {
     const glob = `ls /*${"/a".repeat(29_000)}`; // took 50 s, then threw
     const start = performance.now();
     shell(glob);

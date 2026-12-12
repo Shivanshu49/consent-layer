@@ -29,6 +29,10 @@
       "types": "./dist/describe.d.ts",
       "default": "./dist/describe.js"
     },
+    "./policy-review": {
+      "types": "./dist/policy-review.d.ts",
+      "default": "./dist/policy-review.js"
+    },
     "./phone": {
       "types": "./dist/phone.d.ts",
       "default": "./dist/phone.js"

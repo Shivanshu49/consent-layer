@@ -360,7 +360,8 @@ export async function startTestApi({
       const client = await sql.connect();
       const waiting = async (n: number) => {
         for (let i = 0; i < 200; i += 1) {
-          const { rows } = await client.query<{ n: number }>(
+          // The lock holder's transaction can miss connections opened after its first snapshot.
+          const { rows } = await sql.query<{ n: number }>(
             "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
           );
           if ((rows[0]?.n ?? 0) >= n) return;
@@ -383,6 +384,9 @@ export async function startTestApi({
         }
         await client.query("commit");
         return await Promise.all(running);
+      } catch (err) {
+        await client.query("rollback");
+        throw err;
       } finally {
         client.release();
       }

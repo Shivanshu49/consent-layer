@@ -87,7 +87,7 @@ export interface StepUpSpec {
   op: LooseningOp;
   /** What the proof must name, e.g. the action id from the route. */
   target: (req: ScopedRequest) => string;
-  /** Bind the proof to the body's `content_hash` too (policy revisions). */
+  /** Bind the proof to the body's `content_hash` too (policy revisions and gateways). */
   hash?: boolean;
   /**
    * The challenge must name the hash of the params the phone was shown (approve); it reaches the
@@ -100,7 +100,7 @@ export interface StepUpSpec {
 /**
  * A route that can loosen anything (held actions, the rules in force, the kill switch, how limits
  * are counted): a browser session must send `step_up`, a fresh passkey proof for exactly this
- * operation and target (POST /step-up). The approver key's Bearer token needs none.
+ * operation and target (POST /step-up). The transaction checks that a token can still act without a phone.
  */
 export const StepUp = (spec: StepUpSpec) => SetMetadata(STEP_UP, spec);
 

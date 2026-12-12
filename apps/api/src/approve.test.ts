@@ -191,6 +191,27 @@ describe("consent:approve prints nothing an action can use against the terminal"
     },
   );
 
+  it("spells out hidden characters in a rule on both trusted displays", () => {
+    const r = {
+      ...revision(),
+      status: "pending" as const,
+      policies: [
+        {
+          id: "mail",
+          action: "mail.*",
+          effect: "deny" as const,
+          when: [{ param: "to", op: "equals" as const, value: "abc\u202edef" }],
+        },
+      ],
+    };
+    const lines = describeRevision(
+      r,
+      diffPolicySets(EMPTY_POLICY_SET, r),
+      null,
+    );
+    expect(lines.join("\n")).toContain("abc<U+202E>def");
+  });
+
   it.each(HOSTILE.map((h, i) => [i, h]))(
     "hostile string %i in a revision and a gateway list",
     async (_, hostile) => {
