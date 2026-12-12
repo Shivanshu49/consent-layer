@@ -284,3 +284,4 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Terminal review (2).** Bind approvals to the same masked parameters as the phone. Bind revision confirmation and rejection to the verified rules. Bind gateway changes to the displayed id, confirmation state and first and last sightings. The API checks each hash in the transaction. Signed API replies remain in the backlog.
 - **Single-use approver tokens (3).** Each token has a random UUID (`jti`). Record its id and expiry atomically in Postgres before the handler runs. The minute sweep removes expired ids. Gateway and forwarder tokens stay reusable.
 - **Request binding (4).** The shared verifier refuses an approver token unless the caller supplies a matching request binding.
+- **Missing approval hash (5).** The passkey guard refuses an approval without a hash. The action service checks the hash independently for every approval.

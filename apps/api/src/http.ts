@@ -199,7 +199,7 @@ export class TokenGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly sessions: SessionLookup = () => Promise.resolve(null),
     private readonly webOrigins: readonly string[] = [],
-    private readonly stepUps?: StepUps,
+    private readonly stepUps?: Pick<StepUps, "verify">,
     private readonly devices?: DeviceKeys,
     private readonly db?: Db,
   ) {}
@@ -340,8 +340,14 @@ export class TokenGuard implements CanActivate {
       spec.target(req),
       hash,
     );
+    if (spec.shown) {
+      if (!contentHash)
+        throw new ForbiddenException(
+          "Missing approval hash. Review the action again.",
+        );
+      req.consentShown = contentHash;
+    }
     req.consentVia = via;
-    if (spec.shown && contentHash) req.consentShown = contentHash;
   }
 }
 

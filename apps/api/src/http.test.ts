@@ -91,7 +91,7 @@ class Routes {
   tightens() {}
 
   @Scopes("approver")
-  @StepUp({ op: "approve", target: () => "x" })
+  @StepUp({ op: "approve", target: () => "x", shown: true })
   loosens() {}
 }
 
@@ -103,7 +103,11 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
     () => Promise.resolve(session),
     ORIGINS,
   );
-  const run = (name: keyof Routes, req: Partial<ScopedRequest> = {}) => {
+  const run = (
+    name: keyof Routes,
+    req: Partial<ScopedRequest> = {},
+    activeGuard = guard,
+  ) => {
     const request: ScopedRequest = { method: "POST", headers: good, ...req };
     const context = {
       // Only its metadata is read; it is never called.
@@ -112,7 +116,7 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
       getClass: () => Routes,
       switchToHttp: () => ({ getRequest: () => request }),
     } as unknown as ExecutionContext;
-    return { request, result: guard.canActivate(context) };
+    return { request, result: activeGuard.canActivate(context) };
   };
 
   it("refuses an approver route nobody classified (fail closed)", async () => {
@@ -125,6 +129,30 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
     const { request, result } = run("tightens");
     await expect(result).resolves.toBe(true);
     expect(request.consentVia).toEqual({ via: "session" });
+  });
+
+  it("refuses a passkey approval when the verifier returns no hash", async () => {
+    const noHash = new TokenGuard(
+      { gateway: Buffer.alloc(32, 1), approver: Buffer.alloc(32, 2) },
+      new Reflector(),
+      () => Promise.resolve(session),
+      ORIGINS,
+      {
+        verify: () =>
+          Promise.resolve({
+            via: {
+              via: "passkey",
+              channel: "phone",
+              device: "d",
+              credential: "c",
+            },
+            contentHash: null,
+          }),
+      },
+    );
+    await expect(run("loosens", {}, noHash).result).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 
   it("asks a @StepUp route for a proof (none configured here: refused)", async () => {

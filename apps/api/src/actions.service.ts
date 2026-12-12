@@ -643,10 +643,7 @@ export class ActionsService {
       // Too large for either trusted display to show in full: it can only be denied.
       if (held !== undefined && tooLargeToReview(held) !== undefined)
         return { row, conflict: `Cannot approve: ${TOO_LARGE}` };
-      if (
-        (via?.via === "token" || shown !== undefined) &&
-        shown !== heldParamsHash(held)
-      )
+      if (!shown || shown !== heldParamsHash(held))
         return {
           row,
           conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,

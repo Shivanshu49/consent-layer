@@ -291,6 +291,20 @@ describe("the phone approves", () => {
     expect(await statusOf(id)).toBe("executing");
   });
 
+  it("the service refuses a passkey approval without a hash even if the guard missed it", async () => {
+    const id = await pending();
+    await expect(
+      t.service.approve(id, {
+        via: "passkey",
+        channel: "phone",
+        device: "d",
+        credential: "c",
+      }),
+    ).rejects.toThrow(/Cannot approve/);
+    expect(await statusOf(id)).toBe("pending_approval");
+    expect(await events("action.approved")).toEqual([]);
+  });
+
   it("the approver key must name the held params too", async () => {
     const id = await pending();
     const path = `/actions/${id}/approve`;
