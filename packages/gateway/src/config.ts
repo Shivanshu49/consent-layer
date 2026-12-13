@@ -1,16 +1,15 @@
 import { statSync, unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
-  LimitSchema,
+  GatewayConfigSchema as ConfigSchema,
+  HookConfigSchema,
   type Manifest,
   type PolicySet,
-  PolicySchema,
   type ProtectedPaths,
   CREDENTIAL_FILES,
-  CredentialFileName,
   type CredentialKind,
   DEV_SECRETS_FLAG,
   approverSecretFile,
@@ -49,87 +48,8 @@ export async function loadAllManifests(
     : defaults;
 }
 
-const uniqueIds = <T extends { id: string }>(items: T[]) =>
-  new Set(items.map((item) => item.id)).size === items.length;
-
-// Lowercase, no underscores: exposed tool names are `<server>__<tool>`, split on the first "__".
-const ServerName = z
-  .string()
-  .max(32)
-  .regex(
-    /^[a-z][a-z0-9-]*$/,
-    "use lowercase letters, digits and hyphens, starting with a letter",
-  );
-
-const StdioServer = z.strictObject({
-  name: ServerName,
-  command: z.string().min(1),
-  args: z.array(z.string()).default([]),
-  /**
-   * Added to the server's minimal environment. A token never goes here as text: `{ "file":
-   * "github.token" }` names a chmod 600 file in the key directory (`~/.config/consent-layer`).
-   */
-  env: z
-    .record(
-      z.string(),
-      z.union([z.string(), z.strictObject({ file: CredentialFileName })]),
-    )
-    .optional(),
-});
-
-/** No credentials yet: no headers, env or token files (PLAN.md backlog, remote server auth). */
-const HttpServer = z.strictObject(
-  {
-    name: ServerName,
-    url: z.url({ protocol: /^https?$/ }),
-  },
-  {
-    error: (issue) =>
-      issue.code === "unrecognized_keys"
-        ? `a remote (url) server takes only "name" and "url": headers, env and credential files are not supported for remote servers yet. Use one that needs no credential, or run the server locally (command) with its token in a file ({ "file": "<name>" } in env)`
-        : undefined,
-  },
-);
-
-const Servers = z
-  .array(z.union([StdioServer, HttpServer]))
-  .refine(
-    (servers) => new Set(servers.map((s) => s.name)).size === servers.length,
-    "server names must be unique",
-  );
-export const ConfigSchema = z.strictObject({
-  servers: Servers.min(1),
-  /** Directory of user-local manifests, relative to this file. */
-  manifests_dir: z.string().min(1).optional(),
-  /** The Consent Layer API (apps/api). The service secret comes from CONSENT_SERVICE_SECRET. */
-  api_url: z.url({ protocol: /^https?$/ }).default("http://127.0.0.1:3001"),
-  /** Where the gateway keeps events from while the API was unreachable, relative to this file. */
-  state_dir: z.string().min(1).default(".consent-layer"),
-  /** `"<server>.<tool>": "<manifest action>"`, to apply a local manifest to an upstream tool. */
-  aliases: z.record(z.string(), z.string()).default({}),
-  /** true: every action is denied (rule 1). Applied live when the file changes. */
-  kill_switch: z.boolean().default(false),
-  /** Deny and delay rules (docs/policies.md). */
-  policies: z
-    .array(PolicySchema)
-    .default([])
-    .refine(uniqueIds, "policy ids must be unique"),
-  /** Blast-radius limits (docs/policies.md). */
-  limits: z
-    .array(LimitSchema)
-    .default([])
-    .refine(uniqueIds, "limit ids must be unique"),
-  /** Provenance tracking (docs/provenance.md). */
-  provenance: z
-    .strictObject({
-      /** Calls after a read that stay tainted. Omit: until a new user turn. 0: copy detection only. */
-      taint_calls: z.int().min(0).max(10_000).optional(),
-    })
-    .default({}),
-});
-
-export type ServerConfig =
-  z.infer<typeof StdioServer> | z.infer<typeof HttpServer>;
+export { ConfigSchema };
+export type ServerConfig = z.infer<typeof ConfigSchema>["servers"][number];
 export type Config = z.infer<typeof ConfigSchema> & {
   /** Directory of the config file. Relative paths and stdio servers resolve against it. */
   dir: string;
@@ -157,10 +77,7 @@ export async function loadConfig(
     throw new Error(`Cannot read ${file}: ${detail}`, { cause: err });
   }
   // A standalone hook starts no upstream processes.
-  const schema =
-    mode === "hook"
-      ? ConfigSchema.extend({ servers: Servers.default([]) })
-      : ConfigSchema;
+  const schema = mode === "hook" ? HookConfigSchema : ConfigSchema;
   const result = schema.safeParse(raw);
   if (!result.success)
     throw new Error(`Invalid ${file}:\n${z.prettifyError(result.error)}`);
@@ -350,6 +267,35 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
   ].map((file) => ({ ...file, secret: true }));
 }
 
+/** The installer and protected path checks must agree on which files launch a gateway. */
+export function mcpClientFiles(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  cwd: string,
+) {
+  const support =
+    env.APPDATA && isAbsolute(env.APPDATA)
+      ? env.APPDATA
+      : join(home, "Library", "Application Support");
+  return [
+    {
+      name: "Claude Desktop",
+      path: join(support, "Claude", "claude_desktop_config.json"),
+      cwd: home,
+    },
+    { name: "Cursor", path: join(home, ".cursor", "mcp.json"), cwd: home },
+    ...(cwd === home
+      ? []
+      : [
+          {
+            name: "Cursor project",
+            path: join(cwd, ".cursor", "mcp.json"),
+            cwd,
+          },
+        ]),
+  ];
+}
+
 /**
  * What no tool call may touch: the key directory, the config file, the state and manifests
  * directories, the keys and credentials (secret: not even a directory that holds them may be read).
@@ -392,6 +338,10 @@ export function protectedPathsFor(
           label: "the Claude Code hook settings",
         })),
       ),
+      ...mcpClientFiles(env, home, cwd).map(({ name, path }) => ({
+        path,
+        label: `the ${name} MCP settings`,
+      })),
       {
         path: join(import.meta.dirname, "../dist"),
         label: "the Consent Layer hook",

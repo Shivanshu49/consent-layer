@@ -7,6 +7,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   Param,
   Post,
@@ -16,6 +17,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
+  BearerOnly,
   Effect,
   Scopes,
   type ScopedRequest,
@@ -24,6 +26,7 @@ import {
   routeId,
 } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
+import { PolicyCompiler } from "./policy-compiler.js";
 
 const Page = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -40,7 +43,17 @@ export class PoliciesController {
   constructor(
     private readonly policies: PoliciesService,
     private readonly actions: ActionsService,
+    private readonly compiler: PolicyCompiler,
   ) {}
+
+  @Post("policies/compile")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  @Scopes("approver")
+  @BearerOnly()
+  compile(@Body() body: unknown) {
+    return this.compiler.compile(body);
+  }
 
   @Post("policies/revisions")
   @HttpCode(200)

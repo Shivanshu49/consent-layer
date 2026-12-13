@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- The [installer](./docs/installer.md) previews Claude Desktop and Cursor changes before it writes them. `pnpm consent:uninstall` restores the original bytes and permissions. It stops if the settings or backup changed. Run `pnpm consent:init` with the local API and approvals app.
+
+- [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) turns one sentence into a policy draft. Review the JSON and plain-English description before you type `save`. The command needs `--config <path>` to change a file. The usual revision controls still apply.
 - The [Claude Code hook](./docs/claude-code.md) checks built-in tools and direct MCP calls. ASK waits up to 10 seconds. After that, approval permits one identical retry in the same session. DELAY keeps the full undo window and also needs a retry. The phone, terminal and timeline show when Claude Code must retry. The hook records the result and permits only eligible reads while the API is offline.
 - P2.1b2b the phone as the trusted display ([docs/phone.md](./docs/phone.md)). `pnpm consent:enroll --phone` prints a QR code of `<origin>/pair#<code>` (`--light` for a light terminal); the phone's `/pair` page makes a non-extractable ECDSA P-256 device key (IndexedDB), runs the passkey ceremony and shows a pairing code (`XXXX XXXX`, from the device key and a one-time token, 5 minutes) that you type in the terminal; the third wrong code cancels the pairing. On an iPhone, pairing happens in the Home Screen app. Passkeys and enrolments carry a `channel`; `pnpm consent:passkeys list` shows it and the device key's fingerprint, and `remove` (also `revoke`) deletes a phone's passkey with its device key and its push subscriptions. Migrations `0010` to `0012`.
 - The phone's approval page (`/approvals/<id>`): every param, decrypted (`GET /actions/:id/params` with a device proof), printed with the terminal's own lines (core `describeHeader`, `describeParams`), "Show everything" for `--full`; Approve takes the phone passkey's step-up and a device-key signature; Deny a device proof; "Re-pair this phone" when the key is gone; a clock message when the phone's clock is off. The phone's inbox has "Review and approve" in the approve slot.
@@ -82,6 +85,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- The compiler rejects action patterns that cannot match a valid manifest. The CLI checks the configuration before it sends your sentence and refuses to overwrite later edits.
 - The phone clears its notification when the inbox is empty. It checks when you open or return to the app, approve or deny, and when a new worker takes over. A failed session check no longer skips the opening check. If actions remain, the phone silently updates the existing count and link. A decision elsewhere that empties the inbox triggers a silent "Nothing is waiting" update.
 - The API remembers changes during the 15-second push window and sends one update at the end. After a restart, it waits until it can answer the phone before it sends pending pushes. Migration `0014` adds the pending flag.
 

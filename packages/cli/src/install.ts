@@ -1,0 +1,395 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  copyFileSync,
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import {
+  ABORTED_EXIT,
+  PromptAborted,
+  forTerminal,
+  GatewayConfigSchema,
+  keyDirectory,
+  looksLikeCredential,
+  parseWebOrigins,
+  readKeyFile,
+  secretsInConfig,
+  serviceSecretFile,
+} from "@consent-layer/core";
+import { httpConsentApi, mcpClientFiles } from "@consent-layer/gateway";
+import { z } from "zod";
+import {
+  applyChanges,
+  checkUnchanged,
+  InstallerError,
+  snapshot,
+} from "./files.js";
+
+export interface Terminal {
+  home: string;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  assets: string;
+  interactive: boolean;
+  print(line: string): void;
+  ask(question: string): Promise<string>;
+}
+
+const Command = z.tuple([z.enum(["init", "uninstall"])]);
+const text = z.string().refine((s) => !s.includes("\0") && !s.includes("${"));
+const Server = z.union([
+  z.strictObject({
+    command: text.refine((s) => !!s.trim() && !looksLikeCredential(s)),
+    args: z.array(text).optional(),
+    env: z
+      .record(
+        z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+        text.refine((s) => s === s.trim()),
+      )
+      .optional(),
+  }),
+  z.strictObject({
+    url: text
+      .pipe(z.url({ protocol: /^https?$/ }))
+      .refine((url) => !new URL(url).username),
+  }),
+]);
+const Client = z.looseObject({
+  mcpServers: z.record(z.string(), Server).optional(),
+});
+const hash = (bytes: string | Buffer) =>
+  createHash("sha256").update(bytes).digest("hex");
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const Receipt = z.strictObject({
+  version: z.literal(1),
+  original: digest,
+  installed: digest,
+  mode: z.int().min(0).max(0o777),
+});
+const encode = (value: unknown) =>
+  Buffer.from(JSON.stringify(value, null, 2) + "\n");
+const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+const write = (path: string, body: string | Buffer) =>
+  writeFileSync(path, body, { mode: 0o600, flag: "wx", flush: true });
+
+function privateDirectory(path: string) {
+  const stat = lstatSync(path);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid && stat.uid !== process.getuid()) ||
+    (process.platform !== "win32" && stat.mode & 0o077)
+  )
+    throw new InstallerError(
+      "Use a private key directory that you own. Run pnpm consent:setup.",
+    );
+}
+
+function json(bytes: Buffer): unknown {
+  // Object schemas can drop this key. Never silently lose a server, setting or variable.
+  return JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    (key, value: unknown) => {
+      if (key === "__proto__") throw new Error("Unsupported JSON key");
+      return value;
+    },
+  );
+}
+
+/** The client supplies strings only. Never let it select an existing file in the key directory. */
+function convert(bytes: Buffer, name: string) {
+  const client = Client.parse(json(bytes));
+  const entries = Object.entries(client.mcpServers ?? {});
+  if (!entries.length) return;
+  const credentials = new Map<string, string>();
+  const servers = entries.map(([id, server]) => {
+    if (
+      id === "consent-layer" ||
+      id === "consent-layer-project" ||
+      looksLikeCredential(id)
+    )
+      throw new InstallerError(
+        `Check the existing Consent Layer entry or server name in ${name}.`,
+      );
+    if (!("env" in server) || !server.env) return { name: id, ...server };
+    const env = Object.fromEntries<string | { file: string }>(
+      Object.entries(server.env).map(([key, value]) => {
+        if (!value) return [key, ""] as const;
+        const file = `mcp-${randomUUID()}`;
+        credentials.set(file, value);
+        return [key, { file }] as const;
+      }),
+    );
+    return { name: id, ...server, env };
+  });
+  const config = GatewayConfigSchema.parse({ servers });
+  if (secretsInConfig(config).length)
+    throw new InstallerError(
+      `Move credentials in ${name} arguments or URLs to a local server's environment.`,
+    );
+  return { client, servers: config.servers, credentials };
+}
+
+function discover(io: Terminal, removing: boolean) {
+  const { home, env, cwd } = io;
+  const keys = keyDirectory(env, home);
+  const root = join(keys, "clients");
+  if (exists(keys)) privateDirectory(keys);
+  if (exists(root)) privateDirectory(root);
+  const changes = [];
+  let alreadyInstalled = false;
+  for (const { name, path, cwd: work } of mcpClientFiles(env, home, cwd)) {
+    const dir = join(root, hash(path));
+    const saved = exists(dir);
+    if (!saved && !exists(path)) continue;
+    if (saved && !exists(path))
+      throw new InstallerError(
+        `The ${name} file is missing. Check the backup in ${dir}.`,
+      );
+    if (lstatSync(dirname(path)).isSymbolicLink())
+      throw new InstallerError(
+        `Use a real directory for ${name}. Remove the link first.`,
+      );
+    const before = snapshot(path);
+    const alias = work === home ? "consent-layer" : "consent-layer-project";
+    if (removing && !saved) {
+      // The user may have moved the key directory. Never take a backup path from client JSON.
+      const current = z
+        .looseObject({
+          mcpServers: z.record(z.string(), z.unknown()).optional(),
+        })
+        .parse(json(before.bytes));
+      if (Object.hasOwn(current.mcpServers ?? {}, alias))
+        throw new InstallerError(
+          `Cannot find the ${name} backup. Check the key directory before restoring ${path}.`,
+        );
+      continue;
+    }
+    let original = before;
+    let installed = false;
+    let mode = before.mode;
+    if (saved) {
+      privateDirectory(dir);
+      const receipt = Receipt.parse(
+        json(snapshot(join(dir, "receipt.json")).bytes),
+      );
+      original = snapshot(join(dir, "original"));
+      if (hash(original.bytes) !== receipt.original)
+        throw new InstallerError(`The ${name} backup changed. Check ${dir}.`);
+      installed = hash(before.bytes) === receipt.installed;
+      alreadyInstalled ||= installed;
+      if (!installed && !before.bytes.equals(original.bytes))
+        throw new InstallerError(
+          `The ${name} settings changed. Compare ${path} with the backup in ${dir}.`,
+        );
+      mode = receipt.mode;
+    }
+    if (installed !== removing) continue;
+    let source;
+    try {
+      source = convert(original.bytes, name);
+    } catch (error) {
+      if (error instanceof InstallerError) throw error;
+      throw new InstallerError(
+        `Cannot import ${name}. Check the JSON, server names and supported fields in ${path}.`,
+      );
+    }
+    if (!source) continue;
+    const gateway = join(dir, "dist", "gateway.mjs");
+    const config = join(dir, "consent.config.json");
+    const launch = {
+      command: process.execPath,
+      args: [gateway, "--config", config, "--cwd", work],
+      env: {
+        XDG_CONFIG_HOME: dirname(keys),
+        CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
+      },
+    };
+    const after = removing
+      ? original.bytes
+      : encode({ ...source.client, mcpServers: { [alias]: launch } });
+    changes.push({
+      name,
+      alias,
+      dir,
+      before,
+      original,
+      after,
+      mode: removing ? mode : 0o600,
+      saved,
+      launch,
+      ...source,
+    });
+  }
+  return { changes, root, keys, alreadyInstalled };
+}
+
+const LocalApi = z
+  .string()
+  .regex(/^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/?$/)
+  .pipe(z.url())
+  .refine((url) => new URL(url).port !== "0");
+
+function approvalsUrl(env: NodeJS.ProcessEnv) {
+  try {
+    return parseWebOrigins(env.CONSENT_WEB_ORIGINS).webOrigins[0]!;
+  } catch {
+    throw new InstallerError(
+      "Check CONSENT_WEB_ORIGINS. Use the same origin as the approvals app.",
+    );
+  }
+}
+
+async function preflight({ env, home }: Terminal) {
+  const key = serviceSecretFile(env, home);
+  const url = LocalApi.safeParse(
+    env.CONSENT_API_URL ?? `http://127.0.0.1:${env.API_PORT ?? "3001"}`,
+  );
+  if (!url.success || !isAbsolute(key))
+    throw new InstallerError(
+      "Use http://127.0.0.1:<port> for the API and an absolute service key path.",
+    );
+  const origin = approvalsUrl(env);
+  try {
+    const secret = readKeyFile("service.key", key);
+    const { policies, limits } = await httpConsentApi({
+      url: url.data,
+      secret,
+    }).effectivePolicies();
+    return { origin, settings: { api_url: url.data, policies, limits } };
+  } catch {
+    throw new InstallerError(
+      "Cannot read the active rules. Run pnpm consent:setup and start the local API.",
+    );
+  }
+}
+
+type Plan = ReturnType<typeof discover>;
+
+/** Publish a complete private backup and runtime before replacing any client file. */
+function stage(
+  { root, keys, changes }: Plan,
+  assets: string,
+  settings: Awaited<ReturnType<typeof preflight>>["settings"],
+) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  privateDirectory(keys);
+  privateDirectory(root);
+  for (const { before, after, servers, credentials, dir, saved } of changes) {
+    const temp = mkdtempSync(join(root, ".install-"));
+    mkdirSync(join(temp, "dist"));
+    copyFileSync(join(assets, "gateway.mjs"), join(temp, "dist/gateway.mjs"));
+    copyFileSync(
+      join(assets, "protected-checks.mjs"),
+      join(temp, "dist/protected-checks.mjs"),
+    );
+    cpSync(join(assets, "manifests"), join(temp, "manifests"), {
+      recursive: true,
+    });
+    write(join(temp, "original"), before.bytes);
+    write(
+      join(temp, "receipt.json"),
+      encode({
+        version: 1,
+        original: hash(before.bytes),
+        installed: hash(after),
+        mode: before.mode,
+      }),
+    );
+    write(join(temp, "consent.config.json"), encode({ servers, ...settings }));
+    for (const [file, value] of credentials) write(join(keys, file), value);
+    // A previous interrupted run may have saved this same original before replacing it.
+    if (saved) renameSync(dir, `${dir}.previous-${randomUUID()}`);
+    renameSync(temp, dir);
+  }
+}
+
+export async function runInstaller(
+  args: string[],
+  io: Terminal,
+): Promise<number> {
+  const print = (line: string) => io.print(forTerminal(line, 8192));
+  const command = Command.safeParse(args);
+  if (!command.success) {
+    print("Use consent-layer init or consent-layer uninstall.");
+    return 2;
+  }
+  if (!io.interactive) {
+    print("Run this command in an interactive terminal.");
+    return 1;
+  }
+  const removing = command.data[0] === "uninstall";
+  try {
+    const plan = discover(io, removing);
+    if (!plan.changes.length) {
+      if (removing) print("No installed clients to restore.");
+      else if (plan.alreadyInstalled) {
+        print("The gateway is already installed.");
+        print(`Open ${approvalsUrl(io.env)}`);
+      } else
+        print(
+          "No MCP servers found. Check your Claude Desktop or Cursor settings.",
+        );
+      return 0;
+    }
+    const runtime = removing ? undefined : await preflight(io);
+    print(
+      "Close the listed clients before you continue. The diff hides the original arguments, URLs and environment values.",
+    );
+    for (const { name, before, dir, servers, alias, launch } of plan.changes) {
+      print(`${name}  ${before.path}`);
+      print(`Backup  ${join(dir, "original")}`);
+      for (const server of servers)
+        print(`${removing ? "+" : "-"} mcpServers.${server.name}`);
+      print(
+        removing
+          ? `- mcpServers.${alias}`
+          : `+ mcpServers.${alias} ${JSON.stringify(launch)}`,
+      );
+    }
+    print(
+      "Review the original server commands. Restarting a client can run them with your permissions.",
+    );
+    if (runtime)
+      print("Each gateway starts with a copy of the active API rules.");
+    else
+      print(
+        "The restored MCP servers will run directly. Private backups stay in the key directory.",
+      );
+    const word = removing ? "uninstall" : "install";
+    if ((await io.ask(forTerminal(`Type ${word} to continue. `))) !== word) {
+      print("Cancelled. No files changed.");
+      return 1;
+    }
+    for (const { before, original } of plan.changes) {
+      checkUnchanged(before);
+      if (original !== before) checkUnchanged(original);
+    }
+    if (runtime) stage(plan, io.assets, runtime.settings);
+    applyChanges(plan.changes);
+    if (!runtime) {
+      for (const { dir } of plan.changes)
+        renameSync(dir, `${dir}.removed-${randomUUID()}`);
+      print("Restored the original settings. Restart the listed clients.");
+    } else {
+      print("Restart the listed clients to start their gateways.");
+      print(`Open ${runtime.origin}`);
+    }
+    return 0;
+  } catch (error) {
+    if (error instanceof PromptAborted) {
+      print("Stopped. No files changed.");
+      return ABORTED_EXIT;
+    }
+    print(
+      error instanceof InstallerError
+        ? error.message
+        : "Cannot finish. Check the permissions, package files and backups before you retry.",
+    );
+    return 1;
+  }
+}

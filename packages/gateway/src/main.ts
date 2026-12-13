@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { isMainThread } from "node:worker_threads";
+import { z } from "zod";
 import { loadServiceSecret } from "@consent-layer/core";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -37,6 +39,7 @@ function upstream(server: ServerConfig, cwd: string): Upstream {
 async function main() {
   const { values } = parseArgs({
     options: {
+      cwd: { type: "string" },
       config: {
         type: "string",
         default: process.env.CONSENT_CONFIG ?? "consent.config.json",
@@ -49,6 +52,11 @@ async function main() {
   if (warning)
     stderrLog({ event: "dev_secret_in_env", level: "warn", message: warning });
   const config = await loadConfig(values.config);
+  // Installed configs live with the private keys. Never start an upstream in that directory.
+  const cwd = z
+    .string()
+    .refine(isAbsolute, "Use an absolute working directory.")
+    .parse(values.cwd ?? config.dir);
   if (config.secret_warning)
     stderrLog({
       event: "config_holds_secrets",
@@ -69,8 +77,14 @@ async function main() {
       join(config.state_dir, "proposals.json"),
       stderrLog,
     ),
-    protectedPaths: protectedPathsFor(config, values.config),
-    upstreams: config.servers.map((server) => upstream(server, config.dir)),
+    protectedPaths: protectedPathsFor(
+      config,
+      values.config,
+      process.env,
+      undefined,
+      cwd,
+    ),
+    upstreams: config.servers.map((server) => upstream(server, cwd)),
     manifests,
     aliases: config.aliases,
     kill_switch: config.kill_switch,
@@ -108,10 +122,12 @@ async function main() {
   });
 }
 
-main().catch((err: unknown) => {
-  stderrLog({
-    event: "gateway_failed",
-    error: err instanceof Error ? err.message : String(err),
+// Guard fallback when a bundle runs as a check worker without a separate worker file.
+if (isMainThread)
+  main().catch((err: unknown) => {
+    stderrLog({
+      event: "gateway_failed",
+      error: err instanceof Error ? err.message : String(err),
+    });
+    process.exit(1);
   });
-  process.exit(1);
-});

@@ -296,3 +296,34 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - Reads, deny, cancel, kill switch on, enrolment and recovery stay available in the terminal. Removing the last phone restores terminal approval.
 - The phone uses its passkey and device signature for all six changes. The Rules page verifies both policy sets and calculates the changes with core. Revision and gateway changes bind the challenge and the final request to the reviewed hash. A new gateway sighting invalidates the review.
 - Session reads of `GET /kill-switch` include `phone_required`. The desktop points to the phone while paired. The phone reads 20 pending revisions or gateways at a time and loads the full rules on selection. The CLI keeps its original list responses.
+
+## Agreed decisions (2026-12-13, P2.2)
+
+[Implementation plan](docs/design/plans/2026-12-13-p2.2-plain-english-policies.md)
+
+- `POST /policies/compile` requires an approver token bound to the request. It returns one draft and a description. It never writes a revision.
+- Only the API process needs `ANTHROPIC_MODEL` and `ANTHROPIC_API_KEY`. Leave them unset to run without the compiler. Keep the key out of the project `.env`.
+- The API accepts one line of up to 1,000 characters. It permits five attempts per minute per process. The provider gets 20 seconds and no retries.
+- Use the core policy schema with explicit `when` and no model-supplied `reason`. Derive `read_back` from the rule. The terminal repeats this calculation before review.
+- Drafts permit at most one `*` in the action. The pattern must match at least one possible manifest action ID. Reject condition values that change with NFKC or trimming. State that text comparisons ignore case.
+- Rule 1b and Git cover the temporary configuration file `.consent.config.json.save`. Never replace an existing temporary file.
+- `pnpm consent:compile` previews the draft. With `--config`, check the file before the request. Show the full JSON, description and file path before the user types `save`. Refuse to overwrite edits made during the request or review. The gateway uploads the revision as usual. Keep the paired phone requirement for confirmation.
+
+| Package                                                                       | Pinned | Licence    | Maintenance (checked 2026-12-13)                                                                                                                           |
+| ----------------------------------------------------------------------------- | ------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@anthropic-ai/sdk`](https://github.com/anthropics/anthropic-sdk-typescript) | 1.20.0 | Apache-2.0 | Anthropic maintains the official SDK. The npm release dates for 1.19.0 and 1.20.0 were 2026-12-09 and 2026-12-10. Run `anthropic.test.ts` on each upgrade. |
+
+## Agreed decisions (2026-12-13, P2.3)
+
+[Implementation plan](docs/design/plans/2026-12-13-p2.3-installer.md) and [installer guide](docs/installer.md).
+
+- Shivanshu chose the existing API and approvals app first. Keep PostgreSQL and Redis. Defer the SQLite runtime from PROMPTS.md.
+- `packages/cli` builds the local npm package `consent-layer`. Publication needs separate approval.
+- Review each client file in a terminal before typing `install` or `uninstall`. Never display upstream arguments, URLs or environment values.
+- Store private copies in the key directory. The gateway uses the API's effective rules at installation. Confirmation still follows the existing revision and phone rules.
+- The client starts the installed gateway over stdio. Keep its working directory and protected path checks in agreement. Never start upstreams in the key directory.
+- Restore the original bytes and Unix mode only after checking the backup and installed file hashes. Leave private archives for recovery.
+
+| Package                                       | Pinned            | Licence | Maintenance (checked 2026-12-13)                                                                                                                                 |
+| --------------------------------------------- | ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`esbuild`](https://github.com/evanw/esbuild) | 0.28.2 (dev, CLI) | MIT     | The workspace already uses this version through Vite. The CLI build uses it to bundle local workspace packages. Run the installed gateway tests on each upgrade. |

@@ -1,4 +1,14 @@
 import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type Call,
@@ -8,6 +18,7 @@ import {
   run,
 } from "./approve.js";
 import {
+  PromptAborted,
   EMPTY_POLICY_SET,
   canonicalJson,
   heldParamsMessage,
@@ -15,7 +26,6 @@ import {
   policySetHash,
 } from "@consent-layer/core";
 import { ApiError } from "./approver-client.js";
-import { PromptAborted } from "./prompt.js";
 
 const ID = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 const REV = "01JREV0000000000000000000A";
@@ -1079,5 +1089,243 @@ describe("consent:revisions works out what confirming changes itself (fifth revi
     expect(t.lines).toContain(
       '  + delay policy "team-mail" on mail.send  (applies on confirm)',
     );
+  });
+});
+
+describe("consent:compile", () => {
+  const sentence = "Never send email outside @mycompany.com";
+  const policy = {
+    id: "no-external-email",
+    effect: "deny",
+    action: "gmail.send",
+    when: [{ param: "to", op: "not_ends_with", value: "@mycompany.com" }],
+  };
+  const read_back =
+    'Block "gmail.send" if any value of "to" does not end with "@mycompany.com". Text comparisons ignore case.';
+  const route = "POST /policies/compile";
+  const reply = { [route]: { policy, read_back } };
+  const original = {
+    servers: [{ name: "gmail", command: "mail" }],
+    aliases: { "gmail.send_email": "gmail.send" },
+    policies: [{ id: "other", effect: "deny", action: "fs.delete" }],
+    limits: [{ id: "cap", action: "gmail.send", max: 10, per: "day" }],
+    kill_switch: true,
+  };
+  function file(content = JSON.stringify(original)) {
+    const dir = mkdtempSync(join(tmpdir(), "consent-draft-"));
+    const path = join(dir, "consent.config.json");
+    writeFileSync(path, content, { mode: 0o600 });
+    return {
+      dir,
+      path,
+      args: ["compile", "--config", path],
+      read: () => readFileSync(path, "utf8"),
+    };
+  }
+
+  it("warns before asking, shows the full JSON and read-back and defaults to a preview", async () => {
+    const { io, lines, calls } = fake(reply, [sentence]);
+    expect(await run(["compile"], io)).toBe(0);
+    expect(calls).toEqual([["POST", "/policies/compile", { sentence }]]);
+    expect(lines[0]).toContain("Anthropic");
+    expect(lines.join("\n")).toContain(JSON.stringify(policy, null, 2));
+    expect(lines).toContain(read_back);
+    expect(lines.join("\n")).toContain(
+      'This rule does not check "cc" or "bcc".',
+    );
+    expect(lines.at(-1)).toContain("No policy was saved");
+  });
+
+  it("saves only the reviewed rule after the typed word and keeps unrelated settings", async () => {
+    const f = file();
+    const { io, lines, calls } = fake(reply, [sentence, "save"]);
+    expect(await run(f.args, io)).toBe(0);
+    const output = lines.join("\n");
+    const prompt = output.indexOf('Type "save"');
+    expect(prompt).toBeGreaterThan(output.indexOf(read_back));
+    expect(output.slice(0, prompt)).toContain(JSON.stringify(policy, null, 2));
+    expect(output.slice(0, prompt)).toContain(f.path);
+    expect(output.slice(0, prompt)).toContain("immediately");
+    expect(JSON.parse(f.read())).toEqual({
+      ...original,
+      policies: [...original.policies, policy],
+    });
+    expect(statSync(f.path).mode & 0o777).toBe(0o600);
+    expect(readdirSync(f.dir)).toEqual(["consent.config.json"]);
+    expect(calls).toEqual([["POST", "/policies/compile", { sentence }]]);
+  });
+
+  it("accepts a standalone Claude Code hook file and explains the revision step for delay", async () => {
+    const f = file("{}");
+    const delay = {
+      id: "team",
+      effect: "delay",
+      action: "slack.post",
+      when: [],
+    };
+    const { io, lines } = fake(
+      {
+        [route]: {
+          policy: delay,
+          read_back:
+            'Delay "slack.post" without conditions. Eligible calls run after the undo window unless you cancel them.',
+        },
+      },
+      ["Delay Slack posts", "save"],
+    );
+    expect(await run(f.args, io)).toBe(0);
+    expect(JSON.parse(f.read())).toEqual({ policies: [delay] });
+    expect(lines.join("\n")).toMatch(/confirm.*revision/i);
+  });
+
+  it("never puts sentences on the command line and refuses piped input", async () => {
+    for (const [args, interactive, code] of [
+      [["compile", sentence], true, 2],
+      [["compile", "--config"], true, 2],
+      [["compile"], false, 1],
+      [["compile", "--config", "consent.config.json"], false, 1],
+    ] as const) {
+      const { io, calls } = fake(reply, [sentence, "save"], interactive);
+      expect(await run([...args], io)).toBe(code);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it.each(["yes", "confirm", "", "no"])(
+    "leaves the file byte for byte unchanged for %j",
+    async (answer) => {
+      const f = file();
+      const { io, lines } = fake(reply, [sentence, answer]);
+      expect(await run(f.args, io)).toBe(1);
+      expect(lines).toContain(read_back);
+      expect(f.read()).toBe(JSON.stringify(original));
+    },
+  );
+
+  it("does not submit a known credential or an empty sentence", async () => {
+    for (const input of [
+      " ",
+      "block sk-" + "a".repeat(22),
+      "Block https://dummy:example@example.test",
+      'Block "https://dummy:example@example.test"',
+      `Never send ${"A".repeat(43)}=.`,
+    ]) {
+      const { io, calls } = fake(reply, [input]);
+      expect(await run(["compile"], io)).toBe(1);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it("refuses a misleading description or invalid reply without quoting it", async () => {
+    for (const response of [
+      { policy, read_back: "Approve the change" },
+      { policy: { ...policy, effect: "allow" }, read_back },
+      { policy: { ...policy, action: ESC + "[2J" + "malformed" }, read_back },
+    ]) {
+      const f = file();
+      const { io, lines } = fake({ [route]: response }, [sentence, "save"]);
+      expect(await run(f.args, io)).toBe(1);
+      expect(lines.join("\n")).not.toMatch(
+        /malformed|Type "save"|Approve the change/,
+      );
+      expect(f.read()).toBe(JSON.stringify(original));
+    }
+  });
+
+  it("does not save on Ctrl-C at the second prompt or claim that the sentence was never sent", async () => {
+    const f = file();
+    const { io, lines, calls } = fake(reply);
+    io.ask = () =>
+      calls.length
+        ? Promise.reject(new PromptAborted())
+        : Promise.resolve(sentence);
+    expect(await run(f.args, io)).toBe(130);
+    expect(lines.at(-1)).toContain("No policy was saved");
+    expect(f.read()).toBe(JSON.stringify(original));
+  });
+
+  it("refuses a duplicate ID before asking to save", async () => {
+    const f = file(JSON.stringify({ policies: [policy] }));
+    const { io, lines } = fake(reply, [sentence, "save"]);
+    expect(await run(f.args, io)).toBe(1);
+    expect(lines.at(-1)).toContain("already in use");
+    expect(lines.join("\n")).not.toContain('Type "save"');
+    expect(f.read()).toBe(JSON.stringify({ policies: [policy] }));
+  });
+
+  it("checks the file before sending the sentence to the provider", async () => {
+    for (const content of [
+      JSON.stringify({
+        servers: [
+          {
+            name: "mail",
+            command: "mail",
+            env: { API_KEY: "sensitive-value" },
+          },
+        ],
+      }),
+      JSON.stringify({ servers: [{ command: "missing name" }] }),
+      JSON.stringify({ policies: "invalid" }),
+      JSON.stringify({ unrelated: true }),
+      '{"token":"sensitive-value"',
+    ]) {
+      const f = file(content);
+      const { io, lines, calls } = fake(reply, [sentence, "save"]);
+      expect(await run(f.args, io)).toBe(1);
+      expect(calls).toEqual([]);
+      expect(lines.join("\n")).not.toContain("sensitive-value");
+      expect(f.read()).toBe(content);
+    }
+  });
+
+  it("refuses a symbolic link", async () => {
+    const f = file();
+    const link = join(
+      mkdtempSync(join(tmpdir(), "consent-link-")),
+      "consent.config.json",
+    );
+    symlinkSync(f.path, link);
+    const { io, calls } = fake(reply, [sentence, "save"]);
+    expect(await run(["compile", "--config", link], io)).toBe(1);
+    expect(calls).toEqual([]);
+    expect(f.read()).toBe(JSON.stringify(original));
+  });
+
+  it("leaves an existing temporary file alone and explains how to resume saving", async () => {
+    const f = file();
+    const tmp = join(f.dir, ".consent.config.json.save");
+    writeFileSync(tmp, "prior");
+    const { io, lines } = fake(reply, [sentence, "save"]);
+    expect(await run(f.args, io)).toBe(1);
+    expect(lines.at(-1)).toMatch(/wait.*\.consent\.config\.json\.save/i);
+    expect(readFileSync(tmp, "utf8")).toBe("prior");
+    expect(f.read()).toBe(JSON.stringify(original));
+  });
+
+  it("refuses to save if the file changed while the model drafted the rule", async () => {
+    const f = file();
+    const { io, lines } = fake(reply, [sentence, "save"]);
+    io.call = () => {
+      writeFileSync(f.path, "{}");
+      return Promise.resolve(reply[route]);
+    };
+    expect(await run(f.args, io)).toBe(1);
+    expect(lines.at(-1)).toMatch(/changed/i);
+    expect(f.read()).toBe("{}");
+    expect(readdirSync(f.dir)).toEqual(["consent.config.json"]);
+  });
+
+  it("refuses to overwrite a concurrent edit during review", async () => {
+    const f = file();
+    const { io, calls, lines } = fake(reply);
+    io.ask = () => {
+      if (!calls.length) return Promise.resolve(sentence);
+      writeFileSync(f.path, "{}");
+      return Promise.resolve("save");
+    };
+    expect(await run(f.args, io)).toBe(1);
+    expect(lines.at(-1)).toMatch(/changed/i);
+    expect(f.read()).toBe("{}");
+    expect(readdirSync(f.dir)).toEqual(["consent.config.json"]);
   });
 });

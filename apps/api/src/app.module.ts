@@ -35,6 +35,7 @@ import {
   requestLog,
 } from "./http.js";
 import { PoliciesController } from "./policies.controller.js";
+import { type LLMProvider, PolicyCompiler } from "./policy-compiler.js";
 import { PushController } from "./push.controller.js";
 import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
@@ -68,6 +69,7 @@ export class AppModule {
       push: Push;
     },
     db?: Db,
+    compiler = new PolicyCompiler(),
   ): DynamicModule {
     return {
       module: AppModule,
@@ -75,6 +77,7 @@ export class AppModule {
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
+        { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
         { provide: StepUps, useValue: browser?.stepUps },
@@ -122,12 +125,14 @@ export async function createApi(
     now,
     logLevels = ["error", "warn", "log"],
     pushTransport,
+    llm,
   }: {
     timers?: Timers;
     now?: () => number;
     logLevels?: LogLevel[];
     /** Where pushes go (tests record them); fetch by default. */
     pushTransport?: PushTransport;
+    llm?: LLMProvider;
   } = {},
 ): Promise<Api> {
   const { db, close: closeDb } = await openDb(
@@ -215,6 +220,7 @@ export async function createApi(
         push,
       },
       db,
+      new PolicyCompiler(llm, now),
     ),
     { logger: logLevels },
   );

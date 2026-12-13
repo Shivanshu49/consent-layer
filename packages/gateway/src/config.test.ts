@@ -550,6 +550,9 @@ describe("approver secret and protected paths", () => {
       "/home/u/.claude/settings.local.json",
       join(dir, ".claude/settings.json"),
       join(dir, ".claude/settings.local.json"),
+      "/home/u/Library/Application Support/Claude/claude_desktop_config.json",
+      "/home/u/.cursor/mcp.json",
+      join(dir, ".cursor/mcp.json"),
       join(import.meta.dirname, "../dist"),
       join(import.meta.dirname, "../../core/dist"),
     ];
@@ -587,10 +590,14 @@ describe("approver secret and protected paths", () => {
       ),
     );
     const custom = protectedPathsFor(config, file, {
+      APPDATA: "/roaming",
       CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
       CONSENT_DATABASE_URL_FILE: "/k/db.url",
     });
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    expect(custom.paths.map((p) => p.path)).toContain(
+      "/roaming/Claude/claude_desktop_config.json",
+    );
     expect(custom.paths).toContainEqual({
       path: "/k/db.url",
       label: "the database URL file",

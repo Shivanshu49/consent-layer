@@ -7,6 +7,10 @@
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
+  ABORTED_EXIT,
+  PromptAborted,
+  askLine,
+  stopOnCtrlC,
   ASKED_BY_WORDS,
   type ActionShown,
   EMPTY_POLICY_SET,
@@ -41,7 +45,8 @@ import { reviewLines } from "@consent-layer/core/policy-review";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
-import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
+import { CompileRequest, CompileResponse, reviewJson } from "./policy-draft.js";
+import { preparePolicySave, readPolicyFile } from "./policy-file.js";
 
 export type Call = ReturnType<typeof approverClient>;
 export interface Io {
@@ -443,6 +448,73 @@ async function gateways(
   return 0;
 }
 
+async function compile(io: Io, file?: string): Promise<Exit> {
+  if (!io.interactive) {
+    io.print(NO_TERMINAL);
+    return 1;
+  }
+  const destination = file ? readPolicyFile(file) : undefined;
+  io.print(
+    "The API sends your sentence to Anthropic. Leave out secrets and private data.",
+  );
+  const request = CompileRequest.safeParse({
+    sentence: await io.ask("Which action do you want to block or delay? "),
+  });
+  if (!request.success) {
+    io.print(
+      "Enter one line of up to 1,000 characters without credentials. Nothing was sent.",
+    );
+    return 1;
+  }
+  io.print("Drafting the policy…");
+  const draft = CompileResponse.safeParse(
+    await io.call("POST", "/policies/compile", request.data),
+  );
+  if (!draft.success) {
+    io.print(
+      "The policy or its description was invalid. No policy was saved. Try again.",
+    );
+    return 1;
+  }
+  const { policy, read_back } = draft.data;
+  for (const line of reviewJson(policy, 2).split("\n")) io.print(line);
+  io.print(read_back);
+  io.print(
+    "Compare the action and parameter names with your tool. Only the listed conditions apply.",
+  );
+  if (
+    policy.action === "gmail.send" &&
+    policy.when.some((c) => c.param === "to") &&
+    !policy.when.some((c) => c.param === "cc" || c.param === "bcc")
+  )
+    io.print('This rule does not check "cc" or "bcc".');
+  if (!destination) {
+    io.print(
+      "No policy was saved. To save a rule, run pnpm consent:compile --config <path>.",
+    );
+    return 0;
+  }
+  const pending = preparePolicySave(destination, policy);
+  io.print(`Add this rule to ${reviewJson(pending.path)}?`);
+  io.print(
+    policy.effect === "deny"
+      ? "The gateway can block matching calls immediately after it reads the file."
+      : "You must confirm the revision before the delay can apply.",
+  );
+  const save = await typed(
+    io,
+    "save",
+    'Type "save" to add the rule: ',
+    "No policy was saved.",
+  );
+  if (!save) return 1;
+  pending.save();
+  io.print(
+    "Saved the rule to the file. Review the revision on your paired phone or with pnpm consent:revisions.",
+  );
+  return 0;
+}
+
 const USAGE = [
   "Usage:",
   "  pnpm consent:approve [<action id> [--full] | --after <action id>]",
@@ -451,6 +523,7 @@ const USAGE = [
   "  pnpm consent:kill-switch [status|on|off]",
   "  pnpm consent:revisions [<revision id> [confirm|reject]]",
   "  pnpm consent:gateways [<gateway id> confirm|revoke]",
+  "  pnpm consent:compile [--config <path to consent.config.json>]",
 ];
 const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
 
@@ -463,6 +536,9 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   const onAction = name === "approve" || name === "deny" || name === "cancel";
   if (full && !(onAction && isId(a) && !b)) return undefined;
   switch (name) {
+    case "compile":
+      if (a === undefined) return (io) => compile(io);
+      return a === "--config" && b ? (io) => compile(io, b) : undefined;
     case "approve":
     case "deny":
     case "cancel":
@@ -495,13 +571,16 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
 
 /**
  * Runs one CLI command (argv after `approve.js`). 0 done, 1 refused or not confirmed, 2 usage,
- * 130 stopped at a prompt (Ctrl-C or EOF): nothing sent.
+ * 130 stopped at a prompt (Ctrl-C or EOF). A draft may already have reached the model.
  */
 export async function run(argv: string[], io: Io): Promise<Exit> {
   // The last guard: every line and every question goes through forTerminal once more, so no
   // print path can skip it (each field was already made safe, with its own length cap). With
-  // --full no line is cut: the terminal wraps it.
-  const max = argv.includes("--full") ? Number.POSITIVE_INFINITY : LINE_MAX;
+  // --full or a schema-bounded policy draft no line is cut: the terminal wraps it.
+  const max =
+    argv.includes("--full") || argv[0] === "compile"
+      ? Number.POSITIVE_INFINITY
+      : LINE_MAX;
   const guarded: Io = {
     ...io,
     print: (line) => io.print(forTerminal(line, max)),
@@ -516,7 +595,11 @@ export async function run(argv: string[], io: Io): Promise<Exit> {
     return await chosen(guarded);
   } catch (err) {
     if (err instanceof PromptAborted) {
-      guarded.print("Stopped: nothing was sent.");
+      guarded.print(
+        argv[0] === "compile"
+          ? "Stopped. No policy was saved."
+          : "Stopped: nothing was sent.",
+      );
       return ABORTED_EXIT;
     }
     guarded.print(
@@ -551,9 +634,13 @@ if (
       input: process.stdin,
       output: process.stdout,
     });
+    const compiling = process.argv[2] === "compile";
     stopOnCtrlC(rl, {
       posting: () => posting > 0,
-      print: (line) => console.log(`\n${line}`),
+      print: (line) =>
+        console.log(
+          `\n${forTerminal(compiling ? "Stopped. No policy was saved." : line)}`,
+        ),
       exit: (code) => process.exit(code),
     });
     try {
@@ -561,7 +648,9 @@ if (
         call,
         ask: (q) => askLine(rl, q),
         print: (line) => console.log(line),
-        interactive: Boolean(process.stdin.isTTY),
+        interactive: Boolean(
+          process.stdin.isTTY && (!compiling || process.stdout.isTTY),
+        ),
       });
     } finally {
       rl.close();

@@ -26,6 +26,7 @@ import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import type { ApiEnv } from "../src/env.js";
+import type { LLMProvider } from "../src/policy-compiler.js";
 import type { PushTransport } from "../src/push.js";
 import { newVapidKey, parseVapidKey } from "../src/web-push.js";
 
@@ -117,6 +118,7 @@ export async function startTestApi({
   realTimers = false,
   freshDatabase = false,
   pushTransport,
+  llm,
 }: {
   env?: Partial<ApiEnv>;
   realTimers?: boolean;
@@ -124,6 +126,7 @@ export async function startTestApi({
   freshDatabase?: boolean;
   /** Where the API's pushes go; the real fetch by default (no test subscribes). */
   pushTransport?: PushTransport;
+  llm?: LLMProvider;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
   if (freshDatabase) {
@@ -172,6 +175,7 @@ export async function startTestApi({
   const timers = new StubTimers();
   const api = await createApi(env, {
     logLevels: ["error", "warn"],
+    llm,
     ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });

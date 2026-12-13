@@ -1,0 +1,390 @@
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { keyDirectory, PromptAborted } from "@consent-layer/core";
+import { loadConfig, mcpClientFiles, serverEnv } from "@consent-layer/gateway";
+import { z } from "zod";
+import { runInstaller, type Terminal } from "./install.js";
+
+let home: string;
+let cwd: string;
+let keys: string;
+let cursor: string;
+let claude: string;
+let project: string;
+let assets: string;
+let env: NodeJS.ProcessEnv;
+let output: string[];
+const original =
+  '{\r\n "theme": "dark", "mcpServers":{"notes":{"command":"notes","env":{"AUTH_TOKEN":"private test value"}}}\r\n}';
+const file = (path: string, body: string) => {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, body, { mode: 0o600 });
+};
+const fetchApi = vi.fn(
+  () =>
+    new Response(
+      JSON.stringify({
+        confirmed_revision: null,
+        pending_revisions: [],
+        limits: [],
+        policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
+      }),
+    ),
+);
+const read = (path: string) => readFileSync(path, "utf8");
+const entry = (path: string, name = "consent-layer") => {
+  const json = z
+    .object({
+      mcpServers: z.record(
+        z.string(),
+        z.object({
+          command: z.string(),
+          args: z.array(z.string()),
+          env: z.record(z.string(), z.string()).optional(),
+        }),
+      ),
+    })
+    .parse(JSON.parse(read(path)));
+  expect(Object.keys(json.mcpServers)).toEqual([name]);
+  return json.mcpServers[name]!;
+};
+function run(command = "init", overrides: Partial<Terminal> = {}) {
+  return runInstaller([command], {
+    home,
+    cwd,
+    env,
+    assets,
+    interactive: true,
+    print: (line) => output.push(line),
+    ask: () => Promise.resolve(command === "init" ? "install" : command),
+    ...overrides,
+  });
+}
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "consent-cli-"));
+  cwd = join(home, "work");
+  assets = join(home, "runtime");
+  env = {};
+  keys = keyDirectory(env, home);
+  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(assets, "gateway.mjs"), "gateway");
+  file(join(assets, "protected-checks.mjs"), "checks");
+  file(join(assets, "manifests", "test.json"), "{}");
+  [claude, cursor, project] = mcpClientFiles(env, home, cwd).map(
+    (f) => f.path,
+  ) as [string, string, string];
+  output = [];
+  vi.stubGlobal("fetch", fetchApi);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  rmSync(home, { recursive: true, force: true });
+});
+
+it("shows a redacted diff before creating any file and accepts only install", async () => {
+  file(cursor, original);
+  const ask = vi.fn(() => {
+    expect(read(cursor)).toBe(original);
+    expect(readdirSync(keys)).toEqual(["service.key"]);
+    return Promise.resolve("yes");
+  });
+  expect(await run("init", { ask })).toBe(1);
+  expect(ask).toHaveBeenCalledOnce();
+  const preview = output.join("\n");
+  expect(preview).toContain(cursor);
+  expect(preview).toContain("- mcpServers.notes");
+  expect(preview).toContain("+ mcpServers.consent-layer");
+  expect(preview).toContain("gateway.mjs");
+  expect(preview).not.toContain("private test value");
+  expect(read(cursor)).toBe(original);
+  expect(readdirSync(keys)).toEqual(["service.key"]);
+});
+
+it("installs isolated gateways, keeps settings, copies rules and moves credentials into private files", async () => {
+  file(cursor, original);
+  file(
+    claude,
+    '{"mcpServers":{"files":{"command":"node","args":["server.js"]}}}',
+  );
+  file(project, '{"mcpServers":{"docs":{"url":"https://docs.example/mcp"}}}');
+  env.CONSENT_API_URL = "http://127.0.0.1:4040";
+  env.CONSENT_WEB_ORIGINS = "https://machine.example";
+  expect(await run()).toBe(0);
+  expect(fetchApi).toHaveBeenCalledWith(
+    "http://127.0.0.1:4040/policies/effective",
+    expect.objectContaining({ method: "GET", redirect: "manual" }),
+  );
+  expect(output).toContain("Open https://machine.example");
+  expect(JSON.parse(read(cursor))).toMatchObject({ theme: "dark" });
+  expect(read(cursor)).not.toContain("private test value");
+  for (const [path, name, dir] of [
+    [cursor, "notes", home],
+    [claude, "files", home],
+    [project, "docs", cwd],
+  ] as const) {
+    const launch = entry(
+      path,
+      dir === cwd ? "consent-layer-project" : "consent-layer",
+    );
+    expect(launch.command).toBe(process.execPath);
+    const [gateway, flag, config, cwdFlag, work] = launch.args;
+    expect([flag, cwdFlag, work]).toEqual(["--config", "--cwd", dir]);
+    expect(read(gateway!)).toBe("gateway");
+    expect(read(join(dirname(gateway!), "protected-checks.mjs"))).toBe(
+      "checks",
+    );
+    expect(read(join(dirname(config!), "manifests/test.json"))).toBe("{}");
+    expect(read(config!)).not.toContain("private test value");
+    const parsed = await loadConfig(config!, env);
+    expect(parsed.servers.map((s) => s.name)).toEqual([name]);
+    expect(parsed.api_url).toBe(env.CONSENT_API_URL);
+    expect(parsed.policies[0]?.id).toBe("stop");
+    if (name === "notes")
+      expect(serverEnv(parsed.servers[0]!, env, home)).toEqual({
+        AUTH_TOKEN: "private test value",
+      });
+    expect(read(join(dirname(config!), "original"))).toContain(name);
+    if (process.platform !== "win32") {
+      expect(lstatSync(dirname(config!)).mode & 0o777).toBe(0o700);
+      expect(lstatSync(join(dirname(config!), "original")).mode & 0o777).toBe(
+        0o600,
+      );
+    }
+  }
+});
+
+it("repeats safely and restores bytes and mode without the API or the package assets", async () => {
+  file(cursor, original);
+  chmodSync(cursor, 0o640);
+  expect(await run()).toBe(0);
+  const installed = read(cursor);
+  const ask = vi.fn(() => Promise.resolve("uninstall"));
+  expect(await run("init", { ask })).toBe(0);
+  expect(ask).not.toHaveBeenCalled();
+  expect(read(cursor)).toBe(installed);
+  fetchApi.mockClear();
+  expect(await run("uninstall", { ask: () => Promise.resolve("no") })).toBe(1);
+  expect(read(cursor)).toBe(installed);
+  expect(await run("uninstall", { assets: "/absent", ask })).toBe(0);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(fetchApi).not.toHaveBeenCalled();
+  expect(read(cursor)).toBe(original);
+  if (process.platform !== "win32")
+    expect(lstatSync(cursor).mode & 0o777).toBe(0o640);
+  expect(await run("uninstall", { ask })).toBe(0);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(await run()).toBe(0);
+});
+
+it("does nothing for missing and empty client settings", async () => {
+  file(cursor, '{"theme":"dark"}');
+  file(claude, '{"mcpServers":{}}');
+  const ask = vi.fn(() => Promise.resolve("install"));
+  expect(await run("init", { ask })).toBe(0);
+  expect(ask).not.toHaveBeenCalled();
+  expect(fetchApi).not.toHaveBeenCalled();
+  expect(existsSync(project)).toBe(false);
+  expect(readdirSync(keys)).toEqual(["service.key"]);
+});
+
+it.each(["init", "uninstall"])(
+  "refuses %s without a terminal",
+  async (command) => {
+    file(cursor, original);
+    expect(await run(command, { interactive: false })).toBe(1);
+    expect(read(cursor)).toBe(original);
+    expect(fetchApi).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  '{"mcpServers": "private test value"',
+  '{"mcpServers":{"notes":{"command":"notes","args":["--token","private test value"]}}}',
+  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"authorization":"private test value"}}}}',
+  '{"mcpServers":{"notes":{"command":"notes","env":{"TOKEN":{"file":"any"}}}}}',
+  '{"mcpServers":{"notes":{"command":"notes","args":["${workspaceFolder}"]}}}',
+  '{"mcpServers":{"consent-layer":{"command":"other"}}}',
+])(
+  "rejects bad or unsupported settings before changing any client (%#)",
+  async (bad) => {
+    file(claude, original);
+    file(cursor, bad);
+    expect(await run()).toBe(1);
+    expect(read(claude)).toBe(original);
+    expect(read(cursor)).toBe(bad);
+    expect(output.join("\n")).not.toContain("private test value");
+    expect(readdirSync(keys)).toEqual(["service.key"]);
+  },
+);
+
+it("refuses symbolic links", async () => {
+  file(cursor, original);
+  mkdirSync(dirname(project), { recursive: true });
+  symlinkSync(cursor, project);
+  expect(await run()).toBe(1);
+  expect(read(cursor)).toBe(original);
+});
+
+it("does not replace a file changed at the prompt", async () => {
+  file(claude, original);
+  file(cursor, original);
+  expect(
+    await run("init", {
+      ask: () => {
+        file(cursor, "{}");
+        return Promise.resolve("install");
+      },
+    }),
+  ).toBe(1);
+  expect(read(cursor)).toBe("{}");
+  expect(read(claude)).toBe(original);
+  expect(readdirSync(keys)).toEqual(["service.key"]);
+});
+
+it.each(["client", "original", "receipt.json"])(
+  "refuses the entire restore if the %s changed",
+  async (what) => {
+    file(claude, original);
+    file(cursor, original);
+    expect(await run()).toBe(0);
+    const installed = read(claude);
+    const folder = dirname(entry(cursor).args[2]!);
+    file(what === "client" ? cursor : join(folder, what), "{}");
+    expect(await run("uninstall")).toBe(1);
+    expect(read(claude)).toBe(installed);
+    expect(read(cursor)).not.toBe(original);
+  },
+);
+
+it("fails without a working local API and never sends the key to other hosts", async () => {
+  file(cursor, original);
+  env.CONSENT_API_URL = "https://other.example";
+  expect(await run()).toBe(1);
+  expect(fetchApi).not.toHaveBeenCalled();
+  delete env.CONSENT_API_URL;
+  fetchApi.mockImplementationOnce(
+    () => new Response("private test value", { status: 401 }),
+  );
+  expect(await run()).toBe(1);
+  expect(output.join("\n")).not.toContain("private test value");
+  expect(read(cursor)).toBe(original);
+  expect(readdirSync(keys)).toEqual(["service.key"]);
+});
+
+it("keeps all clients intact after a missing runtime file and permits a retry", async () => {
+  file(claude, original);
+  file(cursor, original);
+  expect(await run("init", { assets: join(home, "missing") })).toBe(1);
+  expect(read(claude)).toBe(original);
+  expect(read(cursor)).toBe(original);
+  expect(await run()).toBe(0);
+});
+
+it("stops on Ctrl-C without creating a backup", async () => {
+  file(cursor, original);
+  expect(
+    await run("init", { ask: () => Promise.reject(new PromptAborted()) }),
+  ).toBe(130);
+  expect(read(cursor)).toBe(original);
+  expect(readdirSync(keys)).toEqual(["service.key"]);
+});
+
+it("refuses to mix a reserved prototype key with supported upstreams", async () => {
+  const body =
+    '{"mcpServers":{"__proto__":{"command":"other"},"test":{"command":"local"}}}';
+  file(cursor, body);
+  expect(await run()).toBe(1);
+  expect(read(cursor)).toBe(body);
+});
+
+it("rejects unknown arguments without opening the settings or the API", async () => {
+  expect(await run("start")).toBe(2);
+  expect(fetchApi).not.toHaveBeenCalled();
+});
+
+it("rejects a missing service key even if the shell has a development key", async () => {
+  file(cursor, original);
+  env.CONSENT_SERVICE_SECRET_FILE = join(keys, "missing");
+  env.CONSENT_DEV_SECRETS_IN_ENV = "1";
+  env.CONSENT_SERVICE_SECRET = randomBytes(32).toString("base64");
+  expect(await run()).toBe(1);
+  expect(read(cursor)).toBe(original);
+  expect(fetchApi).not.toHaveBeenCalled();
+});
+
+it("does not accept a different backup at the uninstall prompt", async () => {
+  file(cursor, original);
+  expect(await run()).toBe(0);
+  const installed = read(cursor);
+  const folder = dirname(entry(cursor).args[2]!);
+  expect(
+    await run("uninstall", {
+      ask: () => {
+        file(join(folder, "original"), "changed");
+        return Promise.resolve("uninstall");
+      },
+    }),
+  ).toBe(1);
+  expect(read(cursor)).toBe(installed);
+});
+
+it("protects private settings when a link takes the place of the key directory", async () => {
+  file(cursor, original);
+  const other = join(home, "alternative");
+  mkdirSync(other);
+  symlinkSync(keys, join(other, "consent-layer"), "dir");
+  env.XDG_CONFIG_HOME = other;
+  expect(await run()).toBe(1);
+  expect(read(cursor)).toBe(original);
+});
+
+it("shows the approvals URL again without overwriting a gateway or calling the API", async () => {
+  file(cursor, original);
+  expect(await run()).toBe(0);
+  fetchApi.mockClear();
+  output = [];
+  expect(await run()).toBe(0);
+  expect(output).toContain("Open http://localhost:3000");
+  expect(fetchApi).not.toHaveBeenCalled();
+});
+
+it("refuses to report a successful restore if a gateway is present without its backup directory", async () => {
+  file(claude, original);
+  file(cursor, original);
+  expect(await run()).toBe(0);
+  const previous = read(claude);
+  const folder = dirname(entry(cursor).args[2]!);
+  renameSync(folder, folder + ".moved");
+  const ask = vi.fn(() => Promise.resolve("uninstall"));
+  expect(await run("uninstall", { ask })).toBe(1);
+  expect(ask).not.toHaveBeenCalled();
+  expect(read(claude)).toBe(previous);
+  expect(output.join("\n")).toContain("Cannot find the Cursor backup");
+});
+
+it("warns before a project can run a server and omits old command details on restoration", async () => {
+  file(project, original);
+  expect(await run()).toBe(0);
+  expect(output.join("\n")).toContain("Review the original server commands");
+  env.CONSENT_SERVICE_SECRET_FILE = join(home, "changed-key-path");
+  output = [];
+  expect(await run("uninstall")).toBe(0);
+  expect(output.join("\n")).not.toContain("changed-key-path");
+  expect(output.join("\n")).not.toContain("private test value");
+});

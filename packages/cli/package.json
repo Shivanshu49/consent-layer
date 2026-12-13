@@ -1,0 +1,31 @@
+{
+  "name": "consent-layer",
+  "version": "0.1.0",
+  "description": "Install the Consent Layer MCP gateway for Claude Desktop and Cursor.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "consent-layer": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run src",
+    "test:integration": "vitest run test/installed.test.ts",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@consent-layer/core": "workspace:*",
+    "@consent-layer/gateway": "workspace:*",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "esbuild": "0.28.2",
+    "zod": "4.6.7"
+  }
+}

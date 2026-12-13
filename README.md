@@ -34,7 +34,7 @@ It **learns from your approvals**, so it asks less over time without going blind
 - 🧯 **Blast-radius limits:** caps on emails per hour, spend per day, recipients per message
 - 👀 **Exact previews:** see exactly what will happen before you approve
 - ❓ **"Why am I asked?":** every prompt explains itself
-- ✍️ **Plain-English rules:** "never send outside @mycompany.com" becomes a readable policy
+- ✍️ **Plain-English rules:** [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) uses Anthropic to draft a rule. Review the JSON and its meaning before you save it.
 - 🛑 **Kill switch:** one tap pauses every agent
 - 📜 **Audit timeline:** per-agent history with revert
 - 🔌 **Agent-agnostic:** MCP proxy, TS/Python SDKs, framework adapters
@@ -61,21 +61,14 @@ Install the [Claude Code hook](./docs/claude-code.md) to check built-in tools an
 
 ## Quickstart
 
-> 🚧 Coming in v0.1
-
-```bash
-npx consent-layer init
-```
-
-Then point your agent's MCP config at the Consent Layer gateway instead of the tool directly: [Claude Desktop](./docs/claude-desktop.md) (macOS, Windows) or [Claude Code](./docs/claude-code.md) (also Linux).
-
-**From source, today:**
+Use Node 24 and pnpm 9. The [installer](./docs/installer.md) uses the local API and approvals app. The npm package is unpublished.
 
 1. **Keys and credentials:** `pnpm install && pnpm build && cp .env.example .env && pnpm consent:setup`. It creates `~/.config/consent-layer` (`chmod 700`) and every key, password and database URL the API, the gateway and `pnpm infra:up` read, each `chmod 600`. It never overwrites a file (`--rotate <name>` replaces one), never prints a value, and ends with `pnpm consent:doctor`.
 2. **Postgres and Redis:** `pnpm infra:up`. It refuses to start until step 1 has run.
 3. **The API:** [docs/api.md, "Run it"](./docs/api.md#run-it).
 4. **The approvals app:** `set -a; . ./.env; set +a; pnpm --filter @consent-layer/web start`, then open `http://localhost:3000` (not `127.0.0.1`: passkeys need the name) and add a passkey with `pnpm consent:enroll`. On Linux, the browser needs a passkey manager first, such as Bitwarden, or Google Password Manager signed in to Chrome; without one, Chrome asks only for a security key. The inbox shows what waits for you (deny there), the timeline every action (cancel one still in its undo window, verify the audit log), and the kill switch goes on in one tap. Before you pair a phone, copy `pnpm consent:approve <id>` from the inbox and run it in your terminal. See [docs/api.md, "The approvals app"](./docs/api.md#the-approvals-app).
 5. **Your phone (optional):** [Pair a phone over your private Tailscale network](./docs/phone.md) to receive notifications. While a phone is paired, use it to approve actions, turn off the kill switch, and change revisions or gateways. You can still stop actions and recover access from the terminal.
+6. **Connect your tools.** Close Claude Desktop and Cursor. Run `pnpm consent:init`, check the [proposed changes](./docs/installer.md), then type `install`. Restart each client. Run `pnpm consent:uninstall` to restore the original settings. [Claude Code](./docs/claude-code.md) uses a separate hook.
 
 **See it now:** the [injection demo](./examples/injection-demo) runs an agent against a poisoned email twice, once straight to the tool (the email goes out) and once through Consent Layer (held, nothing sent): `pnpm install && pnpm build && pnpm demo`.
 
@@ -117,7 +110,7 @@ TypeScript (core + MCP gateway) · NestJS · PostgreSQL · Redis + BullMQ · Pyt
 
 ```
 spec/        Action Manifest spec
-packages/    core, gateway, sdk-ts, sdk-python, adapters
+packages/    cli, core, gateway, sdk-ts, sdk-python, adapters
 apps/        api, web, trust-ml
 daemon/      Rust local daemon (v2)
 infra/       Docker, Terraform

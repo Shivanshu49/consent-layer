@@ -86,6 +86,7 @@ Kill switch moves every `staged` and `pending_approval` action to `cancelled` an
 consent-layer/
 ├── spec/            # Action Manifest spec (MIT)
 ├── packages/
+│   ├── cli/         # consent-layer installer (TS)
 │   ├── core/        # policy engine + decision logic (TS)
 │   ├── gateway/     # MCP proxy server (TS)
 │   ├── sdk-ts/      # TS SDK (MIT)
@@ -128,9 +129,11 @@ consent-layer/
   - [x] `PreToolUse` proposes each call except the gateway's own `mcp__consent-layer__*` tools. Claude Code keeps its permission checks and runs the tool. Result hooks report the outcome.
   - ASK waits up to 10 seconds, then blocks with the action id. Approval permits one identical retry in that session. DELAY blocks until the undo window ends and permits one identical retry. Only eligible reads work offline. The settings and compiled hook are protected paths.
 - [x] P2.1b2c. While a phone is paired, use it to approve, turn off the kill switch, confirm or reject revisions and confirm or revoke gateways. The terminal keeps read, stop, enrolment and recovery commands. [Plan](docs/design/plans/2026-12-13-p2.1b2c-paired-phone.md).
-- [ ] Timeline with revert
-- [ ] Plain-English → JSON policies
-- [ ] `npx consent-layer init`
+- [x] Timeline with per-agent history and cancellation during the undo window (P2.1c).
+- [ ] Revert completed actions. This needs the manifest undo spec in the backlog.
+- [x] P2.2. [Plain-English policies](docs/policies.md#draft-a-policy-from-a-sentence). Review the JSON and description in the terminal. Save with explicit confirmation. [Plan](docs/design/plans/2026-12-13-p2.2-plain-english-policies.md).
+- [x] P2.3. [Install and remove the gateway](docs/installer.md) for Claude Desktop and Cursor. The local package uses the existing PostgreSQL and Redis API. [Plan](docs/design/plans/2026-12-13-p2.3-installer.md).
+- [ ] Publish the reviewed `consent-layer` package to npm for `npx consent-layer init` and `npx consent-layer uninstall`.
 - [ ] Docs site, README GIF, prompt-injection demo video
 - [ ] Launch: Show HN, X, Reddit, Product Hunt
 - **Done when:** ~500 GitHub stars, 50 real installs
@@ -166,6 +169,7 @@ consent-layer/
 - **Done when:** first 10 paying teams
 
 ### Backlog (unscheduled; do not build yet)
+- [ ] Standalone SQLite runtime for the installer. Preserve approval checks, policy revisions, audit integrity, execution leases and timers.
 - [ ] The gateway and CLIs verify API replies (signed by the API) so a stand-in API on the port can't answer ALLOW.
 - [ ] Manifest undo spec (how to reverse an action), so the timeline's Revert can follow.
 - [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
