@@ -13,9 +13,13 @@ import { z } from "zod";
 import { tokenize } from "./manifest.js";
 import { isContentKey } from "./redact.js";
 
+export const POLICY_SAVE_FILE = ".consent.config.json.save";
+const isConfigName = (name: string | undefined) =>
+  name === "consent.config.json" || name === POLICY_SAVE_FILE;
+
 /**
  * What no agent may read or change through a tool, whatever the policies say: `.env*` and
- * `consent.config.json` by name anywhere, plus specific files and directories (the gateway's
+ * `consent.config.json` and its temporary copy by name anywhere, plus specific files and directories (the gateway's
  * state directory, the approver secret file, the config file itself).
  */
 export const ProtectedPathsSchema = z.strictObject({
@@ -141,9 +145,7 @@ function looksLikePath(value: string, names: ReadonlySet<string>): boolean {
   if (/^(?:\/|~(?:[/\\]|$)|\.{1,2}[/\\]|[a-z]:[/\\])/i.test(v)) return true;
   if (TILDE_USER.test(v)) return true;
   const name = basename(v.replace(/\\/g, "/")).normalize("NFKC").toLowerCase();
-  return (
-    name.startsWith(".env") || name === "consent.config.json" || names.has(name)
-  );
+  return name.startsWith(".env") || isConfigName(name) || names.has(name);
 }
 
 /**
@@ -455,7 +457,7 @@ export function pathReach(
     const segments = folded.split("/");
     if (segments.some((s) => s.startsWith(".env")))
       return { inside: "a .env file" };
-    if (segments.at(-1) === "consent.config.json")
+    if (isConfigName(segments.at(-1)))
       return { inside: "a Consent Layer config file" };
     for (const target of targets) {
       if (within(folded, target.path)) return { inside: target.label };

@@ -128,8 +128,9 @@ consent-layer/
   - [x] `PreToolUse` proposes each call except the gateway's own `mcp__consent-layer__*` tools. Claude Code keeps its permission checks and runs the tool. Result hooks report the outcome.
   - ASK waits up to 10 seconds, then blocks with the action id. Approval permits one identical retry in that session. DELAY blocks until the undo window ends and permits one identical retry. Only eligible reads work offline. The settings and compiled hook are protected paths.
 - [x] P2.1b2c. While a phone is paired, use it to approve, turn off the kill switch, confirm or reject revisions and confirm or revoke gateways. The terminal keeps read, stop, enrolment and recovery commands. [Plan](docs/design/plans/2026-12-13-p2.1b2c-paired-phone.md).
-- [ ] Timeline with revert
-- [ ] Plain-English → JSON policies
+- [x] Timeline with per-agent history and cancellation during the undo window (P2.1c).
+- [ ] Revert completed actions. This needs the manifest undo spec in the backlog.
+- [x] P2.2. [Plain-English policies](docs/policies.md#draft-a-policy-from-a-sentence). Review the JSON and description in the terminal. Save with explicit confirmation. [Plan](docs/design/plans/2026-12-13-p2.2-plain-english-policies.md).
 - [ ] `npx consent-layer init`
 - [ ] Docs site, README GIF, prompt-injection demo video
 - [ ] Launch: Show HN, X, Reddit, Product Hunt

@@ -34,7 +34,7 @@ It **learns from your approvals**, so it asks less over time without going blind
 - 🧯 **Blast-radius limits:** caps on emails per hour, spend per day, recipients per message
 - 👀 **Exact previews:** see exactly what will happen before you approve
 - ❓ **"Why am I asked?":** every prompt explains itself
-- ✍️ **Plain-English rules:** "never send outside @mycompany.com" becomes a readable policy
+- ✍️ **Plain-English rules:** [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) uses Anthropic to draft a rule. Review the JSON and its meaning before you save it.
 - 🛑 **Kill switch:** one tap pauses every agent
 - 📜 **Audit timeline:** per-agent history with revert
 - 🔌 **Agent-agnostic:** MCP proxy, TS/Python SDKs, framework adapters

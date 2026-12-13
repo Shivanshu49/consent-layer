@@ -116,6 +116,15 @@ describe("protected paths", () => {
     );
   });
 
+  it.each([0, 2])("protects the temporary policy file at risk %i", (risk) => {
+    for (const name of [
+      ".consent.config.json.save",
+      "/elsewhere/.Consent.Config.JSON.SAVE",
+    ]) {
+      expect(hit({ name }, risk)).toBe("a Consent Layer config file");
+    }
+  });
+
   it("refuses writes to a directory holding a protected path, but allows reading it", () => {
     expect(hit({ path: "." }, 0)).toBeUndefined(); // list the workspace
     expect(hit({ source: ".", destination: "/tmp/x" }, 2)).toBe(

@@ -183,6 +183,8 @@ pnpm consent:deny <id> [--full]       # every param, decrypted, then: type "deny
 pnpm consent:cancel                   # what is scheduled (staged by a delay policy) and when it runs
 pnpm consent:cancel <id> [--full]     # every param, decrypted, then: type "cancel" (the undo)
 pnpm consent:kill-switch [status|on|off]   # on asks nothing; off: type "off"
+pnpm consent:compile                 # preview a policy from one sentence
+pnpm consent:compile --config ./consent.config.json   # review, then type "save" to add it
 pnpm consent:revisions                # policy revisions
 pnpm consent:revisions <id>           # its rules, and what confirming it changes, item by item
 pnpm consent:revisions <id> confirm   # type "confirm"; sends the content hash it showed
@@ -233,6 +235,7 @@ pnpm consent:approve "$action_id" --full
 | `POST /actions/:id/withdraw {"reason"?}`                          | gateway                                   | Cancel a held proposal it will not run (the agent was told so): `lost_reply` (default), `not_recorded` or `local_deny`; the reason is recorded                                        |
 | `POST /actions/cancel-held`                                       | gateway                                   | Its file kill switch went on                                                                                                                                                          |
 | `POST /actions/replay`                                            | gateway                                   | What it decided while the API was unreachable                                                                                                                                         |
+| `POST /policies/compile`                                          | approver token only                       | Draft one rule from `{ "sentence": "..." }`. Returns `{ policy, read_back }`. No revision or file change.                                                                             |
 | `POST /policies/revisions`                                        | gateway                                   | Upload the config's policies and limits as a pending revision (no-op if unchanged)                                                                                                    |
 | `GET /policies/effective`                                         | both                                      | The rules in force: confirmed, tightened by every pending revision (one per gateway)                                                                                                  |
 | `GET /policies/revisions`, `GET /policies/revisions/:id`          | approver                                  | Revisions; one with what confirming it changes (`diff`, each item `now` or `on_confirm`)                                                                                              |
@@ -259,6 +262,25 @@ Approver routes accept the approvals app's session too (with the CSRF checks abo
 Everything the gateway scope can do either records, runs what was already decided, or stops things: it cannot approve, deny, read actions or turn the kill switch off.
 
 A move the lifecycle does not allow is a `409` with the current `status`. Every transition happens under the action's row lock, and approve, fire, claim and propose also take the settings row that the kill switch locks exclusively, so cancel vs. timer, approve vs. expiry and double execution cannot race (`apps/api/src/races.int.test.ts`).
+
+## Policy drafts
+
+Only the API process needs `ANTHROPIC_MODEL` and `ANTHROPIC_API_KEY`. Set both before you start the API to enable [policy drafts](./policies.md#draft-a-policy-from-a-sentence).
+Keep the key out of the project, the gateway and the web app. The decision engine works without these settings.
+
+`POST /policies/compile` accepts only `sentence`, a single line of 1 to 1,000 characters.
+Sign the exact request with the approver key. The compiler accepts up to five attempts per minute per API process.
+It stops each provider request after 20 seconds without a retry. The API computes `read_back` from the validated policy.
+
+| HTTP status    | Meaning                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------- |
+| `200`          | The response contains one policy and its description.                                                         |
+| `400`          | Correct the input. Remove credentials and hidden characters.                                                  |
+| `401` or `403` | Use a fresh approver token bound to this request. A gateway token or browser session cannot compile policies. |
+| `422`          | The model refused or could not express the sentence as one rule.                                              |
+| `429`          | Wait one minute before the next attempt.                                                                      |
+| `502`          | The model returned an incomplete or invalid policy. The API discarded the response.                           |
+| `503`          | The API lacks a provider setting or the provider request failed.                                              |
 
 ## Claude Code calls
 

@@ -1,6 +1,8 @@
 # Threat model
 
-Scope: Phase 1 and P2.1 (the approvals app, and a paired phone). One user, one machine: the gateway (started by the MCP client, e.g. Claude Desktop), the API (loopback only), Postgres, Redis, the approvals app in a browser on the same machine, and optionally a paired phone that reaches the app over your own Tailscale network ([phone](./phone.md)). Updated with each security change.
+This model covers Phase 1, the approvals app, the [paired phone](./phone.md) and [policy drafts](./policies.md#draft-a-policy-from-a-sentence).
+One owner runs the gateway, API, Postgres, Redis and approvals app on one machine. The API listens on loopback.
+The optional phone uses the owner's Tailscale network.
 
 ## Who is trusted
 
@@ -8,6 +10,7 @@ Scope: Phase 1 and P2.1 (the approvals app, and a paired phone). One user, one m
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
 | The user                                                     | Trusted. The only one who may approve, deny, cancel or turn the kill switch off.                                       |
 | The agent (the model)                                        | **Untrusted.** It may be prompt-injected, mistaken, or try to get around Consent Layer.                                |
+| Anthropic for policy drafts                                  | Receives the sentence that the owner enters. Its reply is untrusted.                                                   |
 | Content the agent reads (emails, pages, files, tool results) | **Untrusted.**                                                                                                         |
 | Upstream MCP servers                                         | Partly trusted: they run the tools. Their own manifests and hints may only raise risk.                                 |
 | A paired phone                                               | Trusted while it is yours: it approves. Remove it if it is lost (`pnpm consent:passkeys remove <id>`).                 |
@@ -16,6 +19,22 @@ Scope: Phase 1 and P2.1 (the approvals app, and a paired phone). One user, one m
 | The gateway, the API, their config and state                 | Trusted code, as long as the agent cannot change or read them (see the gaps).                                          |
 
 ## What we defend against
+
+**Policy drafts.** Each request needs a single-use approver token bound to the sentence.
+A browser session or gateway token cannot spend the owner's model budget.
+The API limits requests to five per minute per process and one provider call per request.
+The compiler sends no tool data or existing rules. It logs no sentence, model reply or provider error text.
+The API rejects incomplete output and builds the description from the validated rule.
+It accepts at most one wildcard per draft to limit backtracking in the action matcher.
+The pattern must match a possible manifest action ID. The compiler has no list of installed tools.
+It rejects text values that change during trimming or Unicode normalization.
+
+The terminal validates the reply and compares the description with its own calculation.
+It shows the full policy with non-ASCII characters as JSON escapes.
+Only the word `save` with `--config` permits a file change. The usual revision controls still apply.
+The CLI compares the file identity and contents with the copy it read before the model request.
+Rule 1b protects the temporary copy `.consent.config.json.save` like the configuration file. A failed save can leave that copy in place.
+The compiler cannot approve actions or confirm a revision.
 
 **Prompt injection.** Every tool result is untrusted content. Calls that follow it, or copy addresses, hosts or long text from it, are tagged `untrusted_content`: at risk 2 they are asked about, at risk 3 denied ([provenance](./provenance.md)). Copy detection is a heuristic; its limits are documented there.
 
@@ -70,6 +89,11 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 **Outages.** API down: only reads run, and a read runs only if its record fits the bounded offline log. Database down: 503, which the gateway treats as down. Never ALLOW by default.
 
 ## What we do not defend against yet
+
+**An incorrect translation.** A valid draft can name the wrong action or omit a recipient field.
+Review the JSON and description before you save. Credential detection only covers recognised formats.
+Keep private data out of sentences. Give only the API process access to `ANTHROPIC_API_KEY`.
+Keep the configuration directory under your control. An external writer can still change the file between the final read and rename.
 
 **Calls outside the gateway and installed hooks.** The [Claude Code hook](./claude-code.md) covers tools that Claude Code submits to `PreToolUse`. Other agents' native tools and work outside these events still bypass it. A disabled hook, an unsafe additional hook that rewrites input or a client that ignores failures can bypass checks. Use a trusted configuration with [failure blocking](https://code.claude.com/docs/en/hooks) and reserve the server name `consent-layer` for your gateway. Without server metadata, the hook can check only the name.
 

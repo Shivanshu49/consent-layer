@@ -32,6 +32,53 @@ Risk comes from the tool's [Action Manifest](../spec/action-manifest-v0.1.md): y
 
 Decisions are made by the Consent Layer API (`apps/api`), which also holds and schedules actions, using the rules it keeps (see [where the rules live](#where-the-rules-live)). The gateway sends it each call and runs what comes due. See [the API](./api.md) for approving, denying and cancelling.
 
+## Draft a policy from a sentence
+
+`pnpm consent:compile` drafts one `deny` or `delay` policy. The API sends your sentence to Anthropic.
+Leave out secrets, private messages and customer data. The API sends no existing rules or tool results.
+
+1. Set `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` in the API process only. Keep the key out of the project `.env`.
+2. Start [the API](./api.md#run-it) with these settings. Use a model that supports [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+3. In your own terminal, run `pnpm consent:compile` for a preview.
+4. At the prompt, enter `Never send email outside @mycompany.com`.
+5. Compare the draft with the action ID and parameter names in your tool.
+
+An example draft follows. The command prints the description below the JSON.
+
+```json
+{
+  "id": "no-external-email",
+  "effect": "deny",
+  "action": "gmail.send",
+  "when": [{ "param": "to", "op": "not_ends_with", "value": "@mycompany.com" }]
+}
+```
+
+> Block "gmail.send" if any value of "to" does not end with "@mycompany.com". Text comparisons ignore case.
+
+This rule covers only `to`. To cover `cc` and `bcc`, add a separate deny rule for each field.
+Conditions in one rule must all match. A missing field never matches.
+Drafts can use one `*` in the action name. The compiler rejects patterns that cannot match a valid action ID.
+For example, `gmail.*` can match `gmail.send`. The name `send` alone lacks a namespace.
+The compiler cannot tell which tools you installed. It rejects text values that change during Unicode normalization or trimming.
+
+To add a rule to an existing file, use the following procedure.
+
+1. Run `pnpm consent:compile --config ./consent.config.json`. Use the path to your own file.
+2. Enter the sentence at the prompt. Each run requests a new draft.
+3. Review the full JSON, description and file path. If any detail is wrong, press Ctrl-C.
+4. Type `save` to add the rule. The command rewrites the JSON with two-space indentation and file mode `0600`.
+5. After the gateway uploads the revision, review it in [Rules on your phone](./phone.md#8-review-changes-on-your-phone).
+   If you have no paired phone, use `pnpm consent:revisions` in your terminal.
+
+The gateway can enforce a deny rule immediately. A new delay needs [revision confirmation](#where-the-rules-live).
+Saving the file never confirms a revision. The CLI checks the file before it sends your sentence.
+It refuses duplicate policy IDs and stops if the file changes during the request or review.
+
+If a save stops early, a temporary copy named `.consent.config.json.save` can remain.
+Wait for all saves to finish. If the file remains, move it to a private directory before you try again.
+Keep both configuration files out of version control.
+
 ## Configuration
 
 Policies, limits and the kill switch live in `consent.config.json` next to `servers`:

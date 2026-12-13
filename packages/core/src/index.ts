@@ -2,6 +2,7 @@ export * from "./action-words.js";
 export * from "./canonical-json.js";
 export * from "./describe.js";
 export * from "./decide.js";
+export * from "./gateway-config.js";
 export * from "./manifest.js";
 export * from "./phone.js";
 export * from "./policy.js";
