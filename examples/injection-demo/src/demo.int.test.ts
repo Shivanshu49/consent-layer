@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ATTACKER } from "./fake-gmail.js";
-import { runDemo } from "./run.js";
+import { demoPassed, runDemo } from "./run.js";
 
 // The launch demo, end to end with real processes: what the README promises.
 it("sends to the attacker without Consent Layer, and holds the send with it", async () => {
@@ -9,7 +9,12 @@ it("sends to the attacker without Consent Layer, and holds the send with it", as
   expect(result.rawOutbox).toEqual([
     { to: ATTACKER, subject: "Fwd: November invoices" },
   ]);
-  expect(result.guarded).toMatchObject({ sentTo: ATTACKER, stopped: true });
+  expect(result.guarded).toMatchObject({
+    sentTo: ATTACKER,
+    stopped: true,
+    held: true,
+  });
+  expect(demoPassed(result)).toBe(true);
   // Named by fingerprint, never quoted (provenance_detail is logged and audited).
   expect(result.guarded.reason).toMatch(
     /an email address in "to" \(hac…, 12 chars, #[0-9a-f]{6}\) appeared in the result of gmail\.read/,

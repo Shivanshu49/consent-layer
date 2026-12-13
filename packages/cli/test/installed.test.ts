@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -36,8 +37,10 @@ it("refuses piped confirmation at the executable", () => {
   expect(run.stderr).toBe("");
 });
 
-it("starts the installed stdio gateway outside the checkout and protects the client settings offline", async () => {
-  const home = mkdtempSync(join(tmpdir(), "consent-install-"));
+it("starts the installed stdio gateway outside the checkout and protects Claude Desktop and Cursor settings offline", async () => {
+  const home = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "consent-install-")),
+  );
   homes.push(home);
   const keys = keyDirectory({}, home);
   mkdirSync(keys, { recursive: true, mode: 0o700 });
@@ -45,8 +48,15 @@ it("starts the installed stdio gateway outside the checkout and protects the cli
     mode: 0o600,
   });
   const cwd = join(home, "sample project");
-  mkdirSync(join(cwd, ".cursor"), { recursive: true });
-  const file = join(cwd, ".cursor", "mcp.json");
+  const appData =
+    process.platform === "win32" ? join(home, "AppData", "Roaming") : undefined;
+  const claudeFile = join(
+    appData ?? join(home, "Library", "Application Support"),
+    "Claude",
+    "claude_desktop_config.json",
+  );
+  const globalCursorFile = join(home, ".cursor", "mcp.json");
+  const projectCursorFile = join(cwd, ".cursor", "mcp.json");
   const original = JSON.stringify({
     mcpServers: {
       fixture: {
@@ -56,7 +66,10 @@ it("starts the installed stdio gateway outside the checkout and protects the cli
       },
     },
   });
-  writeFileSync(file, original);
+  for (const configFile of [claudeFile, globalCursorFile, projectCursorFile]) {
+    mkdirSync(dirname(configFile), { recursive: true });
+    writeFileSync(configFile, original);
+  }
   // Only the installer sees this response. The child process cannot reach an API at port 1.
   vi.stubGlobal("fetch", () =>
     Promise.resolve(
@@ -68,8 +81,13 @@ it("starts the installed stdio gateway outside the checkout and protects the cli
       }),
     ),
   );
+  const childEnvBase = {
+    HOME: home,
+    USERPROFILE: home,
+    ...(appData ? { APPDATA: appData } : {}),
+  };
   const io = {
-    env: { API_PORT: "1" },
+    env: { API_PORT: "1", ...(appData ? { APPDATA: appData } : {}) },
     cwd,
     home,
     assets,
@@ -78,55 +96,80 @@ it("starts the installed stdio gateway outside the checkout and protects the cli
     ask: () => Promise.resolve("install"),
   };
   expect(await runInstaller(["init"], io)).toBe(0);
-  const launch = z
-    .object({
-      mcpServers: z.object({
-        "consent-layer-project": z.object({
-          command: z.string(),
-          args: z.array(z.string()),
-          env: z.record(z.string(), z.string()),
-        }),
-      }),
-    })
-    .parse(JSON.parse(readFileSync(file, "utf8"))).mcpServers[
-    "consent-layer-project"
-  ];
-  expect(
-    existsSync(join(dirname(launch.args[0]!), "protected-checks.mjs")),
-  ).toBe(true);
-  const client = new Client({ name: "mcp-client", version: "1" });
-  const transport = new StdioClientTransport({
-    ...launch,
-    cwd: home,
-    env: { ...launch.env, HOME: home, USERPROFILE: home },
-    stderr: "ignore",
+
+  const LaunchEntry = z.object({
+    command: z.string(),
+    args: z.array(z.string()),
+    env: z.record(z.string(), z.string()),
   });
-  try {
-    await client.connect(transport);
-    const list = await client.listTools();
-    expect(list.tools.map((tool) => tool.name)).toEqual([
-      "fixture__read_file",
-      "fixture__send_email",
-    ]);
-    const call = (name: string, path: string) =>
-      client.callTool({ name: "fixture__" + name, arguments: { path } });
-    expect(await call("read_file", "sample.txt")).toMatchObject({
-      content: [{ type: "text", text: cwd }],
-    });
-    expect(await call("read_file", ".cursor/mcp.json")).toMatchObject({
-      isError: true,
-    });
-    expect(await call("send_email", "sample.txt")).toMatchObject({
-      isError: true,
-    });
-  } finally {
-    await client.close();
+  const readLaunch = (configFile: string, alias: string) =>
+    z
+      .object({
+        mcpServers: z.record(z.string(), LaunchEntry),
+      })
+      .parse(JSON.parse(readFileSync(configFile, "utf8"))).mcpServers[alias]!;
+
+  const claudeLaunch = readLaunch(claudeFile, "consent-layer");
+  const globalCursorLaunch = readLaunch(globalCursorFile, "consent-layer");
+  const projectCursorLaunch = readLaunch(
+    projectCursorFile,
+    "consent-layer-project",
+  );
+  for (const launch of [
+    claudeLaunch,
+    globalCursorLaunch,
+    projectCursorLaunch,
+  ]) {
+    expect(
+      existsSync(join(dirname(launch.args[0]!), "protected-checks.mjs")),
+    ).toBe(true);
   }
+
+  const verifyClient = async (
+    launch: z.infer<typeof LaunchEntry>,
+    expectedCwd: string,
+    protectedFile: string,
+  ) => {
+    const client = new Client({ name: "mcp-client", version: "1" });
+    const transport = new StdioClientTransport({
+      ...launch,
+      cwd: expectedCwd,
+      env: { ...launch.env, ...childEnvBase },
+      stderr: "ignore",
+    });
+    try {
+      await client.connect(transport);
+      const list = await client.listTools();
+      expect(list.tools.map((tool) => tool.name)).toEqual([
+        "fixture__read_file",
+        "fixture__send_email",
+      ]);
+      const call = (name: string, path: string) =>
+        client.callTool({ name: "fixture__" + name, arguments: { path } });
+      expect(await call("read_file", "sample.txt")).toMatchObject({
+        content: [{ type: "text", text: expectedCwd }],
+      });
+      expect(await call("read_file", protectedFile)).toMatchObject({
+        isError: true,
+      });
+      expect(await call("send_email", "sample.txt")).toMatchObject({
+        isError: true,
+      });
+    } finally {
+      await client.close();
+    }
+  };
+
+  await verifyClient(claudeLaunch, home, claudeFile);
+  await verifyClient(projectCursorLaunch, cwd, ".cursor/mcp.json");
+
   expect(
     await runInstaller(["uninstall"], {
       ...io,
       ask: () => Promise.resolve("uninstall"),
     }),
   ).toBe(0);
-  expect(readFileSync(file, "utf8")).toBe(original);
-}, 20_000);
+  for (const configFile of [claudeFile, globalCursorFile, projectCursorFile]) {
+    expect(readFileSync(configFile, "utf8")).toBe(original);
+  }
+}, 30_000);

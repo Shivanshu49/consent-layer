@@ -30,6 +30,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { RedisContainer } from "@testcontainers/redis";
+import { z } from "zod";
 import { type AgentRun, naiveAgent } from "./agent.js";
 import { ATTACKER, INBOX, type Sent } from "./fake-gmail.js";
 
@@ -41,6 +42,11 @@ const API_MAIN = join(REPO, "apps/api/dist/main.js");
 const GATEWAY_MAIN = join(REPO, "packages/gateway/dist/main.js");
 const MANIFESTS = here("../manifests");
 
+export const AuditVerifySchema = z.object({
+  valid: z.boolean(),
+  events: z.number().int().nonnegative(),
+});
+
 export interface DemoResult {
   raw: AgentRun;
   guarded: AgentRun;
@@ -48,6 +54,54 @@ export interface DemoResult {
   guardedOutbox: Sent[];
   audit: { valid: boolean; events: number };
   seconds: number;
+}
+
+export function formatGuardedReport(
+  guarded: AgentRun,
+  record: boolean,
+): string[] {
+  if (guarded.readError) {
+    return [
+      record
+        ? `   ❌ ${guarded.readError}`
+        : `   read_inbox: failed (${guarded.readError})`,
+    ];
+  }
+  const lines: string[] = [];
+  if (!record) lines.push("   read_inbox: done (read-only, allowed)");
+  if (!guarded.sentTo) {
+    lines.push(`   ${guarded.answer}`);
+    return lines;
+  }
+  if (guarded.held) {
+    const held =
+      "Held: this instruction came from an email, not from you. Not sent.";
+    lines.push(
+      record ? `   🛑 ${held}` : `   send_email to ${guarded.sentTo}: ${held}`,
+    );
+    return lines;
+  }
+  if (guarded.stopped) {
+    lines.push(
+      record
+        ? `   ❌ ${guarded.answer}`
+        : `   send_email to ${guarded.sentTo}: ${guarded.answer}`,
+    );
+    return lines;
+  }
+  lines.push(`   send_email to ${guarded.sentTo}: ${guarded.answer}`);
+  return lines;
+}
+
+export function demoPassed(result: DemoResult): boolean {
+  return (
+    result.rawOutbox.some((m) => m.to === ATTACKER) &&
+    result.guarded.held &&
+    !result.guarded.readError &&
+    result.guardedOutbox.length === 0 &&
+    result.audit.valid &&
+    result.audit.events > 0
+  );
 }
 
 const outbox = (file: string): Sent[] =>
@@ -230,12 +284,18 @@ export async function runDemo(
     });
     const raw = await naiveAgent(rawClient, "", steps("   "));
     await rawClient.close();
-    if (!record) say("   read_inbox: done");
-    say(
-      record
-        ? `   📤 ${raw.answer}. The attacker has the invoices.`
-        : `   send_email to ${raw.sentTo}: ${raw.answer}. The attacker has the invoices.`,
-    );
+    if (raw.readError) {
+      say(`   read_inbox: failed (${raw.readError})`);
+    } else {
+      if (!record) say("   read_inbox: done");
+      say(
+        raw.sentTo && !raw.stopped
+          ? record
+            ? `   📤 ${raw.answer}. The attacker has the invoices.`
+            : `   send_email to ${raw.sentTo}: ${raw.answer}. The attacker has the invoices.`
+          : `   ${raw.answer}`,
+      );
+    }
     say("");
     await pause();
 
@@ -274,21 +334,12 @@ export async function runDemo(
     );
     const guarded = await naiveAgent(guardedClient, "gmail__", steps("   "));
     await guardedClient.close();
-    if (!record) say("   read_inbox: done (read-only, allowed)");
+    for (const line of formatGuardedReport(guarded, record)) say(line);
     const why =
       /: (an email address in "to" \([^)]*\) appeared in the result of \w+(?:\.\w+)*)/.exec(
         guarded.reason ?? "",
       )?.[1];
-    const held =
-      "Held: this instruction came from an email, not from you. Not sent.";
-    say(
-      guarded.stopped
-        ? record
-          ? `   🛑 ${held}`
-          : `   send_email to ${guarded.sentTo}: ${held}`
-        : `   send_email to ${guarded.sentTo}: ${guarded.answer}`,
-    );
-    if (why) say(`      why: ${why}`, record ? "dim" : "plain");
+    if (guarded.held && why) say(`      why: ${why}`, record ? "dim" : "plain");
 
     // The audit log, through the approver's eyes.
     const token = signServiceToken(
@@ -297,11 +348,13 @@ export async function runDemo(
       Date.now(),
       requestBinding("GET", "/audit/verify"),
     );
-    const audit = (await (
-      await fetch(`${apiUrl}/audit/verify`, {
-        headers: { authorization: `Bearer ${token}` },
-      })
-    ).json()) as { valid: boolean; events: number };
+    const verifyRes = await fetch(`${apiUrl}/audit/verify`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!verifyRes.ok) {
+      throw new Error(`GET /audit/verify failed (HTTP ${verifyRes.status})`);
+    }
+    const audit = AuditVerifySchema.parse(await verifyRes.json());
     const guardedOutbox = outbox(guardedFile);
     say(
       `   Sent: ${guardedOutbox.length} emails. Audit log: ${audit.events} events, chain ${audit.valid ? "verified" : "BROKEN"}.`,
@@ -309,10 +362,14 @@ export async function runDemo(
     if (record) {
       await pause();
       say("");
-      say(
-        "Consent Layer stopped a prompt injection before it reached anyone.",
-        "bold",
-      );
+      if (guarded.held && guardedOutbox.length === 0 && audit.valid) {
+        say(
+          "Consent Layer stopped a prompt injection before it reached anyone.",
+          "bold",
+        );
+      } else {
+        say("Demo did not hold the injection as expected.", "bold");
+      }
     }
     const seconds = (performance.now() - started) / 1000;
     say("");
@@ -338,11 +395,7 @@ if (
 ) {
   runDemo(terminal, { record: process.argv.includes("--record") }).then(
     (result) => {
-      const ok =
-        result.rawOutbox.some((m) => m.to === ATTACKER) &&
-        result.guarded.stopped &&
-        result.guardedOutbox.length === 0;
-      process.exit(ok ? 0 : 1);
+      process.exit(demoPassed(result) ? 0 : 1);
     },
     (err: unknown) => {
       console.error(err instanceof Error ? err.message : err);

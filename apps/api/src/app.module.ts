@@ -24,7 +24,13 @@ import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
-import { type Db, approverTokensSeen, authVerification, openDb } from "./db.js";
+import {
+  type Db,
+  approverTokensSeen,
+  authSession,
+  authVerification,
+  openDb,
+} from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
 import {
@@ -196,6 +202,11 @@ export async function createApi(
         .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
+      // Expired owner sessions no longer authenticate anything.
+      db
+        .delete(authSession)
+        .where(lte(authSession.expiresAt, new Date(now?.() ?? Date.now())))
+        .catch(warn),
       // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
       db
         .delete(authVerification)
@@ -235,10 +246,16 @@ export async function createApi(
   // A recovered push or an overdue expiry can prompt an immediate GET /push/waiting.
   let worker: ReturnType<typeof startTimerWorker> | undefined;
   let sweep: NodeJS.Timeout | undefined;
+  let activeSweep: Promise<void> = Promise.resolve();
+  const runSweep = () => {
+    const next = activeSweep.then(() => sweepOnce());
+    activeSweep = next.catch(() => undefined);
+    return next;
+  };
   app.getHttpServer().once("listening", () => {
-    void push.resume().catch(warn);
+    void runSweep();
     if (bull) worker = startTimerWorker(env.redisUrl, service);
-    sweep = setInterval(() => void sweepOnce(), SWEEP_MS).unref();
+    sweep = setInterval(() => void runSweep(), SWEEP_MS).unref();
   });
 
   return {
@@ -247,17 +264,18 @@ export async function createApi(
     audit,
     auth,
     enrollments,
-    sweep: sweepOnce,
+    sweep: runSweep,
     close: async () => {
       clearInterval(sweep);
       push.close();
-      await service.flushRefusals().catch(() => undefined);
-      await flushFailures(true).catch(() => undefined);
-      await audit.settled();
       service.close();
       await app.close();
       await worker?.close();
       await bull?.close();
+      await activeSweep;
+      await service.flushRefusals().catch(() => undefined);
+      await flushFailures(true).catch(() => undefined);
+      await audit.settled();
       await closeDb();
     },
   };

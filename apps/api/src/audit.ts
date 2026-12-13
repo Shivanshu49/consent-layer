@@ -296,10 +296,11 @@ export class AuditLog {
     return mac.length === given.length && timingSafeEqual(mac, given);
   }
 
-  /** From the sweep: signs the head if it moved and the last checkpoint is 5 minutes old. */
+  /** From the sweep: signs the head if >=100 events passed or the last checkpoint is 5 minutes old. */
   async checkpointIfDue(): Promise<boolean> {
     const result = this.signing.then(() =>
-      this.signIf(async (_head, _last, lastAt, tx) => {
+      this.signIf(async (head, last, lastAt, tx) => {
+        if (head - last >= CHECKPOINT_EVERY_EVENTS) return true;
         const since =
           lastAt ??
           (

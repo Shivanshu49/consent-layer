@@ -27,7 +27,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeApi, fakeApi } from "../test/fake-api.js";
 import { loadConfig, watchKillSwitch } from "./config.js";
-import { memoryBuffer } from "./offline-buffer.js";
+import { memoryBuffer, openOfflineBuffer } from "./offline-buffer.js";
 import {
   API_UNREACHABLE,
   OFFLINE_LOG_FULL,
@@ -699,6 +699,20 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
         },
       ]),
     );
+  });
+
+  it("refuses and withdraws a call its rules hold for review if the API stages it as a delay", async () => {
+    const { pay, ran, fake } = await billing();
+    fake.state.decideNext = "DELAY";
+    const result = await pay("1.5k");
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("Couldn't read amount");
+    expect(ran.pay).toBe(0);
+    const [proposed] = fake.calls.propose;
+    await eventually(() =>
+      expect(fake.calls.withdrawals).toEqual([proposed?.id]),
+    );
+    expect(fake.calls.withdrawReasons).toEqual(["local_deny"]);
   });
 
   it("does not turn a risk-tier ASK into a hold: a confirmed delay still applies", async () => {
@@ -1719,6 +1733,48 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     await eventually(() => expect(again.ran.send).toBe(1));
     expect(ran.send).toBe(0);
   });
+
+  it("drains persisted offline events and cancels held actions on startup restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "consent-gw-restart-"));
+    cleanups.push(() =>
+      Promise.resolve(rmSync(dir, { recursive: true, force: true })),
+    );
+    const bufferFile = join(dir, "offline-events.jsonl");
+    const fake = fakeApi();
+    const firstMail = await fakeMail();
+    const first = await connect(
+      [firstMail.upstream],
+      { buffer: await openOfflineBuffer(bufferFile, () => undefined) },
+      fake,
+    );
+    // Hold an action while online so a kill-switch restart must cancel it.
+    await first.agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    // Buffer an offline read while the API is unreachable, then shut down.
+    fake.state.down = true;
+    await first.agent.callTool({ name: "mail__list_messages", arguments: {} });
+    await first.gateway.close();
+
+    // API comes back, gateway restarts with kill_switch enabled and the same buffer file.
+    fake.state.down = false;
+    const secondMail = await fakeMail();
+    await connect(
+      [secondMail.upstream],
+      {
+        kill_switch: true,
+        buffer: await openOfflineBuffer(bufferFile, () => undefined),
+      },
+      fake,
+    );
+    await eventually(() => expect(fake.calls.replayed).toHaveLength(1));
+    expect(fake.calls.cancelHeld).toBeGreaterThanOrEqual(1);
+    expect(fake.calls.replayed[0]).toMatchObject({
+      tool: "list_messages",
+      status: "done",
+    });
+  });
 });
 
 describe("gateway: policies live in the API (P1.4b)", () => {
@@ -1830,6 +1886,44 @@ describe("gateway: policies live in the API (P1.4b)", () => {
     fake.state.failEffective = true;
     fake.fire(id);
     await eventually(() => expect(ran.send).toBe(1));
+  });
+
+  it("refuses an approved action when its local re-check fails closed", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    const { agent, events } = await connect([upstream], asGmail(), fake);
+    const held = await agent.callTool({
+      name: "mail__send_email",
+      arguments: sendArgs,
+    });
+    const id = /action ([0-9A-Z]{26})/.exec(text(held))?.[1] ?? "";
+    const explodingPolicy = {
+      id: "exploding",
+      effect: "deny",
+      action: "gmail.send",
+      get when(): never {
+        throw new Error("boom during recheck");
+      },
+    } as unknown as Policy;
+    const origEffective = fake.api.effectivePolicies.bind(fake.api);
+    fake.api.effectivePolicies = async () => ({
+      ...(await origEffective()),
+      policies: [explodingPolicy],
+    });
+    fake.approve(id);
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          id,
+        }),
+      ),
+    );
+    expect(ran.send).toBe(0);
+    expect(fake.calls.reports).toContainEqual({
+      id,
+      req: expect.objectContaining({ status: "failed" }) as unknown,
+    });
   });
 });
 

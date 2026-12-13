@@ -180,6 +180,7 @@ export async function startTestApi({
     ...(realTimers ? {} : { timers, now: () => now }),
   });
   await api.app.listen(0, "127.0.0.1");
+  await api.sweep();
   const base = await api.app.getUrl();
   // The owner: tests inspect (and tamper with) the database through it.
   const sql = new pg.Pool({ connectionString: urlFor(database) });

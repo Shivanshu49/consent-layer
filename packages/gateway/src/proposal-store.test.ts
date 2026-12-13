@@ -63,6 +63,20 @@ describe("proposal store", () => {
     expect(store.get(record(1).id)).toBeUndefined();
   });
 
+  it("prunes expired records on load and hides expired entries in get()", async () => {
+    const file = join(await tempDir(), "state", "proposals.json");
+    const writer = await openProposalStore(file, log, 100, () => 1000);
+    await writer.put(record(1, { keep_until: 4000 }));
+    await writer.put(record(2, { keep_until: 10_000 }));
+    let now = 5000;
+    const loaded = await openProposalStore(file, log, 100, () => now);
+    expect(loaded.get(record(1).id)).toBeUndefined();
+    expect(loaded.get(record(2).id)).toEqual(record(2, { keep_until: 10_000 }));
+    expect(JSON.parse(await readFile(file, "utf8"))).toHaveLength(1);
+    now = 20_000;
+    expect(loaded.get(record(2).id)).toBeUndefined();
+  });
+
   it("an unreadable or tampered file loads as empty (nothing it held can run) and says so", async () => {
     logs.length = 0;
     const dir = await tempDir();

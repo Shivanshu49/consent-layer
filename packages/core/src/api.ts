@@ -5,6 +5,7 @@ import { gatewayMessage } from "./policy-review.js";
 import { heldParamsMessage } from "./phone.js";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
+import { LimitSchema, PolicySchema } from "./policy.js";
 import { PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
 
@@ -174,7 +175,9 @@ export type RevisionView = z.infer<typeof RevisionViewSchema>;
 
 /** The rules in force (confirmed, tightened by the latest pending revision). */
 export const EffectivePoliciesSchema = z.strictObject({
-  ...PolicySetSchema.shape,
+  // Pending tightenings may include a second policy or limit with the same id (both apply).
+  policies: z.array(PolicySchema),
+  limits: z.array(LimitSchema),
   confirmed_revision: Ulid.nullable(),
   /** One per gateway with an unconfirmed upload; every one of them tightens. */
   pending_revisions: z.array(Ulid),

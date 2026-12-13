@@ -90,13 +90,27 @@ export const WINDOW_MS = {
   day: 86_400_000,
 } as const;
 
-const escapeRegExp = (text: string) =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 export function matchesAction(glob: string, action: string): boolean {
-  return new RegExp(`^${glob.split("*").map(escapeRegExp).join(".*")}$`).test(
-    action,
-  );
+  let g = 0;
+  let a = 0;
+  let star = -1;
+  let match = 0;
+  while (a < action.length) {
+    if (g < glob.length && glob[g] === "*") {
+      star = g++;
+      match = a;
+    } else if (g < glob.length && glob[g] === action[a]) {
+      g++;
+      a++;
+    } else if (star !== -1) {
+      g = star + 1;
+      a = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (g < glob.length && glob[g] === "*") g++;
+  return g === glob.length;
 }
 
 const param = (params: Record<string, unknown>, name: string) =>
@@ -106,7 +120,7 @@ const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
 const clean = (text: string) =>
   text.normalize("NFKC").replace(ZERO_WIDTH, "").trim();
 const SEPARATOR = /[,;\n\r]/;
-const DISPLAY_ADDRESS = /^(?:"[^"]*"|[^<>"]*)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/;
+const DISPLAY_ADDRESS = /^(?:"[^"]*"|[^<>@"]*)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/;
 const ADDRESS_LIKE = /[^\s<>"',;]+@[^\s<>"',;]+/g;
 
 /**

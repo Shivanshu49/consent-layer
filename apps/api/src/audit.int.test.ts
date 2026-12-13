@@ -385,6 +385,20 @@ describe("checkpoints and concurrency", () => {
     expect((await verify(t)).valid).toBe(true);
   });
 
+  it("signs an overdue >=100-event checkpoint on sweep even before 5 minutes have passed", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    // Simulate a crash after committing 100 events before the async checkpoint completed.
+    await asAttacker(t, (db) =>
+      db.query("delete from audit_checkpoints").then(() => undefined),
+    );
+    await rm(t.env.auditAnchorFile, { force: true });
+    expect((await verify(t)).valid).toBe(false);
+    // No time elapsed (< 5 minutes), yet checkpointIfDue catches the 100-event backlog.
+    expect(await t.audit.checkpointIfDue()).toBe(true);
+    expect((await verify(t)).valid).toBe(true);
+  });
+
   it("concurrent writers never fork the chain", async () => {
     const t = await fresh();
     await Promise.all([
