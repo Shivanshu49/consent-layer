@@ -1,0 +1,122 @@
+# Connect Claude Desktop or Cursor
+
+The installer routes existing MCP servers through the local Consent Layer gateway.
+Each client starts its own gateway when it connects. The installer never starts a server from the settings during review.
+
+## Before you start
+
+1. Complete the [source setup](../README.md#quickstart) through the approvals app. Use Node 24 and pnpm 9.
+2. Start PostgreSQL, Redis, the API and the approvals app. The installer needs the existing API. SQLite support is deferred.
+3. Review your server commands, arguments, URLs and environment variables. Use only projects and servers you trust.
+4. Close Claude Desktop and Cursor. Open a terminal that an agent cannot control.
+
+By default, the installer reads the gateway key from `~/.config/consent-layer/service.key`.
+It calls `GET /policies/effective` at `http://127.0.0.1:3001`.
+The command prints `http://localhost:3000` for the approvals app. It does not start the app.
+
+For custom settings, export the same variables you used for the services.
+The installer reads the shell environment. It ignores the project's `.env` file.
+
+| Variable                      | Use                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `CONSENT_API_URL`             | Use `http://127.0.0.1:<port>`. Otherwise the installer uses `API_PORT` or port 3001.      |
+| `CONSENT_WEB_ORIGINS`         | The first origin is the approvals link. Include your private phone origin if you use one. |
+| `XDG_CONFIG_HOME`             | Set an absolute directory. The key directory is its `consent-layer` subdirectory.         |
+| `CONSENT_SERVICE_SECRET_FILE` | Set an absolute path to your gateway key file.                                            |
+
+## Install from the checkout
+
+Run this command from the Consent Layer repository.
+
+```sh
+pnpm consent:init
+```
+
+The installer checks the [Claude Desktop settings](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) and [Cursor settings](https://cursor.com/guides/coding-agent-mcp).
+It skips missing files and files without MCP servers.
+
+| Client                         | File                                                              |
+| ------------------------------ | ----------------------------------------------------------------- |
+| Claude Desktop on macOS        | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Claude Desktop on Windows      | `%APPDATA%\Claude\claude_desktop_config.json`                     |
+| Cursor for your account        | `~/.cursor/mcp.json`                                              |
+| Cursor for the current project | `./.cursor/mcp.json`                                              |
+
+For a different Cursor project, open its root directory in the terminal.
+Use the absolute path to the built command in your checkout.
+
+```sh
+node "/absolute/path/to/Consent Layer/packages/cli/dist/cli.mjs" init
+```
+
+1. Check each file path, backup location and server name. The diff hides original arguments, URLs and environment values.
+2. Type `install` to apply all the listed changes. Any other answer cancels the operation.
+3. Restart the listed clients. Open the printed approvals link.
+4. Review the new gateway and its [policy revision](./policies.md#where-the-rules-live). Use your paired phone when required.
+
+The installer keeps other JSON settings. It replaces each `mcpServers` map with one gateway entry.
+Account settings use `consent-layer`. Project settings use `consent-layer-project`.
+The command uses absolute paths on your machine. Keep the changed project file out of Git.
+
+Each gateway starts with a copy of the current effective policies and limits.
+This includes stricter pending rules. Review the copy before you confirm a revision.
+Each gateway has its own `consent.config.json` beside the backup. Edit that file to change its local rules.
+The gateway uses the home directory for account servers and the project directory for project servers.
+Your client sees tool names such as `github__create_issue`.
+
+## Supported settings
+
+Use a JSON object with a `mcpServers` map. Server names start with a lowercase letter.
+Use up to 32 lowercase letters, digits and hyphens. The two gateway names are reserved.
+
+- A local server takes `command`, optional string `args` in an array and optional string values in `env`.
+- An HTTP server takes only `url`. Use a Streamable HTTP server without credentials.
+- The installer rejects unsupported fields, variable substitutions such as `${workspaceFolder}` and detected credentials in arguments or URLs.
+- Each nonempty environment value goes into a private file. Leading or trailing spaces in those values are unsupported.
+
+The installer checks all files before it requests confirmation.
+If any server needs other settings, use the [manual gateway guide](./claude-desktop.md).
+[Claude Code](./claude-code.md) uses a separate hook.
+
+## Restore the original files
+
+Close the clients. Use the same project directory and key directory as before.
+From the Consent Layer checkout, run the following command.
+
+```sh
+pnpm consent:uninstall
+```
+
+From another project, run the same absolute command as before with `uninstall` instead of `init`.
+
+1. Check the restore preview. It includes account settings and the current project.
+2. Type `uninstall`. This works while the API is offline.
+3. Restart the listed clients. Their original servers now run directly.
+
+The command restores the original bytes, including line endings, and the original permission bits on Unix.
+It also restores any inline credentials from the original files.
+The command leaves private archives and credential files in the key directory.
+It does not change API revisions, cancel held actions or revoke gateway IDs. Review those separately.
+
+## Recovery
+
+- If the settings changed, keep a private copy of your edits. Compare them with the backup before you restore anything.
+- Find the original file under `<key directory>/clients/<path hash>/original`. The installer prints its path during review.
+- If the backup or receipt changed, stop and use a trusted copy. Keep the key directory private.
+- If a save failed, check for `.consent.config.json.save` beside the settings. Never commit this file. It can contain credentials.
+- After an interrupted installation, check all listed settings. Repeat `init` to finish or `uninstall` to restore installed files.
+
+## Test the local npm package
+
+The registry package is unpublished. Use a local tarball to check the command before publication.
+From the checkout, make the tarball in a private temporary directory.
+
+```sh
+dest="$(mktemp -d)"
+pnpm --dir packages/cli pack --pack-destination "$dest"
+npx --offline --yes --package="$dest/consent-layer-0.1.0.tgz" -- consent-layer init
+npx --offline --yes --package="$dest/consent-layer-0.1.0.tgz" -- consent-layer uninstall
+```
+
+The npm flag `--yes` accepts the local package. Both file operations still need your typed confirmation.
+The release commands will be `npx consent-layer init` and `npx consent-layer uninstall`.

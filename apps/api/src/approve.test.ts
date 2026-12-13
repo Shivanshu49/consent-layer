@@ -18,6 +18,7 @@ import {
   run,
 } from "./approve.js";
 import {
+  PromptAborted,
   EMPTY_POLICY_SET,
   canonicalJson,
   heldParamsMessage,
@@ -25,7 +26,6 @@ import {
   policySetHash,
 } from "@consent-layer/core";
 import { ApiError } from "./approver-client.js";
-import { PromptAborted } from "./prompt.js";
 
 const ID = "01JABCDEFGHJKMNPQRSTVWXYZ0";
 const REV = "01JREV0000000000000000000A";

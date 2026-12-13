@@ -20,6 +20,13 @@ The optional phone uses the owner's Tailscale network.
 
 ## What we defend against
 
+**Changes to MCP client settings.** The [installer](./installer.md) checks the local API with the gateway key.
+It never starts a command from the client files during installation.
+Each change requires a terminal, a preview and the exact confirmation word.
+The installer refuses linked client files and checks the bytes and file identity again before replacement.
+Rule 1b protects the client paths, including other projects' `.cursor/mcp.json` files.
+Backups can contain credentials. They stay in the private key directory with the installed gateway and its settings.
+
 **Policy drafts.** Each request needs a single-use approver token bound to the sentence.
 A browser session or gateway token cannot spend the owner's model budget.
 The API limits requests to five per minute per process and one provider call per request.
@@ -89,6 +96,12 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 **Outages.** API down: only reads run, and a read runs only if its record fits the bounded offline log. Database down: 503, which the gateway treats as down. Never ALLOW by default.
 
 ## What we do not defend against yet
+
+**A compromised installation account.** Backup hashes detect changes only while the receipt remains trustworthy.
+Another writer can race the final file replacement. A crash between replacements can leave only some clients connected.
+Close the clients and use a trusted terminal. Review the original server commands before you install, especially in a shared project.
+Restarting the client can run those commands with your account's permissions.
+Removing the gateway restores any original inline credentials. Private archives and credential files remain on disk.
 
 **An incorrect translation.** A valid draft can name the wrong action or omit a recipient field.
 Review the JSON and description before you save. Credential detection only covers recognised formats.

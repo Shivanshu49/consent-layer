@@ -183,6 +183,27 @@ importers:
         specifier: workspace:^
         version: link:../../packages/gateway
 
+  packages/cli:
+    devDependencies:
+      '@consent-layer/core':
+        specifier: workspace:*
+        version: link:../core
+      '@consent-layer/gateway':
+        specifier: workspace:*
+        version: link:../gateway
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@modelcontextprotocol/server':
+        specifier: 2.4.0
+        version: 2.4.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/core:
     dependencies:
       zod:

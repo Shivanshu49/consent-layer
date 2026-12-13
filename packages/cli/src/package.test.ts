@@ -1,0 +1,16 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+
+it("ships one executable without requiring private workspace packages", () => {
+  const file = join(import.meta.dirname, "../package.json");
+  expect(existsSync(file)).toBe(true);
+  const pkg: unknown = JSON.parse(readFileSync(file, "utf8"));
+  expect(pkg).toMatchObject({
+    name: "consent-layer",
+    bin: { "consent-layer": "./dist/cli.mjs" },
+    files: ["dist"],
+  });
+  expect(pkg).not.toHaveProperty("dependencies");
+  expect(pkg).not.toHaveProperty("private", true);
+});

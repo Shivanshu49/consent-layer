@@ -1,6 +1,6 @@
 import { encode } from "uqr";
 import { describe, expect, it } from "vitest";
-import { forTerminal } from "@consent-layer/core";
+import { forTerminal, PromptAborted } from "@consent-layer/core";
 import {
   IssuedSchema,
   type PairingAnswer,
@@ -18,7 +18,6 @@ import {
   describeNewPasskey,
 } from "./enroll.js";
 import { knownProvider, providerName } from "./passkey-providers.js";
-import { PromptAborted } from "./prompt.js";
 import { formatPasskeys } from "./passkeys.js";
 
 const passkey = (over: Partial<Passkey> = {}): Passkey => ({

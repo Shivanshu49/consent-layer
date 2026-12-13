@@ -25,6 +25,9 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
+  ABORTED_EXIT,
+  PromptAborted,
+  askLine,
   approverSecretFile,
   auditKeyFile,
   credentialFile,
@@ -39,7 +42,6 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 import { doctor, dotenv, report } from "./doctor.js";
-import { ABORTED_EXIT, PromptAborted, askLine } from "./prompt.js";
 import { newVapidKey, parseVapidKey } from "./web-push.js";
 
 type Env = NodeJS.ProcessEnv;

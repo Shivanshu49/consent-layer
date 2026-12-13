@@ -11,6 +11,10 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
+  ABORTED_EXIT,
+  PromptAborted,
+  askLine,
+  stopOnCtrlC,
   Ulid,
   approverSecretFile,
   forTerminal,
@@ -22,7 +26,6 @@ import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
 import { knownProvider } from "./passkey-providers.js";
-import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 export const IssuedSchema = z.object({
   id: Ulid,

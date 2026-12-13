@@ -448,3 +448,12 @@ describe("rule 1b: paths resolved the way the kernel opens them (M1)", () => {
     expect(hit({ path: "/proc/self/status" })).toBeUndefined();
   });
 });
+
+it("protects MCP client files in other projects without blocking unrelated JSON", () => {
+  expect(
+    hit({ path: join(home, "elsewhere", ".cursor", "mcp.json") }),
+  ).toBeTruthy();
+  expect(hit({ file: "other/.CURSOR/MCP.JSON" })).toBeTruthy();
+  expect(hit({ name: "claude_desktop_config.json" })).toBeTruthy();
+  expect(hit({ path: join(work, "test", "mcp.json") })).toBeUndefined();
+});

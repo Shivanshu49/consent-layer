@@ -7,6 +7,10 @@
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
+  ABORTED_EXIT,
+  PromptAborted,
+  askLine,
+  stopOnCtrlC,
   ASKED_BY_WORDS,
   type ActionShown,
   EMPTY_POLICY_SET,
@@ -43,7 +47,6 @@ import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
 import { CompileRequest, CompileResponse, reviewJson } from "./policy-draft.js";
 import { preparePolicySave, readPolicyFile } from "./policy-file.js";
-import { ABORTED_EXIT, PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 
 export type Call = ReturnType<typeof approverClient>;
 export interface Io {

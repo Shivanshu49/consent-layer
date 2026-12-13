@@ -1,6 +1,6 @@
 import { statSync, unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
@@ -267,6 +267,35 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
   ].map((file) => ({ ...file, secret: true }));
 }
 
+/** The installer and protected path checks must agree on which files launch a gateway. */
+export function mcpClientFiles(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  cwd: string,
+) {
+  const support =
+    env.APPDATA && isAbsolute(env.APPDATA)
+      ? env.APPDATA
+      : join(home, "Library", "Application Support");
+  return [
+    {
+      name: "Claude Desktop",
+      path: join(support, "Claude", "claude_desktop_config.json"),
+      cwd: home,
+    },
+    { name: "Cursor", path: join(home, ".cursor", "mcp.json"), cwd: home },
+    ...(cwd === home
+      ? []
+      : [
+          {
+            name: "Cursor project",
+            path: join(cwd, ".cursor", "mcp.json"),
+            cwd,
+          },
+        ]),
+  ];
+}
+
 /**
  * What no tool call may touch: the key directory, the config file, the state and manifests
  * directories, the keys and credentials (secret: not even a directory that holds them may be read).
@@ -309,6 +338,10 @@ export function protectedPathsFor(
           label: "the Claude Code hook settings",
         })),
       ),
+      ...mcpClientFiles(env, home, cwd).map(({ name, path }) => ({
+        path,
+        label: `the ${name} MCP settings`,
+      })),
       {
         path: join(import.meta.dirname, "../dist"),
         label: "the Consent Layer hook",

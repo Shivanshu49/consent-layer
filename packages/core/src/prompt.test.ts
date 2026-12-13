@@ -1,5 +1,5 @@
-import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline/promises";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { PromptAborted, askLine, stopOnCtrlC } from "./prompt.js";
 

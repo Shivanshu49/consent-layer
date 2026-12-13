@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { confirmPasskey } from "./enroll.js";
-import { PromptAborted } from "./prompt.js";
+import { PromptAborted } from "@consent-layer/core";
 
 // An enrolment whose passkey has arrived: the terminal is asked whether to activate it.
 const posts: string[] = [];

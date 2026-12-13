@@ -16,6 +16,10 @@ import { isContentKey } from "./redact.js";
 export const POLICY_SAVE_FILE = ".consent.config.json.save";
 const isConfigName = (name: string | undefined) =>
   name === "consent.config.json" || name === POLICY_SAVE_FILE;
+// A global gateway can also reach the settings that launch another project's gateway.
+const isMcpSettings = (path: string) =>
+  path.endsWith("/.cursor/mcp.json") ||
+  path.endsWith("/claude_desktop_config.json");
 
 /**
  * What no agent may read or change through a tool, whatever the policies say: `.env*` and
@@ -144,7 +148,9 @@ function looksLikePath(value: string, names: ReadonlySet<string>): boolean {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) return false;
   if (/^(?:\/|~(?:[/\\]|$)|\.{1,2}[/\\]|[a-z]:[/\\])/i.test(v)) return true;
   if (TILDE_USER.test(v)) return true;
-  const name = basename(v.replace(/\\/g, "/")).normalize("NFKC").toLowerCase();
+  const normalized = v.replace(/\\/g, "/").normalize("NFKC").toLowerCase();
+  if (isMcpSettings("/" + normalized)) return true;
+  const name = basename(normalized);
   return name.startsWith(".env") || isConfigName(name) || names.has(name);
 }
 
@@ -459,6 +465,7 @@ export function pathReach(
       return { inside: "a .env file" };
     if (isConfigName(segments.at(-1)))
       return { inside: "a Consent Layer config file" };
+    if (isMcpSettings(folded)) return { inside: "an MCP client settings file" };
     for (const target of targets) {
       if (within(folded, target.path)) return { inside: target.label };
       if (

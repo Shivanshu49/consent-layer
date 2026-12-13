@@ -312,3 +312,18 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 | Package                                                                       | Pinned | Licence    | Maintenance (checked 2026-12-13)                                                                                                                           |
 | ----------------------------------------------------------------------------- | ------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`@anthropic-ai/sdk`](https://github.com/anthropics/anthropic-sdk-typescript) | 1.20.0 | Apache-2.0 | Anthropic maintains the official SDK. The npm release dates for 1.19.0 and 1.20.0 were 2026-12-09 and 2026-12-10. Run `anthropic.test.ts` on each upgrade. |
+
+## Agreed decisions (2026-12-13, P2.3)
+
+[Implementation plan](docs/design/plans/2026-12-13-p2.3-installer.md) and [installer guide](docs/installer.md).
+
+- Shivanshu chose the existing API and approvals app first. Keep PostgreSQL and Redis. Defer the SQLite runtime from PROMPTS.md.
+- `packages/cli` builds the local npm package `consent-layer`. Publication needs separate approval.
+- Review each client file in a terminal before typing `install` or `uninstall`. Never display upstream arguments, URLs or environment values.
+- Store private copies in the key directory. The gateway uses the API's effective rules at installation. Confirmation still follows the existing revision and phone rules.
+- The client starts the installed gateway over stdio. Keep its working directory and protected path checks in agreement. Never start upstreams in the key directory.
+- Restore the original bytes and Unix mode only after checking the backup and installed file hashes. Leave private archives for recovery.
+
+| Package                                       | Pinned            | Licence | Maintenance (checked 2026-12-13)                                                                                                                                 |
+| --------------------------------------------- | ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`esbuild`](https://github.com/evanw/esbuild) | 0.28.2 (dev, CLI) | MIT     | The workspace already uses this version through Vite. The CLI build uses it to bundle local workspace packages. Run the installed gateway tests on each upgrade. |

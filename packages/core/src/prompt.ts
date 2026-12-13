@@ -1,6 +1,6 @@
 import type { Interface } from "node:readline/promises";
 
-/** Ctrl-C or EOF (Ctrl-D) at a prompt: the CLI sends nothing and exits 130. */
+/** Ctrl-C or EOF (Ctrl-D) at a prompt stops the CLI with exit code 130. */
 export class PromptAborted extends Error {
   constructor() {
     super("Stopped at the prompt");

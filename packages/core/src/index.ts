@@ -7,6 +7,7 @@ export * from "./manifest.js";
 export * from "./phone.js";
 export * from "./policy.js";
 export * from "./policy-set.js";
+export * from "./prompt.js";
 export * from "./protected-commands.js";
 export * from "./protected-paths.js";
 export * from "./redact.js";
