@@ -283,6 +283,10 @@ function stage(
     const temp = mkdtempSync(join(root, ".install-"));
     mkdirSync(join(temp, "dist"));
     copyFileSync(join(assets, "gateway.mjs"), join(temp, "dist/gateway.mjs"));
+    copyFileSync(
+      join(assets, "protected-checks.mjs"),
+      join(temp, "dist/protected-checks.mjs"),
+    );
     cpSync(join(assets, "manifests"), join(temp, "manifests"), {
       recursive: true,
     });

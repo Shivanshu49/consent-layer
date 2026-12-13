@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import {
@@ -122,11 +123,28 @@ export interface CheckPoolOptions {
   spawn?: () => Worker;
 }
 
+/**
+ * Picks the worker entrypoint: from TS source (`tsx` in tests), keep `here`; in a bundle with a
+ * sibling `protected-checks.mjs` next to `gateway.mjs`, use that lightweight worker so check
+ * threads never load the full MCP gateway bundle; otherwise fall back to `here`.
+ */
+export function workerEntryFor(
+  here: URL,
+  exists: (url: URL) => boolean = existsSync,
+): URL {
+  if (here.pathname.endsWith(".ts")) return here;
+  const dedicated = new URL("./protected-checks.mjs", here);
+  return here.pathname !== dedicated.pathname && exists(dedicated)
+    ? dedicated
+    : here;
+}
+
 const here = new URL(import.meta.url);
 /** From source (tests): the worker loads TypeScript through tsx, a dev dependency. */
 const fromSource = here.pathname.endsWith(".ts");
+const workerEntry = workerEntryFor(here);
 const spawnChecker = () =>
-  new Worker(here, {
+  new Worker(workerEntry, {
     workerData: TAG,
     ...(fromSource
       ? {
@@ -339,5 +357,7 @@ if (!isMainThread && workerData === TAG && parentPort) {
   } catch {
     // only a warm-up
   }
-  port.postMessage({ ready: true });
+  // Defer until the entire entrypoint module graph finishes evaluating and the worker enters
+  // its event loop, so bundled modules after this file never eat the first call's budget.
+  setImmediate(() => port.postMessage({ ready: true }));
 }

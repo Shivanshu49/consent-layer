@@ -122,7 +122,7 @@ async function main() {
   });
 }
 
-// In the npm bundle the check workers load this same file.
+// Guard fallback when a bundle runs as a check worker without a separate worker file.
 if (isMainThread)
   main().catch((err: unknown) => {
     stderrLog({

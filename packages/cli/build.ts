@@ -12,7 +12,11 @@ import { build } from "esbuild";
 // npx can evict the package after it exits. Each gateway must run with only Node and its manifests.
 const { metafile } = await build({
   metafile: true,
-  entryPoints: { cli: "src/cli.ts", gateway: "../gateway/dist/main.js" },
+  entryPoints: {
+    cli: "src/cli.ts",
+    gateway: "../gateway/dist/main.js",
+    "protected-checks": "../core/dist/protected-checks.js",
+  },
   outdir: "dist",
   outExtension: { ".js": ".mjs" },
   bundle: true,

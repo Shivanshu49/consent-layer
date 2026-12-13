@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { beforeAll, describe, expect, it } from "vitest";
 import { type ProposedAction, decide } from "./decide.js";
@@ -7,6 +12,7 @@ import {
   CHECK_BUDGET_MS,
   type CheckInput,
   CheckPool,
+  workerEntryFor,
 } from "./protected-checks.js";
 import type { ProtectedPaths } from "./protected-paths.js";
 
@@ -375,5 +381,62 @@ describe("the pool is bounded: 3 workers, 32 waiting, 100 ms of waiting", () => 
     }
     expect(ticks).toBeGreaterThan(10);
     expect(worst).toBeLessThan(50);
+  });
+});
+
+describe("cold worker module startup does not consume the per-check budget", () => {
+  it("waits until the worker entrypoint finishes loading before starting the 50 ms check timer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "consent-worker-boot-"));
+    const entry = join(dir, "bundle-like.ts");
+    const checksUrl = pathToFileURL(
+      join(import.meta.dirname, "protected-checks.ts"),
+    ).href;
+    const tsxUrl = pathToFileURL(
+      createRequire(import.meta.url).resolve("tsx"),
+    ).href;
+    writeFileSync(
+      entry,
+      [
+        'import { isMainThread } from "node:worker_threads";',
+        `import ${JSON.stringify(checksUrl)};`,
+        "if (!isMainThread) {",
+        "  const until = performance.now() + 80;",
+        "  while (performance.now() < until);",
+        "}",
+      ].join("\n"),
+    );
+    try {
+      const pool = new CheckPool({
+        size: 1,
+        spawn: () =>
+          new Worker(pathToFileURL(entry), {
+            workerData: "consent-layer/protected-checks",
+            execArgv: ["--import", tsxUrl],
+          }),
+      });
+      expect(await pool.run(readInput, CHECK_BUDGET_MS)).toEqual({
+        command: {},
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers a sibling protected-checks.mjs worker only for built non-worker bundles", () => {
+    const yes = () => true;
+    const no = () => false;
+    expect(
+      workerEntryFor(new URL("file:///app/protected-checks.ts"), yes).href,
+    ).toBe("file:///app/protected-checks.ts");
+    expect(
+      workerEntryFor(new URL("file:///app/dist/gateway.mjs"), yes).href,
+    ).toBe("file:///app/dist/protected-checks.mjs");
+    expect(
+      workerEntryFor(new URL("file:///app/dist/gateway.mjs"), no).href,
+    ).toBe("file:///app/dist/gateway.mjs");
+    expect(
+      workerEntryFor(new URL("file:///app/dist/protected-checks.mjs"), yes)
+        .href,
+    ).toBe("file:///app/dist/protected-checks.mjs");
   });
 });

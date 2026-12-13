@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { keyDirectory } from "@consent-layer/core";
@@ -90,6 +91,9 @@ it("starts the installed stdio gateway outside the checkout and protects the cli
     .parse(JSON.parse(readFileSync(file, "utf8"))).mcpServers[
     "consent-layer-project"
   ];
+  expect(
+    existsSync(join(dirname(launch.args[0]!), "protected-checks.mjs")),
+  ).toBe(true);
   const client = new Client({ name: "mcp-client", version: "1" });
   const transport = new StdioClientTransport({
     ...launch,
