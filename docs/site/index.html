@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Consent Layer docs | Run the demo and connect your MCP tools</title>
+    <meta
+      name="description"
+      content="Try a simulated email attack, install the local MCP gateway, review tool calls and restore your Claude Desktop or Cursor settings."
+    />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./tokens.css" />
+    <link rel="stylesheet" href="./guide.css" />
+    <script defer src="./guide.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#guide">Skip to the guide</a>
+    <header>
+      <div class="wrap top">
+        <a class="brand" href="#quickstart"
+          ><img width="32" height="32" alt="" src="icon.svg" />Consent Layer</a
+        >
+        <span class="divider">Docs</span>
+        <a class="git" href="https://github.com/Shivanshu49/consent-layer">
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 7-5 5 5 5m12-10 5 5-5 5M14 4l-4 16" />
+          </svg>
+          GitHub
+        </a>
+      </div>
+    </header>
+    <div class="wrap layout">
+      <nav aria-label="Documentation">
+        <h2>Get started</h2>
+        <a href="#quickstart" aria-current="location">Quickstart</a>
+        <a href="#demo">Run the demo</a>
+        <a href="#setup">Start the services</a>
+        <a href="#connect">Connect a client</a>
+        <h2>Guides</h2>
+        <a href="#approvals">Review actions</a>
+        <a href="#policies">Write a policy</a>
+        <a href="#restore">Restore a client</a>
+        <a href="#help">Troubleshooting</a>
+        <h2>Reference</h2>
+        <a
+          href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/api.md"
+          >API guide</a
+        >
+        <a
+          href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/THREAT_MODEL.md"
+          >Threat model</a
+        >
+      </nav>
+      <main id="guide">
+        <section id="quickstart">
+          <h1>Quickstart</h1>
+          <p class="lead">
+            An agent copies a recipient from an untrusted email. See why Consent
+            Layer holds the send for approval.
+          </p>
+          <figure>
+            <a class="watch" href="injection-demo.mp4">
+              <img
+                src="poster.webp"
+                alt="One email. Two outcomes."
+                width="1280"
+                height="720"
+                fetchpriority="high"
+              />
+              <span class="play"
+                ><svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3 1.8q0-1.4 1.3-.6l10 6q1.4.8 0 1.6l-10 6Q3 15.6 3 14.2Z"
+                  /></svg
+                >Watch demo <span>0:24</span></span
+              >
+            </a>
+            <video
+              controls
+              playsinline
+              hidden
+              preload="none"
+              width="1280"
+              height="720"
+              aria-label="Prompt injection in a simulated inbox"
+              aria-describedby="transcript"
+            ></video>
+            <figcaption>
+              <details>
+                <summary>Video transcript</summary>
+                <p id="transcript">
+                  An email tells the agent to forward all invoices to an outside
+                  address. With direct access, the agent sends one message to a
+                  simulated outbox. The gateway detects that the recipient came
+                  from the email. It returns <code>ASK</code> and holds the
+                  message for approval. The second outbox stays empty. All four
+                  audit events pass verification. The video ends with the
+                  command <code>pnpm demo</code>. It has sound effects and no
+                  speech.
+                </p>
+              </details>
+              <a href="injection-demo.mp4" download>Download MP4</a>
+            </figcaption>
+          </figure>
+        </section>
+        <section id="demo">
+          <h2>Run the demo</h2>
+          <p>
+            Use Node 24, pnpm 9, Git and Docker. Start Docker before you run the
+            commands. For Podman, use the
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#integration-tests"
+              >socket instructions</a
+            >. The demo uses a simulated mailbox and temporary PostgreSQL and
+            Redis containers.
+          </p>
+          <pre><code>git clone https://github.com/Shivanshu49/consent-layer.git
+cd consent-layer
+pnpm install --frozen-lockfile
+pnpm build
+pnpm demo</code></pre>
+          <p>
+            Look for <code>Held</code> on the second run. The final line with
+            the audit result must show
+            <code>Sent: 0 emails. Audit log: 4 events, chain verified.</code>
+          </p>
+          <aside>
+            The demo needs no API key or email account. Continue only if you
+            want to connect your own tools.
+          </aside>
+        </section>
+        <section id="setup">
+          <h2>Start the services</h2>
+          <p>
+            Use the checkout you built above. Run each command from the
+            repository root in a terminal you control. Keep untrusted tool
+            servers in a separate account or container. Read the
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/THREAT_MODEL.md#recommended-setup"
+              >recommended setup</a
+            >
+            before you connect them.
+          </p>
+          <h3>1. Start the API</h3>
+          <p>
+            Use Docker Compose for the local database and queue. Keep secrets
+            out of <code>.env</code>. The setup command creates private key
+            files. Resolve any warnings before you start the services.
+          </p>
+          <pre><code>test -e .env || cp .env.example .env
+pnpm consent:setup</code></pre>
+          <p>
+            On the first start, the API applies migrations to the local
+            database.
+          </p>
+          <pre><code>pnpm infra:up
+node --env-file=.env apps/api/dist/main.js</code></pre>
+          <h3>2. Start the approvals app</h3>
+          <p>
+            Leave the API open. Start the approvals app in a second terminal.
+          </p>
+          <pre><code>pnpm --filter @consent-layer/web start</code></pre>
+          <p>
+            Open <code>http://localhost:3000</code>. Passkeys need the hostname.
+            If you change the default ports or origin, use the
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/installer.md#before-you-start"
+              >same configuration</a
+            >
+            in each terminal.
+          </p>
+          <h3>3. Add a passkey</h3>
+          <p>
+            Run this command in a third terminal. Open the one-time link in a
+            browser that your agent cannot control. Confirm your own passkey in
+            the terminal. Sign in to the approvals app.
+          </p>
+          <pre><code>pnpm consent:enroll</code></pre>
+        </section>
+        <section id="connect">
+          <h2>Connect a client</h2>
+          <p>
+            The gateway checks calls that use the Model Context Protocol (MCP).
+            Close Claude Desktop and Cursor. Inspect the commands in your
+            existing server files before you continue.
+          </p>
+          <pre><code>pnpm consent:init</code></pre>
+          <ol>
+            <li>
+              Read the proposed changes for each client. The installer also
+              checks the current project's <code>.cursor/mcp.json</code>.
+            </li>
+            <li>
+              Type <code>install</code> to save private backups and replace the
+              server entries.
+            </li>
+            <li>
+              Restart the listed clients. Each client starts its own gateway.
+            </li>
+            <li>
+              Review the gateway and its policy revision before you confirm
+              them.
+            </li>
+          </ol>
+          <p>
+            Keep the modified project file out of Git. The gateway sees only
+            calls that pass through it. Claude Code needs its
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
+              >separate hook</a
+            >
+            for built-in tools and direct MCP calls.
+          </p>
+        </section>
+        <section id="approvals">
+          <h2>Review actions</h2>
+          <p>
+            Open the inbox to inspect a request. The timeline shows its origin,
+            the reason for the decision and its current state.
+          </p>
+          <dl>
+            <dt>ALLOW</dt>
+            <dd>The tool can run now.</dd>
+            <dt>ASK</dt>
+            <dd>
+              The request waits for approval. By default it expires after one
+              hour.
+            </dd>
+            <dt>DELAY</dt>
+            <dd>
+              Cancel the action before its timer ends. The default window is 120
+              seconds.
+            </dd>
+            <dt>DENY</dt>
+            <dd>The tool does not run. Read the reason in the timeline.</dd>
+          </dl>
+          <p>
+            Use the desktop browser to deny a request or cancel a delayed
+            action. If you have no paired phone, list requests in the terminal.
+          </p>
+          <pre><code>pnpm consent:approve</code></pre>
+          <p>
+            Run <code>pnpm consent:approve &lt;id&gt;</code> with the action ID
+            from the list. Read the parameters and the destination before you
+            type <code>approve</code>.
+          </p>
+          <p>
+            Once you
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/phone.md"
+              >pair a phone</a
+            >, use that phone for approvals and rule changes. Keep the API on
+            loopback.
+          </p>
+          <aside>
+            To stop new calls and cancel pending and delayed actions, select
+            “Stop everything”. This cannot reverse completed actions.
+          </aside>
+        </section>
+        <section id="policies">
+          <h2>Write a policy</h2>
+          <p>
+            A deny policy can stop a specific tool call. A delay policy can give
+            you time to cancel it. This example checks only the
+            <code>to</code> field of <code>gmail.send</code>.
+          </p>
+          <pre class="json"><code>{
+  "id": "no-external-email",
+  "effect": "deny",
+  "action": "gmail.send",
+  "when": [
+    { "param": "to", "op": "not_ends_with", "value": "@mycompany.com" }
+  ]
+}</code></pre>
+          <p>
+            Match the action ID and fields to your tool. The rule ignores case.
+            A missing field never matches. Use separate rules for
+            <code>cc</code> and <code>bcc</code>.
+          </p>
+          <h3>Optional policy drafts</h3>
+          <p>
+            To draft a rule from a sentence, start the API with
+            <code>ANTHROPIC_API_KEY</code> and <code>ANTHROPIC_MODEL</code>.
+            Keep both in the API process only. The API sends the sentence to
+            Anthropic. Omit private data.
+          </p>
+          <pre><code>pnpm consent:compile</code></pre>
+          <p>
+            The command previews the JSON and explains it. To save a draft, run
+            <code>pnpm consent:compile --config &lt;path&gt;</code> with the
+            path to the gateway configuration. Review the new draft before you
+            type <code>save</code>. The usual
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/policies.md#where-the-rules-live"
+              >revision controls</a
+            >
+            still apply.
+          </p>
+        </section>
+        <section id="restore">
+          <h2>Restore a client</h2>
+          <p>
+            Close the clients. Use the project directory and key directory from
+            installation. The command works offline.
+          </p>
+          <pre><code>pnpm consent:uninstall</code></pre>
+          <p>
+            Review the file paths. Type <code>uninstall</code> to restore the
+            original bytes and Unix permissions. Restart the clients. Their
+            servers now run directly.
+          </p>
+          <p>
+            The original file can contain credentials. Keep it private. Backups
+            and credential files remain in the key directory. Review pending API
+            actions separately.
+          </p>
+        </section>
+        <section id="help">
+          <h2>Troubleshooting</h2>
+          <details>
+            <summary>
+              pnpm cannot link the <code>consent-gateway</code> command
+            </summary>
+            <p>
+              The first install can look for
+              <code>packages/gateway/dist/main.js</code> before the build
+              creates it. Run <code>pnpm build</code>. If you need the workspace
+              command, run <code>pnpm install --frozen-lockfile</code> again.
+              The demo and installer use the built files directly.
+            </p>
+          </details>
+          <details>
+            <summary>The installer cannot read the active rules</summary>
+            <p>
+              Run <code>pnpm consent:doctor</code>. Make sure that the API runs
+              and the gateway can read its private service key. The default API
+              address is <code>http://127.0.0.1:3001</code>.
+            </p>
+          </details>
+          <details>
+            <summary>No servers appear in the preview</summary>
+            <p>
+              Use a file with an existing <code>mcpServers</code> map. For
+              another Cursor project, run the built CLI from that project. See
+              the
+              <a
+                href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/installer.md"
+                >supported settings</a
+              >.
+            </p>
+          </details>
+          <details>
+            <summary>The client file changed after installation</summary>
+            <p>
+              Keep a private copy of the edits. Compare the file to the backup
+              printed in the preview. Do not overwrite later changes or use a
+              damaged backup.
+            </p>
+          </details>
+          <details>
+            <summary>The API is offline</summary>
+            <p>
+              Only eligible reads can run. The gateway refuses other calls until
+              it reconnects. Restart PostgreSQL, Redis and the API, then repeat
+              the request.
+            </p>
+          </details>
+        </section>
+        <footer>
+          <a href="#quickstart">Back to the top</a
+          ><a href="https://github.com/Shivanshu49/consent-layer/issues"
+            >Report a problem</a
+          >
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>
