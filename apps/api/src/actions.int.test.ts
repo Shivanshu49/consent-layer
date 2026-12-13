@@ -4,7 +4,16 @@ import {
   signServiceToken,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { createApi } from "./app.module.js";
 import {
   BODY,
   DELAY_SENDS,
@@ -839,5 +848,133 @@ describe("offline replay", () => {
       status: "done",
       status_reason: "decided by the gateway while the API was unreachable",
     });
+  });
+});
+
+describe("API restart recovery and graceful close", () => {
+  it("sweeps overdue staged and pending actions immediately on startup", async () => {
+    const staged = await t.propose({ policies: [DELAY_SENDS] });
+    const asked = await t.propose({
+      params: { to: "x@example.com", subject: "s", body: "b" },
+    });
+    t.clock.advance(3_600_000);
+    const next = await createApi(t.env, {
+      timers: t.timers,
+      now: t.clock.now,
+      logLevels: ["error", "warn"],
+    });
+    try {
+      await next.app.listen(0, "127.0.0.1");
+      await vi.waitFor(async () => {
+        expect((await t.get(staged.id)).status).toBe("executing");
+        expect((await t.get(asked.id)).status).toBe("expired");
+      });
+    } finally {
+      await next.close();
+    }
+  });
+
+  it("flushes open rate-limit refusals on close after draining HTTP handlers", async () => {
+    const next = await createApi(t.env, {
+      timers: t.timers,
+      now: t.clock.now,
+      logLevels: ["error", "warn"],
+    });
+    await next.app.listen(0, "127.0.0.1");
+    const nextBase = await next.app.getUrl();
+    const unconfirmed = ulid();
+    let saw429 = false;
+    for (let i = 0; i < 25; i += 1) {
+      const res = await fetch(`${nextBase}/actions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${t.tokens.gateway()}`,
+        },
+        body: JSON.stringify(
+          proposal({
+            gateway_id: unconfirmed,
+            params: { to: `close${i}@x.com`, subject: "s", body: "b" },
+          }),
+        ),
+      });
+      if (res.status === 429) saw429 = true;
+    }
+    expect(saw429).toBe(true);
+    const sweeping = next.sweep();
+    await next.close();
+    await expect(sweeping).resolves.toBeUndefined();
+    const events: { event_type: string; payload: { gateway_id?: string } }[] =
+      [];
+    let after: number | null = null;
+    for (;;) {
+      const qs = after === null ? "?limit=100" : `?limit=100&after=${after}`;
+      const { body } = await t.user("GET", `/audit${qs}`);
+      const page = body as {
+        events: { event_type: string; payload: { gateway_id?: string } }[];
+        next_after: number | null;
+      };
+      events.push(...page.events);
+      if (page.next_after === null) break;
+      after = page.next_after;
+    }
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event_type: "proposal.rate_limited",
+        payload: expect.objectContaining({
+          gateway_id: unconfirmed,
+        }) as unknown,
+      }),
+    );
+  });
+});
+
+describe("data retention sweeps", () => {
+  it("clears limit_params past the longest window and sweeps more than one batch of 100 overdue actions", async () => {
+    await t.rules({
+      policies: [],
+      limits: [
+        {
+          id: "spend",
+          action: "gmail.send",
+          sum: "amount",
+          max: 100_000,
+          per: "day",
+        },
+      ],
+    });
+    const batch: string[] = [];
+    for (let i = 0; i < 105; i += 1) {
+      const res = await t.proposeRaw({
+        params: {
+          to: `b${i}@example.com`,
+          subject: "s",
+          body: "b",
+          amount: 10,
+        },
+      });
+      batch.push(res.id);
+    }
+    const { rows: before } = await t.sql.query<{ lp: Record<string, unknown> }>(
+      "select limit_params as lp from actions where id = $1",
+      [batch[0]],
+    );
+    expect(before[0]?.lp).toEqual({ amount: 10 });
+
+    t.clock.advance(25 * 60 * 60_000);
+    await t.service.sweep();
+
+    const { rows: after } = await t.sql.query<{
+      status: string;
+      ct: Buffer | null;
+      lp: Record<string, unknown>;
+    }>(
+      "select status, params_ciphertext as ct, limit_params as lp from actions where id = any($1)",
+      [batch],
+    );
+    expect(after).toHaveLength(105);
+    expect(after.every((r) => r.status === "expired")).toBe(true);
+    expect(after.every((r) => r.ct === null)).toBe(true);
+    expect(after.every((r) => Object.keys(r.lp).length === 0)).toBe(true);
   });
 });

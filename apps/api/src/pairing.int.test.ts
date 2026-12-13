@@ -354,5 +354,19 @@ describe("pairing a phone", () => {
     expect(phone.passkeyId).toMatch(/^[\w-]+$/);
     const session = await phone.browser.fetch("GET", "/auth/get-session");
     expect((session.body as { session: unknown } | null)?.session).toBeTruthy();
+    const row = await enrolment(phone.enrollment);
+    expect(row.device_public_key).toBeNull();
+    expect(row.pairing_code_hash).toBeNull();
+  });
+
+  it("clears device key and pairing hash when an unactivated enrolment expires on sweep", async () => {
+    const { id } = await registered();
+    expect((await enrolment(id)).device_public_key).not.toBeNull();
+    t.clock.advance(600_001);
+    await t.sweep();
+    expect(await passkeyCount()).toBe(0);
+    const row = await enrolment(id);
+    expect(row.device_public_key).toBeNull();
+    expect(row.pairing_code_hash).toBeNull();
   });
 });

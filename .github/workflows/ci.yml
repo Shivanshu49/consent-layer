@@ -35,3 +35,27 @@ jobs:
       # Playwright against the real API and the built app (Testcontainers again).
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+
+  installer:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "consent-layer..." build
+      - run: pnpm --filter consent-layer test
+      - run: pnpm --filter consent-layer test:integration
+      - run: npm pack --dry-run
+        working-directory: packages/cli

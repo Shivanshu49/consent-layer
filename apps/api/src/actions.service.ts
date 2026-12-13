@@ -798,18 +798,37 @@ export class ActionsService {
   async sweep(): Promise<void> {
     await this.audit.appendNow(this.refusals.drain(this.now()));
     const now = new Date(this.now());
-    const due = (status: ActionStatus, column: PgColumn) =>
-      this.db
-        .select({ id: actions.id })
-        .from(actions)
-        .where(and(eq(actions.status, status), lte(column, now)))
-        .limit(SWEEP_BATCH);
-    for (const { id } of await due("staged", actions.executeAt))
-      await this.fire(id);
-    for (const { id } of await due("pending_approval", actions.expiresAt))
-      await this.expire(id);
-    for (const { id } of await due("executing", actions.leaseExpiresAt))
-      await this.failLapsed(id);
+    const sweepDue = async (
+      status: ActionStatus,
+      column: PgColumn,
+      run: (id: string) => Promise<unknown>,
+    ) => {
+      let after: string | undefined;
+      for (;;) {
+        const batch = await this.db
+          .select({ id: actions.id })
+          .from(actions)
+          .where(
+            and(
+              eq(actions.status, status),
+              lte(column, now),
+              after ? gt(actions.id, after) : undefined,
+            ),
+          )
+          .orderBy(asc(actions.id))
+          .limit(SWEEP_BATCH);
+        for (const { id } of batch) await run(id);
+        if (batch.length < SWEEP_BATCH) break;
+        after = batch.at(-1)?.id;
+      }
+    };
+    await sweepDue("staged", actions.executeAt, (id) => this.fire(id));
+    await sweepDue("pending_approval", actions.expiresAt, (id) =>
+      this.expire(id),
+    );
+    await sweepDue("executing", actions.leaseExpiresAt, (id) =>
+      this.failLapsed(id),
+    );
     await this.db
       .update(actions)
       .set({ paramsCiphertext: null, paramsNonce: null, keyVersion: null })
@@ -817,6 +836,15 @@ export class ActionsService {
         and(
           inArray(actions.status, TERMINAL),
           isNotNull(actions.paramsCiphertext),
+        ),
+      );
+    await this.db
+      .update(actions)
+      .set({ limitParams: {} })
+      .where(
+        and(
+          lte(actions.createdAt, new Date(this.now() - LONGEST_WINDOW_MS)),
+          sql`${actions.limitParams} <> '{}'::jsonb`,
         ),
       );
   }

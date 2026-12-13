@@ -858,4 +858,35 @@ describe("the HTTP surface", () => {
     const res = await fetch(`${t.base}/health`);
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
+
+  it("sweeps expired sessions and old unconsumed enrolment codes while keeping credential history", async () => {
+    await enrolled();
+    const unused = await issue();
+    expect(
+      Number(
+        (
+          await t.sql.query<{ n: string }>(
+            "select count(*) as n from auth_session",
+          )
+        ).rows[0]?.n,
+      ),
+    ).toBeGreaterThanOrEqual(1);
+    t.clock.advance(8 * 24 * 60 * 60_000);
+    await t.sweep();
+    expect(
+      Number(
+        (
+          await t.sql.query<{ n: string }>(
+            "select count(*) as n from auth_session",
+          )
+        ).rows[0]?.n,
+      ),
+    ).toBe(0);
+    const { rows } = await t.sql.query<{
+      id: string | null;
+      credential_id: string | null;
+    }>("select id, credential_id from auth_enrollment_codes");
+    expect(rows.some((r) => r.id === unused.id)).toBe(false);
+    expect(rows.some((r) => r.credential_id !== null)).toBe(true);
+  });
 });

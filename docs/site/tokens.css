@@ -1,0 +1,39 @@
+/* Field guide in cobalt and ink. Keep the illustration vivid and the reference text quiet. */
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --bg: #f6f8fb;
+  --ink: #111c34;
+  --text: #33405b;
+  --muted: #55647c;
+  --rule: #dfe5ee;
+  --strong: #73839d;
+  --blue: #2744c2;
+  --hover: #193195;
+  --soft: #eaf0ff;
+  --code: #142039;
+  --code-ink: #f1f6ff;
+  --code-focus: #93bdff;
+  --quiet: #c6d2e8;
+  --display: "Adwaita Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono:
+    "Adwaita Mono", ui-monospace, "SFMono-Regular", "Liberation Mono", monospace;
+  --s: 0.875rem;
+  --m: 1rem;
+  --l: 1.125rem;
+  --heading: clamp(2.4rem, 4vw, 3.625rem);
+  --gap: clamp(1.25rem, 4vw, 4.5rem);
+  --space: 1rem;
+  --tap: 44px;
+  --round: 0.7rem;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --duration: 140ms;
+  --press: 0.97;
+  --bar: 72px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration: 0ms;
+    --press: 1;
+  }
+}

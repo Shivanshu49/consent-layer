@@ -69,11 +69,13 @@ class Store implements ProposalStore {
     const parsed = z.array(ProposalRecordSchema).safeParse(raw);
     for (const record of parsed.success ? parsed.data : [])
       this.records.set(record.id, record);
+    this.prune();
     await this.write();
   }
 
   get(id: string): ProposalRecord | undefined {
-    return this.records.get(id);
+    const record = this.records.get(id);
+    return record && record.keep_until >= this.now() ? record : undefined;
   }
 
   put(record: ProposalRecord): Promise<boolean> {

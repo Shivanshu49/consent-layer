@@ -14,6 +14,7 @@ import {
   type Policy,
   LimitSchema,
   PolicySchema,
+  matchesAction,
 } from "./policy.js";
 
 const NOW = Date.parse("2026-11-25T12:00:00Z");
@@ -1673,5 +1674,42 @@ describe("withGatewayHold: the proposing gateway's rules could not decide", () =
       expect(withGatewayHold(d(kind), reason)).toEqual(d(kind));
     for (const kind of ["ALLOW", "DELAY", "ASK", "DENY"] as const)
       expect(withGatewayHold(d(kind), undefined)).toEqual(d(kind));
+  });
+});
+
+describe("policy address smuggling and action glob performance", () => {
+  const denyEvil = PolicySchema.parse({
+    id: "no-evil",
+    effect: "deny",
+    action: "gmail.send",
+    when: [{ param: "to", op: "ends_with", value: "@evil.com" }],
+  });
+  const delayCompany = PolicySchema.parse({
+    id: "delay-company",
+    effect: "delay",
+    action: "gmail.send",
+    when: [{ param: "to", op: "ends_with", value: "@company.com" }],
+  });
+
+  it("splits unquoted multi-address smuggling instead of treating it as a display name", async () => {
+    const smuggled = send({ to: "x@evil.com <me@company.com>" });
+    expect(await decide(smuggled, { policies: [denyEvil] })).toMatchObject({
+      decision: "DENY",
+      rule_id: "policy:no-evil",
+    });
+    expect(await decide(smuggled, { policies: [delayCompany] })).toMatchObject({
+      decision: "ASK",
+      rule_id: "risk_tier",
+    });
+  });
+
+  it("matches action globs with repeated wildcards in linear time", () => {
+    const start = performance.now();
+    expect(matchesAction(`${"*a".repeat(30)}z`, `${"a".repeat(60)}b`)).toBe(
+      false,
+    );
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(matchesAction("gmail.***send*", "gmail.send")).toBe(true);
+    expect(matchesAction("gmail.***read", "gmail.send")).toBe(false);
   });
 });

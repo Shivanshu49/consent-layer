@@ -13,4 +13,8 @@ it("ships one executable without requiring private workspace packages", () => {
   });
   expect(pkg).not.toHaveProperty("dependencies");
   expect(pkg).not.toHaveProperty("private", true);
+
+  const readme = join(import.meta.dirname, "../README.md");
+  expect(existsSync(readme)).toBe(true);
+  expect(readFileSync(readme, "utf8")).toContain("Consent Layer API");
 });

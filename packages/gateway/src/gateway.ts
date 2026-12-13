@@ -589,6 +589,8 @@ export async function startGateway({
     });
     if (local.decision === "DENY")
       return forged(`this gateway's rules deny it now: ${local.reason}`);
+    if (local.decision === "ASK" && local.rule_id === "fail_closed")
+      return forged(`re-check could not finish: ${local.reason}`);
     if (record.status === "staged") {
       if (claimed.via !== "undo_window")
         return forged("a staged action handed out as approved");
@@ -884,7 +886,11 @@ export async function startGateway({
     const localRefusal = async (res: ProposeResponse) => {
       const local = await localRules();
       if (local.decision === "DENY") return local;
-      if (holdsForReview(local) && res.status === "executing") return local;
+      if (
+        holdsForReview(local) &&
+        (res.status === "executing" || res.status === "staged")
+      )
+        return local;
       return undefined;
     };
 
@@ -1078,9 +1084,9 @@ export async function startGateway({
     }
   });
 
-  // The config's rules go to the API before anything is proposed.
+  // The config's rules go to the API and any offline backlog replays before claiming starts.
   try {
-    await syncPolicies();
+    await syncWithApi();
   } catch (err) {
     markDown(err);
   }

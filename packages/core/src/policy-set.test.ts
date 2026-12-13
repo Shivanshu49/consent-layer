@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { EffectivePoliciesSchema } from "./api.js";
 import type { Limit, Policy } from "./policy.js";
 import {
   type PolicySet,
@@ -145,5 +146,19 @@ describe("policySetHash and schema", () => {
     expect(PolicySetSchema.safeParse(set([deny("a"), deny("a")])).success).toBe(
       false,
     );
+  });
+
+  it("EffectivePoliciesSchema accepts merged rules that tighten the same id", () => {
+    const confirmed = set([deny("no-evil", "@evil.com")], [limit("sends", 10)]);
+    const pending = set([deny("no-evil", "@bad.com")], [limit("sends", 3)]);
+    const merged = effectivePolicySet(confirmed, [pending]);
+    expect(merged.policies).toHaveLength(2);
+    expect(merged.limits).toHaveLength(2);
+    const parsed = EffectivePoliciesSchema.safeParse({
+      ...merged,
+      confirmed_revision: "01JDM000000000000000000001",
+      pending_revisions: ["01JDM000000000000000000002"],
+    });
+    expect(parsed.success).toBe(true);
   });
 });

@@ -15,8 +15,10 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
+  lte,
   notExists,
   or,
   sql,
@@ -41,6 +43,8 @@ export const ENROLLMENT_TTL_MS = 10 * 60_000;
 export const HANDLE_TTL_MS = 5 * 60_000;
 /** How long a new passkey waits for the terminal to activate it before it is deleted. */
 export const ACTIVATE_WITHIN_MS = 10 * 60_000;
+/** How long expired unconsumed enrolment links stay around so `status` can report `expired`. */
+const ENROLLMENT_RETENTION_MS = 24 * 60 * 60_000;
 /** Codes and handles: 256 random bits, base64url. */
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const secret = () => randomBytes(32).toString("base64url");
@@ -502,7 +506,7 @@ export class Enrollments {
             throw new ConflictError("This passkey is already active");
           await tx
             .update(enrollmentCodes)
-            .set({ pairingCodeHash: null })
+            .set({ devicePublicKey: null, pairingCodeHash: null })
             .where(eq(enrollmentCodes.codeHash, row.codeHash));
           await this.audit.append(tx, [
             this.passkeyEvent("auth.passkey.activated", active, via),
@@ -625,7 +629,9 @@ export class Enrollments {
    * inactive passkey no enrolment is waiting for (one added before activation existed).
    */
   async sweep(): Promise<number> {
-    const now = new Date(this.now());
+    const nowMs = this.now();
+    const now = new Date(nowMs);
+    const codeCutoff = new Date(nowMs - ENROLLMENT_RETENTION_MS);
     const gone = await this.db.transaction(async (tx) => {
       const rows = await tx
         .delete(authPasskey)
@@ -646,6 +652,45 @@ export class Enrollments {
           ),
         )
         .returning();
+      const expiredCreds = rows.map((p) => p.credentialID);
+      if (expiredCreds.length > 0) {
+        await tx
+          .update(enrollmentCodes)
+          .set({ devicePublicKey: null, pairingCodeHash: null })
+          .where(inArray(enrollmentCodes.credentialId, expiredCreds));
+      }
+      const expiredLink = and(
+        isNull(enrollmentCodes.credentialId),
+        lte(enrollmentCodes.expiresAt, now),
+        or(
+          isNull(enrollmentCodes.handleExpiresAt),
+          lte(enrollmentCodes.handleExpiresAt, now),
+        ),
+      );
+      await tx
+        .update(enrollmentCodes)
+        .set({ devicePublicKey: null, pairingCodeHash: null })
+        .where(
+          and(
+            expiredLink,
+            or(
+              isNotNull(enrollmentCodes.devicePublicKey),
+              isNotNull(enrollmentCodes.pairingCodeHash),
+            ),
+          ),
+        );
+      await tx
+        .delete(enrollmentCodes)
+        .where(
+          and(
+            isNull(enrollmentCodes.credentialId),
+            lte(enrollmentCodes.expiresAt, codeCutoff),
+            or(
+              isNull(enrollmentCodes.handleExpiresAt),
+              lte(enrollmentCodes.handleExpiresAt, codeCutoff),
+            ),
+          ),
+        );
       await this.audit.append(
         tx,
         rows.map((p) => ({
