@@ -134,8 +134,9 @@ consent-layer/
 - [x] P2.2. [Plain-English policies](docs/policies.md#draft-a-policy-from-a-sentence). Review the JSON and description in the terminal. Save with explicit confirmation. [Plan](docs/design/plans/2026-12-13-p2.2-plain-english-policies.md).
 - [x] P2.3. [Install and remove the gateway](docs/installer.md) for Claude Desktop and Cursor. The local package uses the existing PostgreSQL and Redis API. [Plan](docs/design/plans/2026-12-13-p2.3-installer.md).
 - [ ] Publish the reviewed `consent-layer` package to npm for `npx consent-layer init` and `npx consent-layer uninstall`.
-- [x] [Local docs site](./docs/site/index.html), [README GIF](./docs/launch/injection-demo.gif) and [prompt-injection demo video](./docs/site/injection-demo.mp4). Open `docs/site/index.html` in a browser. The site is unpublished.
-- [ ] Publish the docs site and launch on Show HN, X, Reddit and Product Hunt.
+- [x] [Local docs site](./docs/site/index.html), [README GIF](./docs/launch/injection-demo.gif) and [prompt-injection demo video](./docs/site/injection-demo.mp4). Open `docs/site/index.html` in a browser to read it offline.
+- [x] [Publish the docs site](https://shivanshu49.github.io/consent-layer/) with GitHub Pages.
+- [ ] Launch on Show HN, X, Reddit and Product Hunt.
 - **Done when:** ~500 GitHub stars, 50 real installs
 
 ### Phase 3: Learned trust + Python + adapters (Months 3–4)

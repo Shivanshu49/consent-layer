@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- The [guide](https://shivanshu49.github.io/consent-layer/) is published with GitHub Pages. `.github/workflows/pages.yml` deploys `docs/site` on each push to `main` that changes it.
 - Open the [local guide](./docs/site/index.html) to watch the 24-second [demo](./docs/site/injection-demo.mp4), read the transcript and copy the setup commands. The [README](./README.md#try-the-demo) includes the animated preview.
 - The [installer](./docs/installer.md) previews Claude Desktop and Cursor changes before it writes them. `pnpm consent:uninstall` restores the original bytes and permissions. It stops if the settings or backup changed. Run `pnpm consent:init` with the local API and approvals app.
 
