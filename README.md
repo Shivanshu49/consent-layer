@@ -24,7 +24,7 @@ pnpm demo
 ```
 
 Look for `Held` and `Sent: 0 emails. Audit log: 4 events, chain verified.`
-Read the setup guide and video transcript in the [live guide](https://shivanshu49.github.io/consent-layer/).
+Read the setup guide and video transcript in the [live guide](https://consent.shivanshudev.me/).
 To read it offline, open [`docs/site/index.html`](./docs/site/index.html) in your browser from the local checkout.
 
 ## The solution
