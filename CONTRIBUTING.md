@@ -61,7 +61,7 @@ The schema lives in `apps/api/src/db.ts` (Drizzle). After changing it:
 pnpm --filter @consent-layer/api db:generate
 ```
 
-and commit the new file in `apps/api/drizzle/`. The API applies pending migrations at startup. In our container images a separate step does it (`apps/api/src/migrate.ts`). A checkout that is older than its database refuses to start: use the newer checkout, or a database of its own.
+and commit the new file in `apps/api/drizzle/`. The API applies pending migrations at startup. In our container images a separate step does it (`apps/api/src/consent-migrate.ts`). A checkout that is older than its database refuses to start: use the newer checkout, or a database of its own.
 
 ## Commits
 

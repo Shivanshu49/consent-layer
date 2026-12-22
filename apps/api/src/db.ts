@@ -497,16 +497,22 @@ async function applyMigrations(db: Db, folder: string): Promise<void> {
 }
 
 /**
- * What Postgres stores for a password (RFC 5803), worked out here as psql's `\password` does:
- * a failed statement ends up in the server's log, and the password must not be in it.
+ * Characters SASLprep (RFC 4013) removes or turns into a space, and NFKC does not. pg applies
+ * SASLprep to the password when it logs in, so a verifier made without it would never match.
+ */
+const SASLPREP_ONLY =
+  /\u00AD|\u034F|\u1680|\u1806|[\u180B-\u180D]|[\u200B-\u200D]|\u2060|[\uFE00-\uFE0F]|\uFEFF/;
+
+/**
+ * What Postgres stores for a password (RFC 5803), worked out here as psql's `\password` does. So
+ * the plaintext never reaches Postgres or its log. The verifier can reach the log: Postgres quotes
+ * a statement that fails. Nobody can log in with it, but guesses can be checked against it.
  */
 function scramVerifier(password: string): string {
   const hmac = (key: Buffer, text: string) =>
     createHmac("sha256", key).update(text).digest();
   const salt = randomBytes(16);
   const iterations = 4096;
-  // ponytail: NFKC covers setup's passwords (hex) and ordinary text. pg also drops invisible
-  // characters (SASLprep); a role with those in its password has to be created by hand.
   const salted = pbkdf2Sync(
     password.normalize("NFKC"),
     salt,
@@ -533,16 +539,27 @@ async function ensureRole(
     throw new Error(
       "The runtime role in database.url does not exist, and there is no password in that URL to create it with.",
     );
+  if (SASLPREP_ONLY.test(password))
+    throw new Error(
+      "The password in database.url has an invisible character or an unusual space, which Postgres does not keep as written: the role could not log in with it. Put another password in database.url and postgres-app.password.",
+    );
   // CREATE ROLE takes no bind parameters. The verifier (base64, `$`, `:`, `-`) needs no escaping.
   await db.execute(
     sql`create role ${sql.identifier(role)} login password ${sql.raw(`'${scramVerifier(password)}'`)}`,
   );
 }
 
+/** Held for a whole migration step, by its one connection. */
+export const MIGRATION_LOCK = 0x434c0005;
+
 /**
- * The migration step (migrate.ts), the only thing that gets the owner's URL when Consent Layer
- * runs in containers: creates the runtime role `url` names, migrates, and grants that role what it
- * needs. Returns how many migrations it applied. Safe to run again.
+ * The migration step (consent-migrate.ts), the only thing that gets the owner's URL when Consent
+ * Layer runs in containers: creates the runtime role `url` names, migrates, and grants that role
+ * what it needs. Returns how many migrations it applied. Safe to run again.
+ *
+ * Accepted: only the migrations are one transaction. If the step dies after them, the role can
+ * lack a grant on a new table, and openRuntimeDb cannot tell. `up` always runs the step again, to
+ * the end, before it starts the API.
  */
 export async function migrateDb(
   url: string,
@@ -554,37 +571,52 @@ export async function migrateDb(
     throw new Error(
       "database.url and migration-database.url name the same role. The API's role must not own the tables: it could switch off the audit log's protection.",
     );
-  const owner = connect(migrationUrl, 2);
+  // One connection for everything: if it is lost, so are the lock and whatever was going on.
+  const client = new pg.Client({ connectionString: migrationUrl });
+  client.on("error", () => undefined);
+  await client.connect();
   try {
-    const pending = await pendingMigrations(owner.db, folder);
-    await ensureRole(owner.db, runtime);
-    await applyMigrations(owner.db, folder);
-    await grantRuntime(owner.db, runtime.role);
+    const db = drizzle(client, { schema, casing: "snake_case" });
+    const { rows } = await db.execute<{ locked: boolean }>(
+      sql`select pg_try_advisory_lock(${MIGRATION_LOCK}) as locked`,
+    );
+    if (!rows[0]?.locked)
+      throw new Error(
+        "Another migration is running on this database. Nothing was changed. Wait for it to end, then run this again.",
+      );
+    const pending = await pendingMigrations(db, folder);
+    await ensureRole(db, runtime);
+    await applyMigrations(db, folder);
+    await grantRuntime(db, runtime.role);
     return pending;
   } finally {
-    await owner.close();
+    await client.end();
   }
 }
 
 /**
- * The API's connection when it runs in a container: never migrates, and refuses a role that owns
- * the tables (or can become their owner) and a database that is not at exactly this version.
+ * The API's connection when it runs in a container: never migrates, and refuses any role but the
+ * plain runtime one, and a database that is not at exactly this version.
  */
 export async function openRuntimeDb(
   url: string,
 ): Promise<{ db: Db; close: () => Promise<void> }> {
   const { db, close } = connect(url, 20);
   try {
-    // "member" is also true for a superuser, and for a role that only has to SET ROLE.
-    const { rows } = await db.execute<{ owner: boolean }>(
-      sql`select exists (
-        select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname in ('public', 'drizzle') and c.relkind in ('r', 'p')
-          and pg_has_role(current_user, c.relowner, 'member')) as owner`,
+    // session_user is who logged in. current_user can be another role (the URL's or PGOPTIONS'
+    // `-c role=`, ALTER ROLE or ALTER DATABASE ... SET role) and is undone by RESET ROLE.
+    // "member" also covers a role that only has to SET ROLE.
+    const { rows } = await db.execute<{ plain: boolean }>(
+      sql`select current_user = session_user
+        and not (select rolsuper from pg_roles where rolname = session_user)
+        and not exists (
+          select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname in ('public', 'drizzle') and c.relkind in ('r', 'p')
+            and pg_has_role(session_user, c.relowner, 'member')) as plain`,
     );
-    if (rows[0]?.owner !== false)
+    if (rows[0]?.plain !== true)
       throw new Error(
-        "The role in database.url owns the tables, or can act as their owner: it could switch off the audit log's protection. Use the runtime role there (docs/api.md, Two database roles).",
+        "The role in database.url must be the plain runtime role. This one is a superuser, owns the tables or can act as their owner, or acts as another role: it could switch off the audit log's protection (docs/api.md, Two database roles).",
       );
     if (await pendingMigrations(db, MIGRATIONS))
       throw new Error(

@@ -36,7 +36,9 @@ export const CLI_FILES = [
   "enroll.js",
   "passkeys.js",
   "consent-setup.js",
-  // Its old name: a build leaves the old file in dist, and it still runs.
+  // It gives the role in database.url access to the database.
+  "consent-migrate.js",
+  // consent-setup.js's old name: a build leaves the old file in dist, and it still runs.
   "setup.js",
 ].map((f) =>
   fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),

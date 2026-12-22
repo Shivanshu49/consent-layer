@@ -578,7 +578,7 @@ describe("CONSENT_CONTAINER", () => {
 });
 
 describe("loadMigrationEnv", () => {
-  it("works in the container only: on the host it could give any role access to the database", () => {
+  it("runs in container mode only", () => {
     expect(() => loadMigrationEnv(base())).toThrow(
       "The migration step runs in its container only",
     );

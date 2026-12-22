@@ -53,12 +53,13 @@ The API connects as a **runtime role** that owns nothing. It may read and write 
 
 **An older version refuses a newer database.** If a newer version of Consent Layer has migrated the database, the API stops at startup and changes nothing. Update Consent Layer, or restore the backup from before that update. All pending migrations run in one transaction: if one fails, the database stays as it was.
 
-**In Consent Layer's own container images** (from v0.2.0), a separate migration step (`apps/api/dist/migrate.js`) does this work, and the API never migrates:
+**In Consent Layer's own container images** (from v0.2.0), a separate migration step (`apps/api/dist/consent-migrate.js`) does this work, and the API never migrates:
 
-- Only the migration step gets `migration-database.url`. It creates the role that `database.url` names if it is missing (it sends Postgres the password's SCRAM hash, never the password), migrates, and grants that role its privileges. A role that exists is left as it is.
-- The API refuses to start if it can see `migration-database.url`, if its role owns the tables or can act as their owner, or if a migration still has to run.
+- Only the migration step gets `migration-database.url`. It creates the role that `database.url` names if it is missing (it sends Postgres the password's SCRAM hash, never the password), migrates, and grants that role its privileges. A role that exists is left as it is. A password with an invisible character or an unusual space is refused, because Postgres does not keep it as written.
+- Only one migration step runs at a time. A second one stops with "Another migration is running". The step can be run again at any time. If it dies halfway, run it to the end before you start the API, because the API's role may still lack rights on a new table.
+- The API refuses to start if it can see `migration-database.url`, if its role is a superuser, owns the tables, can act as their owner or acts as another role (`SET role`), or if a migration still has to run.
 - The URL files are the same ones as on the host, and stay unchanged. In memory only, the step and the API use the address of the Postgres container, `consent-layer-postgres:5432`, instead of the host and port in the file. The file must name this machine (`127.0.0.1`, `localhost` or `[::1]`): a socket or another server is refused.
-- The images turn this on with `CONSENT_CONTAINER=1`. Nothing on the host may set it, and any other value is refused. The migration step does not run without it.
+- The images turn this on with `CONSENT_CONTAINER=1`. Nothing on the host may set it, and any other value is refused. The migration step does not run without it. That stops mistakes, not an attacker: **neither the setting nor the fixed hostname is a security boundary**. A program running as you can set one, change what the other means, and read `migration-database.url` anyway ([threat model](./THREAT_MODEL.md)).
 
 ## Run it
 

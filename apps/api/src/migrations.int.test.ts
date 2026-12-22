@@ -12,12 +12,12 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { describe, expect, inject, it } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { startTestApi } from "../test/harness.js";
 import { createApi } from "./app.module.js";
-import { migrateDb, openDb, openRuntimeDb } from "./db.js";
+import { MIGRATION_LOCK, migrateDb, openDb, openRuntimeDb } from "./db.js";
 import { loadMigrationEnv } from "./env.js";
-import { runMigrations } from "./migrate.js";
+import { runMigrations } from "./consent-migrate.js";
 
 const MIGRATIONS = fileURLToPath(new URL("../drizzle", import.meta.url));
 
@@ -254,7 +254,7 @@ describe("the migration step", () => {
     expect(wrong.text).not.toContain("s3cret");
   });
 
-  it("goes from the two files to the container's address, and has no way onto the host's", async () => {
+  it("goes from the two files to the container's address, in container mode only", async () => {
     const dir = mkdtempSync(join(tmpdir(), "consent-migrate-"));
     const url = await freshDatabase();
     const file = (name: string, text: string) => {
@@ -277,12 +277,68 @@ describe("the migration step", () => {
     expect(await run({})).toMatch(
       /^1 Migration failed: The migration step runs in its container only/,
     );
-    // Only the containers' own network knows this name.
+    // The name is Postgres's on the containers' network. (Not a boundary: /etc/hosts can name it.)
     expect(await run({ CONSENT_CONTAINER: "1" })).toMatch(
       /^1 Migration failed: getaddrinfo \S+ consent-layer-postgres/,
     );
     expect(await tables(url)).toEqual([]);
   });
+});
+
+describe("two migration steps at once", () => {
+  it("lets one run: the other stops, says why and changes nothing", async () => {
+    const url = await freshDatabase();
+    const other = new pg.Client({ connectionString: url.toString() });
+    await other.connect();
+    await other.query("select pg_advisory_lock($1)", [MIGRATION_LOCK]);
+    const role = `new_${randomBytes(4).toString("hex")}`;
+    await expect(
+      migrateDb(as(url, role, "pw"), url.toString()),
+    ).rejects.toThrow("Another migration is running");
+    expect(await tables(url)).toEqual([]);
+    expect(
+      await admin(`select 1 from pg_roles where rolname = '${role}'`),
+    ).toEqual([]);
+
+    // The lock is the connection's: a step that dies, however it dies, frees it.
+    await other.end();
+    const both = await Promise.allSettled([
+      migrateDb(runtime(url), url.toString()),
+      migrateDb(runtime(url), url.toString()),
+    ]);
+    expect(both.map((r) => r.status)).toContain("fulfilled");
+    for (const r of both)
+      if (r.status === "rejected")
+        expect(String(r.reason)).toContain("Another migration is running");
+    expect(await applied(url)).toBe(TOTAL);
+    await (await openRuntimeDb(runtime(url))).close();
+  });
+});
+
+describe("a runtime password Postgres would change", () => {
+  it.each([
+    ["U+00AD", "\u00ad"],
+    ["U+200B", "\u200b"],
+    ["U+1680", "\u1680"],
+    ["U+FE0F", "\ufe0f"],
+  ])(
+    "is refused before the role is made (%s), naming the file and not the value",
+    async (_, character) => {
+      const url = await freshDatabase();
+      const role = `odd_${randomBytes(4).toString("hex")}`;
+      const failed = await migrateDb(
+        as(url, role, `s3cret${character}pw`),
+        url.toString(),
+      ).catch((err: unknown) => err as Error);
+      expect(failed).toBeInstanceOf(Error);
+      expect((failed as Error).message).toMatch(/password in database\.url/);
+      expect((failed as Error).message).not.toMatch(/s3cret|pw/);
+      expect(
+        await admin(`select 1 from pg_roles where rolname = '${role}'`),
+      ).toEqual([]);
+      expect(await tables(url)).toEqual([]);
+    },
+  );
 });
 
 describe("the API in a container", () => {
@@ -323,6 +379,65 @@ describe("the API in a container", () => {
     await (await openRuntimeDb(runtime(url))).close();
     for (const role of [owner, as(url, `member_${id}`, "pw"), url.toString()])
       await expect(openRuntimeDb(role)).rejects.toThrow(/owns the tables/);
+  });
+
+  it("refuses a superuser, also one that logs in as the runtime role", async () => {
+    const url = await freshDatabase();
+    const id = randomBytes(4).toString("hex");
+    const app = inject("runtimeUser");
+    // Also before there is a table to own.
+    await expect(openRuntimeDb(url.toString())).rejects.toThrow(
+      /plain runtime role/,
+    );
+    await migrateDb(runtime(url), url.toString());
+    const refused = async (login: string) => {
+      const client = new pg.Client({ connectionString: login });
+      await client.connect();
+      try {
+        // What the disguise is worth: seen from inside, it is the runtime role until it resets it.
+        const { rows } = await client.query<{ u: string }>(
+          "select current_user as u",
+        );
+        expect(rows[0]!.u).toBe(app);
+      } finally {
+        await client.end();
+      }
+      await expect(openRuntimeDb(login)).rejects.toThrow(/plain runtime role/);
+    };
+    const superuser = async (name: string) => {
+      await admin(`create role ${name} login superuser password 'pw'`);
+      return as(url, name, "pw");
+    };
+    await expect(openRuntimeDb(await superuser(`super_${id}`))).rejects.toThrow(
+      /plain runtime role/,
+    );
+
+    // 1. An option in the URL.
+    const option = new URL(as(url, `super_${id}`, "pw"));
+    option.searchParams.set("options", `-c role=${app}`);
+    await refused(option.toString());
+    // 2. The environment.
+    vi.stubEnv("PGOPTIONS", `-c role=${app}`);
+    try {
+      await refused(as(url, `super_${id}`, "pw"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // 3. A setting of the role, and 4. one of the database, for whoever logs in to it.
+    const set = await superuser(`set_${id}`);
+    await admin(`alter role set_${id} set role = '${app}'`);
+    await refused(set);
+    // No superuser and no owner, but not who it says it is either.
+    await admin(
+      `create role acts_${id} login password 'pw' in role ${app}; alter role acts_${id} set role = '${app}'`,
+    );
+    await refused(as(url, `acts_${id}`, "pw"));
+    await admin(
+      `alter database ${pg.escapeIdentifier(url.pathname.slice(1))} set role = '${app}'`,
+    );
+    await refused(as(url, `super_${id}`, "pw"));
+    // The runtime role itself is still welcome.
+    await (await openRuntimeDb(runtime(url))).close();
   });
 
   it("starts after the migration step and holds, approves and hands out an action", async () => {

@@ -173,9 +173,11 @@ export interface MigrationEnv {
 }
 
 /**
- * What the migration step reads: the two database URLs and no other secret. Container only. It
- * creates the role `database.url` names, so on the host whoever picks that file could give
- * themselves a login to the database; in a container the address is the containers' own.
+ * What the migration step reads: the two database URLs and no other secret. Container mode only,
+ * which keeps it from running on the host by mistake. That is not a security boundary: the step
+ * creates the role `database.url` names, and a program running as you can set CONSENT_CONTAINER and
+ * point the fixed hostname at a published Postgres (/etc/hosts in `unshare -rm`). Rule 1c denies
+ * tool calls that name the step.
  */
 export function loadMigrationEnv(
   env: NodeJS.ProcessEnv = process.env,

@@ -2,7 +2,7 @@
 
 `npx consent-layer up` starts Postgres, Redis, the API and the approvals app from pinned images, with no checkout.
 
-**Status:** approved with the changes of the PR 1 review, which are in this version. PR 2 starts after PR 1 is merged. Each later PR comes for review first.
+**Status:** approved with the changes of the PR 1 review, which are in this version. PR 2 starts after PR 1 is merged. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
 
 ## Decisions (2026-12-22)
 
@@ -34,7 +34,7 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 
 **4. macOS is labelled "untested" in v0.2.0.** There is no Mac to test on.
 
-**5. Only the migration container gets the owner's database URL.** The API container gets the app role's URL only. In container mode the API never migrates. It refuses to start if it is given an owner URL, if its role owns the tables, or if a migration is still to run. The migration step runs in container mode only: it creates the role that `database.url` names, so on the host an agent could use it to get a database login of its own. (`postgres.password` is the owner's password too; only Postgres itself also gets that.)
+**5. Only the migration container gets the owner's database URL.** The API container gets the app role's URL only. In container mode the API never migrates. It refuses to start if it is given an owner URL, if its role is anything but the plain runtime role (a superuser, the tables' owner or a member of it, or a role acting as another one), or if a migration is still to run. The migration step runs in container mode only, which prevents mistakes. **It is not a security boundary, and neither is the fixed hostname:** the step creates the role that `database.url` names, and a program running as you can run it on the host against a published Postgres (reproduced with `unshare -rm` and a changed `/etc/hosts`). So rule 1c denies tool calls that name it, and the npm package does not contain it. (`postgres.password` is the owner's password too; only Postgres itself also gets that.)
 
 **6. First npm publish:** a short-lived token, limited as far as npm allows and revoked right after. Then trusted publishing. The details are decided before PR 6; the facts so far are under "Release".
 
@@ -80,7 +80,7 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 2. It shows the role and the database, and asks you to type `rotate`. Without a terminal, nothing changes.
 3. It writes the new password to `<name>.next` in the key directory (`chmod 600`). From here the rotation only goes forward.
 4. It stops the API, so only reads run. Held and delayed actions stay in Postgres.
-5. It runs `ALTER ROLE` and ends that role's open sessions, which would otherwise keep working (tested). The SQL goes in on stdin with a SCRAM hash, never the password, so nothing secret is on a command line or in Postgres's log (tested).
+5. It runs `ALTER ROLE` and ends that role's open sessions, which would otherwise keep working (tested). The SQL goes in on stdin with a SCRAM hash, never the plaintext. The hash can reach Postgres's log if the statement fails; the password cannot.
 6. It puts the new password in the URL file, then renames `<name>.next` over the password file. Both replacements are atomic.
 7. It carries on as `up`: recreate the containers whose files changed, check, migrate, start.
 
@@ -95,6 +95,12 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 
 - Stopped before the containers change: Redis and the API both go on with the old password (tested). Stopped later: the API is stopped. In both cases `up` sees that the file is newer than the containers and finishes.
 - Timers survive in `redisdata`. If they are lost, the API's sweep picks the actions up from Postgres.
+
+Three conditions of the approval:
+
+- `<name>.next` is `chmod 600` and a reserved name, so no tool server can be handed it (`RESERVED_FILE_NAMES` already covers a suffix; a test names all three).
+- `ALTER ROLE` gets the hash, never the plaintext. A password that SASLprep would change is refused first, as in the migration step.
+- Nothing secret is on a command line: no password, no hash and no URL in the arguments of the engine, `psql` or anything in the containers.
 
 Two limits:
 
@@ -138,7 +144,7 @@ Tests, on real containers:
 
 1. Pull the new images while the old version runs. Then stop the old API and app, but keep their containers.
 2. Save a backup in the key directory: a `pg_dump` and a copy of the audit checkpoint log, taken together while the API is stopped. `chmod 600`, last three kept. `up` checks that the dump can be read. No backup, no migration.
-3. Run the migration. Drizzle applies all pending files in one transaction, and none of our 15 has a statement that cannot roll back. A failure halfway leaves the old schema.
+3. Run the migration. Drizzle applies all pending files in one transaction, and none of our 15 has a statement that cannot roll back. A failure halfway leaves the old schema. The step holds a Postgres advisory lock: a second one stops with "Another migration is running". Accepted: a step that dies after the transaction can leave the API's role without rights on a new table. `up` always runs the step again, to the end, before it starts the API.
 4. **If it fails:** `up` restarts the old containers, shows the error and dump path, and exits 1.
 5. **If it succeeds but the new API is unhealthy:** everything stays stopped, so only reads run. Run `up` again or restore the backup (documented steps, no command).
 6. New check: an older API refuses a newer database.
@@ -157,12 +163,13 @@ From v0.1.0: stop the API and app, run `pnpm infra:down`, then `up`. It reuses y
 ## Pull requests, in order
 
 1. **Approver public key.** `core/secrets.ts`; API `env`, `http`, `app.module`, `setup`, `doctor`; gateway protected paths; test harness and demo. Tests: old key files work; an HMAC token gets the "update" error; a token fails for another request or key, or a second time; the API starts and takes an approval with `approver.key` absent; setup and doctor report a mismatch.
-2. **Separate migration step.** API `db.ts`, `env.ts`, new `migrate.ts`. Adds `CONSENT_CONTAINER`, used here only for decision 5 and the database address. Tests: a broken last migration rolls everything back; a newer database is refused; in container mode the API never migrates and refuses an owner URL, an owner role and an older database; without the setting it starts, connects and migrates as today; the address tests under "Database addresses".
+2. **Separate migration step.** API `db.ts`, `env.ts`, new `consent-migrate.ts`, which rule 1c knows by name. Adds `CONSENT_CONTAINER`, used here only for decision 5 and the database address. Tests: a broken last migration rolls everything back; a newer database is refused; in container mode the API never migrates and refuses an owner URL, an owner role, a superuser (also one that acts as the runtime role) and an older database; two steps at once; a password SASLprep would change; without the setting it starts, connects and migrates as today; the address tests under "Database addresses".
 3. **Commands in the package.** API command files export `main`; one helper prints the right command name; `packages/cli` gets the dispatcher, `audit` and `hook`. Tests: each command from the packed file, hook install keeps other hooks, rule 1c results for the new path.
+   - The package must not contain the migration step: only the API image does. Test: no file in the packed tarball is named `consent-migrate`, and none contains its code (its messages and `create role`).
    - **Blocks the v0.2.0 release:** close the installed gateway's gaps in rule 1c. It does not know where a checkout is, so it misses a CLI that is not the runtime's first argument (`node -r ./x.cjs apps/api/dist/approve.js`, `node < …`, `cat … | node`), a copy (`cp …/approve.js /tmp/x.mjs`) and a glob (`node apps/api/dist/app*.js`). A checkout's gateway denies all of these already.
    - Tests: add them to the shared table, so that every one is DENY for each CLI on both gateways, in the rule and through a real installed gateway. Reading a CLI file stays allowed, and other projects' files stay alone. Then remove the gap from the threat model.
 4. **Images.** `apps/api/Dockerfile`, `apps/web/Dockerfile`, `.dockerignore`, Next standalone output, `apps/web/lib/config.ts`, `hostAllowed()` and the listen address for container mode. Base images pinned by digest, amd64 and arm64, health checks. Tests: both start as a random uid on a read-only filesystem; the host, URL and listen-address rules in decision 2 with the setting, and today's behaviour of the API and the app without it; only the two Dockerfiles set it.
-5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
+5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `consent-migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
 6. **Release.** `release.yml`, `SECURITY.md`, action SHAs in `ci.yml`. See "Release".
 7. **README and live guide.** Merge only after publishing, because merging deploys the guide.
 

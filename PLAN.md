@@ -202,6 +202,7 @@ consent-layer/
 - [ ] Timeline order by server insert sequence, not gateway ULID time (offline replays and clock skew can place rows inside already-loaded pages) (P2.1c re-check).
 - [ ] Turn off notifications in the app (P2.1b2b Task 7 review): a "Turn off notifications" button on the phone that unsubscribes the browser and deletes its subscription in the API, audited `push.unsubscribed` with reason `user`. Today notifications are turned off only in the browser's settings, and the API deletes the subscription when the push service answers 404 or 410 (`gone`).
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
+- [ ] Flaky e2e test (seen once, 2026-12-23): `apps/web/e2e/push.spec.ts:565` ("without the device key or the session: the generic text and the inbox") failed once and passed on a rerun. Find the race; do not add a retry.
 - [ ] Approval summary line (real-user feedback on X, 2026-12-16): the gateway builds one line from the params, never the agent, for example "Send 14 PDF attachments to 1 address outside your domain". Counts: recipients, attachments, files. Flags: outside the user's domain, first-time recipient, from untrusted content.
 
 > Targets and prices are working estimates; revise after launch data.
