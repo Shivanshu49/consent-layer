@@ -798,7 +798,7 @@ describe("rule 1c reads the directory a call runs in", () => {
         ["node -r ./x.cjs approve.js", "apps/api/dist", "runs"],
         ["node -r ./x.cjs approve.js", `${work}/apps/api/dist/`, "runs"],
         ["cp approve.js /tmp/x.mjs", "./apps/web/../api/dist", "runs"],
-        ["cd dist && node -r ./x.cjs approve.js", "apps/api", "runs"],
+        ["cd dist && node ./x.cjs approve.js", "apps/api", "runs"],
         ["node -r ./x.cjs dist/app*.js", "apps/api", "runs"],
         ["node -r ./dist/index.js -e 1", "packages/core", "loads"],
         ["node -e \"import('./core/dist/index.js')\"", "packages", "loads"],
@@ -965,6 +965,110 @@ describe("rule 1c reads a command and its arguments as one", () => {
       run(params);
       expect(performance.now() - start).toBeLessThan(5000);
     }
+  });
+});
+
+describe("rule 1c: a cwd or args never weaken an answer (PR 3c review)", () => {
+  const list = (n: number, ext = "ts") =>
+    Array.from({ length: n }, (_, i) => `./src/f${i}.${ext}`);
+
+  it.each([
+    ["node", ["-e", "require('./packages/core/d\\x69st/index.js')"], "loads"],
+    [
+      "node",
+      ["-e", "import('./packages\\u002fcore\\u002fdist\\u002findex.js')"],
+      "loads",
+    ],
+    ["node", ["appr\\ove.js"], "runs"],
+    ["node", ["appr\\ove"], "runs"],
+  ] as const)(
+    "reads an escape in an argument as in one string: %s %j",
+    (command, args, what) => {
+      expect(run({ command, args }).hit?.what).toMatch(new RegExp(`^${what} `));
+    },
+  );
+
+  it.each([
+    ["a\\", 'b"c'],
+    ["C:\\tools\\", "x"],
+    ['a "b"', "it's"],
+  ])(
+    "leaves an argument that ends in a backslash, or has a quote, alone: %j",
+    (...args) => {
+      expect(run({ command: "echo", args })).toEqual({});
+    },
+  );
+
+  it.each([
+    "cd a; cd b; cd c; cd apps/api/dist; node -r ./x.cjs approve.js",
+    `cat ${list(90).join(" ")} ./x/../.env.local`,
+    `cat ${list(90).join(" ")} ~/.config/consent-l*/s*.key`,
+    `cp ${list(90).join(" ")} apps/api/dist/../dist/approve.js /tmp/x`,
+  ])("still denies with a cwd: %#", (command) => {
+    const what = shell(command).hit?.what;
+    expect(what).toBeDefined();
+    expect(run({ command, cwd: "/tmp" }).hit?.what).toBe(what);
+    const nested = Array.from({ length: 20 }, (_, i) => ({ cwd: `/tmp/${i}` }));
+    expect(run({ command, nested }).hit?.what).toBe(what);
+  });
+
+  it.each<Record<string, unknown>>([
+    { command: `npx eslint ${list(90).join(" ")}`, cwd: "packages/web" },
+    { command: "npx", args: ["eslint", ...list(90)], cwd: "packages/web" },
+    { command: "npx", args: ["eslint", ...list(90)], shell: "/bin/bash" },
+    {
+      command: "npx",
+      args: ["eslint", ...list(90)],
+      cwd: "packages/web",
+      shell: "/bin/bash",
+    },
+    {
+      command: "prettier",
+      args: [
+        "--check",
+        "src/**/*.{ts,tsx,js,jsx}",
+        "test/**/*.{ts,tsx,js,jsx}",
+        "scripts/**/*.{ts,tsx,js,jsx,mjs}",
+      ],
+    },
+    {
+      command: "eslint",
+      args: [
+        "{a,b}/*.{js,ts}",
+        "{c,d}/*.{js,ts}",
+        "{e,f}/*.{js,ts}",
+        "{g,h}.js",
+      ],
+      cwd: "web",
+    },
+    {
+      command: "node",
+      args: ["-e", "const {a, b} = f({c: 1, d: 2})", "{x,y}"],
+    },
+    { command: "eslint", args: ["src/*.{js,ts,jsx,tsx}", ...list(60)] },
+    {
+      command: "eslint",
+      args: ["src/*.{js,ts}", "x".repeat(200), ...list(60, "y".repeat(120))],
+    },
+  ])("does not ask about an ordinary long call: %#", (params) => {
+    expect(run(params)).toEqual({});
+  });
+
+  it("expands braces in args as a shell does", () => {
+    for (const args of [
+      ["{apps/api/dist/approve,x}.js"],
+      [
+        "{a,b}{c,d}{e,f}{g,h}",
+        "{a,b}{c,d}{e,f}",
+        "-r",
+        "./packages/{core,x}/dist/index.js",
+      ],
+      ["{-r,./packages/core/dist/index.js}", "-e", "1"],
+    ])
+      expect(run({ command: "node", args }).hit, args.join(" ")).toBeDefined();
+    expect(
+      run({ command: "echo", args: ["{a,b}".repeat(7)] }).review,
+    ).toContain('"args" couldn\'t expand every {…}, needs your review');
   });
 });
 

@@ -142,6 +142,8 @@ interface Value {
 /**
  * An argument as one word of a command line. An option stays outside the quotes
  * (`--import="/a b/x.js"`), and an operator as it is: a tool may hand the whole line to a shell.
+ * Quoted as a shell needs it and no more: a backslash it would leave alone (`d\x69st`) is one that
+ * the program may read.
  */
 const quoted = (arg: string) =>
   arg.length > MAX_SCAN ||
@@ -151,7 +153,7 @@ const quoted = (arg: string) =>
     : arg.replace(
         /^(-[\w-]+=)?([\s\S]*)$/,
         (_, option: string | undefined, rest: string) =>
-          `${option ?? ""}"${rest.replace(/["\\$`]/g, "\\$&")}"`,
+          `${option ?? ""}"${rest.replace(/["$`]|\\(?=["\\$`\n]|$)/g, "\\$&")}"`,
       );
 
 /** A param's strings as part of a command line; no more once it is too long to read. */
@@ -302,6 +304,35 @@ function expandBraces(s: string): { variants: string[]; capped: boolean } {
     variants,
     capped: variants.some((v) => /\{[^{}]*,[^{}]*\}/.test(v)),
   };
+}
+
+/** One string's braces, every combination: what splits it into words may be lost already. */
+const expandAll = (text: string) =>
+  text.length <= MAX_BRACE_TEXT
+    ? expandBraces(text)
+    : { variants: [text], capped: /\{[^{}]*,[^{}]*\}/.test(text) };
+
+/**
+ * A command line with its braces expanded as a shell does it: every word of its own, side by side
+ * (`a{b,c} d` is `ab ac d`). The combinations of several words are not lines a shell can make.
+ */
+function expandWords(line: string): { variants: string[]; capped: boolean } {
+  let capped = false;
+  let size = 0;
+  const out = line.replace(/\S*\{\S*/g, (word) => {
+    if (word.length > MAX_BRACE_TEXT || size > MAX_SCAN) {
+      capped = true;
+      return word;
+    }
+    const words = expandBraces(word);
+    capped ||= words.capped;
+    const text = words.variants.join(" ");
+    size += text.length;
+    return text;
+  });
+  // What is left has a space in it: quoted, as in JavaScript (`const {a, b} = x`).
+  const rest = expandAll(out);
+  return { variants: rest.variants, capped: capped || rest.capped };
 }
 
 /**
@@ -670,8 +701,8 @@ interface Context {
   /** The CLI entry files (with and without extension), to resolve tokens against. */
   cli?: ProtectedPaths;
   cliAbsolute: string[];
-  /** The directories the call's `cwd` params name. */
-  cwds: Set<string>;
+  /** The directory the call is judged from: the workspace, then each `cwd` it names. */
+  start: string;
   /** Where Consent Layer is installed (from the CLI entry files): its code must not be loaded. */
   installRoots: string[];
   /** Protected paths outside the workspace (the keys): a path that holds one is asked about. */
@@ -687,13 +718,13 @@ interface Context {
   packages: PackageNames;
 }
 
-function context(spec?: ProtectedPaths, cwds: string[] = []): Context {
+function context(spec?: ProtectedPaths): Context {
   if (!spec)
     return {
       needles: [],
       protectedAbsolute: [],
       cliAbsolute: [],
-      cwds: new Set(),
+      start: "/",
       installRoots: [],
       bareNames: new Set(),
       pathTokens: 0,
@@ -734,13 +765,7 @@ function context(spec?: ProtectedPaths, cwds: string[] = []): Context {
       ? { ...spec, paths: cliFiles.map((path) => ({ path, label: RUNS_CLI })) }
       : undefined,
     cliAbsolute: cliFiles.map((f) => f.toLowerCase()),
-    cwds: new Set(
-      cwds
-        .flatMap((cwd) =>
-          expandHome(cwd.replace(HOME_VAR, spec.home_dir), spec),
-        )
-        .map((cwd) => resolve(base, cwd)),
-    ),
+    start: base,
     // `<root>/apps/api/dist/approve.js`
     installRoots: [
       ...new Set(
@@ -824,24 +849,22 @@ function runsLater(
 const MAX_DIRS = 16;
 
 /**
- * Every directory a command's relative paths may be resolved from: the workspace, the call's `cwd`
- * params, and each `cd` or `pushd` target taken from every directory so far (a cd may fail, run in
- * a subshell or not run at all, so none replaces another). Capped at MAX_DIRS, with a note.
+ * Every directory a command's relative paths may be resolved from: the one it starts in, and each
+ * `cd` or `pushd` target taken from every directory so far (a cd may fail, run in a subshell or not
+ * run at all, so none replaces another). Capped at MAX_DIRS, with a note.
  */
 function directoriesOf(
   form: string,
   spec: ProtectedPaths,
-  cwds: Set<string>,
+  start: string,
   note: (what: string) => void,
 ): string[] {
-  const dirs = new Set([resolve(spec.base_dir), ...cwds]);
+  const dirs = new Set([start]);
   const tooMany = () => {
     if (dirs.size <= MAX_DIRS) return undefined;
     note("couldn't follow every cd");
     return [...dirs].slice(0, MAX_DIRS);
   };
-  const cut = tooMany();
-  if (cut) return cut;
   for (const segment of form.split(/[;&|()`\n]+/)) {
     const words = segment
       .trim()
@@ -884,6 +907,7 @@ function judgeCommand(
   name: string,
   ctx: Context,
   notes: Set<string>,
+  expand = expandAll,
 ): string | undefined {
   const note = (what: string) =>
     notes.add(`${name} ${what}, needs your review`);
@@ -894,10 +918,7 @@ function judgeCommand(
   const { spec } = ctx;
   const kept = joinLines(clean(text));
   const plain = decoded(kept, spec);
-  const expanded =
-    plain.length <= MAX_BRACE_TEXT
-      ? expandBraces(plain)
-      : { variants: [plain], capped: /\{[^{}]*,[^{}]*\}/.test(plain) };
+  const expanded = expand(plain);
   if (expanded.capped) note("couldn't expand every {…}");
   const forms = [kept, ...expanded.variants];
   ctx.scanned += forms.reduce((n, f) => n + f.length, 0);
@@ -911,7 +932,7 @@ function judgeCommand(
     note(`uses ${tool}, so Consent Layer can't read what it runs`);
   for (const form of forms) {
     const lower = form.toLowerCase();
-    const dirs = spec ? directoriesOf(form, spec, ctx.cwds, note) : ["/"];
+    const dirs = spec ? directoriesOf(form, spec, ctx.start, note) : ["/"];
     const runsInput = runsWhatItReads(form);
     for (const segment of form.split(/[;&|()`\n]+/)) {
       const seg = segment.toLowerCase();
@@ -1178,63 +1199,80 @@ export function checkProtectedCommand(
   if (!command && !writes) return {};
   const { values, capped, lines, cwds } = walk(params);
   const notes = new Set<string>();
-  const short = cwds.filter(({ param, dir }) => {
-    if (Buffer.byteLength(dir) <= MAX_PATH_BYTES) return true;
-    notes.add(`"${param.slice(0, 64)}" ${LONG_PATH}, needs your review`);
-    return false;
-  });
-  const ctx = context(
-    spec,
-    short.map(({ dir }) => dir),
-  );
+  const ctx = context(spec);
+  const named = (param: string) => `"${param.slice(0, 64)}"`;
   for (const param of capped)
     notes.add(
-      `couldn't check every value in "${param.slice(0, 64)}" (too many, or nested too deep), needs your review`,
+      `couldn't check every value in ${named(param)} (too many, or nested too deep), needs your review`,
     );
-  for (const { param, value, isPath } of values) {
-    const name = `"${param.slice(0, 64)}"`;
-    if (value.length > MAX_SCAN) {
+  for (const { param, value } of values)
+    if (value.length > MAX_SCAN)
       notes.add(
-        `${name} is longer than 64 KB, so Consent Layer did not read it, needs your review`,
+        `${named(param)} is longer than 64 KB, so Consent Layer did not read it, needs your review`,
       );
-      continue;
-    }
-    if (writes) {
+  const read = values.filter(({ value }) => value.length <= MAX_SCAN);
+  if (writes) {
+    for (const { param, value, isPath } of read) {
       const later = isPath ? runsLater(value, spec, ctx.targets) : undefined;
       if (later)
         notes.add(
-          `${name} writes ${later}, which runs commands later, needs your review`,
+          `${named(param)} writes ${later}, which runs commands later, needs your review`,
         );
       const what = isPath ? undefined : judgeContent(value, ctx);
       if (what)
-        notes.add(`${name} writes text that ${what}, needs your review`);
+        notes.add(
+          `${named(param)} writes text that ${what}, needs your review`,
+        );
+    }
+    return notes.size > 0 ? { review: [...notes] } : {};
+  }
+  // The workspace first: a `cwd` adds places, and takes none of the workspace's share of the limits.
+  const starts = new Set([ctx.start]);
+  for (const { param, dir } of spec ? cwds : []) {
+    if (Buffer.byteLength(dir) > MAX_PATH_BYTES) {
+      notes.add(`${named(param)} ${LONG_PATH}, needs your review`);
       continue;
     }
-    const what = judgeCommand(value, name, ctx, notes);
-    if (what) return { hit: { param, what } };
-    for (const blob of blobs(clean(value))) {
-      notes.add(`couldn't read an encoded value in ${name}, needs your review`);
-      const inside = judgeCommand(
-        Buffer.from(blob, "base64").toString("utf8"),
-        name,
-        ctx,
-        notes,
-      );
-      if (inside) return { hit: { param, what: inside } };
+    for (const form of expandHome(dir.replace(HOME_VAR, spec!.home_dir), spec!))
+      starts.add(resolve(ctx.start, form));
+    if (starts.size > MAX_DIRS) {
+      notes.add(`${named(param)} couldn't follow every cd, needs your review`);
+      break;
     }
   }
-  if (writes) return notes.size > 0 ? { review: [...notes] } : {};
-  // The same words once more, as the one command they make: they get their own path words.
-  ctx.pathTokens = 0;
-  for (const { param, line } of lines) {
-    const name = `"${param.slice(0, 64)}" with its arguments`;
-    const more = new Set<string>();
-    const what = judgeCommand(line, name, ctx, more);
-    if (what) return { hit: { param, what } };
-    // Only what no string of it was asked about on its own.
-    for (const note of more)
-      if (![...notes].some((had) => had.endsWith(note.slice(name.length))))
-        notes.add(note);
+  for (const start of starts) {
+    ctx.start = start;
+    ctx.pathTokens = 0;
+    ctx.scanned = 0;
+    for (const { param, value } of read) {
+      const name = named(param);
+      const what = judgeCommand(value, name, ctx, notes);
+      if (what) return { hit: { param, what } };
+      for (const blob of blobs(clean(value))) {
+        notes.add(
+          `couldn't read an encoded value in ${name}, needs your review`,
+        );
+        const inside = judgeCommand(
+          Buffer.from(blob, "base64").toString("utf8"),
+          name,
+          ctx,
+          notes,
+        );
+        if (inside) return { hit: { param, what: inside } };
+      }
+    }
+    // The same words once more, each command with its args as the one line they make.
+    for (const { param, line } of lines) {
+      const name = `${named(param)} with its arguments`;
+      const more = new Set<string>();
+      ctx.pathTokens = 0;
+      const what = judgeCommand(line, name, ctx, more, expandWords);
+      if (what) return { hit: { param, what } };
+      // Only what no string of it was asked about on its own.
+      for (const note of more)
+        if (![...notes].some((had) => had.endsWith(note.slice(name.length))))
+          notes.add(note);
+    }
   }
   return notes.size > 0 ? { review: [...notes] } : {};
 }
