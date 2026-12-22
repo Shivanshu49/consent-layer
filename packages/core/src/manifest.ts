@@ -1,6 +1,7 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { readBoundedAsync } from "./read-bounded.js";
 
 // Mirrors spec/action-manifest.schema.json. manifest.test.ts checks both accept and reject the same inputs.
 
@@ -67,7 +68,7 @@ export async function loadManifests(
   for (const file of files) {
     let data: unknown;
     try {
-      data = JSON.parse(await readFile(join(dir, file), "utf8"));
+      data = JSON.parse(await readBoundedAsync(join(dir, file)));
     } catch (err) {
       issues.push(
         `${file}: invalid JSON (${err instanceof Error ? err.message : String(err)})`,

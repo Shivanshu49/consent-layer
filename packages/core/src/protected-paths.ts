@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { lstatSync, readlinkSync } from "node:fs";
 import { userInfo } from "node:os";
 import {
   basename,
@@ -11,6 +11,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { tokenize } from "./manifest.js";
+import { readBounded } from "./read-bounded.js";
 import { isContentKey } from "./redact.js";
 
 export const POLICY_SAVE_FILE = ".consent.config.json.save";
@@ -220,11 +221,12 @@ const TILDE_USER = /^~([A-Za-z_][A-Za-z0-9_.-]*\$?)(?=[/\\]|$)/;
 
 // ponytail: read once per process; a user added later needs a restart to be looked up here.
 let passwd: Map<string, string> | undefined;
+const MAX_PASSWD = 16 * 1024 * 1024;
 function passwdHome(user: string): string | undefined {
   if (!passwd) {
     passwd = new Map();
     try {
-      for (const line of readFileSync("/etc/passwd", "utf8").split("\n")) {
+      for (const line of readBounded("/etc/passwd", MAX_PASSWD).split("\n")) {
         const fields = line.split(":");
         if (fields[0] && fields[5]) passwd.set(fields[0], fields[5]);
       }
@@ -348,6 +350,8 @@ function fileUrlPath(value: string): string | undefined {
   }
 }
 
+type Reachable = { paths: string[]; unresolved?: string } | { refuse: string };
+
 /**
  * Every absolute form a value may reach: as written and trimmed, `\` as `/`, `~` and `~name`
  * expanded, `file:` turned into its path; each both normalised first (as Node's path.resolve() and
@@ -356,8 +360,24 @@ function fileUrlPath(value: string): string | undefined {
 function reachable(
   value: string,
   spec: ProtectedPaths,
+  cache: TargetCache,
+): Reachable {
+  // One home directory per check, so the folder and the value are the whole question.
+  const key = `${spec.base_dir}\0${value}`;
+  let known = cache.reachable.get(key);
+  if (!known)
+    cache.reachable.set(
+      key,
+      (known = workOutReachable(value, spec, cache.links)),
+    );
+  return known;
+}
+
+function workOutReachable(
+  value: string,
+  spec: ProtectedPaths,
   links: TargetCache["links"],
-): { paths: string[]; unresolved?: string } | { refuse: string } {
+): Reachable {
   const raw = value.replace(INVISIBLE, "");
   const forms = new Set([raw, raw.trim(), raw.replace(/\\/g, "/")]);
   const out = new Set<string>();
@@ -399,10 +419,13 @@ type Targets = { path: string; label: string; secret: boolean }[];
 export interface TargetCache {
   targets: WeakMap<ProtectedPaths["paths"], Map<string, Targets>>;
   links: Map<string, string | null>;
+  /** What reachable() found, by `base_dir` and value: rule 1c asks several times about one word. */
+  reachable: Map<string, Reachable>;
 }
 export const newTargetCache = (): TargetCache => ({
   targets: new WeakMap(),
   links: new Map(),
+  reachable: new Map(),
 });
 
 function targetsOf(spec: ProtectedPaths, cache: TargetCache): Targets {
@@ -433,7 +456,7 @@ export function pathForms(
   spec: ProtectedPaths,
   cache: TargetCache = newTargetCache(),
 ): string[] {
-  const r = reachable(value, spec, cache.links);
+  const r = reachable(value, spec, cache);
   return "refuse" in r ? [] : r.paths;
 }
 
@@ -455,7 +478,7 @@ export function pathReach(
   spec: ProtectedPaths,
   cache: TargetCache = newTargetCache(),
 ): PathReach {
-  const r = reachable(value, spec, cache.links);
+  const r = reachable(value, spec, cache);
   if ("refuse" in r) return { refuse: r.refuse };
   const targets = targetsOf(spec, cache);
   let holds: PathReach["holds"];

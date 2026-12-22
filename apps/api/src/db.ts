@@ -605,10 +605,20 @@ export async function openRuntimeDb(
   try {
     // session_user is who logged in. current_user can be another role (the URL's or PGOPTIONS'
     // `-c role=`, ALTER ROLE or ALTER DATABASE ... SET role) and is undone by RESET ROLE.
-    // "member" also covers a role that only has to SET ROLE.
+    // "member" also covers a role that only has to SET ROLE, through others too, and a superuser
+    // is a member of every role. The two pg_ roles reach the server's own account (COPY ... PROGRAM,
+    // or a file it runs or trusts), which is a superuser. A schema's owner can drop its tables.
     const { rows } = await db.execute<{ plain: boolean }>(
       sql`select current_user = session_user
-        and not (select rolsuper from pg_roles where rolname = session_user)
+        and not exists (
+          select 1 from pg_roles
+          where (rolsuper
+              or rolname in ('pg_execute_server_program', 'pg_write_server_files'))
+            and pg_has_role(session_user, oid, 'member'))
+        and not exists (
+          select 1 from pg_namespace
+          where nspname in ('public', 'drizzle')
+            and pg_has_role(session_user, nspowner, 'member'))
         and not exists (
           select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
           where n.nspname in ('public', 'drizzle') and c.relkind in ('r', 'p')
@@ -616,7 +626,7 @@ export async function openRuntimeDb(
     );
     if (rows[0]?.plain !== true)
       throw new Error(
-        "The role in database.url must be the plain runtime role. This one is a superuser, owns the tables or can act as their owner, or acts as another role: it could switch off the audit log's protection (docs/api.md, Two database roles).",
+        "The role in database.url must be the plain runtime role. This one is a superuser or can become one, can run programs or write files as the database server, owns the tables or a schema or can act as their owner, or acts as another role: it could switch off the audit log's protection (docs/api.md, Two database roles).",
       );
     if (await pendingMigrations(db, MIGRATIONS))
       throw new Error(

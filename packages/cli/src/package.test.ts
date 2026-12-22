@@ -8,7 +8,7 @@ it("ships one executable without requiring private workspace packages", () => {
   const pkg: unknown = JSON.parse(readFileSync(file, "utf8"));
   expect(pkg).toMatchObject({
     name: "consent-layer",
-    bin: { "consent-layer": "dist/cli.mjs" },
+    bin: { "consent-layer": "dist/consent-layer.mjs" },
     files: ["dist"],
   });
   expect(pkg).not.toHaveProperty("dependencies");

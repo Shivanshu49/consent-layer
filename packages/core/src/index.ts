@@ -10,6 +10,7 @@ export * from "./policy-set.js";
 export * from "./prompt.js";
 export * from "./protected-commands.js";
 export * from "./protected-paths.js";
+export * from "./read-bounded.js";
 export * from "./redact.js";
 export * from "./api.js";
 export * from "./lifecycle.js";

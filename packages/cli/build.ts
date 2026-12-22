@@ -4,16 +4,21 @@ import {
   cpSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 
+// The package ships everything in dist: leave nothing from an older build there.
+rmSync("dist", { recursive: true, force: true });
+
 // npx can evict the package after it exits. Each gateway must run with only Node and its manifests.
 const { metafile } = await build({
   metafile: true,
   entryPoints: {
-    cli: "src/cli.ts",
+    // Its name is what rule 1c knows it by (core protected-commands.ts).
+    "consent-layer": "src/consent-layer.ts",
     gateway: "../gateway/dist/main.js",
     "protected-checks": "../core/dist/protected-checks.js",
   },
@@ -27,7 +32,7 @@ const { metafile } = await build({
     js: 'import { createRequire as nodeRequire } from "node:module"; const require = nodeRequire(import.meta.url);',
   },
 });
-chmodSync("dist/cli.mjs", 0o755);
+chmodSync("dist/consent-layer.mjs", 0o755);
 copyFileSync("../../LICENSE", "dist/LICENSE");
 cpSync("../gateway/manifests", "dist/manifests", { recursive: true });
 

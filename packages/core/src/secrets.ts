@@ -8,12 +8,13 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
 import { tokenize } from "./manifest.js";
+import { readBounded } from "./read-bounded.js";
 import { looksSecret, maskCredentialText } from "./redact.js";
 
 const BASE64_32_BYTES = /^[A-Za-z0-9+/]{43}=$/;
@@ -358,6 +359,11 @@ export function readSecretFile(
   path: string,
   uid: number | undefined = process.getuid?.(),
 ): string {
+  const cannotRead = (err: unknown) =>
+    new Error(
+      `${name}: cannot read ${path} (${err instanceof Error ? err.message : String(err)})`,
+      { cause: err },
+    );
   let mode: number;
   let owner: number;
   try {
@@ -365,10 +371,7 @@ export function readSecretFile(
     if (!stat.isFile()) throw new Error("not a regular file");
     ({ mode, uid: owner } = stat);
   } catch (err) {
-    throw new Error(
-      `${name}: cannot read ${path} (${err instanceof Error ? err.message : String(err)})`,
-      { cause: err },
-    );
+    throw cannotRead(err);
   }
   if (uid !== undefined && owner !== uid)
     throw new Error(
@@ -378,7 +381,12 @@ export function readSecretFile(
     throw new Error(
       `${name}: ${path} is readable by other users; run chmod 600 ${path}`,
     );
-  const value = readFileSync(path, "utf8").trim();
+  let value: string;
+  try {
+    value = readBounded(path).trim();
+  } catch (err) {
+    throw cannotRead(err);
+  }
   if (!value) throw new Error(`${name}: ${path} is empty`);
   return value;
 }

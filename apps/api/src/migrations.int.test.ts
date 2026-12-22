@@ -440,6 +440,91 @@ describe("the API in a container", () => {
     await (await openRuntimeDb(runtime(url))).close();
   });
 
+  it("refuses a role that can become a superuser, directly or through another role", async () => {
+    const url = await freshDatabase();
+    const id = randomBytes(4).toString("hex");
+    await migrateDb(runtime(url), url.toString());
+    await admin(
+      `create role boss_${id} superuser; create role team_${id} in role boss_${id}`,
+    );
+    for (const [name, how] of [
+      ["direct", `in role boss_${id}`],
+      ["through", `in role team_${id}`],
+      ["noinherit", `noinherit in role boss_${id}`],
+    ] as const) {
+      const role = `${name}_${id}`;
+      await admin(`create role ${role} login password 'pw' ${how}`);
+      // It is no superuser when it logs in: one SET ROLE makes it one.
+      await expect(openRuntimeDb(as(url, role, "pw")), name).rejects.toThrow(
+        /plain runtime role/,
+      );
+    }
+    await (await openRuntimeDb(runtime(url))).close();
+  });
+
+  /** A runtime role of its own that the API starts with, and what makes it more than that. */
+  const refusedOnce = async (url: URL, change: (role: string) => string) => {
+    const role = `role_${randomBytes(4).toString("hex")}`;
+    await admin(`create role ${role} login noinherit password 'pw'`);
+    const login = as(url, role, "pw");
+    await migrateDb(login, url.toString());
+    await (await openRuntimeDb(login)).close();
+    await admin(change(role), url);
+    await expect(openRuntimeDb(login), change("role")).rejects.toThrow(
+      /plain runtime role/,
+    );
+    return login;
+  };
+
+  it("refuses a role that can run programs or write files as the server", async () => {
+    const url = await freshDatabase();
+    for (const strong of [
+      "pg_execute_server_program",
+      "pg_write_server_files",
+    ]) {
+      await refusedOnce(url, (role) => `grant ${strong} to ${role}`);
+      await refusedOnce(
+        url,
+        (role) =>
+          `create role team_${role} in role ${strong}; grant team_${role} to ${role}`,
+      );
+    }
+  });
+
+  it("refuses a role that can act as the owner of either schema, which can drop its tables", async () => {
+    const url = await freshDatabase();
+    const database = pg.escapeIdentifier(url.pathname.slice(1));
+    // Whoever owns the database is pg_database_owner, which owns public (Postgres 15 and later).
+    const owner = await refusedOnce(
+      url,
+      (role) => `alter database ${database} owner to ${role}`,
+    );
+    // The tables are not its own. What it could do all the same:
+    await admin("begin; drop table audit_events cascade; rollback", owner);
+    await refusedOnce(
+      url,
+      (role) =>
+        `create role owner_${role}; alter database ${database} owner to owner_${role}; grant owner_${role} to ${role}`,
+    );
+    await admin(`alter database ${database} owner to ${url.username}`);
+    for (const schema of ["public", "drizzle"])
+      await refusedOnce(
+        url,
+        (role) => `alter schema ${schema} owner to ${role}`,
+      );
+  });
+
+  it("starts with the role v0.1.0 made, by its own script", async () => {
+    // v0.1.0's infra/postgres-init/10-runtime-role.sh, then its API: the owner migrates and grants.
+    const url = await freshDatabase();
+    const role = `v010_${randomBytes(4).toString("hex")}`;
+    await admin(`CREATE ROLE ${role} LOGIN PASSWORD 'pw'`, url);
+    const login = as(url, role, "pw");
+    await (await openDb(login, url.toString())).close();
+    await migrateDb(login, url.toString());
+    await (await openRuntimeDb(login)).close();
+  });
+
   it("starts after the migration step and holds, approves and hands out an action", async () => {
     const t = await startTestApi({
       freshDatabase: true,

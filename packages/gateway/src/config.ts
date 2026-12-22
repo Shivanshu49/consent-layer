@@ -1,5 +1,4 @@
 import { unwatchFile, watchFile } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -22,6 +21,7 @@ import {
   forwarderSecretFile,
   vapidKeyFile,
   keyDirectory,
+  readBoundedAsync,
   readSecretFile,
   secretsInConfig,
   serviceSecretFile,
@@ -40,9 +40,11 @@ export const CLI_FILES = [
   "consent-migrate.js",
   // consent-setup.js's old name: a build leaves the old file in dist, and it still runs.
   "setup.js",
-].map((f) =>
-  fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
-);
+]
+  .map((f) => `apps/api/dist/${f}`)
+  // The npm package's command.
+  .concat("packages/cli/dist/consent-layer.mjs")
+  .map((f) => fileURLToPath(new URL(`../../../${f}`, import.meta.url)));
 
 /** Manifests shipped with the gateway for servers named `filesystem` and `github`. */
 export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
@@ -76,7 +78,7 @@ export async function loadConfig(
   const file = resolve(path);
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(file, "utf8"));
+    raw = JSON.parse(await readBoundedAsync(file));
   } catch (err) {
     // JSON.parse messages quote the file's text, which may hold tokens: never pass them on.
     const detail =

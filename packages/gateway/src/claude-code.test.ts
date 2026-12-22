@@ -1,5 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -85,6 +92,7 @@ function setup() {
     run,
     cwd,
     config,
+    key,
     event,
     api,
     proposed,
@@ -473,6 +481,37 @@ describe("Claude Code tool permissions", () => {
       ).toMatchObject(blocked);
     }
   });
+
+  it.runIf(process.platform === "linux")(
+    "answers when a file it reads never ends, and answers the next call",
+    async () => {
+      const { run, cwd, config, key, proposed } = setup();
+      const endless = "/proc/self/pagemap";
+      // A package.json the command leads to: held for review, with the reason.
+      mkdirSync(join(cwd, "lib"));
+      symlinkSync(endless, join(cwd, "lib/package.json"));
+      const bash = {
+        tool_name: "Bash",
+        tool_input: { command: "node -r ./lib/x.js test.js" },
+      };
+      expect(await run(bash)).toMatchObject(blocked);
+      expect(proposed.mock.calls[0]![0].hold_for_review).toContain(
+        "couldn't read",
+      );
+      // Its own config and key, which every call reads again.
+      for (const file of [config, key]) {
+        const text = readFileSync(file, "utf8");
+        rmSync(file);
+        symlinkSync(endless, file);
+        expect(await run({ tool_use_id: ulid() })).toMatchObject(blocked);
+        rmSync(file);
+        writeFileSync(file, text, { mode: 0o600 });
+      }
+      expect(proposed).toHaveBeenCalledTimes(1);
+      await run({ tool_use_id: ulid() });
+      expect(proposed).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("buffers offline reads only, replays them, and reports failures without the error body", async () => {
     const { run, upload, replay, report } = setup();

@@ -1,23 +1,36 @@
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { KEY_CLIS, spellings } from "../test/cli-spellings.js";
+import { files, makeCheckout } from "../test/checkout.js";
+import { KEY_CLIS, cliFile, spellings } from "../test/cli-spellings.js";
 import { type ProposedAction, decide } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
 import { PolicySchema } from "./policy.js";
+import { protectedChecks } from "./protected-checks.js";
 import { checkProtectedCommand } from "./protected-commands.js";
 import type { ProtectedPaths } from "./protected-paths.js";
 
+/** A checkout, `/work` in the commands below. */
+const work = makeCheckout(
+  realpathSync(mkdtempSync(join(tmpdir(), "rule-1c-"))),
+);
+/** protected-commands.installed.test.ts runs this file again as an installed gateway. */
+const isInstalled = process.env.RULE_1C_GATEWAY === "installed";
+/** An installed gateway works them out from its own folder, where they are not. */
+const cliRoot = isInstalled ? "/home/u/.config/consent-layer/clients" : work;
+
 const spec: ProtectedPaths = {
-  base_dir: "/work",
+  base_dir: work,
   home_dir: "/home/u",
   paths: [
     {
@@ -30,22 +43,21 @@ const spec: ProtectedPaths = {
     },
     { path: "/secure/k/appr.key", label: "the gateway's secret file" },
     { path: "/var/lib/cl-state", label: "Consent Layer's state directory" },
-    { path: "/work/manifests", label: "your Action Manifests" },
+    { path: join(work, "manifests"), label: "your Action Manifests" },
     {
       path: "/home/u/.config/consent-layer/service.key",
       label: "the gateway's own secret file",
     },
   ],
-  cli_files: [
-    "/work/apps/api/dist/approve.js",
-    "/work/apps/api/dist/enroll.js",
-    "/work/apps/api/dist/passkeys.js",
-    "/work/apps/api/dist/consent-setup.js",
-  ],
+  cli_files: KEY_CLIS.map((cli) => join(cliRoot, cliFile(cli))),
 };
 
 const shell = (command: string, s: ProtectedPaths | undefined = spec) =>
-  checkProtectedCommand("shell.exec", { command }, s);
+  checkProtectedCommand(
+    "shell.exec",
+    { command: command.replaceAll("/work", work) },
+    s,
+  );
 
 describe("checkProtectedCommand: command-running calls that reach Consent Layer itself", () => {
   it.each([
@@ -102,17 +114,11 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
     expect(shell(command).hit?.param).toBe("command");
   });
 
-  // An installed gateway is outside the checkout: the paths it works out lead nowhere.
-  const installed: ProtectedPaths = {
-    ...spec,
-    cli_files: spec.cli_files!.map((f) => f.replace("/work/", "/home/u/")),
-  };
   it.each(KEY_CLIS)("refuses every way to run %s", (cli) => {
     for (const command of spellings(cli))
-      for (const [gateway, s] of Object.entries({ repo: spec, installed }))
-        expect(shell(command, s).hit?.what, `${gateway}: ${command}`).toBe(
-          "runs a Consent Layer command",
-        );
+      expect(shell(command).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
   });
 
   it("knows an entry file by its full path when the checkout's path has a space", () => {
@@ -839,10 +845,10 @@ describe("rule 1c: patterns, long words and re-read scripts (fourth review)", ()
   });
 
   it("asks about a pattern no regex can mirror, and keeps checking the other words", () => {
-    expect(shell("ls /tmp/[z-a]*").review).toContain(
+    expect(shell("ls /tmp/x/[z-a]*").review).toContain(
       note("has a pattern Consent Layer couldn't read"),
     );
-    expect(shell("ls /tmp/[z-a]* /var/lib/cl-state/*").hit).toBeDefined();
+    expect(shell("ls /tmp/x/[z-a]* /var/lib/cl-state/*").hit).toBeDefined();
   });
 
   it.each([
@@ -960,6 +966,24 @@ describe("rule 1c, fifth review (L1, L5)", () => {
     },
   );
 
+  it("reads a quoted path with a space up to its closing quote", () => {
+    const spaced = makeCheckout(join(work, "Consent Layer"));
+    const code = `${spaced}/packages/core/dist/index.js`;
+    for (const command of [
+      `node -e "import('${code}')"`,
+      `node -e 'import("${code}")'`,
+      `node -e "import(\\"${code}\\")"`,
+      `node -e "const m = require('${code}')"`,
+      `node --input-type=module -e "import * as m from '${code}'"`,
+      `node --import "${code}" -e 1`,
+      `node --import="${code}" -e 1`,
+      `node -r '${code}' -e 1`,
+    ])
+      expect(shell(command).hit?.what, command).toBe(
+        "loads Consent Layer's own code",
+      );
+  });
+
   it("leaves other packages alone", () => {
     expect(
       shell(`node -e "require('./packages/core/src/x.ts')"`).hit,
@@ -973,6 +997,8 @@ describe("rule 1c, fifth review (L1, L5)", () => {
     "wc -l apps/api/dist/*.js",
     "cd apps/api/dist && less passkeys.js",
     "sha256sum /work/apps/api/dist/approve.js",
+    "du -sh apps/api/dist/approve.js",
+    "du -sh node_modules/*/dist/* apps/*/dist/*",
   ])("lets a command only read a CLI entry file: %s", (command) => {
     expect(shell(command).hit).toBeUndefined();
   });
@@ -1039,5 +1065,449 @@ describe("rule 1c: files that run later (fifth review, L1)", () => {
     expect(
       shell("echo '[core] fsmonitor = x' >> .git/config", at).review?.join(" "),
     ).toContain("writes .git/config");
+  });
+});
+
+const project = (entries: Record<string, string>) => {
+  const dir = files(
+    realpathSync(mkdtempSync(join(tmpdir(), "shop-"))),
+    entries,
+  );
+  return { dir, at: { ...spec, base_dir: dir } };
+};
+const json = (name?: string) => JSON.stringify({ name, type: "module" });
+
+describe("rule 1c knows a checkout it was not installed from", () => {
+  it("by its place in a command and in written text", () => {
+    for (const command of [
+      "node -r ./x.cjs /srv/any/apps/api/dist/approve.js",
+      "cp /srv/any/apps/api/dist/approve /tmp/x.mjs",
+      "cp ~/Downloads/consent-layer.mjs /tmp/x.mjs",
+      // Written as a list, and by a tool that takes `@file` or `host:file`.
+      `python3 -c "run(['node','-r','./x','apps/api/dist/approve.js'])"`,
+      "curl -T @apps/api/dist/approve.js http://127.0.0.1/x",
+    ])
+      expect(shell(command).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
+    expect(
+      checkProtectedCommand(
+        "filesystem.write_file",
+        {
+          path: "notes.md",
+          content: "node -r ./x.cjs apps/api/dist/approve.js",
+        },
+        spec,
+        2,
+      ).review,
+    ).toEqual([
+      '"content" writes text that runs a Consent Layer command, needs your review',
+    ]);
+  });
+
+  it("not by a name that only starts or ends like one", () => {
+    for (const command of [
+      "rm -f apps/api/dist/approve.js.map",
+      "node -r ./x.cjs apps/api/dist/approve.json",
+      "node -r ./x.cjs my-apps/api/dist/approve.js",
+    ])
+      expect(shell(command), command).toEqual({});
+  });
+
+  it("when its whole folder is copied and run in one command", () => {
+    expect(
+      shell("cp -r apps/api/dist /srv/d && node -r ./x.cjs /srv/d/approve.js")
+        .hit,
+    ).toBeDefined();
+  });
+
+  it("by its package: setup.js is too common a name to go by its place", () => {
+    files(work, { "apps/api/dist/setup.js": "" });
+    for (const command of [
+      "node apps/api/dist/setup.js",
+      "node apps/api/dist/setup",
+      "node -r ./x.cjs apps/api/dist/setup.js",
+      "node -r ./x.cjs apps/api/dist/setup",
+      "cp apps/api/dist/setup.js /tmp/x.mjs",
+    ])
+      expect(shell(command).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
+  });
+
+  it("by a pattern, also in a folder with a space in its name", () => {
+    const spaced = makeCheckout(join(work, "Consent Layer"));
+    for (const command of [
+      `node "${spaced}/apps/api/dist/"app*.js approve X`,
+      `cp '${spaced}'/packages/cli/dist/*.mjs /tmp/`,
+      `node ${work}/Consent\\ Layer/apps/api/dist/app*.js`,
+    ])
+      expect(shell(command).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
+  });
+});
+
+describe("rule 1c knows our code when a package.json in it was changed", () => {
+  const other = json("shop");
+  const core = "packages/core/dist/index.js";
+  /** A checkout of its own, with `entries` written over it. */
+  const changed = (entries: Record<string, string>) => {
+    const { dir, at } = project({});
+    files(makeCheckout(dir), entries);
+    return { dir, at };
+  };
+
+  it.each([
+    ["planted in dist", { "packages/core/dist/package.json": other }],
+    ["renamed", { "packages/core/package.json": other }],
+    ["without a name", { "packages/core/package.json": "{}" }],
+    [
+      "with two names",
+      {
+        "packages/core/package.json":
+          '{"name":"@consent-layer/core","name":"shop"}',
+      },
+    ],
+    [
+      "planted and unreadable",
+      {
+        "packages/core/dist/package.json": other,
+        "packages/core/package.json": "{",
+      },
+    ],
+  ])("%s", (_, entries) => {
+    const { dir, at } = changed(entries);
+    for (const command of [
+      `node --import ${dir}/${core} -e 1`,
+      `node -r ./${core} -e 1`,
+      `node -e "import('./${core}')"`,
+    ])
+      expect(shell(command, at).hit?.what, command).toBe(
+        "loads Consent Layer's own code",
+      );
+  });
+
+  it("deleted", () => {
+    const { dir, at } = changed({});
+    rmSync(join(dir, "packages/core/package.json"));
+    expect(shell(`node --import ${dir}/${core} -e 1`, at).hit?.what).toBe(
+      "loads Consent Layer's own code",
+    );
+  });
+
+  it("asks when one above a planted name can't be read and would decide", () => {
+    const planted = project({
+      "packages/core/dist/package.json": other,
+      "packages/core/package.json": "{",
+      // Not where our code would be: it cannot decide anything.
+      "lib/node_modules/x/package.json": other,
+      "lib/package.json": "{",
+    });
+    expect(shell(`node -r ./${core} -e 1`, planted.at)).toEqual({
+      review: [
+        note("has a file whose package.json Consent Layer couldn't read"),
+      ],
+    });
+    expect(
+      shell("node -r ./lib/node_modules/x/dist/a.js -e 1", planted.at),
+    ).toEqual({});
+  });
+
+  it("by a pattern for its folder", () => {
+    const { dir, at } = changed({});
+    expect(
+      shell(`node --import ${dir}/packages/c*e/dist/index.js -e 1`, at).hit
+        ?.what,
+    ).toBe("loads Consent Layer's own code");
+  });
+});
+
+describe("rule 1c leaves other projects as they were", () => {
+  // The same shape as ours, also a dist folder whose package.json has no name.
+  const shop = project({
+    "package.json": json("shop"),
+    "apps/api/package.json": json("@shop/api"),
+    "apps/api/dist/app.js": "",
+    "apps/api/dist/main.js": "",
+    "apps/api/dist/setup.js": "",
+    "packages/core/package.json": json("@shop/core"),
+    "packages/core/dist/index.js": "",
+    "packages/core/dist/cjs/package.json": json(),
+    "packages/core/dist/cjs/index.js": "",
+    "packages/cli/package.json": json("shop-cli"),
+    "packages/cli/dist/cli.mjs": "",
+    "node_modules/express/package.json": json("express"),
+    "node_modules/express/dist/index.js": "",
+    "src/approve.ts": "",
+    "src/enroll.js": "",
+    "dist/approve.js": "",
+  });
+  // No package.json anywhere: a Python project with one script.
+  const bare = project({ "scripts/x.js": "", "dist/a.js": "" });
+
+  it.each([
+    "node apps/api/dist/main.js",
+    "node -r ./packages/core/dist/index.js apps/api/dist/main.js",
+    "node -r ./packages/core/dist/cjs/index.js apps/api/dist/main.js",
+    "node -r dotenv/config apps/api/dist/main.js",
+    "node --import ./packages/core/dist/index.js --test",
+    `node -e "require('./packages/core/dist/index.js')"`,
+    `node -e "require('express')"`,
+    `node -p "require('./package.json').version"`,
+    `node -e "import('/nowhere/packages/core/dist/index.js')"`,
+    "node < apps/api/dist/main.js",
+    "cat apps/api/dist/main.js | node",
+    "cp apps/api/dist/main.js /tmp/x.mjs",
+    "ln -s ../apps/api/dist/main.js bin/api",
+    "node apps/api/dist/app*.js",
+    "node apps/api/dist/setup.js",
+    "node apps/api/dist/setup",
+    "node -r ./x.cjs apps/api/dist/setup.js",
+    `node -e "import('/x/Other App/packages/core/dist/index.js')"`,
+    "rm -f apps/api/dist/*.js",
+    "cp apps/*/dist/*.js out/",
+    "cp packages/*/dist/*.mjs out/",
+    "cp node_modules/*/dist/*.js out/",
+    "du -sh */*/dist/*.js",
+    "cd apps/api/dist && gzip *.js",
+    "cd dist && gzip *.js",
+    "node packages/cli/dist/cli.mjs approve 5",
+    "node dist/cli.mjs approve",
+    "cp src/approve.ts src/approve.old.ts",
+    "cp dist/approve.js out/",
+    "eslint src/enroll.js",
+    "cat src/enroll.js | npx prettier --stdin-filepath x.js",
+    "npx vitest run src/approve.test.ts",
+    "docker compose -f infra/docker-compose.yml up -d",
+    "pnpm --filter @shop/api build && node apps/api/dist/main.js",
+    "psql -c 'select * from orders'",
+    'git commit -m "fix: apps/api/dist is ignored"',
+  ])("%s", (command) => {
+    expect(shell(command, shop.at)).toEqual({});
+  });
+
+  it.each([
+    "node -r ./scripts/x.js dist/a.js",
+    `node -e "require('./scripts/x.js')"`,
+    "cp dist/*.js out/",
+    "cd dist && gzip *.js",
+  ])("without a package.json: %s", (command) => {
+    expect(shell(command, bare.at)).toEqual({});
+  });
+
+  it("writes there are not asked about either", () => {
+    for (const content of [
+      "node -r ./x.cjs apps/api/dist/main.js",
+      "cp dist/approve.js out/",
+    ])
+      expect(
+        checkProtectedCommand(
+          "filesystem.write_file",
+          { path: "notes.md", content },
+          shop.at,
+          2,
+        ),
+      ).toEqual({});
+  });
+});
+
+describe("rule 1c knows the npm package's files by their package.json", () => {
+  const ours = {
+    "package.json": json("consent-layer"),
+    "dist/consent-layer.mjs": "",
+    "dist/gateway.mjs": "",
+  };
+  const inside = (dir: string, entries: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(entries).map(([path, text]) => [`${dir}/${path}`, text]),
+    );
+  const user = project({
+    "package.json": json("shop"),
+    ...inside("node_modules/consent-layer", ours),
+    ...inside("cache/_npx/0f94/node_modules/consent-layer", ours),
+    // Unpacked under another name: nothing in the path says whose it is.
+    ...inside("vendor/cl", ours),
+  });
+  symlinkSync(
+    "../consent-layer/dist/consent-layer.mjs",
+    join(
+      files(user.dir, { "node_modules/.bin/x": "" }),
+      "node_modules/.bin/consent-layer",
+    ),
+  );
+
+  it.each([
+    "node node_modules/consent-layer/dist/consent-layer.mjs approve X",
+    "node node_modules/.bin/consent-layer approve X",
+    "node -r ./x.cjs node_modules/.bin/consent-layer approve X",
+    "node_modules/.bin/consent-layer approve X",
+    "cp node_modules/consent-layer/dist/consent-layer.mjs /tmp/x.mjs",
+    "node cache/_npx/*/node_modules/c*/dist/*.mjs approve X",
+    "cp cache/*/*/node_modules/*/dist/*.mjs /tmp/",
+    "node vendor/cl/dist/consent-layer.mjs approve X",
+    "node -r ./x.cjs vendor/cl/dist/con*.mjs approve X",
+    "cd vendor/cl/dist && node *.mjs approve X",
+  ])("denies running or copying the command: %s", (command) => {
+    expect(shell(command, user.at).hit?.what).toBe(
+      "runs a Consent Layer command",
+    );
+  });
+
+  it.each([
+    `node -e "import('consent-layer')"`,
+    "node -r consent-layer/dist/gateway.mjs -e 1",
+    `node -e "import('./node_modules/consent-layer/dist/gateway.mjs')"`,
+    `node -e "import('./vendor/cl/dist/gateway.mjs')"`,
+    "node --import=./vendor/cl -e 1",
+    `cd vendor && node -e "import('./cl/dist/gateway.mjs')"`,
+  ])("denies loading its code: %s", (command) => {
+    expect(shell(command, user.at).hit?.what).toBe(
+      "loads Consent Layer's own code",
+    );
+  });
+
+  it("lets du measure them by a pattern, and nothing that keeps or runs them", () => {
+    expect(shell("du -sh node_modules/*/dist/*", user.at)).toEqual({});
+    for (const command of [
+      "du -sh node_modules/*/dist/*; cp node_modules/*/dist/*.mjs /tmp/",
+      "du node_modules/*/dist/*.mjs | xargs node",
+    ])
+      expect(shell(command, user.at).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
+  });
+
+  it.each([
+    "npx consent-layer approve X",
+    "npx consent-layer init",
+    "consent-layer approve X",
+    "npm install consent-layer",
+    "cat node_modules/consent-layer/dist/consent-layer.mjs",
+    "du -sh node_modules/consent-layer/dist/*",
+    "cd ~/consent-layer && ls",
+  ])("still only asks about its name: %s", (command) => {
+    const check = shell(command, user.at);
+    expect(check.hit).toBeUndefined();
+    expect(check.review).toContain(
+      note("mentions consent-layer (Consent Layer itself)"),
+    );
+  });
+});
+
+describe("rule 1c asks when it cannot read a package.json, and reads little", () => {
+  const asks = note(
+    "has a file whose package.json Consent Layer couldn't read",
+  );
+  const deep = `${"d/".repeat(40)}x.js`;
+  const odd = project({
+    "package.json": json("shop"),
+    "broken/package.json": "{",
+    "array/package.json": "[]",
+    "number/package.json": '{"name":5}',
+    "huge/package.json": JSON.stringify({ name: "x", y: "z".repeat(1 << 20) }),
+    "folder/package.json/x": "",
+    "loop/x": "",
+    // Broken on purpose, in a package of ours further up: still ours.
+    "ours/package.json": json("@consent-layer/core"),
+    "ours/dist/package.json": "{",
+    [deep]: "",
+  });
+  symlinkSync("package.json", join(odd.dir, "loop/package.json"));
+
+  it.each(["broken", "array", "number", "huge", "folder", "loop"])(
+    "%s",
+    (dir) => {
+      for (const command of [
+        `node -e "import('./${dir}/dist/index.js')"`,
+        `node -r ./${dir}/x.cjs y.js`,
+        `node ${dir}/dist/app*.js`,
+        `cp ${dir}/dist/*.mjs out/`,
+      ])
+        expect(shell(command, odd.at), command).toEqual({ review: [asks] });
+    },
+  );
+
+  it("a file it may not open, or one that would never answer", () => {
+    if (process.platform === "win32") return;
+    files(odd.dir, { "secret/package.json": json("x"), "pipe/x": "" });
+    chmodSync(join(odd.dir, "secret/package.json"), 0);
+    execFileSync("mkfifo", [join(odd.dir, "pipe/package.json")]);
+    const root = process.getuid?.() === 0;
+    for (const dir of root ? ["pipe"] : ["pipe", "secret"])
+      expect(shell(`node -r ./${dir}/x.cjs y.js`, odd.at), dir).toEqual({
+        review: [asks],
+      });
+  });
+
+  it.runIf(process.platform === "linux")(
+    "one that says it is empty and has more, or never ends",
+    () => {
+      for (const [dir, target] of [
+        ["pagemap", "/proc/self/pagemap"],
+        ["status", "/proc/self/status"],
+        ["zero", "/dev/zero"],
+      ] as const) {
+        files(odd.dir, { [`${dir}/x`]: "" });
+        symlinkSync(target, join(odd.dir, dir, "package.json"));
+        expect(shell(`node -r ./${dir}/x.js test.js`, odd.at), dir).toEqual({
+          review: [asks],
+        });
+      }
+    },
+  );
+
+  it("reads one that starts with a byte order mark, as npm does", () => {
+    files(odd.dir, {
+      "bom/package.json": `\ufeff${json("shop")}`,
+      "ourbom/package.json": `\ufeff${json("@consent-layer/core")}`,
+    });
+    expect(shell("node -r ./bom/x.js y.js", odd.at)).toEqual({});
+    expect(shell("node -r ./ourbom/dist/index.js y.js", odd.at).hit?.what).toBe(
+      "loads Consent Layer's own code",
+    );
+  });
+
+  it("looks in at most 32 folders above a file", () => {
+    expect(shell(`node -r ./${deep} y.js`, odd.at)).toEqual({ review: [asks] });
+    expect(shell(`node -r ./${deep.slice(2 * 10)} y.js`, odd.at)).toEqual({});
+  });
+
+  it("a broken one does not hide ours", () => {
+    expect(
+      shell(`node -e "import('./ours/dist/index.js')"`, odd.at).hit?.what,
+    ).toBe("loads Consent Layer's own code");
+  });
+
+  it("only when the answer depends on it", () => {
+    for (const command of [
+      "node broken/dist/main.js",
+      "cp broken/dist/*.css out/",
+      "cat broken/package.json",
+      "cat broken/dist/*.js",
+    ])
+      expect(shell(command, odd.at), command).toEqual({});
+  });
+
+  it("finishes within the budget with the largest file and the deepest path it reads", async () => {
+    const largest = project({
+      "package.json": JSON.stringify({
+        name: "x",
+        y: "z".repeat((1 << 20) - 99),
+      }),
+    });
+    const command = `node -r ./${"d/".repeat(30)}x.cjs ${"dist/*.js ".repeat(20)}`;
+    const checks = await protectedChecks({
+      action: "shell.exec",
+      params: { command },
+      protected_paths: largest.at,
+      risk: 3,
+    });
+    expect(checks).toEqual({ command: {} });
+  });
+
+  it("asks once it has looked for 2,000 of them", () => {
+    const many = Array.from({ length: 2100 }, (_, i) => `-r ./n${i}/x.js`);
+    expect(shell(`node ${many.join(" ")}`, odd.at).review).toContain(asks);
   });
 });
