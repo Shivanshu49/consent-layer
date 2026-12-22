@@ -611,6 +611,8 @@ describe("approver secret and protected paths", () => {
       `CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node ${setup} --rotate approver.pub`,
       "find ~ -name approver.pub -exec cp /tmp/mine.pub {} \\;",
       `node "${setup.replace("consent-setup", "setup")}"`,
+      // The PR 2 reviewer's: a database login of its own from the migration step, on the host.
+      `CONSENT_CONTAINER=1 CONSENT_DATABASE_URL_FILE=/tmp/mine.url unshare -rm sh -c 'mount --bind /tmp/hosts /etc/hosts && exec node ${setup.replace("consent-setup", "consent-migrate")}'`,
     ])
       expect(
         checkProtectedCommand("shell.exec", { command }, spec).hit?.param,

@@ -80,6 +80,8 @@ export interface ApiEnv {
   /** The passkey relying party: the web origins' shared hostname. */
   rpId: string;
   migrationDatabaseUrl?: string;
+  /** Runs in our container (CONSENT_CONTAINER=1): the migration step migrates, never the API. */
+  container?: true;
   askExpiryMs: number;
   leaseMs: number;
   rates: {
@@ -127,6 +129,80 @@ function postgresUrl(name: string, value: string): string {
 }
 
 /**
+ * CONSENT_CONTAINER=1: set by the Dockerfiles of our own images and nothing else (no host command,
+ * `.env.example` or instruction). Without it the API uses both database URLs as they are written.
+ */
+function inContainer(env: NodeJS.ProcessEnv): boolean {
+  const value = env.CONSENT_CONTAINER;
+  if (value !== undefined && value !== "1")
+    throw new Error(
+      "CONSENT_CONTAINER is only for Consent Layer's own container images: unset it",
+    );
+  return value === "1";
+}
+
+/** Postgres on the containers' own network. */
+const CONTAINER_POSTGRES = "consent-layer-postgres:5432";
+
+/**
+ * Setup writes the host's address of Postgres into both URL files. In a container the same file is
+ * used, with only host and port replaced, and only in memory. The rest of the text stays as it is
+ * written, because pg accepts passwords that a URL parser would change. Another server or a socket
+ * is refused, also as an option (`?host=`), which pg prefers over the address.
+ */
+function containerPostgresUrl(name: string, value: string): string {
+  const local =
+    /^(postgres(?:ql)?:\/\/(?:[^/?#]*@)?)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=[/?#]|$)/i;
+  const { searchParams } = new URL(value);
+  if (
+    !local.test(value) ||
+    searchParams.has("host") ||
+    searchParams.has("port")
+  )
+    throw new Error(
+      `${name} must name this machine (127.0.0.1, localhost or [::1]): in containers, Consent Layer uses its own Postgres only`,
+    );
+  return value.replace(local, (_, start: string) => start + CONTAINER_POSTGRES);
+}
+
+export interface MigrationEnv {
+  /** Names the runtime role, and its password if the role has to be created. */
+  databaseUrl: string;
+  migrationDatabaseUrl: string;
+  warnings: string[];
+}
+
+/**
+ * What the migration step reads: the two database URLs and no other secret. Container mode only,
+ * which keeps it from running on the host by mistake. That is not a security boundary: the step
+ * creates the role `database.url` names, and a program running as you can set CONSENT_CONTAINER and
+ * point the fixed hostname at a published Postgres (/etc/hosts in `unshare -rm`). Rule 1c denies
+ * tool calls that name the step.
+ */
+export function loadMigrationEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): MigrationEnv {
+  if (!inContainer(env))
+    throw new Error(
+      "The migration step runs in its container only. Outside it, the API migrates the database when it starts.",
+    );
+  const warnings: string[] = [];
+  const read = (kind: CredentialKind, name: string) =>
+    containerPostgresUrl(
+      name,
+      postgresUrl(name, credential(env, kind, name, warnings)!),
+    );
+  return {
+    databaseUrl: read("database_url", "DATABASE_URL"),
+    migrationDatabaseUrl: read(
+      "migration_database_url",
+      "MIGRATION_DATABASE_URL",
+    ),
+    warnings,
+  };
+}
+
+/**
  * REDIS_URL with the password from its file. A password in REDIS_URL itself is an environment
  * credential (dev flag only). Redis without a password is refused: anything on the machine
  * could rewrite the timers that release held actions.
@@ -169,11 +245,23 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   const result = EnvSchema.safeParse(env);
   if (!result.success)
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
+  const container = inContainer(env);
+  if (
+    container &&
+    (env.MIGRATION_DATABASE_URL !== undefined ||
+      existsSync(credentialFile("migration_database_url", env)))
+  )
+    throw new Error(
+      "The API container must not get the database owner's URL (migration-database.url): the owner can switch off the audit log's protection. Only the migration step gets it.",
+    );
   const warnings: string[] = [];
-  const databaseUrl = postgresUrl(
+  const written = postgresUrl(
     "DATABASE_URL",
     credential(env, "database_url", "DATABASE_URL", warnings)!,
   );
+  const databaseUrl = container
+    ? containerPostgresUrl("DATABASE_URL", written)
+    : written;
   const migration = credential(
     env,
     "migration_database_url",
@@ -283,7 +371,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   if (warning) warnings.push(warning);
   if (env.CONSENT_BROWSER_APPROVALS !== undefined)
     warnings.push(BROWSER_APPROVALS_REMOVED);
-  if (!migrationDatabaseUrl)
+  if (!migrationDatabaseUrl && !container)
     warnings.push(
       "MIGRATION_DATABASE_URL is not set (no migration database URL file): the API runs as the tables' owner, which can disable the audit log's append-only trigger. Use two roles outside development (docs/api.md).",
     );
@@ -304,6 +392,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     webOrigins,
     rpId,
     ...(migrationDatabaseUrl ? { migrationDatabaseUrl } : {}),
+    ...(container ? { container } : {}),
     askExpiryMs: ASK_EXPIRY_SEC * 1000,
     leaseMs: result.data.EXECUTION_LEASE_SEC * 1000,
     rates: {

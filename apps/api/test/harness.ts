@@ -26,6 +26,7 @@ import { ulid } from "ulid";
 import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
+import { migrateDb } from "../src/db.js";
 import type { ApiEnv } from "../src/env.js";
 import type { LLMProvider } from "../src/policy-compiler.js";
 import type { PushTransport } from "../src/push.js";
@@ -174,6 +175,11 @@ export async function startTestApi({
     },
     ...overrides,
   };
+  // As in containers: the migration step runs first, and the API never gets the owner's URL.
+  if (env.container) {
+    await migrateDb(env.databaseUrl, urlFor(database));
+    delete env.migrationDatabaseUrl;
+  }
   let now = Date.now();
   const timers = new StubTimers();
   const api = await createApi(env, {

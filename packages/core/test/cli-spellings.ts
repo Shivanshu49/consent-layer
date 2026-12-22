@@ -1,9 +1,13 @@
-/** Every CLI that reads or writes the approver's keys, by its entry file's name. */
+/**
+ * Every CLI that reads or writes the approver's keys, or can give a role access to the database, by
+ * its entry file's name.
+ */
 export const KEY_CLIS = [
   "approve",
   "enroll",
   "passkeys",
   "consent-setup",
+  "consent-migrate",
 ] as const;
 
 /**

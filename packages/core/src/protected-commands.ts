@@ -35,7 +35,13 @@ const COMMAND_PARAM = new Set([
   "command", "commands", "cmd", "cmds", "cmdline", "script", "scripts", "args", "argv",
   "argument", "arguments", "shell", "exec",
 ]); // prettier-ignore
-const CLI_NAMES = new Set(["approve", "enroll", "passkeys", "consent-setup"]);
+const CLI_NAMES = new Set([
+  "approve",
+  "enroll",
+  "passkeys",
+  "consent-setup",
+  "consent-migrate",
+]);
 const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "bun", "deno"]);
 /** A segment that only searches or reads history mentions a CLI name; it does not run it. */
 const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
