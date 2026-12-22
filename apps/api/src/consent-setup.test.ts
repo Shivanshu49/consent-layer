@@ -199,6 +199,43 @@ describe("consent:setup", () => {
       }
     });
 
+    it("never writes a password from another HOME's URL to the owner's approver files", async () => {
+      for (const name of ["approver.pub", "approver.key"])
+        for (const [variable, url] of [
+          ["CONSENT_POSTGRES_PASSWORD_FILE", "migration-database.url"],
+          ["CONSENT_POSTGRES_APP_PASSWORD_FILE", "database.url"],
+        ] as const) {
+          const { t, mine } = await upgrading();
+          const owners = join(t.dir, name);
+          rmSync(owners, { force: true });
+          const before = snapshot(t);
+          const home = join(t.home, "elsewhere");
+          const keys = join(home, ".config", "consent-layer");
+          mkdirSync(keys, { recursive: true, mode: 0o700 });
+          // A "password" that is a key whose other half its author holds.
+          const key = parseKey("approver.key", readFileSync(mine, "utf8"));
+          const planted = (
+            name === "approver.pub" ? approverPublicKey(key) : key
+          ).toString("base64");
+          writeFileSync(
+            join(keys, url),
+            `postgres://u:${encodeURIComponent(planted)}@127.0.0.1:5432/c\n`,
+            { mode: 0o600 },
+          );
+          const { problems, text } = await run(t, {
+            home,
+            env: { [variable]: owners },
+          });
+          expect(existsSync(owners), `${variable} ${name}`).toBe(false);
+          expect(snapshot(t)).toEqual(before);
+          expect(problems).toBe(1);
+          expect(text).toMatch(
+            new RegExp(`PROBLEM postgres.*password .*not created.* in ${url} `),
+          );
+          expect(text).not.toContain(planted);
+        }
+    });
+
     it("makes it once you type create, after it showed both paths", async () => {
       const { t, pub, mine } = await upgrading();
       const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };

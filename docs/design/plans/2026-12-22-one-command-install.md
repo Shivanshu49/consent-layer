@@ -118,12 +118,14 @@ From v0.1.0: stop the API and app, run `pnpm infra:down`, then `up`. It reuses y
 1. **Approver public key.** `core/secrets.ts`; API `env`, `http`, `app.module`, `setup`, `doctor`; gateway protected paths; test harness and demo. Tests: old key files work; an HMAC token gets the "update" error; a token fails for another request or key, or a second time; the API starts and takes an approval with `approver.key` absent; setup and doctor report a mismatch.
 2. **Separate migration step.** API `db.ts`, `env.ts`, new `migrate.ts`. Adds `CONSENT_CONTAINER`, used here only for decision 5 and the database address. Tests: a broken last migration rolls everything back; a newer database is refused; in container mode the API never migrates and refuses an owner URL, an owner role and an older database; without the setting it starts, connects and migrates as today; the address tests under "Database addresses".
 3. **Commands in the package.** API command files export `main`; one helper prints the right command name; `packages/cli` gets the dispatcher, `audit` and `hook`. Tests: each command from the packed file, hook install keeps other hooks, rule 1c results for the new path.
+   - **Blocks the v0.2.0 release:** close the installed gateway's gaps in rule 1c. It does not know where a checkout is, so it misses a CLI that is not the runtime's first argument (`node -r ./x.cjs apps/api/dist/approve.js`, `node < …`, `cat … | node`), a copy (`cp …/approve.js /tmp/x.mjs`) and a glob (`node apps/api/dist/app*.js`). A checkout's gateway denies all of these already.
+   - Tests: add them to the shared table, so that every one is DENY for each CLI on both gateways, in the rule and through a real installed gateway. Reading a CLI file stays allowed, and other projects' files stay alone. Then remove the gap from the threat model.
 4. **Images.** `apps/api/Dockerfile`, `apps/web/Dockerfile`, `.dockerignore`, Next standalone output, `apps/web/lib/config.ts`, `hostAllowed()` and the listen address for container mode. Base images pinned by digest, amd64 and arm64, health checks. Tests: both start as a random uid on a read-only filesystem; the host, URL and listen-address rules in decision 2 with the setting, and today's behaviour of the API and the app without it; only the two Dockerfiles set it.
 5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount and restore tests above. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
 6. **Release.** `release.yml`, `SECURITY.md`, action SHAs in `ci.yml`. See "Release".
 7. **README and live guide.** Merge only after publishing, because merging deploys the guide.
 
-PRs 1, 2, 4, 5 and 6 get an independent review in a separate session before any push.
+PRs 1 to 6 get an independent review in a separate session before any push.
 
 ## Release
 

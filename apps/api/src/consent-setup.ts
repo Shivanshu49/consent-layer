@@ -470,6 +470,14 @@ export async function setup(input: SetupInput): Promise<number> {
         const url = FILES.find((f) => f.from?.password === spec.name);
         const fromUrl =
           url && !rotating ? urlPassword(url.path(env, home)) : undefined;
+        // Someone else's text: never to a path a variable chose, which may be your approver.pub.
+        const usual = join(keyDir, spec.name);
+        if (fromUrl && path !== usual) {
+          problem(
+            `${spec.name} ${path}: not created. Setup copies the password in ${url!.name} only to ${usual}. If you did not move this file, unset the variable that names it and find out who set it. If you did, create it yourself (chmod 600), then run pnpm consent:setup again`,
+          );
+          continue;
+        }
         value = fromUrl ?? randomBytes(32).toString("hex");
         if (fromUrl) note = ` (taken from ${url!.name}, so the two match)`;
       } else {
