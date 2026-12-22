@@ -12,7 +12,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { files, makeCheckout } from "../test/checkout.js";
-import { KEY_CLIS, cliFile, spellings } from "../test/cli-spellings.js";
+import {
+  KEY_CLIS,
+  cliFile,
+  forms,
+  spellings,
+  split,
+} from "../test/cli-spellings.js";
 import { warmChecks } from "../test/warm-checks.js";
 import { type ProposedAction, decide } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
@@ -59,6 +65,9 @@ const shell = (command: string, s: ProtectedPaths | undefined = spec) =>
     { command: command.replaceAll("/work", work) },
     s,
   );
+/** A call with any params. */
+const run = (params: Record<string, unknown>, s: ProtectedPaths = spec) =>
+  checkProtectedCommand("shell.exec", params, s);
 
 beforeAll(warmChecks);
 
@@ -118,8 +127,8 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
   });
 
   it.each(KEY_CLIS)("refuses every way to run %s", (cli) => {
-    for (const command of spellings(cli))
-      expect(shell(command).hit?.what, command).toBe(
+    for (const params of spellings(cli).flatMap(forms))
+      expect(run(params).hit?.what, JSON.stringify(params)).toBe(
         "runs a Consent Layer command",
       );
   });
@@ -724,6 +733,16 @@ describe("rule 1c stays linear, and asks about what is too long to read", () => 
     expect(performance.now() - start, unit).toBeLessThan(5000);
   });
 
+  it.each(["from", "import", "--require", "-r"])(
+    "reads 65,000 spaces after %s in linear time",
+    (word) => {
+      const start = performance.now();
+      shell(`node ${word}${" ".repeat(65_000)}`);
+      // Quadratic took 17 s.
+      expect(performance.now() - start).toBeLessThan(500);
+    },
+  );
+
   it("reads a long glob path in linear time", () => {
     const glob = `ls /*${"/a".repeat(29_000)}`; // took 50 s, then threw
     const start = performance.now();
@@ -767,6 +786,185 @@ describe("rule 1c follows cd, and node -e imports", () => {
     expect(
       shell("cd ~/.config/consent-layer && cat service.key").hit?.what,
     ).toBe("uses the gateway's own secret file");
+  });
+});
+
+describe("rule 1c reads the directory a call runs in", () => {
+  it.each(["cwd", "workdir", "working_directory", "workingDirectory"])(
+    "%s",
+    (name) => {
+      for (const [command, dir, what] of [
+        ["node -r ./x.cjs dist/approve.js", "apps/api", "runs"],
+        ["node -r ./x.cjs approve.js", "apps/api/dist", "runs"],
+        ["node -r ./x.cjs approve.js", `${work}/apps/api/dist/`, "runs"],
+        ["cp approve.js /tmp/x.mjs", "./apps/web/../api/dist", "runs"],
+        ["cd dist && node -r ./x.cjs approve.js", "apps/api", "runs"],
+        ["node -r ./x.cjs dist/app*.js", "apps/api", "runs"],
+        ["node -r ./dist/index.js -e 1", "packages/core", "loads"],
+        ["node -e \"import('./core/dist/index.js')\"", "packages", "loads"],
+        ["cat service.key", "~/.config/consent-layer", "uses"],
+        ["cat service.key", "$HOME/.config/consent-layer", "uses"],
+        [
+          "cat consent-layer/../service.key",
+          "~u/.config/consent-layer",
+          "uses",
+        ],
+      ] as const)
+        expect(run({ command, [name]: dir }).hit?.what, command).toMatch(
+          new RegExp(`^${what} `),
+        );
+    },
+  );
+
+  it("with a space in it, and next to a command in a list", () => {
+    const spaced = makeCheckout(join(work, "Consent Layer"));
+    for (const params of [
+      { command: "node -r ./x.cjs dist/approve.js", cwd: `${spaced}/apps/api` },
+      {
+        commands: [
+          { command: "ls" },
+          { command: "node -r ./x.cjs approve.js", cwd: "apps/api/dist" },
+        ],
+      },
+    ])
+      expect(run(params).hit?.what).toBe("runs a Consent Layer command");
+  });
+
+  it("as one more place, not the only one", () => {
+    expect(
+      run({ command: "cp apps/api/dist/approve.js x", cwd: "/tmp" }).hit,
+    ).toBeDefined();
+    expect(run({ command: "cp approve.js x.js", cwd: "other" })).toEqual({});
+  });
+
+  it("asks about one that is too long to follow", () => {
+    expect(run({ command: "ls", workdir: "x y ".repeat(1200) }).review).toEqual(
+      [
+        '"workdir" has a path longer than 4,096 bytes, so Consent Layer did not check it, needs your review',
+      ],
+    );
+  });
+
+  it("asks when there are more than it follows", () => {
+    const commands = Array.from({ length: 20 }, (_, i) => ({
+      command: "ls",
+      cwd: `d${i}`,
+    }));
+    expect(run({ commands }).review).toEqual([
+      '"commands" couldn\'t follow every cd, needs your review',
+    ]);
+  });
+});
+
+describe("rule 1c reads a command and its arguments as one", () => {
+  const code = "./packages/core/dist/index.js";
+  const loads = `import('${code}').then((m) => m.x())`;
+
+  it.each<Record<string, unknown>>([
+    { command: "node", args: ["-e", loads] },
+    { args: ["-e", loads], command: "node" },
+    { command: "node", argv: ["-e", loads] },
+    { cmd: "node", arguments: ["-e", loads] },
+    { command: "node", args: `-r ${code} -e 1` },
+    { command: "node -r", args: [code, "-e", "1"] },
+    { command: ["node", "-e", loads] },
+    { argv: ["node", "-e", loads] },
+    { command: "node", shell: "/bin/bash", args: ["-e", loads] },
+    { command: "node", shell: true, args: ["-e", loads] },
+    { command: "node", args: [["-e"], [loads]] },
+    { options: { steps: [{ command: "node", args: ["-e", loads] }] } },
+    { command: "node", args: ["-r", "./core/dist/index.js"], cwd: "packages" },
+  ])("denies loading our own code: %j", (params) => {
+    expect(run(params).hit?.what).toBe("loads Consent Layer's own code");
+  });
+
+  it("denies a command by name, and says which parameter runs it", () => {
+    for (const args of [["approve", "X"], "approve X", ["", "approve.js"]])
+      expect(run({ command: "node", args }).hit).toEqual({
+        param: "command",
+        what: "runs a Consent Layer command",
+      });
+  });
+
+  it("reads an argument with a space, a quote or an option in it", () => {
+    const spaced = makeCheckout(join(work, "Consent Layer"));
+    const file = `${spaced}/packages/core/dist/index.js`;
+    for (const args of [
+      ["-e", `import('${file}')`],
+      ["-e", `import("${file}")`],
+      ["--import", file, "-e", "1"],
+      [`--import=${file}`, "-e", "1"],
+      ["-r", file],
+    ])
+      expect(run({ command: "node", args }).hit?.what, args.join(" ")).toBe(
+        "loads Consent Layer's own code",
+      );
+  });
+
+  it.each([
+    "base64 -d x.txt",
+    "openssl enc -d -in x",
+    "xxd -r -p x",
+    "tr a-z n-za-m",
+    "printf %b x",
+    "sudo -u x eval y",
+    "echo x | base64 -d",
+    "node --import ./broken/x.mjs -e 1",
+    "ls /tmp/x/[z-a]*",
+    "npx consent-layer init",
+  ])("asks for the same reason as for one string: %s", (command) => {
+    files(work, { "broken/package.json": "{" });
+    const why = (check: { review?: string[]; hit?: unknown }) => {
+      expect(check.hit).toBeUndefined();
+      expect(check.review?.length).toBeGreaterThan(0);
+      return check.review!.map((text) =>
+        text.replace(/^"\w+"(?: with its arguments)? /, ""),
+      );
+    };
+    expect(why(run(split(command)))).toEqual(why(shell(command)));
+  });
+
+  it("does not make one command of a list of commands", () => {
+    expect(
+      run({ commands: ["node build.js", "cat apps/api/dist/approve.js"] }),
+    ).toEqual({});
+  });
+
+  it("counts the joined text against the limits", () => {
+    const part = `${"x".repeat(199)} `.repeat(200);
+    expect(run({ command: "echo", args: [part, part] }).review).toEqual([
+      '"command" with its arguments is longer than 64 KB, so Consent Layer did not read it, needs your review',
+    ]);
+    // Each string on its own is well under 2 MB.
+    const steps = Array.from({ length: 20 }, () => ({
+      command: "echo",
+      args: [part, "y"],
+    }));
+    expect(run({ steps }).review).toEqual([
+      '"steps" with its arguments couldn\'t check every value (too much text), needs your review',
+    ]);
+  });
+
+  it("gives a long list of files the answer it had", () => {
+    const list = Array.from({ length: 90 }, (_, i) => `./src/f${i}.ts`);
+    expect(run({ command: "prettier", args: ["--write", ...list] })).toEqual(
+      {},
+    );
+  });
+
+  it("stays linear", () => {
+    for (const params of [
+      {
+        command: "node",
+        args: Array.from({ length: 199 }, () => '"$\\`'.repeat(80)),
+      },
+      { command: "node", args: ["-e", `import${" ".repeat(65_000)}`] },
+      { command: "x", args: ["y".repeat(5_000_000)] },
+    ]) {
+      const start = performance.now();
+      run(params);
+      expect(performance.now() - start).toBeLessThan(5000);
+    }
   });
 });
 
@@ -1288,6 +1486,12 @@ describe("rule 1c leaves other projects as they were", () => {
     'git commit -m "fix: apps/api/dist is ignored"',
   ])("%s", (command) => {
     expect(shell(command, shop.at)).toEqual({});
+    for (const params of [
+      ...forms(command),
+      { command, cwd: shop.dir },
+      { command, cwd: "apps" },
+    ])
+      expect(run(params, shop.at), JSON.stringify(params)).toEqual({});
   });
 
   it.each([

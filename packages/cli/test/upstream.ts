@@ -20,7 +20,13 @@ for (const name of ["read_file", "send_email"]) {
 }
 server.registerTool(
   "run_command",
-  { inputSchema: z.object({ command: z.string() }) },
+  {
+    inputSchema: z.object({
+      command: z.string(),
+      args: z.array(z.string()).optional(),
+      cwd: z.string().optional(),
+    }),
+  },
   () => ({ content: [{ type: "text", text: "ran" }] }),
 );
 await server.connect(new StdioServerTransport());

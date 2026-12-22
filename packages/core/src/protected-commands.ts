@@ -41,6 +41,12 @@ const COMMAND_PARAM = new Set([
   "command", "commands", "cmd", "cmds", "cmdline", "script", "scripts", "args", "argv",
   "argument", "arguments", "shell", "exec",
 ]); // prettier-ignore
+/** What holds a command's arguments, given apart from it (`command: "node", args: ["-e", …]`). */
+const ARGS_PARAM = new Set(["args", "argv", "argument", "arguments"]);
+/** In a list under one of these, each item is a command of its own, not a word of one. */
+const COMMAND_LISTS = new Set(["commands", "cmds", "scripts"]);
+/** The directory a call runs in, by the whole name: `cwd`, `workdir`, `working_directory`. */
+const CWD_PARAM = new Set(["cwd", "workdir", "workingdirectory"]);
 const API_CLIS = [
   "approve",
   "enroll",
@@ -133,15 +139,48 @@ interface Value {
   isPath: boolean;
 }
 
-/** Every string at any depth; params where a cap stopped the walk are returned too (fail closed). */
+/**
+ * An argument as one word of a command line. An option stays outside the quotes
+ * (`--import="/a b/x.js"`), and an operator as it is: a tool may hand the whole line to a shell.
+ */
+const quoted = (arg: string) =>
+  arg.length > MAX_SCAN ||
+  /^[;&|<>]+$/.test(arg) ||
+  !/[\s;&|<>()"'`\\$]/.test(arg)
+    ? arg
+    : arg.replace(
+        /^(-[\w-]+=)?([\s\S]*)$/,
+        (_, option: string | undefined, rest: string) =>
+          `${option ?? ""}"${rest.replace(/["\\$`]/g, "\\$&")}"`,
+      );
+
+/** A param's strings as part of a command line; no more once it is too long to read. */
+function commandLine(value: unknown, words: string[]): string {
+  if (typeof value === "string") return words[0] ?? "";
+  let line = "";
+  for (const word of words) {
+    if (word) line += ` ${quoted(word)}`;
+    if (line.length > MAX_SCAN) break;
+  }
+  return line.trim();
+}
+
+/**
+ * Every string at any depth; params where a cap stopped the walk are returned too (fail closed).
+ * Also each command joined with the args beside it (`lines`), and the directories calls run in.
+ */
 function walk(params: Record<string, unknown>) {
   const values: Value[] = [];
   const capped = new Set<string>();
+  const lines: { param: string; line: string }[] = [];
+  const cwds: { param: string; dir: string }[] = [];
+  /** Adds to `words` the strings of `value` itself, not those of an object in it. */
   const visit = (
     value: unknown,
     depth: number,
     param: string,
     isPath: boolean,
+    words: string[] = [],
   ) => {
     const holds =
       typeof value === "string" ||
@@ -150,24 +189,54 @@ function walk(params: Record<string, unknown>) {
         : !!value &&
           typeof value === "object" &&
           Object.keys(value).length > 0);
-    if (!holds) return;
+    if (!holds) return words;
     if (depth > MAX_DEPTH || values.length >= MAX_STRINGS) {
       capped.add(param);
-      return;
+      return words;
     }
-    if (typeof value === "string") values.push({ param, value, isPath });
-    else if (Array.isArray(value))
-      for (const item of value) visit(item, depth + 1, param, isPath);
-    else
-      for (const [key, item] of Object.entries(value as object)) {
-        // A key is a string too: `{ args: { "pnpm consent:approve": "" } }`.
-        visit(key, depth + 1, param, false);
-        visit(item, depth + 1, param, isPathName(key));
-      }
+    if (typeof value === "string") {
+      values.push({ param, value, isPath });
+      words.push(value);
+    } else if (Array.isArray(value))
+      for (const item of value) visit(item, depth + 1, param, isPath, words);
+    else visitEntries(value as object, depth + 1, param);
+    return words;
   };
-  for (const [param, value] of Object.entries(params))
-    visit(value, 0, param, isPathName(param));
-  return { values, capped };
+  const visitEntries = (object: object, depth: number, top?: string) => {
+    const commands: { param: string; line: string }[] = [];
+    const args: { param: string; line: string }[] = [];
+    for (const [key, item] of Object.entries(object)) {
+      const param = top ?? key;
+      // A key is a string too: `{ args: { "pnpm consent:approve": "" } }`.
+      if (top !== undefined) visit(key, depth, param, false);
+      const line = commandLine(
+        item,
+        visit(item, depth, param, isPathName(key)),
+      );
+      if (!line) continue;
+      const name = tokenize(key);
+      const last = name.at(-1) ?? "";
+      if (ARGS_PARAM.has(last)) args.push({ param, line });
+      else if (COMMAND_LISTS.has(last) && Array.isArray(item)) continue;
+      else if (COMMAND_PARAM.has(last)) commands.push({ param, line });
+      else if (typeof item === "string" && CWD_PARAM.has(name.join("")))
+        cwds.push({ param, dir: item });
+    }
+    const rest = args.map(({ line }) => line).join(" ");
+    // No command beside them: the first arg is the command (`argv: ["node", …]`).
+    if (!commands.length && args[0])
+      lines.push({ param: args[0].param, line: rest });
+    for (const { param, line } of commands)
+      lines.push({ param, line: rest ? `${line} ${rest}` : line });
+  };
+  visitEntries(params, 0);
+  return {
+    values,
+    capped,
+    // One string on its own is checked already.
+    lines: lines.filter(({ line }) => !values.some((v) => v.value === line)),
+    cwds,
+  };
 }
 
 const codePoint = (hex: string, radix = 16) => {
@@ -189,6 +258,8 @@ const clean = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "");
 /** A backslash before a line break joins the lines, as a shell reads it (`consent\<LF>:approve`). */
 const joinLines = (s: string) => s.replace(/\\\r?\n/g, "");
 
+const HOME_VAR = /\$\{HOME\}|\$HOME\b/g;
+
 /**
  * Escapes decoded, quotes dropped, `$HOME`, `${HOME}`, a leading `~` and `~name` (that user's
  * home, most likely first) expanded.
@@ -198,7 +269,7 @@ const decoded = (s: string, spec: ProtectedPaths | undefined) => {
   return spec === undefined
     ? out
     : out
-        .replace(/\$\{HOME\}|\$HOME\b/g, spec.home_dir)
+        .replace(HOME_VAR, spec.home_dir)
         .replace(
           /(^|[\s=:;|&(>])(~[A-Za-z_][A-Za-z0-9_.-]*)(?=\/|\s|$)/g,
           (_, before: string, word: string) =>
@@ -599,6 +670,8 @@ interface Context {
   /** The CLI entry files (with and without extension), to resolve tokens against. */
   cli?: ProtectedPaths;
   cliAbsolute: string[];
+  /** The directories the call's `cwd` params name. */
+  cwds: Set<string>;
   /** Where Consent Layer is installed (from the CLI entry files): its code must not be loaded. */
   installRoots: string[];
   /** Protected paths outside the workspace (the keys): a path that holds one is asked about. */
@@ -614,12 +687,13 @@ interface Context {
   packages: PackageNames;
 }
 
-function context(spec?: ProtectedPaths): Context {
+function context(spec?: ProtectedPaths, cwds: string[] = []): Context {
   if (!spec)
     return {
       needles: [],
       protectedAbsolute: [],
       cliAbsolute: [],
+      cwds: new Set(),
       installRoots: [],
       bareNames: new Set(),
       pathTokens: 0,
@@ -660,6 +734,13 @@ function context(spec?: ProtectedPaths): Context {
       ? { ...spec, paths: cliFiles.map((path) => ({ path, label: RUNS_CLI })) }
       : undefined,
     cliAbsolute: cliFiles.map((f) => f.toLowerCase()),
+    cwds: new Set(
+      cwds
+        .flatMap((cwd) =>
+          expandHome(cwd.replace(HOME_VAR, spec.home_dir), spec),
+        )
+        .map((cwd) => resolve(base, cwd)),
+    ),
     // `<root>/apps/api/dist/approve.js`
     installRoots: [
       ...new Set(
@@ -743,16 +824,24 @@ function runsLater(
 const MAX_DIRS = 16;
 
 /**
- * Every directory a command's relative paths may be resolved from: the workspace, and each `cd` or
- * `pushd` target taken from every directory so far (a cd may fail, run in a subshell or not run
- * at all, so none replaces another). Capped at MAX_DIRS, with a note.
+ * Every directory a command's relative paths may be resolved from: the workspace, the call's `cwd`
+ * params, and each `cd` or `pushd` target taken from every directory so far (a cd may fail, run in
+ * a subshell or not run at all, so none replaces another). Capped at MAX_DIRS, with a note.
  */
 function directoriesOf(
   form: string,
   spec: ProtectedPaths,
+  cwds: Set<string>,
   note: (what: string) => void,
 ): string[] {
-  const dirs = new Set([resolve(spec.base_dir)]);
+  const dirs = new Set([resolve(spec.base_dir), ...cwds]);
+  const tooMany = () => {
+    if (dirs.size <= MAX_DIRS) return undefined;
+    note("couldn't follow every cd");
+    return [...dirs].slice(0, MAX_DIRS);
+  };
+  const cut = tooMany();
+  if (cut) return cut;
   for (const segment of form.split(/[;&|()`\n]+/)) {
     const words = segment
       .trim()
@@ -764,10 +853,8 @@ function directoriesOf(
     for (const dir of [...dirs])
       for (const form of expandHome(to, spec)) {
         dirs.add(resolve(dir, form));
-        if (dirs.size > MAX_DIRS) {
-          note("couldn't follow every cd");
-          return [...dirs].slice(0, MAX_DIRS);
-        }
+        const cut = tooMany();
+        if (cut) return cut;
       }
   }
   return [...dirs];
@@ -776,11 +863,14 @@ function directoriesOf(
 /**
  * Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`, and
  * `--import`, `--require`, `-r`, `--loader` options. A quoted one (`\"` inside a quoted script)
- * ends at its closing quote: its path may have a space in it.
+ * ends at its closing quote: its path may have a space in it. Only one part of it reads the
+ * whitespace: two in a row (`\s+\s*`) took 17 s for 65,000 spaces.
  */
 const IMPORTS =
-  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+|--(?:import|require|loader|experimental-loader)=|--require\s+|(?:^|\s)-r\s+)\s*(?:\\*(['"`])([^'"`]+)\1|['"`]?([^'"`)\s;,]+))/g;
+  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom(?=\s)|\bimport(?=\s)|--(?:import|require|loader|experimental-loader)=|--require(?=\s)|(?:^|\s)-r(?=\s))\s*(?:\\*(['"`])([^'"`]+)\1|['"`]?([^'"`)\s;,]+))/g;
 const LOADS_OWN_CODE = "loads Consent Layer's own code";
+const LONG_PATH =
+  "has a path longer than 4,096 bytes, so Consent Layer did not check it";
 const UNREAD_PACKAGE =
   "has a file whose package.json Consent Layer couldn't read";
 
@@ -821,7 +911,7 @@ function judgeCommand(
     note(`uses ${tool}, so Consent Layer can't read what it runs`);
   for (const form of forms) {
     const lower = form.toLowerCase();
-    const dirs = spec ? directoriesOf(form, spec, note) : ["/"];
+    const dirs = spec ? directoriesOf(form, spec, ctx.cwds, note) : ["/"];
     const runsInput = runsWhatItReads(form);
     for (const segment of form.split(/[;&|()`\n]+/)) {
       const seg = segment.toLowerCase();
@@ -917,9 +1007,7 @@ function judgeCommand(
       for (const token of segment.split(/[\s=,<>]+/)) {
         if (!isPathLike(token)) continue;
         if (Buffer.byteLength(token) > MAX_PATH_BYTES) {
-          note(
-            "has a path longer than 4,096 bytes, so Consent Layer did not check it",
-          );
+          note(LONG_PATH);
           continue;
         }
         if (ctx.pathTokens + dirs.length > MAX_PATH_TOKENS) {
@@ -988,9 +1076,7 @@ function judgeCommand(
       for (const m of form.matchAll(IMPORTS)) {
         const specifier = m[2] ?? m[3]!;
         if (Buffer.byteLength(specifier) > MAX_PATH_BYTES) {
-          note(
-            "has a path longer than 4,096 bytes, so Consent Layer did not check it",
-          );
+          note(LONG_PATH);
           continue;
         }
         if (/^@?consent-layer(?:\/|$)/i.test(specifier)) return LOADS_OWN_CODE;
@@ -1075,8 +1161,10 @@ function judgeContent(text: string, ctx: Context): string | undefined {
  * mentions a CLI name, a path holding a key, `consent-layer`, base64 blobs and tools that build
  * text (`base64 -d`, `rev`, `eval`, ...) are asked about instead. A write (risk >= 1, a path
  * param) is asked about when its text would reach Consent Layer or its file runs later (git hooks,
- * package.json, Makefile, shell rc files, an executable `.sh`). Every cap fails closed: what it
- * could not check is asked about. It does not stop code the agent writes and runs as the user.
+ * package.json, Makefile, shell rc files, an executable `.sh`). A command given apart from its
+ * args is judged as one line too, and relative paths also from the call's `cwd`. Every cap fails
+ * closed: what it could not check is asked about. It does not stop code the agent writes and runs
+ * as the user.
  */
 export function checkProtectedCommand(
   action: string,
@@ -1088,9 +1176,17 @@ export function checkProtectedCommand(
     runsCommands(action) || Object.keys(params).some(isCommandParam);
   const writes = !command && risk >= 1 && Object.keys(params).some(isPathName);
   if (!command && !writes) return {};
-  const ctx = context(spec);
-  const { values, capped } = walk(params);
+  const { values, capped, lines, cwds } = walk(params);
   const notes = new Set<string>();
+  const short = cwds.filter(({ param, dir }) => {
+    if (Buffer.byteLength(dir) <= MAX_PATH_BYTES) return true;
+    notes.add(`"${param.slice(0, 64)}" ${LONG_PATH}, needs your review`);
+    return false;
+  });
+  const ctx = context(
+    spec,
+    short.map(({ dir }) => dir),
+  );
   for (const param of capped)
     notes.add(
       `couldn't check every value in "${param.slice(0, 64)}" (too many, or nested too deep), needs your review`,
@@ -1126,6 +1222,19 @@ export function checkProtectedCommand(
       );
       if (inside) return { hit: { param, what: inside } };
     }
+  }
+  if (writes) return notes.size > 0 ? { review: [...notes] } : {};
+  // The same words once more, as the one command they make: they get their own path words.
+  ctx.pathTokens = 0;
+  for (const { param, line } of lines) {
+    const name = `"${param.slice(0, 64)}" with its arguments`;
+    const more = new Set<string>();
+    const what = judgeCommand(line, name, ctx, more);
+    if (what) return { hit: { param, what } };
+    // Only what no string of it was asked about on its own.
+    for (const note of more)
+      if (![...notes].some((had) => had.endsWith(note.slice(name.length))))
+        notes.add(note);
   }
   return notes.size > 0 ? { review: [...notes] } : {};
 }
