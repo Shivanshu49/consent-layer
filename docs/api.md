@@ -208,6 +208,7 @@ pnpm consent:revisions <id> confirm   # type "confirm"; sends the content hash i
 pnpm consent:revisions <id> reject    # type "reject"
 pnpm consent:gateways                 # gateways seen
 pnpm consent:gateways <id> confirm|revoke   # type "confirm" or "revoke"
+pnpm consent:audit                    # check the audit log; exit 1 if it fails
 pnpm consent:doctor                   # checks the recommended setup (modes, .env, Redis, tool servers)
 pnpm consent:phone check              # checks that a phone can reach the app over Tailscale Serve (docs/phone.md)
 ```

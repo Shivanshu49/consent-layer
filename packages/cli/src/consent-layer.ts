@@ -2,9 +2,9 @@
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { askLine } from "@consent-layer/core";
-import { runInstaller } from "./install.js";
+import { runCommand } from "./commands.js";
 
-process.exitCode = await runInstaller(process.argv.slice(2), {
+const code = await runCommand(process.argv.slice(2), import.meta.filename, {
   home: homedir(),
   cwd: process.cwd(),
   assets: import.meta.dirname,
@@ -23,3 +23,4 @@ process.exitCode = await runInstaller(process.argv.slice(2), {
     }
   },
 });
+if (code !== undefined) process.exitCode = code;

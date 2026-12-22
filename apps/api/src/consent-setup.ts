@@ -23,7 +23,6 @@ import {
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { pathToFileURL } from "node:url";
 import {
   ABORTED_EXIT,
   PromptAborted,
@@ -32,14 +31,17 @@ import {
   approverPublicKeyFile,
   approverSecretFile,
   auditKeyFile,
+  consentCommand,
   credentialFile,
   fileId,
   forwarderSecretFile,
   vapidKeyFile,
   forTerminal,
+  isEntry,
   keyDirectory,
   parseKey,
   pathForms,
+  projectDirectory,
   readSecretFile,
   serviceSecretFile,
   sessionSecretFile,
@@ -62,8 +64,7 @@ interface Spec {
   confirm?: true;
 }
 
-const ALTER =
-  "Postgres keeps the old password: set the new one there too (ALTER ROLE ... PASSWORD, as the owner) or recreate the volume (pnpm infra:down -v deletes the data).";
+const ALTER = `Postgres keeps the old password: set the new one there too (ALTER ROLE ... PASSWORD, as the owner) or recreate the volume (${consentCommand("down")} -v deletes the data).`;
 
 /** In order: a URL comes after the password it is built from, approver.pub after approver.key. */
 export const FILES: readonly Spec[] = [
@@ -77,7 +78,7 @@ export const FILES: readonly Spec[] = [
   { name: "data.key", kind: "key", path: (e, h) => credentialFile("data_key", e, h), rotated: "Restart the API. Actions held now were encrypted with the old key and can no longer run.", confirm: true },
   { name: "postgres.password", kind: "password", path: (e, h) => credentialFile("postgres_password", e, h), rotated: ALTER },
   { name: "postgres-app.password", kind: "password", path: (e, h) => credentialFile("postgres_app_password", e, h), rotated: ALTER },
-  { name: "redis.password", kind: "password", path: (e, h) => credentialFile("redis_password", e, h), rotated: "Restart Redis (pnpm infra:down && pnpm infra:up) and the API." },
+  { name: "redis.password", kind: "password", path: (e, h) => credentialFile("redis_password", e, h), rotated: `Restart Redis (${consentCommand("down")} && ${consentCommand("up")}) and the API.` },
   { name: "migration-database.url", kind: "url", path: (e, h) => credentialFile("migration_database_url", e, h), from: { password: "postgres.password", user: "POSTGRES_USER" }, rotated: "Restart the API." },
   { name: "database.url", kind: "url", path: (e, h) => credentialFile("database_url", e, h), from: { password: "postgres-app.password", user: "CONSENT_DB_APP_USER" }, rotated: "Restart the API." },
 ]; // prettier-ignore
@@ -96,8 +97,8 @@ const PostgresUrl = z.url({ protocol: /^postgres(ql)?$/ });
 export interface SetupInput {
   env: Env;
   home: string;
-  /** Where `.env` is read from. */
-  cwd: string;
+  /** The project whose `.env` is read, if any. */
+  cwd: string | undefined;
   /** `--rotate <name>`: replace this one file. */
   rotate?: string;
   /** Who you are (process.getuid()); existing files must be yours. */
@@ -222,14 +223,14 @@ async function clearDirectory(
   }
   if (entries.length > 0) {
     problem(
-      `${why}, and it is not empty: move it away, then run pnpm consent:setup again`,
+      `${why}, and it is not empty: move it away, then run ${consentCommand("setup")} again`,
     );
     return false;
   }
   const answer = ask ? await ask(`${why}. Remove it? [y/N] `) : "";
   if (!/^y(es)?$/i.test(answer.trim())) {
     problem(
-      `${why}: remove it (rmdir ${path}), then run pnpm consent:setup again`,
+      `${why}: remove it (rmdir ${path}), then run ${consentCommand("setup")} again`,
     );
     return false;
   }
@@ -283,7 +284,7 @@ export async function setup(input: SetupInput): Promise<number> {
     );
     if (!twin) continue;
     problem(
-      `${spec.name} ${path} is the same file as ${twin.name} ${twin.path}: nothing was changed. Keep ${twin.name}, give ${spec.name} its own path or remove that link, then run pnpm consent:setup again`,
+      `${spec.name} ${path} is the same file as ${twin.name} ${twin.path}: nothing was changed. Keep ${twin.name}, give ${spec.name} its own path or remove that link, then run ${consentCommand("setup")} again`,
     );
     return problems;
   }
@@ -295,7 +296,7 @@ export async function setup(input: SetupInput): Promise<number> {
   const lost = isFile(approverPub) && !isFile(approverKey);
   if (lost && rotate !== "approver.key") {
     problem(
-      `approver.key ${approverKey} is ${lstat(approverKey) ? "a directory, not a file" : "missing"}, but approver.pub ${approverPub} is there. Nothing was changed. Restore approver.key from a backup, or, if it is lost, make a new pair: pnpm consent:setup --rotate approver.key`,
+      `approver.key ${approverKey} is ${lstat(approverKey) ? "a directory, not a file" : "missing"}, but approver.pub ${approverPub} is there. Nothing was changed. Restore approver.key from a backup, or, if it is lost, make a new pair: ${consentCommand("setup --rotate approver.key")}`,
     );
     return problems;
   }
@@ -329,7 +330,7 @@ export async function setup(input: SetupInput): Promise<number> {
       !(await typed(
         "create",
         "make approver.pub (anything else stops)",
-        `approver.pub needs a terminal to confirm, because ${moved.join(" and ")} ${moved.length > 1 ? "are" : "is"} set: nothing was changed. Whoever holds that approver.key can approve. Run pnpm consent:setup in a terminal`,
+        `approver.pub needs a terminal to confirm, because ${moved.join(" and ")} ${moved.length > 1 ? "are" : "is"} set: nothing was changed. Whoever holds that approver.key can approve. Run ${consentCommand("setup")} in a terminal`,
         "approver.pub was not created: nothing was changed",
       ))
     )
@@ -357,7 +358,7 @@ export async function setup(input: SetupInput): Promise<number> {
     // Docker makes it, owned by root, when it mounts a file from it that is missing.
     if (uid !== undefined && dir.uid !== uid) {
       problem(
-        `key directory ${keyDir} is owned by uid ${dir.uid}, not you (uid ${uid}): sudo chown -R "$(id -un)" ${keyDir}, then run pnpm consent:setup again`,
+        `key directory ${keyDir} is owned by uid ${dir.uid}, not you (uid ${uid}): sudo chown -R "$(id -un)" ${keyDir}, then run ${consentCommand("setup")} again`,
       );
       return problems;
     }
@@ -381,7 +382,8 @@ export async function setup(input: SetupInput): Promise<number> {
   }
 
   let fromDotenv = new Map<string, string>();
-  const dotenvText = read(join(input.cwd, ".env"));
+  const dotenvText =
+    input.cwd === undefined ? undefined : read(join(input.cwd, ".env"));
   if (dotenvText !== undefined) fromDotenv = dotenv(dotenvText);
   const names = Names.safeParse(
     Object.fromEntries(
@@ -433,21 +435,21 @@ export async function setup(input: SetupInput): Promise<number> {
           value = readSecretFile(spec.name, path, input.uid);
         } catch (err) {
           problem(
-            `${(err as Error).message} (or replace it: pnpm consent:setup --rotate ${spec.name})`,
+            `${(err as Error).message} (or replace it: ${consentCommand("setup --rotate")} ${spec.name})`,
           );
           continue;
         }
         if (publicKey && value !== publicKey) {
           // Maybe swapped: whoever holds the other key could approve. Nothing after it is touched.
           problem(
-            `${spec.name} ${path} does not match approver.key, so the API would refuse your approvals and take another key's. If you did not change either file, find out who did. Setup stopped and left both as they are. To rebuild it from approver.key: pnpm consent:setup --rotate ${spec.name}`,
+            `${spec.name} ${path} does not match approver.key, so the API would refuse your approvals and take another key's. If you did not change either file, find out who did. Setup stopped and left both as they are. To rebuild it from approver.key: ${consentCommand("setup --rotate")} ${spec.name}`,
           );
           return problems;
         }
         const why = invalid(spec, value);
         if (why)
           problem(
-            `${spec.name} ${path} ${why}. Replace it: pnpm consent:setup --rotate ${spec.name}`,
+            `${spec.name} ${path} ${why}. Replace it: ${consentCommand("setup --rotate")} ${spec.name}`,
           );
         else {
           if (spec.kind !== "url") values.set(spec.name, value);
@@ -474,7 +476,7 @@ export async function setup(input: SetupInput): Promise<number> {
         const usual = join(keyDir, spec.name);
         if (fromUrl && path !== usual) {
           problem(
-            `${spec.name} ${path}: not created. Setup copies the password in ${url!.name} only to ${usual}. If you did not move this file, unset the variable that names it and find out who set it. If you did, create it yourself (chmod 600), then run pnpm consent:setup again`,
+            `${spec.name} ${path}: not created. Setup copies the password in ${url!.name} only to ${usual}. If you did not move this file, unset the variable that names it and find out who set it. If you did, create it yourself (chmod 600), then run ${consentCommand("setup")} again`,
           );
           continue;
         }
@@ -519,21 +521,18 @@ export async function setup(input: SetupInput): Promise<number> {
     const twin = seen.get(value);
     if (twin)
       problem(
-        `${twin} and ${name} hold the same value: replace one (pnpm consent:setup --rotate ${name})`,
+        `${twin} and ${name} hold the same value: replace one (${consentCommand("setup --rotate")} ${name})`,
       );
     else seen.set(value, name);
   }
   return problems;
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const args = process.argv.slice(2);
+/** The terminal command, with its arguments. */
+export async function main(args: string[]): Promise<void> {
   const rotate = args[0] === "--rotate" ? args[1] : undefined;
   if (args.length > 0 && !(rotate && args.length === 2)) {
-    console.error("Usage: pnpm consent:setup [--rotate <file name>]");
+    console.error(`Usage: ${consentCommand("setup")} [--rotate <file name>]`);
     process.exitCode = 2;
   } else {
     const ask = process.stdin.isTTY
@@ -549,10 +548,10 @@ if (
           }
         }
       : undefined;
-    setup({
+    await setup({
       env: process.env,
       home: homedir(),
-      cwd: process.cwd(),
+      cwd: projectDirectory(),
       ...(process.getuid ? { uid: process.getuid() } : {}),
       ...(rotate ? { rotate } : {}),
       ...(ask ? { ask } : {}),
@@ -568,7 +567,7 @@ if (
           doctor({
             env: process.env,
             home: homedir(),
-            cwd: process.cwd(),
+            cwd: projectDirectory(),
             uid: process.getuid?.() ?? -1,
             user: userInfo().username,
           }),
@@ -589,3 +588,5 @@ if (
       });
   }
 }
+
+if (isEntry(import.meta.url)) await main(process.argv.slice(2));

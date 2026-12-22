@@ -511,8 +511,19 @@ export async function runHook(
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { config: { type: "string" } } });
+  const { values } = parseArgs({
+    options: {
+      config: { type: "string" },
+      // Where the keys were when the hook was installed: Claude Code's own settings cannot say.
+      env: { type: "string", multiple: true },
+    },
+  });
   if (!values.config) return failed();
+  for (const pair of values.env ?? []) {
+    const [, name, value] = /^([A-Z_]+)=(.*)$/s.exec(pair) ?? [];
+    if (!name) return failed();
+    process.env[name] = value;
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {

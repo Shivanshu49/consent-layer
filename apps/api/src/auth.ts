@@ -13,7 +13,11 @@ import {
 } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import { desc, notInArray } from "drizzle-orm";
-import { matchWebOrigin, verifyServiceToken } from "@consent-layer/core";
+import {
+  matchWebOrigin,
+  verifyServiceToken,
+  consentCommand,
+} from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, OWNER_ID, authSchema, authVerification } from "./db.js";
@@ -212,8 +216,7 @@ export function transportsValid(body: unknown): boolean {
 
 export type Auth = ReturnType<typeof createAuth>;
 
-const NOT_ACTIVE_YET =
-  "This passkey is not active yet: answer the question in the terminal where you ran pnpm consent:enroll, then sign in.";
+const NOT_ACTIVE_YET = `This passkey is not active yet: answer the question in the terminal where you ran ${consentCommand("enroll")}, then sign in.`;
 
 /** A passkey that exists, answered with a proof that failed (not junk, not an unknown id). */
 const failedVerification = (returned: unknown) =>

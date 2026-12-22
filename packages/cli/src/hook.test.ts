@@ -1,0 +1,300 @@
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { keyDirectory, PromptAborted } from "@consent-layer/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { runHook } from "./hook.js";
+import type { Terminal } from "./install.js";
+
+const Entry = z.object({
+  type: z.literal("command"),
+  command: z.string(),
+  args: z.array(z.string()),
+  timeout: z.number(),
+  onFailure: z.string().optional(),
+});
+const EVENTS = [
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "PermissionDenied",
+  "UserPromptSubmit",
+];
+
+let home: string;
+let keys: string;
+let settings: string;
+let assets: string;
+let env: NodeJS.ProcessEnv;
+let output: string[];
+const file = (path: string, body: string, mode = 0o600) => {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, body, { mode });
+};
+const read = (path = settings) => readFileSync(path, "utf8");
+const parsed = () =>
+  JSON.parse(read()) as Record<string, unknown> & {
+    hooks?: Record<string, { matcher?: string; hooks: unknown[] }[]>;
+  };
+const run = (word: string, overrides: Partial<Terminal> = {}) =>
+  runHook([word], {
+    home,
+    cwd: home,
+    env,
+    assets,
+    interactive: true,
+    print: (line) => output.push(line),
+    ask: () => Promise.resolve(word),
+    ...overrides,
+  });
+const clients = () =>
+  existsSync(join(keys, "clients")) ? readdirSync(join(keys, "clients")) : [];
+const fetchApi = vi.fn(() =>
+  Promise.resolve(
+    Response.json({
+      confirmed_revision: null,
+      pending_revisions: [],
+      limits: [],
+      policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
+    }),
+  ),
+);
+
+const mine = {
+  matcher: "Bash",
+  hooks: [{ type: "command", command: "/usr/bin/true" }],
+};
+const existing = {
+  zeta: 1,
+  hooks: { PreToolUse: [mine], Stop: [mine] },
+  env: { EDITOR: "vi" },
+};
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "consent-hook-"));
+  env = {};
+  keys = keyDirectory(env, home);
+  settings = join(home, ".claude", "settings.json");
+  assets = join(home, "runtime");
+  output = [];
+  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(assets, "claude-code.mjs"), "hook");
+  file(join(assets, "protected-checks.mjs"), "checks");
+  file(join(assets, "manifests", "test.json"), "{}");
+  vi.stubGlobal("fetch", fetchApi);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  rmSync(home, { recursive: true, force: true });
+});
+
+it("shows the exact change and writes nothing without the typed word", async () => {
+  const text = `${JSON.stringify(existing, null, 2)}\n`;
+  file(settings, text);
+  for (const answer of ["", "y", "yes", "Install", "uninstall"]) {
+    output = [];
+    const ask = vi.fn(() => Promise.resolve(answer));
+    expect(await run("install", { ask })).toBe(1);
+    expect(ask).toHaveBeenCalledOnce();
+  }
+  expect(read()).toBe(text);
+  expect(clients()).toEqual([]);
+  // The added lines, applied to the file, are the file the command would write.
+  const shown = output.filter((l) => /^[+-] /.test(l));
+  expect(shown.filter((l) => l.startsWith("-")).length).toBeLessThan(4);
+  output = [];
+  expect(await run("install")).toBe(0);
+  expect(output.filter((l) => /^[+-] /.test(l))).toEqual(shown);
+  const lines = read().split("\n");
+  for (const line of shown.filter((l) => l.startsWith("+")))
+    expect(lines).toContain(line.slice(2));
+  expect(output.join("\n")).toContain("other PreToolUse hooks");
+});
+
+it("adds the hook after the others, keeps every setting and its order, and saves a backup", async () => {
+  const text = `${JSON.stringify(existing, null, 4)}\n`;
+  file(settings, text, 0o644);
+  env.CONSENT_AUDIT_KEY_FILE = join(keys, "audit.key");
+  file(env.CONSENT_AUDIT_KEY_FILE, "moved");
+  expect(await run("install")).toBe(0);
+  const after = parsed();
+  expect(Object.keys(after)).toEqual(["zeta", "hooks", "env"]);
+  expect(after).toMatchObject({ zeta: 1, env: existing.env });
+  expect(after.hooks!.Stop).toEqual([mine]);
+  expect(after.hooks!.PreToolUse![0]).toEqual(mine);
+  expect(read()).toMatch(/^\{\n {4}"zeta"/);
+  expect(statSync(settings).mode & 0o777).toBe(0o644);
+  const [dir] = clients();
+  const runtime = join(keys, "clients", dir!);
+  for (const event of EVENTS) {
+    const entry = Entry.parse(after.hooks![event]!.at(-1)!.hooks[0]);
+    expect(entry.onFailure).toBe(event === "PreToolUse" ? "block" : undefined);
+    expect(entry).toMatchObject({ command: process.execPath, timeout: 30 });
+    expect(entry.args).toEqual([
+      join(runtime, "dist", "claude-code.mjs"),
+      "--config",
+      join(runtime, "consent.config.json"),
+      "--env",
+      `XDG_CONFIG_HOME=${join(home, ".config")}`,
+      "--env",
+      `CONSENT_AUDIT_KEY_FILE=${env.CONSENT_AUDIT_KEY_FILE}`,
+      "--env",
+      `CONSENT_SERVICE_SECRET_FILE=${join(keys, "service.key")}`,
+    ]);
+  }
+  expect(read(join(runtime, "original"))).toBe(text);
+  expect(read(join(runtime, "dist", "claude-code.mjs"))).toBe("hook");
+  expect(existsSync(join(runtime, "dist", "protected-checks.mjs"))).toBe(true);
+  expect(existsSync(join(runtime, "manifests", "test.json"))).toBe(true);
+  expect(JSON.parse(read(join(runtime, "consent.config.json")))).toMatchObject({
+    servers: [],
+    api_url: "http://127.0.0.1:3001",
+    policies: [{ id: "stop" }],
+  });
+  expect(statSync(runtime).mode & 0o077).toBe(0);
+
+  output = [];
+  expect(await run("install")).toBe(0);
+  expect(output).toEqual([`The hook is already in ${settings}.`]);
+});
+
+it("uninstall removes only our entry, later edits stay", async () => {
+  const text = `${JSON.stringify(existing, null, 2)}\n`;
+  file(settings, text);
+  expect(await run("install")).toBe(0);
+  expect(await run("uninstall")).toBe(0);
+  expect(read()).toBe(text);
+  expect(clients()).toEqual([expect.stringContaining(".removed-")]);
+
+  expect(await run("install")).toBe(0);
+  const edited = parsed();
+  edited.theme = "dark";
+  const other = { type: "command", command: "/usr/bin/later" };
+  // Someone put their own hook in our group.
+  edited.hooks!.PostToolUse![0]!.hooks.push(other);
+  writeFileSync(settings, JSON.stringify(edited));
+  output = [];
+  expect(await run("uninstall")).toBe(0);
+  expect(output.join("\n")).toContain("standard JSON spacing");
+  expect(parsed()).toEqual({
+    ...existing,
+    theme: "dark",
+    hooks: { ...existing.hooks, PostToolUse: [{ hooks: [other] }] },
+  });
+  output = [];
+  expect(await run("uninstall")).toBe(0);
+  expect(output).toEqual([`No Consent Layer hook in ${settings}.`]);
+});
+
+it("uninstall still works when the hook's files are gone and the API is off", async () => {
+  file(settings, "{}\n");
+  expect(await run("install")).toBe(0);
+  rmSync(join(keys, "clients"), { recursive: true });
+  vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+  expect(await run("uninstall")).toBe(0);
+  expect(read()).toBe("{}\n");
+});
+
+it("creates the settings file when there is none, in CLAUDE_CONFIG_DIR if it is set", async () => {
+  env.CLAUDE_CONFIG_DIR = join(home, "elsewhere");
+  expect(await run("install")).toBe(0);
+  expect(output[0]).toBe(`Create ${join(home, "elsewhere", "settings.json")}:`);
+  settings = join(home, "elsewhere", "settings.json");
+  expect(Object.keys(parsed().hooks!)).toEqual(EVENTS);
+  expect(existsSync(join(home, ".claude"))).toBe(false);
+});
+
+it.each([
+  ["a manual entry", ["/repo/packages/gateway/dist/claude-code.js"]],
+  ["another key directory's", ["/other/clients/x/dist/claude-code.mjs"]],
+])("refuses beside %s, and leaves it to you", async (_, args) => {
+  const text = JSON.stringify({
+    hooks: { PreToolUse: [{ hooks: [{ type: "command", args }] }] },
+  });
+  file(settings, text);
+  for (const word of ["install", "uninstall"]) expect(await run(word)).toBe(1);
+  expect(output.join("\n")).toContain("Remove that entry yourself");
+  expect(read()).toBe(text);
+});
+
+it.each([
+  ["broken JSON", '{"token":"private text"'],
+  ["hooks of another shape", '{"hooks":{"PreToolUse":{"private":"text"}}}'],
+  ["a key JSON.parse would lose", '{"__proto__":{"private":"text"}}'],
+])("refuses %s without quoting it", async (_, text) => {
+  file(settings, text);
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toContain("Check its JSON");
+  expect(output.join("\n")).not.toContain("private");
+  expect(read()).toBe(text);
+});
+
+it("refuses links, a change during review, a missing API and a stopped prompt", async () => {
+  file(join(home, "real.json"), "{}\n");
+  mkdirSync(dirname(settings));
+  symlinkSync(join(home, "real.json"), settings);
+  expect(await run("install")).toBe(1);
+  rmSync(settings);
+  linkSync(join(home, "real.json"), settings);
+  expect(await run("install")).toBe(1);
+  rmSync(settings);
+
+  file(settings, "{}\n");
+  expect(
+    await run("install", {
+      ask: () => {
+        writeFileSync(settings, '{"theme":"dark"}\n');
+        return Promise.resolve("install");
+      },
+    }),
+  ).toBe(1);
+  expect(read()).toBe('{"theme":"dark"}\n');
+  expect(clients()).toEqual([]);
+
+  expect(
+    await run("install", { ask: () => Promise.reject(new PromptAborted()) }),
+  ).toBe(130);
+  expect(await run("install", { interactive: false })).toBe(1);
+  vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+  output = [];
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toContain("start the local API");
+  expect(read()).toBe('{"theme":"dark"}\n');
+});
+
+it("masks a credential on a line the change touches", async () => {
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  file(settings, `${JSON.stringify({ last: token }, null, 2)}\n`);
+  expect(await run("install")).toBe(0);
+  expect(output.join("\n")).not.toContain(token);
+  expect(parsed().last).toBe(token);
+});
+
+it("takes install or uninstall only", async () => {
+  for (const args of [[], ["status"], ["install", "now"]])
+    expect(
+      await runHook(args, {
+        home,
+        cwd: home,
+        env,
+        assets,
+        interactive: true,
+        print: () => {},
+        ask: () => Promise.reject(new Error("asked")),
+      }),
+    ).toBe(2);
+});

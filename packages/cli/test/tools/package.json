@@ -1,0 +1,12 @@
+{
+  "name": "consent-layer-test-tools",
+  "description": "Package managers test/forms.test.ts runs the packed command with, at exact versions.",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@yarnpkg/cli-dist": "4.19.0",
+    "bun": "1.4.5",
+    "pnpm": "9.15.9",
+    "yarn": "1.22.22"
+  }
+}

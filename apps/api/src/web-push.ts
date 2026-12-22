@@ -4,10 +4,9 @@ import {
   generateKeyPairSync,
   sign,
 } from "node:crypto";
-import { parseKey } from "@consent-layer/core";
+import { parseKey, consentCommand } from "@consent-layer/core";
 
-export const VAPID_INVALID =
-  "vapid.key is not a valid key. Run pnpm consent:setup --rotate vapid.key.";
+export const VAPID_INVALID = `vapid.key is not a valid key. Run ${consentCommand("setup --rotate vapid.key")}.`;
 
 /** The push services the phone's browsers use. Anything else would be the API calling out to wherever a session says. */
 export const PUSH_HOSTS: ReadonlySet<string> = new Set([

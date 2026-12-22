@@ -20,6 +20,7 @@ const { metafile } = await build({
     // Its name is what rule 1c knows it by (core protected-commands.ts).
     "consent-layer": "src/consent-layer.ts",
     gateway: "../gateway/dist/main.js",
+    "claude-code": "../gateway/dist/claude-code.js",
     "protected-checks": "../core/dist/protected-checks.js",
   },
   outdir: "dist",
@@ -28,11 +29,19 @@ const { metafile } = await build({
   platform: "node",
   format: "esm",
   target: "node24",
+  // Messages name the installed command, and the bundled command files start nothing (core command.ts).
+  define: { CONSENT_LAYER_PACKAGE: "true" },
   banner: {
     js: 'import { createRequire as nodeRequire } from "node:module"; const require = nodeRequire(import.meta.url);',
   },
 });
 chmodSync("dist/consent-layer.mjs", 0o755);
+// Installed without its extension (core installedCommand): without this file, a package.json in your
+// home directory could make node read it as CommonJS, and it would do nothing at all.
+writeFileSync(
+  "dist/package.json",
+  `${JSON.stringify({ name: "consent-layer", type: "module" })}\n`,
+);
 copyFileSync("../../LICENSE", "dist/LICENSE");
 cpSync("../gateway/manifests", "dist/manifests", { recursive: true });
 

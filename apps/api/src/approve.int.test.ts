@@ -212,3 +212,21 @@ describe("pnpm consent:kill-switch, consent:revisions, consent:gateways against 
     expect(gateways.find((g) => g.id === GATEWAY)?.confirmed).toBe(false);
   });
 });
+
+describe("pnpm consent:audit against the API", () => {
+  it("says whether the log is intact", async () => {
+    await pending();
+    const intact = await cli(["audit"]);
+    expect(intact.code).toBe(0);
+    expect(intact.lines[0]).toMatch(/^Audit log intact: [1-9]/);
+    // As the owner can: nothing in this file reads the log after this.
+    await t.sql.query("alter table audit_events disable trigger user");
+    await t.sql.query("update audit_events set payload = '{}' where seq = $1", [
+      mark + 1,
+    ]);
+    await t.sql.query("alter table audit_events enable trigger user");
+    const changed = await cli(["audit"]);
+    expect(changed.code).toBe(1);
+    expect(changed.lines[0]).toMatch(/^The audit log FAILED its check/);
+  });
+});

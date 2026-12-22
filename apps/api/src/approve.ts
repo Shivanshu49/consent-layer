@@ -1,11 +1,10 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | audit`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
 import { createInterface } from "node:readline/promises";
-import { pathToFileURL } from "node:url";
 import {
   ABORTED_EXIT,
   PromptAborted,
@@ -25,6 +24,7 @@ import {
   TOO_LARGE,
   Ulid,
   approverSecretFile,
+  consentCommand,
   describeAction,
   describeHeader,
   describeParams,
@@ -33,7 +33,10 @@ import {
   forTerminal,
   gatewayHash,
   heldParamsHash,
+  inPackage,
+  isEntry,
   policySetHash,
+  projectDirectory,
   readKeyFile,
   row,
   safe,
@@ -193,11 +196,11 @@ async function listHeld(io: Io, op: Op, after?: string): Promise<Exit> {
     io.print(
       `${safe(a.id, 64)}  ${safe(a.action)}  risk ${a.risk}  ${words(ASKED_BY_WORDS, a.provenance)}  ${op === "cancel" ? `${a.hook ? "retry after" : "runs"} ${when(a.execute_at)}` : `expires ${when(a.expires_at)}`}`,
     );
-  io.print(`Review one with: pnpm consent:${op} <id>`);
+  io.print(`Review one with: ${consentCommand(op)} <id>`);
   const last = actions.at(-1);
   if (actions.length === PAGE && last && isId(last.id))
     io.print(
-      `Showing ${PAGE}; there may be more: pnpm consent:${op} --after ${last.id}`,
+      `Showing ${PAGE}; there may be more: ${consentCommand(op)} --after ${last.id}`,
     );
   return 0;
 }
@@ -217,7 +220,7 @@ async function decideAction(
     for (const line of describeAction(a)) io.print(line);
     io.print(`Nothing to ${op}: it is ${words(STATUS_WORDS, a.status)}.`);
     if (op === "cancel" && a.status === "pending_approval")
-      io.print(`To stop it, deny it: pnpm consent:deny ${id}`);
+      io.print(`To stop it, deny it: ${consentCommand("deny")} ${id}`);
     return 1;
   }
   for (const line of describeHeader(a)) io.print(line);
@@ -448,6 +451,46 @@ async function gateways(
   return 0;
 }
 
+/** GET /audit/verify, the parts shown. */
+const AuditReportSchema = z.object({
+  valid: z.boolean(),
+  events: z.int(),
+  checkpoints: z.int(),
+  first_broken: z.object({ seq: z.int(), problem: z.string() }).nullable(),
+  problems: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+/** Asks the API to recompute the hash chain and check every signed checkpoint. */
+async function audit(io: Io): Promise<Exit> {
+  const r = AuditReportSchema.parse(await io.call("GET", "/audit/verify"));
+  const count = (n: number, what: string) =>
+    `${n} ${what}${n === 1 ? "" : "s"}`;
+  const size = `${count(r.events, "event")}, ${count(r.checkpoints, "signed checkpoint")}`;
+  const problems = [
+    ...(r.first_broken
+      ? [
+          `First broken link: event ${r.first_broken.seq}: ${r.first_broken.problem}`,
+        ]
+      : []),
+    ...r.problems,
+  ];
+  const intact = r.valid && problems.length === 0;
+  io.print(
+    intact
+      ? `Audit log intact: ${size}.`
+      : `The audit log FAILED its check: ${size}.`,
+  );
+  for (const problem of problems) io.print(`  ${safe(problem, 600)}`);
+  if (r.warnings.length > 0) io.print("Worth knowing:");
+  for (const warning of r.warnings) io.print(`  ${safe(warning, 600)}`);
+  if (!intact)
+    io.print(
+      "Something outside Consent Layer changed or removed events or checkpoints. Leave the database and the checkpoint log as they are (they are the evidence) and check who else can reach them.",
+    );
+  return intact ? 0 : 1;
+}
+
 async function compile(io: Io, file?: string): Promise<Exit> {
   if (!io.interactive) {
     io.print(NO_TERMINAL);
@@ -490,7 +533,7 @@ async function compile(io: Io, file?: string): Promise<Exit> {
     io.print('This rule does not check "cc" or "bcc".');
   if (!destination) {
     io.print(
-      "No policy was saved. To save a rule, run pnpm consent:compile --config <path>.",
+      `No policy was saved. To save a rule, run ${consentCommand("compile --config")} <path>.`,
     );
     return 0;
   }
@@ -510,20 +553,26 @@ async function compile(io: Io, file?: string): Promise<Exit> {
   if (!save) return 1;
   pending.save();
   io.print(
-    "Saved the rule to the file. Review the revision on your paired phone or with pnpm consent:revisions.",
+    `Saved the rule to the file. Review the revision on your paired phone or with ${consentCommand("revisions")}.`,
   );
   return 0;
 }
 
 const USAGE = [
   "Usage:",
-  "  pnpm consent:approve [<action id> [--full] | --after <action id>]",
-  "  pnpm consent:deny [<action id> [--full] | --after <action id>]",
-  "  pnpm consent:cancel [<action id> [--full] | --after <action id>]",
-  "  pnpm consent:kill-switch [status|on|off]",
-  "  pnpm consent:revisions [<revision id> [confirm|reject]]",
-  "  pnpm consent:gateways [<gateway id> confirm|revoke]",
-  "  pnpm consent:compile [--config <path to consent.config.json>]",
+  `  ${consentCommand("approve")} [<action id> [--full] | --after <action id>]`,
+  `  ${consentCommand("deny")} [<action id> [--full] | --after <action id>]`,
+  `  ${consentCommand("cancel")} [<action id> [--full] | --after <action id>]`,
+  `  ${consentCommand("kill-switch")} [status|on|off]`,
+  `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
+  `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
+  `  ${consentCommand("audit")}`,
+  // Its Anthropic key comes from the API's environment, which the npm package does not set up.
+  ...(inPackage
+    ? []
+    : [
+        `  ${consentCommand("compile")} [--config <path to consent.config.json>]`,
+      ]),
 ];
 const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
 
@@ -536,6 +585,8 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   const onAction = name === "approve" || name === "deny" || name === "cancel";
   if (full && !(onAction && isId(a) && !b)) return undefined;
   switch (name) {
+    case "audit":
+      return a === undefined ? audit : undefined;
     case "compile":
       if (a === undefined) return (io) => compile(io);
       return a === "--config" && b ? (io) => compile(io, b) : undefined;
@@ -611,14 +662,14 @@ export async function run(argv: string[], io: Io): Promise<Exit> {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const main = async () => {
+/** The terminal command: `argv` is its name, then its arguments. */
+export async function main(argv: string[]): Promise<void> {
+  try {
     const api = approverClient(
-      cliEnv(process.env, process.cwd()).apiUrl,
+      cliEnv(process.env, projectDirectory()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
+      // Checking the whole audit log takes longer than any other call.
+      argv[0] === "audit" ? { timeoutMs: 60_000 } : {},
     );
     // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.
     let posting = 0;
@@ -634,7 +685,7 @@ if (
       input: process.stdin,
       output: process.stdout,
     });
-    const compiling = process.argv[2] === "compile";
+    const compiling = argv[0] === "compile";
     stopOnCtrlC(rl, {
       posting: () => posting > 0,
       print: (line) =>
@@ -644,7 +695,7 @@ if (
       exit: (code) => process.exit(code),
     });
     try {
-      process.exitCode = await run(process.argv.slice(2), {
+      process.exitCode = await run(argv, {
         call,
         ask: (q) => askLine(rl, q),
         print: (line) => console.log(line),
@@ -655,11 +706,12 @@ if (
     } finally {
       rl.close();
     }
-  };
-  main().catch((err: unknown) => {
+  } catch (err) {
     console.error(
       forTerminal(err instanceof Error ? err.message : "Failed", 500),
     );
     process.exitCode = 1;
-  });
+  }
 }
+
+if (isEntry(import.meta.url)) await main(process.argv.slice(2));

@@ -65,6 +65,14 @@ const snapshot = (t: Sandbox) =>
   Object.fromEntries(readdirSync(t.dir).map((name) => [name, read(t, name)]));
 
 describe("consent:setup", () => {
+  it("reads no .env without a project (the npm package)", async () => {
+    const t = sandbox("POSTGRES_PORT=5433\nPOSTGRES_USER=owner\n");
+    expect((await run(t, { cwd: undefined })).problems).toBe(0);
+    expect(read(t, "migration-database.url")).toMatch(
+      /^postgres:\/\/consent:.*@127\.0\.0\.1:5432\/consent\n$/,
+    );
+  });
+
   it("creates the directory and every file, chmod 600, in the format the API reads", async () => {
     const t = sandbox("POSTGRES_PORT=5433\nPOSTGRES_USER=owner\n");
     const { problems, text } = await run(t);

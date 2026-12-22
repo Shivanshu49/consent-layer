@@ -185,6 +185,9 @@ importers:
 
   packages/cli:
     devDependencies:
+      '@consent-layer/api':
+        specifier: workspace:*
+        version: link:../../apps/api
       '@consent-layer/core':
         specifier: workspace:*
         version: link:../core

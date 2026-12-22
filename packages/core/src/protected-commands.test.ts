@@ -1905,6 +1905,45 @@ describe("rule 1c knows the npm package's files by their package.json", () => {
   });
 });
 
+describe("rule 1c denies the installed command, bin/consent-layer in the key directory", () => {
+  const bin = "/home/u/.config/consent-layer/bin";
+  const keys: ProtectedPaths = {
+    ...spec,
+    paths: [
+      ...spec.paths,
+      { path: join(bin, ".."), label: "the key directory", secret: true },
+    ],
+  };
+
+  it.each([
+    "~/.config/consent-layer/bin/consent-layer approve X",
+    "$HOME/.config/consent-layer/bin/consent-layer approve X",
+    `${bin}/consent-layer approve X`,
+    `node ${bin}/consent-layer approve X`,
+    `bash -c '${bin}/consent-layer approve X'`,
+    "~/.config/c*/bin/c* approve X",
+    `cd ${bin} && ./consent-layer approve X`,
+    `cd ${bin}; ./c* approve X`,
+    `PATH=${bin}:$PATH consent-layer approve X`,
+    `cp ${bin}/consent-layer /tmp/x`,
+    `ln -s ${bin} /tmp/x`,
+  ])("%s", (command) => {
+    for (const params of forms(command))
+      expect(run(params, keys).hit, JSON.stringify(params)).toBeDefined();
+  });
+
+  it("from its own folder", () => {
+    for (const command of ["./consent-layer approve X", "./c* approve X"])
+      expect(run({ command, cwd: bin }, keys).hit, command).toBeDefined();
+  });
+
+  it("asks about the bare name, as if it were on the PATH", () => {
+    expect(run({ command: "consent-layer approve X" }, keys)).toEqual({
+      review: [expect.stringContaining("mentions consent-layer")],
+    });
+  });
+});
+
 describe("rule 1c asks when it cannot read a package.json, and reads little", () => {
   const asks = note(
     "has a file whose package.json Consent Layer couldn't read",

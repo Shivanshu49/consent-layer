@@ -4,16 +4,13 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { keyDirectory } from "@consent-layer/core";
@@ -22,6 +19,7 @@ import { z } from "zod";
 import { makeCheckout } from "../../core/test/checkout.js";
 import { KEY_CLIS, forms, spellings } from "../../core/test/cli-spellings.js";
 import { runInstaller } from "../src/install.js";
+import { newHome, pack } from "./pack.js";
 
 const assets = join(import.meta.dirname, "../dist");
 const homes: string[] = [];
@@ -66,17 +64,7 @@ function npm(home: string, ...args: string[]) {
 
 /** The packed package, installed each way npm does it: the package's folder for each. */
 function installPackage(home: string) {
-  const packed = spawnSync(
-    "npm",
-    ["pack", "--json", "--pack-destination", home],
-    {
-      cwd: join(import.meta.dirname, ".."),
-      encoding: "utf8",
-      shell: process.platform === "win32",
-    },
-  );
-  expect(packed.status, packed.stderr).toBe(0);
-  const tarball = readdirSync(home).find((name) => name.endsWith(".tgz"))!;
+  const tarball = basename(pack(home));
   mkdirSync(join(home, "app"));
   for (const args of [
     ["install", "--prefix", "app", `./${tarball}`],
@@ -114,9 +102,7 @@ function installPackage(home: string) {
 }
 
 it("starts the installed stdio gateway outside the checkout and protects Claude Desktop and Cursor settings offline", async () => {
-  const home = realpathSync.native(
-    mkdtempSync(join(tmpdir(), "consent-install-")),
-  );
+  const home = newHome();
   homes.push(home);
   const keys = keyDirectory({}, home);
   mkdirSync(keys, { recursive: true, mode: 0o700 });

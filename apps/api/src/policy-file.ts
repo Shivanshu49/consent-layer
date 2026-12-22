@@ -4,6 +4,7 @@ import {
   type Policy,
   PolicySetSchema,
   secretsInConfig,
+  consentCommand,
 } from "@consent-layer/core";
 import {
   closeSync,
@@ -49,7 +50,7 @@ export function readPolicyFile(file: string) {
   const config = HookConfigSchema.safeParse(input);
   if (!config.success || secretsInConfig(config.data).length)
     throw new Error(
-      "Invalid configuration or exposed credentials. Run pnpm consent:doctor.",
+      `Invalid configuration or exposed credentials. Run ${consentCommand("doctor")}.`,
     );
   return { path, original, raw: input as z.input<typeof HookConfigSchema> };
 }

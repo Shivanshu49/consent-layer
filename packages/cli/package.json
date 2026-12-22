@@ -17,10 +17,11 @@
     "build": "node build.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
-    "test:integration": "vitest run test/installed.test.ts",
+    "test:integration": "npm ci --prefix test/tools --no-audit --no-fund && vitest run test/",
     "lint": "eslint ."
   },
   "devDependencies": {
+    "@consent-layer/api": "workspace:*",
     "@consent-layer/core": "workspace:*",
     "@consent-layer/gateway": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",

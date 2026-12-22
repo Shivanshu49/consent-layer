@@ -21,6 +21,7 @@ import {
   readKeyFile,
   secretsInConfig,
   serviceSecretFile,
+  consentCommand,
 } from "@consent-layer/core";
 import { httpConsentApi, mcpClientFiles } from "@consent-layer/gateway";
 import { z } from "zod";
@@ -63,7 +64,7 @@ const Server = z.union([
 const Client = z.looseObject({
   mcpServers: z.record(z.string(), Server).optional(),
 });
-const hash = (bytes: string | Buffer) =>
+export const hash = (bytes: string | Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const Receipt = z.strictObject({
@@ -74,11 +75,12 @@ const Receipt = z.strictObject({
 });
 const encode = (value: unknown) =>
   Buffer.from(JSON.stringify(value, null, 2) + "\n");
-const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
-const write = (path: string, body: string | Buffer) =>
+export const exists = (path: string) =>
+  !!lstatSync(path, { throwIfNoEntry: false });
+export const write = (path: string, body: string | Buffer) =>
   writeFileSync(path, body, { mode: 0o600, flag: "wx", flush: true });
 
-function privateDirectory(path: string) {
+export function privateDirectory(path: string) {
   const stat = lstatSync(path);
   if (
     !stat.isDirectory() ||
@@ -86,11 +88,11 @@ function privateDirectory(path: string) {
     (process.platform !== "win32" && stat.mode & 0o077)
   )
     throw new InstallerError(
-      "Use a private key directory that you own. Run pnpm consent:setup.",
+      `Use a private key directory that you own. Run ${consentCommand("setup")}.`,
     );
 }
 
-function json(bytes: Buffer): unknown {
+export function json(bytes: Buffer): unknown {
   // Object schemas can drop this key. Never silently lose a server, setting or variable.
   return JSON.parse(
     new TextDecoder("utf-8", { fatal: true }).decode(bytes),
@@ -246,7 +248,7 @@ function approvalsUrl(env: NodeJS.ProcessEnv) {
   }
 }
 
-async function preflight({ env, home }: Terminal) {
+export async function preflight({ env, home }: Terminal) {
   const key = serviceSecretFile(env, home);
   const url = LocalApi.safeParse(
     env.CONSENT_API_URL ?? `http://127.0.0.1:${env.API_PORT ?? "3001"}`,
@@ -265,19 +267,27 @@ async function preflight({ env, home }: Terminal) {
     return { origin, settings: { api_url: url.data, policies, limits } };
   } catch {
     throw new InstallerError(
-      "Cannot read the active rules. Run pnpm consent:setup and start the local API.",
+      `Cannot read the active rules. Run ${consentCommand("setup")} and start the local API.`,
     );
   }
 }
 
-type Plan = ReturnType<typeof discover>;
+/** What `stage` needs of one client file's change. */
+interface Staged {
+  before: { bytes: Buffer; mode: number };
+  after: Buffer;
+  servers: unknown[];
+  credentials: Map<string, string>;
+  dir: string;
+  saved: boolean;
+}
 
 /**
  * Every CONSENT_*_FILE that is set, so the gateway protects a key or credential where it was moved.
  * Each must name an existing file: a value pasted there by mistake is refused, never shown or saved.
  * Only the audit checkpoint log may not exist yet (the API creates it): it is protected already.
  */
-function movedFiles(env: NodeJS.ProcessEnv) {
+export function movedFiles(env: NodeJS.ProcessEnv) {
   const set = Object.entries(env).filter(([name]) =>
     /^CONSENT_[A-Z_]+_FILE$/.test(name),
   ) as [string, string][];
@@ -296,10 +306,11 @@ function movedFiles(env: NodeJS.ProcessEnv) {
 }
 
 /** Publish a complete private backup and runtime before replacing any client file. */
-function stage(
-  { root, keys, changes }: Plan,
+export function stage(
+  { root, keys, changes }: { root: string; keys: string; changes: Staged[] },
   assets: string,
   settings: Awaited<ReturnType<typeof preflight>>["settings"],
+  program: "gateway.mjs" | "claude-code.mjs" = "gateway.mjs",
 ) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   privateDirectory(keys);
@@ -307,7 +318,7 @@ function stage(
   for (const { before, after, servers, credentials, dir, saved } of changes) {
     const temp = mkdtempSync(join(root, ".install-"));
     mkdirSync(join(temp, "dist"));
-    copyFileSync(join(assets, "gateway.mjs"), join(temp, "dist/gateway.mjs"));
+    copyFileSync(join(assets, program), join(temp, "dist", program));
     copyFileSync(
       join(assets, "protected-checks.mjs"),
       join(temp, "dist/protected-checks.mjs"),
