@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -33,6 +33,7 @@ import {
   approverSecretFile,
   auditKeyFile,
   credentialFile,
+  fileId,
   forwarderSecretFile,
   vapidKeyFile,
   forTerminal,
@@ -56,7 +57,7 @@ interface Spec {
   from?: { password: string; user: "POSTGRES_USER" | "CONSENT_DB_APP_USER" };
   /** What else has to change after `--rotate`. */
   rotated: string;
-  /** `--rotate` loses what the old one protects: you type "rotate" first. */
+  /** `--rotate` loses what the old one protects, or changes who can approve: you type "rotate" first. */
   confirm?: true;
 }
 
@@ -65,8 +66,8 @@ const ALTER =
 
 /** In order: a URL comes after the password it is built from, approver.pub after approver.key. */
 export const FILES: readonly Spec[] = [
-  { name: "approver.key", kind: "key", path: approverSecretFile, rotated: "Restart the API." },
-  { name: "approver.pub", kind: "public", path: approverPublicKeyFile, rotated: "Restart the API." },
+  { name: "approver.key", kind: "key", path: approverSecretFile, rotated: "approver.pub is replaced with it. Restart the API.", confirm: true },
+  { name: "approver.pub", kind: "public", path: approverPublicKeyFile, rotated: "The API takes approvals from the key it was made from only. Restart the API.", confirm: true },
   { name: "service.key", kind: "key", path: serviceSecretFile, rotated: "Restart the API and the gateway." },
   { name: "audit.key", kind: "key", path: auditKeyFile, rotated: "Restart the API. Checkpoints signed with the old key no longer verify.", confirm: true },
   { name: "session.key", kind: "key", path: sessionSecretFile, rotated: "Restart the API. Every browser session ends." },
@@ -242,11 +243,39 @@ export async function setup(input: SetupInput): Promise<number> {
 
   const keyDir = keyDirectory(env, home);
   input.print(forTerminal(`Consent Layer setup: ${keyDir}`, 600));
-  // Before anything is written: declined, or no terminal to ask on, and nothing changes.
+  // Before anything is written: two names for one file, a lost approver.key, a rotation declined
+  // or with no terminal to ask on. Nothing changes.
+  const approverKey = approverSecretFile(env, home);
+  const approverPub = approverPublicKeyFile(env, home);
+  if (
+    resolve(approverKey) === resolve(approverPub) ||
+    (fileId(approverPub) ?? "none") === fileId(approverKey)
+  ) {
+    problem(
+      `approver.pub ${approverPub} is the same file as approver.key ${approverKey}: nothing was changed. Keep approver.key, give approver.pub its own path or remove that link, then run pnpm consent:setup again`,
+    );
+    return problems;
+  }
+  const isFile = (path: string) => {
+    const s = lstat(path);
+    return s !== undefined && !s.isDirectory();
+  };
+  // A new approver.key would not match the approver.pub the API trusts.
+  const lost = isFile(approverPub) && !isFile(approverKey);
+  if (lost && rotate !== "approver.key") {
+    problem(
+      `approver.key ${approverKey} is ${lstat(approverKey) ? "a directory, not a file" : "missing"}, but approver.pub ${approverPub} is there. Nothing was changed. Restore approver.key from a backup, or, if it is lost, make a new pair: pnpm consent:setup --rotate approver.key`,
+    );
+    return problems;
+  }
   const target = FILES.find((f) => f.name === rotate);
-  const there = target && lstat(target.path(env, home));
-  if (target?.confirm && there && !there.isDirectory()) {
+  if (target?.confirm && (lost || isFile(target.path(env, home)))) {
     input.print(forTerminal(`--rotate ${target.name}: ${target.rotated}`, 600));
+    // Its path: a CONSENT_APPROVER_SECRET_FILE you did not set would let someone else approve.
+    if (target.kind === "public")
+      input.print(
+        forTerminal(`${approverPub} will be made from ${approverKey}.`, 600),
+      );
     if (!input.ask) {
       problem(
         `${target.name} needs a terminal to confirm: nothing was changed`,
@@ -372,8 +401,11 @@ export async function setup(input: SetupInput): Promise<number> {
       let note = "";
       if (spec.kind === "key") value = randomBytes(32).toString("base64");
       else if (spec.kind === "vapid") value = newVapidKey();
-      else if (publicKey) value = publicKey;
-      else if (spec.kind === "password") {
+      else if (publicKey) {
+        value = publicKey;
+        // Created without asking, as a new install and an upgrade need: say whose key can approve.
+        note = ` (made from ${approverKey})`;
+      } else if (spec.kind === "password") {
         // A URL already holding a password (an older .env moved by hand): keep the two in step.
         const url = FILES.find((f) => f.from?.password === spec.name);
         const fromUrl =

@@ -6,7 +6,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
-- The API no longer reads `approver.key`. Terminal commands sign with it (Ed25519), and the API checks them with its public key, `approver.pub`. **Run `pnpm consent:setup` once after you update**, then restart the API. It keeps your `approver.key` and your passkeys. Without `approver.pub` the API refuses to start. It refuses approver tokens from older commands and tells you to update. Setup and doctor check that the two files match.
+- The API no longer reads `approver.key`. Terminal commands sign with it (Ed25519), and the API checks them with its public key, `approver.pub`. **Run `pnpm consent:setup` once after you update**, then restart the API. It keeps your `approver.key` and your passkeys. Without `approver.pub` the API refuses to start. It refuses approver tokens from older commands and tells you to update. Setup and doctor check that the two files match, and doctor warns about an empty key file. `--rotate approver.key` and `--rotate approver.pub` ask you to type `rotate`; without a terminal nothing changes.
+- Tool calls that run Consent Layer's `setup.js` or name `approver.pub` are denied (rule 1c), like the approval commands and `approver.key`.
+- The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
 
 ### Added
 

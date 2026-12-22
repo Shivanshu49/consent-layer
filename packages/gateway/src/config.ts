@@ -1,4 +1,4 @@
-import { statSync, unwatchFile, watchFile } from "node:fs";
+import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -18,6 +18,7 @@ import {
   auditKeyFile,
   canonicalJson,
   credentialFile,
+  fileId,
   forwarderSecretFile,
   vapidKeyFile,
   keyDirectory,
@@ -30,7 +31,12 @@ import {
 import { z } from "zod";
 
 /** The Consent Layer CLIs' entry files in this checkout (rule 1c: no tool may run them). */
-export const CLI_FILES = ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
+export const CLI_FILES = [
+  "approve.js",
+  "enroll.js",
+  "passkeys.js",
+  "setup.js",
+].map((f) =>
   fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
 );
 
@@ -220,16 +226,6 @@ export function serverEnv(
       return [name, readSecretFile(what, path)];
     }),
   );
-}
-
-/** Device and inode: the same file under any name, link or letter case. */
-function fileId(path: string): string | undefined {
-  try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
-  } catch {
-    return undefined;
-  }
 }
 
 /**

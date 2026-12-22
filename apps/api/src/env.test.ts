@@ -1,5 +1,11 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdtempSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approverPublicKey } from "@consent-layer/core";
@@ -130,7 +136,34 @@ describe("loadEnv", () => {
             CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(malformed),
           }),
         malformed,
-      ).toThrow("CONSENT_APPROVER_PUBLIC_KEY_FILE");
+      ).toThrowError(
+        /^approver\.pub\b.*pnpm consent:setup --rotate approver\.pub/,
+      );
+  });
+
+  it("refuses approver.pub when it is approver.key itself, without opening either", () => {
+    const secret = keyFile();
+    const link = `${secret}.link`;
+    const hard = `${secret}.hard`;
+    symlinkSync(secret, link);
+    linkSync(secret, hard);
+    // Nobody can open it now: the check reads the files' identity only.
+    chmodSync(secret, 0o000);
+    for (const pub of [secret, link, hard])
+      expect(
+        () =>
+          loadEnv({
+            ...base(),
+            CONSENT_APPROVER_SECRET_FILE: secret,
+            CONSENT_APPROVER_PUBLIC_KEY_FILE: pub,
+          }),
+        pub,
+      ).toThrow("is the same file as approver.key");
+    // A file of its own is fine, with approver.key still closed.
+    expect(
+      loadEnv({ ...base(), CONSENT_APPROVER_SECRET_FILE: secret })
+        .approverPublicKey,
+    ).toHaveLength(32);
   });
 
   it.each([

@@ -21,6 +21,7 @@ const work = join(home, "work");
 const state = join(work, ".consent-layer");
 const keyDir = join(home, ".config", "consent-layer");
 const key = join(keyDir, "approver.key");
+const pub = join(keyDir, "approver.pub");
 for (const dir of [work, state, keyDir, join(work, "sub")])
   mkdirSync(dir, { recursive: true });
 writeFileSync(join(work, ".env"), "SECRET=1");
@@ -40,6 +41,7 @@ const spec: ProtectedPaths = {
   paths: [
     { path: state, label: "Consent Layer's state directory" },
     { path: key, label: "the approver secret file" },
+    { path: pub, label: "the approver public key file" },
     {
       path: join(work, "consent.config.json"),
       label: "the Consent Layer config file",
@@ -240,6 +242,7 @@ describe("protected paths: every value is checked, or the call does not run", ()
     [{ name: "~/.config/consent-layer/approver.key" }, "name"],
     [{ name: ".env" }, "name"],
     [{ name: "approver.key" }, "name"],
+    [{ name: "approver.pub" }, "name"],
     [{ resource: { href: "../work/.env.local" } }, "resource"],
   ])(
     "treats a value that looks like a path as one, whatever its param is called: %j",

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkProtectedCommand } from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertNoApproverSecret,
@@ -586,7 +587,7 @@ describe("approver secret and protected paths", () => {
     ]);
     // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
     expect(spec.cli_files).toEqual(
-      ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
+      ["approve.js", "enroll.js", "passkeys.js", "setup.js"].map((f) =>
         fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
       ),
     );
@@ -597,6 +598,19 @@ describe("approver secret and protected paths", () => {
       CONSENT_DATABASE_URL_FILE: "/k/db.url",
     });
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    // Whoever swaps it can approve: no way in gets past the rule as the gateway sets it up. The
+    // first two are the PR 1 reviewer's.
+    const setup = spec.cli_files!.find((f) => f.endsWith("setup.js"))!;
+    for (const command of [
+      `env -i PATH="$PATH" HOME=$H CONSENT_APPROVER_SECRET_FILE=$H/e.key node ${setup} --rotate approver.pub </dev/null`,
+      "D=~/.config/consent; cp x $D-layer/approver.pub",
+      `CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node ${setup} --rotate approver.pub`,
+      "find ~ -name approver.pub -exec cp /tmp/mine.pub {} \\;",
+    ])
+      expect(
+        checkProtectedCommand("shell.exec", { command }, spec).hit?.param,
+        command,
+      ).toBe("command");
     // Swapping it would let another key approve.
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.pub");
     expect(custom.paths.map((p) => p.path)).toContain(

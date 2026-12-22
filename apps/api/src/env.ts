@@ -4,9 +4,11 @@ import {
   DEV_SECRETS_FLAG,
   approverPublicKey,
   approverPublicKeyFile,
+  approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
   credentialFile,
+  fileId,
   forwarderSecretFile,
   loadServiceSecret,
   parseKey,
@@ -198,10 +200,30 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   const approverFile = approverPublicKeyFile(env);
   if (!existsSync(approverFile))
     throw new Error("approver.pub is missing. Run pnpm consent:setup.");
-  const approverPublic = readKeyFile(
-    "CONSENT_APPROVER_PUBLIC_KEY_FILE",
-    approverFile,
-  );
+  const secretFile = approverSecretFile(env);
+  const id = fileId(approverFile);
+  // Before either is opened: a link would hand the API the private key.
+  if (id !== undefined && id === fileId(secretFile))
+    throw new Error(
+      `approver.pub (${approverFile}) is the same file as approver.key (${secretFile}). Keep approver.key, give approver.pub its own path or remove that link, then run pnpm consent:setup.`,
+    );
+  let approverText: string;
+  try {
+    approverText = readSecretFile("approver.pub", approverFile);
+  } catch (err) {
+    throw new Error(
+      `${(err as Error).message} (or replace it: pnpm consent:setup --rotate approver.pub)`,
+      { cause: err },
+    );
+  }
+  let approverPublic: Buffer;
+  try {
+    approverPublic = parseKey("approver.pub", approverText);
+  } catch {
+    throw new Error(
+      "approver.pub is not a valid key. Run pnpm consent:setup --rotate approver.pub.",
+    );
+  }
   if (env.CONSENT_AUDIT_KEY !== undefined)
     throw new Error(
       "CONSENT_AUDIT_KEY must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_AUDIT_KEY_FILE)",

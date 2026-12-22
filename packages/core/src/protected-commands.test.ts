@@ -23,6 +23,10 @@ const spec: ProtectedPaths = {
       path: "/home/u/.config/consent-layer/approver.key",
       label: "the approver secret file",
     },
+    {
+      path: "/home/u/.config/consent-layer/approver.pub",
+      label: "the approver public key file",
+    },
     { path: "/secure/k/appr.key", label: "the gateway's secret file" },
     { path: "/var/lib/cl-state", label: "Consent Layer's state directory" },
     { path: "/work/manifests", label: "your Action Manifests" },
@@ -35,6 +39,7 @@ const spec: ProtectedPaths = {
     "/work/apps/api/dist/approve.js",
     "/work/apps/api/dist/enroll.js",
     "/work/apps/api/dist/passkeys.js",
+    "/work/apps/api/dist/setup.js",
   ],
 };
 
@@ -82,6 +87,29 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
     "cat consent.config.json",
   ])("refuses key, state and config paths however written: %s", (command) => {
     expect(shell(command).hit).toBeDefined();
+  });
+
+  // Whoever swaps approver.pub can approve. The first two are the PR 1 reviewer's.
+  it.each([
+    'env -i PATH="$PATH" HOME=$H CONSENT_APPROVER_SECRET_FILE=$H/e.key node apps/api/dist/setup.js --rotate approver.pub </dev/null',
+    "D=~/.config/consent; cp x $D-layer/approver.pub",
+    "CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node apps/api/dist/setup.js --rotate approver.pub",
+    "find ~ -name approver.pub -exec cp /tmp/mine.pub {} \\;",
+    "node apps/api/dist/setup.js",
+    "cd apps/api/dist && node setup --rotate approver.pub",
+    "find / -name 'approver.pub' | xargs cp /tmp/mine.pub",
+    "cp /tmp/mine.pub ~/.config/consent-layer/approver.pub",
+  ])("refuses to swap approver.pub: %s", (command) => {
+    expect(shell(command).hit?.param).toBe("command");
+  });
+
+  it("leaves another project's setup.js alone, and lets ours be read", () => {
+    for (const command of [
+      "node setup.js",
+      "node scripts/setup.js --rotate",
+      "cat apps/api/dist/setup.js",
+    ])
+      expect(shell(command), command).toEqual({});
   });
 
   it("expands $HOME before following links into a protected directory", () => {

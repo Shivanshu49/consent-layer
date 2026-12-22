@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -206,6 +207,7 @@ function discover(io: Terminal, removing: boolean) {
       args: [gateway, "--config", config, "--cwd", work],
       env: {
         XDG_CONFIG_HOME: dirname(keys),
+        ...(removing ? {} : movedFiles(env)),
         CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
       },
     };
@@ -269,6 +271,29 @@ async function preflight({ env, home }: Terminal) {
 }
 
 type Plan = ReturnType<typeof discover>;
+
+/**
+ * Every CONSENT_*_FILE that is set, so the gateway protects a key or credential where it was moved.
+ * Each must name an existing file: a value pasted there by mistake is refused, never shown or saved.
+ * Only the audit checkpoint log may not exist yet (the API creates it): it is protected already.
+ */
+function movedFiles(env: NodeJS.ProcessEnv) {
+  const set = Object.entries(env).filter(([name]) =>
+    /^CONSENT_[A-Z_]+_FILE$/.test(name),
+  ) as [string, string][];
+  for (const [name, path] of set) {
+    const found = statSync(path, { throwIfNoEntry: false });
+    const later =
+      name === "CONSENT_AUDIT_ANCHOR_FILE" &&
+      !found &&
+      !looksLikeCredential(path);
+    if (!isAbsolute(path) || !(found?.isFile() || later))
+      throw new InstallerError(
+        `Check ${name}. Set it to the absolute path of an existing file, or unset it.`,
+      );
+  }
+  return Object.fromEntries(set);
+}
 
 /** Publish a complete private backup and runtime before replacing any client file. */
 function stage(

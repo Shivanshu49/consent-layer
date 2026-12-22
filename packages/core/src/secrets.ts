@@ -338,6 +338,16 @@ export function readKeyFile(name: string, path: string): Buffer {
   return parseKey(name, readSecretFile(name, path));
 }
 
+/** Device and inode: the same file under any name, link or letter case. Never opens it. */
+export function fileId(path: string): string | undefined {
+  try {
+    const { dev, ino } = statSync(path);
+    return `${dev}:${ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Reads a secret file (a key, a password, a URL with one in it), trimmed. Refuses one that is not
  * a regular file, that is not yours (like ssh: whoever owns it can swap it), that group or others

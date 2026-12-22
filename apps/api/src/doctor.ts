@@ -101,7 +101,14 @@ function checkPrivate(
     dir,
     optional,
     ifMissing,
-  }: { uid: number; dir: boolean; optional?: boolean; ifMissing?: string },
+    mayBeEmpty,
+  }: {
+    uid: number;
+    dir: boolean;
+    optional?: boolean;
+    ifMissing?: string;
+    mayBeEmpty?: boolean;
+  },
 ): Finding {
   const s = stat(path);
   const where = `${label} ${path}`;
@@ -127,6 +134,12 @@ function checkPrivate(
     return {
       level: "warn",
       text: `${where}: other users can reach it (mode ${mode(s.mode)}): ${fix}`,
+    };
+  // By size, not read: no key or credential is this short, only a file left empty (or a line break).
+  if (!dir && !mayBeEmpty && s.size <= 2)
+    return {
+      level: "warn",
+      text: `${where}: empty${ifMissing ? `. ${ifMissing}` : ""}`,
     };
   return { level: "ok", text: `${where}: mode ${mode(s.mode)}, yours` };
 }
@@ -371,24 +384,31 @@ function checkApproverPair(
   } catch {
     return [];
   }
-  try {
-    const expected = approverPublicKey(parseKey("approver.key", texts[0]));
-    return expected.equals(parseKey("approver.pub", texts[1]))
-      ? [
-          {
-            level: "ok",
-            text: `approver public key ${pub}: matches approver.key`,
-          },
-        ]
-      : [
-          {
-            level: "warn",
-            text: `approver public key ${pub} does not match approver.key: the API would refuse your approvals and take another key's. If you did not change either file, find out who did. To rebuild it from approver.key: pnpm consent:setup --rotate approver.pub`,
-          },
-        ];
-  } catch (err) {
-    return [{ level: "warn", text: (err as Error).message }];
-  }
+  const keys: Buffer[] = [];
+  for (const [i, name] of ["approver.key", "approver.pub"].entries())
+    try {
+      keys.push(parseKey(name, texts[i]));
+    } catch {
+      return [
+        {
+          level: "warn",
+          text: `${name} is not a valid key. Replace it: pnpm consent:setup --rotate ${name}`,
+        },
+      ];
+    }
+  return approverPublicKey(keys[0]!).equals(keys[1]!)
+    ? [
+        {
+          level: "ok",
+          text: `approver public key ${pub}: matches approver.key`,
+        },
+      ]
+    : [
+        {
+          level: "warn",
+          text: `approver public key ${pub} does not match approver.key: the API would refuse your approvals and take another key's. If you did not change either file, find out who did. To rebuild it from approver.key: pnpm consent:setup --rotate approver.pub`,
+        },
+      ];
 }
 
 /** Every check of the recommended setup, in the order they are printed. */
@@ -422,6 +442,7 @@ export function doctor(input: DoctorInput): Finding[] {
       dir: false,
       optional,
       ifMissing: SETUP,
+      mayBeEmpty: path === auditAnchorFile(env, home),
     });
     // A missing Redis password is said once, below, with why it matters.
     if (path === credentialFile("redis_password", env, home) && !stat(path))

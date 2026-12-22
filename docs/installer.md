@@ -16,6 +16,8 @@ The command prints `http://localhost:3000` for the approvals app. It does not st
 
 For custom settings, export the same variables you used for the services.
 The installer reads the shell environment. It ignores the project's `.env` file.
+It passes on paths only, never values: each `CONSENT_*_FILE` must name an existing file, or the installer stops. Only `CONSENT_AUDIT_ANCHOR_FILE` may name a log that does not exist yet.
+If you moved a file after you installed, run `uninstall`, then `init` again.
 
 | Variable                      | Use                                                                                       |
 | ----------------------------- | ----------------------------------------------------------------------------------------- |
@@ -23,6 +25,7 @@ The installer reads the shell environment. It ignores the project's `.env` file.
 | `CONSENT_WEB_ORIGINS`         | The first origin is the approvals link. Include your private phone origin if you use one. |
 | `XDG_CONFIG_HOME`             | Set an absolute directory. The key directory is its `consent-layer` subdirectory.         |
 | `CONSENT_SERVICE_SECRET_FILE` | Set an absolute path to your gateway key file.                                            |
+| Any other `CONSENT_*_FILE`    | The gateway gets the path, so tools cannot touch the file where you moved it.             |
 
 ## Install from the checkout
 

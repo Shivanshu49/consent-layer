@@ -2,6 +2,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -56,7 +57,7 @@ function setup({
     writeFileSync(join(keyDir, name), text);
     chmodSync(join(keyDir, name), keyMode);
   };
-  for (const k of KEYS) write(`${k}.key`, "x");
+  for (const k of KEYS) write(`${k}.key`, "not read");
   write("approver.key", approver.toString("base64"));
   write("approver.pub", approverPublicKey(approver).toString("base64"));
   write("audit-checkpoints.log", "");
@@ -95,10 +96,30 @@ describe("consent:doctor", () => {
     ]);
     for (const name of ["approver.key", "approver.pub"])
       expect(pair(name, "garbled")).toEqual([
-        expect.stringMatching(
-          new RegExp(`^${name} must be 32 bytes, base64-encoded`),
-        ),
+        `${name} is not a valid key. Replace it: pnpm consent:setup --rotate ${name}`,
       ]);
+  });
+
+  it("warns about an empty key or credential file, but not an empty audit log", () => {
+    const input = setup();
+    const dir = join(input.home, ".config", "consent-layer");
+    for (const [name, label] of [
+      ["approver.key", "approver key"],
+      ["approver.pub", "approver public key"],
+      ["service.key", "gateway key"],
+      ["data.key", "data key file"],
+      ["database.url", "database URL file"],
+    ] as const)
+      // An editor saves an "empty" file with a line break.
+      for (const empty of ["", "\n", "\r\n"]) {
+        const kept = readFileSync(join(dir, name), "utf8");
+        writeFileSync(join(dir, name), empty);
+        expect(warnings(doctor(input)), name).toEqual([
+          `${label} ${join(dir, name)}: empty. Run pnpm consent:setup.`,
+        ]);
+        writeFileSync(join(dir, name), kept);
+      }
+    expect(warnings(doctor(input))).toEqual([]);
   });
 
   it("has no warnings for the recommended setup", () => {
@@ -319,8 +340,8 @@ describe("consent:doctor", () => {
       ],
     });
     const keys = join(input.home, ".config", "consent-layer");
-    writeFileSync(join(keys, "github.token"), "x", { mode: 0o600 });
-    writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+    writeFileSync(join(keys, "github.token"), "token", { mode: 0o600 });
+    writeFileSync(join(keys, "open.token"), "token", { mode: 0o644 });
     const findings = doctor(input);
     expect(findings).toContainEqual({
       level: "ok",

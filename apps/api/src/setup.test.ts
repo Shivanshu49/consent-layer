@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -58,6 +60,7 @@ function put(t: Sandbox, name: string, text: string) {
 /** What approver.pub must hold: the public half of the approver.key there now. */
 const publicKeyOf = (t: Sandbox) =>
   `${approverPublicKey(parseKey("approver.key", read(t, "approver.key"))).toString("base64")}\n`;
+const yes = () => Promise.resolve("rotate");
 const snapshot = (t: Sandbox) =>
   Object.fromEntries(readdirSync(t.dir).map((name) => [name, read(t, name)]));
 
@@ -123,15 +126,30 @@ describe("consent:setup", () => {
     rmSync(join(t.dir, "approver.pub"));
     const { problems, text } = await run(t);
     expect(problems).toBe(0);
-    expect(text).toMatch(/created approver\.pub/);
+    expect(text).toContain(
+      `created approver.pub ${join(t.dir, "approver.pub")} (made from ${join(t.dir, "approver.key")})`,
+    );
     expect(snapshot(t)).toEqual(before);
+  });
+
+  it("names the key a first approver.pub was made from, wherever a variable points", async () => {
+    const t = sandbox();
+    const mine = join(t.home, "mine.key");
+    writeFileSync(mine, randomBytes(32).toString("base64"), { mode: 0o600 });
+    const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };
+    const { problems, text } = await run(t, { env });
+    expect(problems).toBe(0);
+    expect(text).toContain(`(made from ${mine})`);
   });
 
   it("rotating approver.key replaces approver.pub with it", async () => {
     const t = sandbox();
     await run(t);
     const before = snapshot(t);
-    const { problems, text } = await run(t, { rotate: "approver.key" });
+    const { problems, text } = await run(t, {
+      rotate: "approver.key",
+      ask: yes,
+    });
     expect(problems).toBe(0);
     expect(text).toMatch(/rotated approver\.key/);
     expect(text).toMatch(/rotated approver\.pub/);
@@ -157,11 +175,95 @@ describe("consent:setup", () => {
     }
     expect(read(t, "approver.pub")).toBe(other);
     const key = read(t, "approver.key");
-    expect(await run(t, { rotate: "approver.pub" })).toMatchObject({
+    expect(await run(t, { rotate: "approver.pub", ask: yes })).toMatchObject({
       problems: 0,
     });
     expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
     expect(read(t, "approver.key")).toBe(key);
+  });
+
+  it("will not swap approver.pub for another key's without a terminal, and shows whose key it is", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const mine = join(t.home, "mine.key");
+    writeFileSync(mine, randomBytes(32).toString("base64"), { mode: 0o600 });
+    const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };
+    for (const ask of [undefined, () => Promise.resolve("")]) {
+      const { problems, text } = await run(t, {
+        env,
+        rotate: "approver.pub",
+        ...(ask ? { ask } : {}),
+      });
+      expect(problems).toBe(1);
+      expect(text).toContain(`made from ${mine}`);
+      expect(snapshot(t)).toEqual(before);
+    }
+  });
+
+  it("stops before it creates anything when approver.key is lost, and rotates it only once confirmed", async () => {
+    const t = sandbox();
+    await run(t);
+    const old = read(t, "approver.pub");
+    rmSync(join(t.dir, "approver.key"));
+    rmSync(join(t.dir, "vapid.key"));
+    const before = snapshot(t);
+    for (const extra of [
+      {},
+      { rotate: "approver.pub", ask: yes },
+      { rotate: "service.key", ask: yes },
+    ]) {
+      const { problems, text } = await run(t, extra);
+      expect(problems).toBe(1);
+      expect(text).toMatch(
+        /PROBLEM approver\.key .* is missing, but approver\.pub .* is there\..*backup.*pnpm consent:setup --rotate approver\.key/,
+      );
+      expect(snapshot(t)).toEqual(before);
+    }
+    for (const ask of [undefined, () => Promise.resolve("no")]) {
+      const { problems } = await run(t, {
+        rotate: "approver.key",
+        ...(ask ? { ask } : {}),
+      });
+      expect(problems).toBe(1);
+      expect(snapshot(t)).toEqual(before);
+    }
+    expect(await run(t, { rotate: "approver.key", ask: yes })).toMatchObject({
+      problems: 0,
+    });
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+    expect(read(t, "approver.pub")).not.toBe(old);
+    const after = snapshot(t);
+    // Only the pair and the missing vapid.key are new.
+    for (const [name, value] of Object.entries(before))
+      if (name !== "approver.pub") expect(after[name], name).toBe(value);
+  });
+
+  it("changes nothing when approver.pub is approver.key itself: rebuilding one would destroy the other", async () => {
+    for (const same of ["path", "link", "hard link"]) {
+      const t = sandbox();
+      await run(t);
+      const key = join(t.dir, "approver.key");
+      const pub = join(t.dir, "approver.pub");
+      const env = {
+        ...t.env,
+        ...(same === "path" ? { CONSENT_APPROVER_PUBLIC_KEY_FILE: key } : {}),
+      };
+      if (same !== "path") rmSync(pub);
+      if (same === "link") symlinkSync(key, pub);
+      if (same === "hard link") linkSync(key, pub);
+      const before = snapshot(t);
+      for (const rotate of [undefined, "approver.pub", "approver.key"]) {
+        const { problems, text } = await run(t, {
+          env,
+          ask: yes,
+          ...(rotate ? { rotate } : {}),
+        });
+        expect(problems, same).toBe(1);
+        expect(text).toMatch(/PROBLEM approver\.pub .* is the same file as/);
+        expect(snapshot(t)).toEqual(before);
+      }
+    }
   });
 
   it("an existing vapid.key that is not a P-256 key is kept and named, with the command that replaces it", async () => {
@@ -214,13 +316,18 @@ describe("consent:setup", () => {
     expect(mode(join(t.dir, "data.key"))).toBe(0o600);
   });
 
-  it("data.key and audit.key rotate only after a typed rotate; otherwise nothing happens", async () => {
-    for (const name of ["data.key", "audit.key"])
+  it("the approver files, data.key and audit.key rotate only after a typed rotate; otherwise nothing happens", async () => {
+    for (const name of [
+      "approver.key",
+      "approver.pub",
+      "data.key",
+      "audit.key",
+    ])
       for (const ask of [undefined, () => Promise.resolve("y")]) {
         const t = sandbox();
         await run(t);
         rmSync(join(t.dir, "session.key"));
-        const before = read(t, name);
+        const before = snapshot(t);
         const { problems, text } = await run(t, {
           rotate: name,
           ...(ask ? { ask } : {}),
@@ -229,9 +336,8 @@ describe("consent:setup", () => {
         expect(text).toContain(
           ask ? `${name} was not rotated` : `${name} needs a terminal`,
         );
-        expect(read(t, name)).toBe(before);
         // Not even a missing file is created.
-        expect(existsSync(join(t.dir, "session.key"))).toBe(false);
+        expect(snapshot(t)).toEqual(before);
       }
   });
 
