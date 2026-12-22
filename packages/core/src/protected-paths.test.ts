@@ -8,7 +8,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { warmChecks } from "../test/warm-checks.js";
 import { decide } from "./decide.js";
 import type { Manifest } from "./manifest.js";
 import { type ProtectedPaths, findProtectedPath } from "./protected-paths.js";
@@ -50,6 +51,8 @@ const spec: ProtectedPaths = {
 };
 const hit = (params: unknown, risk = 0) =>
   findProtectedPath(params, spec, risk)?.what;
+
+beforeAll(warmChecks);
 
 describe("protected paths", () => {
   it.each([

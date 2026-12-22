@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { warmChecks } from "../test/warm-checks.js";
 import {
   type DecisionContext,
   type DecisionKind,
@@ -501,6 +502,8 @@ const cases: Case[] = [
     "policy:stop",
   ],
 ];
+
+beforeAll(warmChecks);
 
 describe("decide", () => {
   it.each(cases)("%s", async (_name, action, context, expected, rule) => {

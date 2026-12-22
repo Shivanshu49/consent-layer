@@ -44,7 +44,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"src/decide.test.ts\" --exclude \"src/protected-*.test.ts\" && pnpm test:timed",
+    "test:timed": "vitest run src/decide.test.ts src/protected- --no-file-parallelism",
     "lint": "eslint ."
   },
   "dependencies": {
