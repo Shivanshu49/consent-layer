@@ -1,3 +1,13 @@
+import { createHmac, randomBytes } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   heldParamsHash,
   requestBinding,
@@ -14,6 +24,9 @@ import {
   vi,
 } from "vitest";
 import { createApi } from "./app.module.js";
+import { approverClient } from "./approver-client.js";
+import { loadEnv } from "./env.js";
+import { newVapidKey } from "./web-push.js";
 import {
   BODY,
   DELAY_SENDS,
@@ -204,7 +217,7 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
         .status,
     ).toBe(401);
     // The approver's secret signing a gateway token is no gateway token either.
-    const crossed = signServiceToken(t.env.approverSecret, "gateway");
+    const crossed = signServiceToken(t.approverSecret, "gateway");
     expect((await t.call("POST", "/actions", {}, crossed)).status).toBe(401);
     expect((await t.get(id)).status).toBe("pending_approval");
   });
@@ -248,7 +261,7 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     expect(other).not.toBe(id);
     const signed = (method: string, path: string, body?: unknown) =>
       signServiceToken(
-        t.env.approverSecret,
+        t.approverSecret,
         "approver",
         Date.now(),
         requestBinding(method, path, body),
@@ -256,7 +269,7 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     const approve = `/actions/${id}/approve`;
     // Unbound (what a token copied from anywhere looks like), or bound to anything else: 401.
     for (const token of [
-      signServiceToken(t.env.approverSecret, "approver"),
+      signServiceToken(t.approverSecret, "approver"),
       signed("GET", "/actions"),
       signed("POST", `/actions/${other}/approve`),
       signed("POST", `/actions/${id}/deny`),
@@ -278,6 +291,36 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
       ).status,
     ).toBe(401);
     const body = { content_hash: heldParamsHash(proposal().params) };
+    // Nothing the API holds can sign an approval, however well the token is bound.
+    const held = Object.values(t.env).filter((v) => Buffer.isBuffer(v));
+    expect(held).toHaveLength(7);
+    for (const key of held)
+      expect(
+        (
+          await t.call(
+            "POST",
+            approve,
+            body,
+            signServiceToken(
+              key,
+              "approver",
+              Date.now(),
+              requestBinding("POST", approve, body),
+            ),
+          )
+        ).status,
+      ).toBe(401);
+    // As v0.1.0 signed it, with the right key: refused too, and told what to do.
+    const [payload] = signed("POST", approve, body).split(".") as [string];
+    const mac = createHmac("sha256", t.approverSecret)
+      .update(`consent-layer/token/v1/approver\n${payload}`)
+      .digest("base64url");
+    const old = await t.call("POST", approve, body, `${payload}.${mac}`);
+    expect(old.status).toBe(401);
+    expect((old.body as { message: string }).message).toMatch(
+      /older Consent Layer.*Update/,
+    );
+    expect((await t.get(id)).status).toBe("pending_approval");
     expect(
       (await t.call("POST", approve, body, signed("POST", approve, body)))
         .status,
@@ -871,6 +914,49 @@ describe("API restart recovery and graceful close", () => {
       });
     } finally {
       await next.close();
+    }
+  });
+
+  it("starts from its own files and takes an approval with approver.key absent", async () => {
+    const { id } = await t.propose();
+    const home = mkdtempSync(join(tmpdir(), "consent-no-approver-key-"));
+    const dir = join(home, ".config", "consent-layer");
+    mkdirSync(dir, { recursive: true });
+    const key = (value: Buffer) => value.toString("base64");
+    for (const [name, value] of Object.entries({
+      "approver.pub": key(t.env.approverPublicKey),
+      "service.key": key(t.env.serviceSecret),
+      "audit.key": key(t.env.auditKey),
+      "session.key": key(t.env.sessionSecret),
+      "forwarder.key": key(t.env.forwarderSecret),
+      "vapid.key": newVapidKey(),
+      "data.key": key(t.env.dataKey),
+      "database.url": t.env.databaseUrl,
+      "migration-database.url": t.env.migrationDatabaseUrl!,
+      // Never dialled: the timers are stubs.
+      "redis.password": "unused",
+    }))
+      writeFileSync(join(dir, name), value, { mode: 0o600 });
+    const next = await createApi(
+      loadEnv({
+        XDG_CONFIG_HOME: join(home, ".config"),
+        REDIS_URL: "redis://127.0.0.1:6379",
+      }),
+      { timers: t.timers, now: t.clock.now, logLevels: ["error"] },
+    );
+    try {
+      await next.app.listen(0, "127.0.0.1");
+      const call = approverClient(await next.app.getUrl(), t.approverSecret);
+      await call("POST", `/actions/${id}/approve`, {
+        content_hash: heldParamsHash(proposal().params),
+      });
+      expect((await t.get(id)).status).not.toBe("pending_approval");
+      const forged = approverClient(await next.app.getUrl(), randomBytes(32));
+      await expect(forged("GET", "/actions")).rejects.toThrow("(401)");
+      expect(readdirSync(dir)).not.toContain("approver.key");
+    } finally {
+      await next.close();
+      rmSync(home, { recursive: true });
     }
   });
 

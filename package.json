@@ -29,7 +29,7 @@
     "consent:init": "node packages/cli/dist/cli.mjs init",
     "consent:uninstall": "node packages/cli/dist/cli.mjs uninstall",
     "consent:gateways": "node apps/api/dist/approve.js gateways",
-    "consent:setup": "node apps/api/dist/setup.js",
+    "consent:setup": "node apps/api/dist/consent-setup.js",
     "consent:doctor": "node apps/api/dist/doctor.js",
     "consent:phone": "node apps/api/dist/phone.js"
   },

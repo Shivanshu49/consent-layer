@@ -25,7 +25,7 @@ beforeEach(async () => {
 });
 
 const issue = async (reset = false) =>
-  enroll({ apiUrl: t.base, approverSecret: t.env.approverSecret, reset });
+  enroll({ apiUrl: t.base, approverSecret: t.approverSecret, reset });
 
 /** A browser with a passkey enrolled through the CLI's link, activated in the terminal, signed in. */
 async function enrolled(key = new SoftAuthenticator()) {
@@ -136,7 +136,7 @@ describe("a new passkey waits for the terminal (consent:enroll)", () => {
   const ICLOUD = "fbfc3007-154e-4ecc-8c0b-6e020557d7bd";
   const connection = () => ({
     apiUrl: t.base,
-    approverSecret: t.env.approverSecret,
+    approverSecret: t.approverSecret,
   });
 
   /** The CLI waiting and answering `answer`, while the browser adds `key` with the link. */

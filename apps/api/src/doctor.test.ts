@@ -2,11 +2,14 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { approverPublicKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
 
@@ -19,6 +22,7 @@ const KEYS = [
   "vapid",
   "data",
 ];
+const approver = randomBytes(32);
 const me = userInfo().username;
 const uid = process.getuid?.() ?? -1;
 
@@ -53,7 +57,9 @@ function setup({
     writeFileSync(join(keyDir, name), text);
     chmodSync(join(keyDir, name), keyMode);
   };
-  for (const k of KEYS) write(`${k}.key`, "x");
+  for (const k of KEYS) write(`${k}.key`, "not read");
+  write("approver.key", approver.toString("base64"));
+  write("approver.pub", approverPublicKey(approver).toString("base64"));
   write("audit-checkpoints.log", "");
   write("database.url", "postgres://consent_app@%2Frun%2Fpostgresql/consent");
   if (redis !== null) write("redis.password", redis);
@@ -72,6 +78,67 @@ const warnings = (findings: Finding[]) =>
   findings.filter((f) => f.level === "warn").map((f) => f.text);
 
 describe("consent:doctor", () => {
+  it("warns when approver.pub is not approver.key's, or either is not a key, and shows neither", () => {
+    const pair = (name: string, text: string) => {
+      const input = setup();
+      const path = join(input.home, ".config", "consent-layer", name);
+      writeFileSync(path, text);
+      const found = warnings(doctor(input));
+      expect(found.join("\n")).not.toContain(text);
+      return found;
+    };
+    expect(warnings(doctor(setup()))).toEqual([]);
+    const other = approverPublicKey(randomBytes(32)).toString("base64");
+    expect(pair("approver.pub", other)).toEqual([
+      expect.stringMatching(
+        /^approver public key .*approver\.pub does not match approver\.key.*pnpm consent:setup --rotate approver\.pub/,
+      ),
+    ]);
+    for (const name of ["approver.key", "approver.pub"])
+      expect(pair(name, "garbled")).toEqual([
+        `${name} is not a valid key. Replace it: pnpm consent:setup --rotate ${name}`,
+      ]);
+  });
+
+  it("warns about an empty key or credential file, but not an empty audit log", () => {
+    const input = setup();
+    const dir = join(input.home, ".config", "consent-layer");
+    for (const [name, label] of [
+      ["approver.key", "approver key"],
+      ["approver.pub", "approver public key"],
+      ["service.key", "gateway key"],
+      ["data.key", "data key file"],
+      ["database.url", "database URL file"],
+    ] as const)
+      // An editor saves an "empty" file with a line break.
+      for (const empty of ["", "\n", "\r\n"]) {
+        const kept = readFileSync(join(dir, name), "utf8");
+        writeFileSync(join(dir, name), empty);
+        expect(warnings(doctor(input)), name).toEqual([
+          `${label} ${join(dir, name)}: empty. Run pnpm consent:setup.`,
+        ]);
+        writeFileSync(join(dir, name), kept);
+      }
+    expect(warnings(doctor(input))).toEqual([]);
+  });
+
+  it("warns about an approver file that holds only whitespace, whatever its size", () => {
+    const input = setup();
+    const dir = join(input.home, ".config", "consent-layer");
+    for (const [name, label] of [
+      ["approver.key", "approver key"],
+      ["approver.pub", "approver public key"],
+    ] as const)
+      for (const blank of ["   \n", "\t \r\n".repeat(20), " ".repeat(45)]) {
+        const kept = readFileSync(join(dir, name), "utf8");
+        writeFileSync(join(dir, name), blank);
+        expect(warnings(doctor(input)), name).toEqual([
+          `${label} ${join(dir, name)}: empty. Run pnpm consent:setup.`,
+        ]);
+        writeFileSync(join(dir, name), kept);
+      }
+  });
+
   it("has no warnings for the recommended setup", () => {
     const findings = doctor(setup());
     expect(warnings(findings)).toEqual([]);
@@ -125,6 +192,7 @@ describe("consent:doctor", () => {
     const input = setup({ redis: null });
     const keyDir = join(input.home, ".config", "consent-layer");
     for (const name of [
+      "approver.pub",
       "forwarder.key",
       "vapid.key",
       "data.key",
@@ -133,6 +201,7 @@ describe("consent:doctor", () => {
       rmSync(join(keyDir, name));
     const found = warnings(doctor(input));
     for (const label of [
+      "approver public key",
       "forwarder key",
       "vapid key",
       "data key file",
@@ -288,8 +357,8 @@ describe("consent:doctor", () => {
       ],
     });
     const keys = join(input.home, ".config", "consent-layer");
-    writeFileSync(join(keys, "github.token"), "x", { mode: 0o600 });
-    writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+    writeFileSync(join(keys, "github.token"), "token", { mode: 0o600 });
+    writeFileSync(join(keys, "open.token"), "token", { mode: 0o644 });
     const findings = doctor(input);
     expect(findings).toContainEqual({
       level: "ok",

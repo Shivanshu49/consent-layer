@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SERVICE_TOKEN_TTL_MS,
+  approverPublicKey,
+  approverPublicKeyFile,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
   CredentialFileName,
   forwarderSecretFile,
+  isOldApproverToken,
   vapidKeyFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
@@ -150,6 +153,7 @@ describe("service token", () => {
 
 describe("token scopes", () => {
   const secret = randomBytes(32);
+  const pub = approverPublicKey(secret);
 
   it("never accepts a gateway token as an approver token, or the reverse, even with one key", () => {
     const gateway = signServiceToken(secret, "gateway");
@@ -157,10 +161,10 @@ describe("token scopes", () => {
     const approver = signServiceToken(secret, "approver", Date.now(), binding);
     expect(verifyServiceToken(secret, gateway, "gateway")).toBe(true);
     expect(
-      verifyServiceToken(secret, approver, "approver", Date.now(), binding),
+      verifyServiceToken(pub, approver, "approver", Date.now(), binding),
     ).toBe(true);
     expect(
-      verifyServiceToken(secret, gateway, "approver", Date.now(), binding),
+      verifyServiceToken(pub, gateway, "approver", Date.now(), binding),
     ).toBe(false);
     expect(verifyServiceToken(secret, approver, "gateway")).toBe(false);
   });
@@ -174,14 +178,100 @@ describe("token scopes", () => {
     const edited = Buffer.from(
       JSON.stringify({ sub: "approver", iat: now, exp: now + 1000 }),
     ).toString("base64url");
-    expect(verifyServiceToken(secret, `${edited}.${sig}`, "approver")).toBe(
+    expect(verifyServiceToken(pub, `${edited}.${sig}`, "approver")).toBe(false);
+  });
+});
+
+describe("approver key pair", () => {
+  const secret = randomBytes(32);
+  const pub = approverPublicKey(secret);
+  const now = 1_800_000_000_000;
+  const binding = requestBinding("GET", "/actions");
+  const token = signServiceToken(secret, "approver", now, binding);
+  const verifies = (key: Buffer, candidate: unknown) =>
+    verifyServiceToken(key, candidate, "approver", now, binding);
+
+  it("takes the 32 bytes already in approver.key as an Ed25519 seed (RFC 8032, 7.1, test 1)", () => {
+    expect(
+      approverPublicKey(
+        Buffer.from(
+          "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+          "hex",
+        ),
+      ).toString("hex"),
+    ).toBe("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+  });
+
+  it("verifies with the public half only, which cannot sign", () => {
+    expect(verifies(pub, token)).toBe(true);
+    // The secret in the public key's place (approver.key copied over approver.pub) opens nothing.
+    expect(verifies(secret, token)).toBe(false);
+    expect(verifies(approverPublicKey(randomBytes(32)), token)).toBe(false);
+    expect(verifies(pub, signServiceToken(pub, "approver", now, binding))).toBe(
       false,
     );
+  });
+
+  it("never takes an HMAC made with the public key, which is no secret, for a signature", () => {
+    const [payload] = token.split(".") as [string, string];
+    const mac = createHmac("sha256", pub)
+      .update(`consent-layer/token/v1/approver\n${payload}`)
+      .digest("base64url");
+    expect(verifies(pub, `${payload}.${mac}`)).toBe(false);
+  });
+
+  it("knows a token from before v0.2.0 by its shape, to say so, and still refuses it", () => {
+    const [payload] = token.split(".") as [string, string];
+    const hmac = (key: Buffer, claims = payload) =>
+      `${claims}.${createHmac("sha256", key).update(`consent-layer/token/v1/approver\n${claims}`).digest("base64url")}`;
+    // The right key, the way v0.1.0 signed: no fallback.
+    expect(verifies(pub, hmac(secret))).toBe(false);
+    expect(verifies(secret, hmac(secret))).toBe(false);
+    expect(isOldApproverToken(hmac(secret))).toBe(true);
+    for (const other of [
+      token,
+      signServiceToken(secret, "gateway", now),
+      hmac(secret, Buffer.from("{}").toString("base64url")),
+      `${payload}.`,
+      payload,
+      `${hmac(secret)}.x`,
+      "a".repeat(600),
+      undefined,
+    ])
+      expect(isOldApproverToken(other), String(other)).toBe(false);
+  });
+
+  it("rejects a changed claim or signature, and any other spelling of the same signature", () => {
+    const [payload, sig] = token.split(".") as [string, string];
+    const other = signServiceToken(secret, "approver", now, binding);
+    expect(verifies(pub, `${other.split(".")[0]!}.${sig}`)).toBe(false);
+    for (const spelling of [
+      `${sig}=`,
+      `${sig}A`,
+      ` ${sig}`,
+      `${sig}!`,
+      "",
+      "A",
+    ])
+      expect(verifies(pub, `${payload}.${spelling}`), spelling).toBe(false);
+  });
+
+  it("keeps the public key beside approver.key unless its variable moves it", () => {
+    expect(approverPublicKeyFile({}, "/home/u")).toBe(
+      "/home/u/.config/consent-layer/approver.pub",
+    );
+    expect(
+      approverPublicKeyFile(
+        { CONSENT_APPROVER_PUBLIC_KEY_FILE: "/p" },
+        "/home/u",
+      ),
+    ).toBe("/p");
   });
 });
 
 describe("request binding", () => {
   const secret = randomBytes(32);
+  const pub = approverPublicKey(secret);
   const ID = "01KC0000000000000000000000";
   const bound = (method: string, path: string, body?: unknown) =>
     signServiceToken(
@@ -197,7 +287,7 @@ describe("request binding", () => {
     body?: unknown,
   ) =>
     verifyServiceToken(
-      secret,
+      pub,
       token,
       "approver",
       Date.now(),
@@ -212,7 +302,7 @@ describe("request binding", () => {
     const second = issue();
     expect(first === second).toBe(false);
     for (const token of [first, second])
-      expect(verifyServiceToken(secret, token, "approver", now, binding)).toBe(
+      expect(verifyServiceToken(pub, token, "approver", now, binding)).toBe(
         true,
       );
   });
@@ -254,11 +344,11 @@ describe("request binding", () => {
   it("requires a binding from both the approver token and its verifier", () => {
     const plain = signServiceToken(secret, "approver");
     expect(verifiesFor(plain, "GET", "/actions")).toBe(false);
-    expect(verifyServiceToken(secret, plain, "approver")).toBe(false);
+    expect(verifyServiceToken(pub, plain, "approver")).toBe(false);
     const page = bound("GET", "/actions");
-    expect(verifyServiceToken(secret, page, "approver")).toBe(false);
+    expect(verifyServiceToken(pub, page, "approver")).toBe(false);
     // A binding no request can have (the API's answer to a body it can't bind) matches nothing.
-    expect(verifyServiceToken(secret, page, "approver", Date.now(), "")).toBe(
+    expect(verifyServiceToken(pub, page, "approver", Date.now(), "")).toBe(
       false,
     );
   });
@@ -342,6 +432,7 @@ describe("CredentialFileName", () => {
     expect(RESERVED_FILE_NAMES).toEqual(
       expect.arrayContaining([
         ...["approver.key", "service.key", "audit.key", "session.key"],
+        ...["approver.pub"],
         ...["data.key", "forwarder.key", "vapid.key", "audit-checkpoints.log"],
         ...["database.url", "migration-database.url", "redis.password"],
         ...["postgres.password", "postgres-app.password"],

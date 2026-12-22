@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,10 +16,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseKey } from "@consent-layer/core";
+import { approverPublicKey, parseKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "./env.js";
-import { FILES, type SetupInput, setup, writeSecret } from "./setup.js";
+import { FILES, type SetupInput, setup, writeSecret } from "./consent-setup.js";
 import { parseVapidKey } from "./web-push.js";
 
 const KEYS = FILES.filter((f) => f.kind === "key").map((f) => f.name);
@@ -55,8 +57,12 @@ function put(t: Sandbox, name: string, text: string) {
   mkdirSync(t.dir, { recursive: true, mode: 0o700 });
   writeFileSync(join(t.dir, name), text, { mode: 0o600 });
 }
+/** What approver.pub must hold: the public half of the approver.key there now. */
+const publicKeyOf = (t: Sandbox) =>
+  `${approverPublicKey(parseKey("approver.key", read(t, "approver.key"))).toString("base64")}\n`;
+const yes = () => Promise.resolve("rotate");
 const snapshot = (t: Sandbox) =>
-  Object.fromEntries(FILES.map((f) => [f.name, read(t, f.name)]));
+  Object.fromEntries(readdirSync(t.dir).map((name) => [name, read(t, name)]));
 
 describe("consent:setup", () => {
   it("creates the directory and every file, chmod 600, in the format the API reads", async () => {
@@ -75,6 +81,7 @@ describe("consent:setup", () => {
       ...["forwarder.key", "data.key"],
     ]);
     for (const name of KEYS) parseKey(name, read(t, name));
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
     // The seventh key: a P-256 private key, not just 32 random bytes.
     expect(FILES.find((f) => f.name === "vapid.key")?.kind).toBe("vapid");
     parseVapidKey(read(t, "vapid.key"));
@@ -110,6 +117,347 @@ describe("consent:setup", () => {
     expect(problems).toBe(0);
     expect(snapshot(t)).toEqual(before);
     expect(text).not.toContain("created");
+  });
+
+  it("gives an install from before approver.pub its public key, keeping approver.key", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    rmSync(join(t.dir, "approver.pub"));
+    const { problems, text } = await run(t);
+    expect(problems).toBe(0);
+    expect(text).toContain(
+      `created approver.pub ${join(t.dir, "approver.pub")} (made from ${join(t.dir, "approver.key")})`,
+    );
+    expect(snapshot(t)).toEqual(before);
+  });
+
+  describe("the first approver.pub, when a variable moves an approver file", () => {
+    /** Every path under the sandbox and what is in it: "nothing was written" means equal. */
+    const everything = (t: Sandbox) =>
+      readdirSync(t.home, { recursive: true, encoding: "utf8" })
+        .sort()
+        .map((name) => {
+          const path = join(t.home, name);
+          return [
+            name,
+            statSync(path).isFile() ? readFileSync(path, "utf8") : "",
+          ];
+        });
+    /** An owner's set-up home without approver.pub yet (v0.1.0), and someone else's key. */
+    async function upgrading() {
+      const t = sandbox();
+      await run(t);
+      const pub = join(t.dir, "approver.pub");
+      rmSync(pub);
+      const mine = join(t.home, "mine.key");
+      writeFileSync(mine, randomBytes(32).toString("base64"), { mode: 0o600 });
+      return { t, pub, mine };
+    }
+
+    it("writes nothing without a terminal when CONSENT_APPROVER_SECRET_FILE names another key", async () => {
+      const { t, pub, mine } = await upgrading();
+      const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };
+      rmSync(join(t.dir, "session.key"));
+      const before = everything(t);
+      for (const extra of [{}, { rotate: "service.key" }]) {
+        const { problems, text } = await run(t, { env, ...extra });
+        expect(problems).toBe(1);
+        expect(text).toMatch(/PROBLEM approver\.pub needs a terminal/);
+        expect(text).toContain("CONSENT_APPROVER_SECRET_FILE");
+        expect(text).toContain(`${pub} will be made from ${mine}.`);
+        expect(everything(t)).toEqual(before);
+      }
+    });
+
+    it("writes nothing without a terminal when HOME is elsewhere and CONSENT_APPROVER_PUBLIC_KEY_FILE names the owner's", async () => {
+      const { t, pub } = await upgrading();
+      const home = join(t.home, "elsewhere");
+      const key = join(home, ".config", "consent-layer", "approver.key");
+      for (const planted of [false, true]) {
+        if (planted) {
+          mkdirSync(join(home, ".config", "consent-layer"), {
+            recursive: true,
+            mode: 0o700,
+          });
+          writeFileSync(key, randomBytes(32).toString("base64"), {
+            mode: 0o600,
+          });
+        }
+        const before = everything(t);
+        const { problems, text } = await run(t, {
+          home,
+          env: { CONSENT_APPROVER_PUBLIC_KEY_FILE: pub },
+        });
+        expect(problems).toBe(1);
+        expect(text).toMatch(/PROBLEM approver\.pub needs a terminal/);
+        expect(text).toContain("CONSENT_APPROVER_PUBLIC_KEY_FILE");
+        expect(text).toContain(
+          `${pub} will be made from ${key}${planted ? "" : " (a new key)"}.`,
+        );
+        expect(everything(t)).toEqual(before);
+      }
+    });
+
+    it("never writes a password from another HOME's URL to the owner's approver files", async () => {
+      for (const name of ["approver.pub", "approver.key"])
+        for (const [variable, url] of [
+          ["CONSENT_POSTGRES_PASSWORD_FILE", "migration-database.url"],
+          ["CONSENT_POSTGRES_APP_PASSWORD_FILE", "database.url"],
+        ] as const) {
+          const { t, mine } = await upgrading();
+          const owners = join(t.dir, name);
+          rmSync(owners, { force: true });
+          const before = snapshot(t);
+          const home = join(t.home, "elsewhere");
+          const keys = join(home, ".config", "consent-layer");
+          mkdirSync(keys, { recursive: true, mode: 0o700 });
+          // A "password" that is a key whose other half its author holds.
+          const key = parseKey("approver.key", readFileSync(mine, "utf8"));
+          const planted = (
+            name === "approver.pub" ? approverPublicKey(key) : key
+          ).toString("base64");
+          writeFileSync(
+            join(keys, url),
+            `postgres://u:${encodeURIComponent(planted)}@127.0.0.1:5432/c\n`,
+            { mode: 0o600 },
+          );
+          const { problems, text } = await run(t, {
+            home,
+            env: { [variable]: owners },
+          });
+          expect(existsSync(owners), `${variable} ${name}`).toBe(false);
+          expect(snapshot(t)).toEqual(before);
+          expect(problems).toBe(1);
+          expect(text).toMatch(
+            new RegExp(`PROBLEM postgres.*password .*not created.* in ${url} `),
+          );
+          expect(text).not.toContain(planted);
+        }
+    });
+
+    it("makes it once you type create, after it showed both paths", async () => {
+      const { t, pub, mine } = await upgrading();
+      const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };
+      const before = everything(t);
+      for (const answer of ["", "y", "rotate"]) {
+        const { problems, text } = await run(t, {
+          env,
+          ask: () => Promise.resolve(answer),
+        });
+        expect(problems).toBe(1);
+        expect(text).toContain("approver.pub was not created");
+        expect(everything(t)).toEqual(before);
+      }
+      const asked: string[] = [];
+      const { problems, text } = await run(t, {
+        env,
+        ask: (q) => (asked.push(q), Promise.resolve(" Create ")),
+      });
+      expect(problems).toBe(0);
+      expect(asked).toEqual([
+        'Type "create" to make approver.pub (anything else stops): ',
+      ]);
+      expect(text).toContain(`${pub} will be made from ${mine}.`);
+      expect(read(t, "approver.pub").trim()).toBe(
+        approverPublicKey(
+          parseKey("approver.key", readFileSync(mine, "utf8")),
+        ).toString("base64"),
+      );
+      // It is there now: nothing more to ask.
+      expect(await run(t, { env })).toMatchObject({ problems: 0 });
+    });
+  });
+
+  it("rotating approver.key replaces approver.pub with it", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const { problems, text } = await run(t, {
+      rotate: "approver.key",
+      ask: yes,
+    });
+    expect(problems).toBe(0);
+    expect(text).toMatch(/rotated approver\.key/);
+    expect(text).toMatch(/rotated approver\.pub/);
+    expect(read(t, "approver.key")).not.toBe(before["approver.key"]);
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+  });
+
+  it("reports an approver.pub that is not approver.key's, and rebuilds it only when asked", async () => {
+    const t = sandbox();
+    await run(t);
+    const other = `${approverPublicKey(Buffer.from(read(t, "data.key"), "base64")).toString("base64")}\n`;
+    put(t, "approver.pub", other);
+    rmSync(join(t.dir, "vapid.key"));
+    const before = snapshot(t);
+    // Whatever else was asked: it stops there, and changes nothing.
+    for (const rotate of [undefined, "service.key"]) {
+      const { problems, text } = await run(t, rotate ? { rotate } : {});
+      expect(problems).toBe(1);
+      expect(text).toMatch(
+        /PROBLEM approver\.pub .* does not match approver\.key.*Setup stopped.*pnpm consent:setup --rotate approver\.pub/,
+      );
+      expect(snapshot(t)).toEqual(before);
+    }
+    expect(read(t, "approver.pub")).toBe(other);
+    const key = read(t, "approver.key");
+    expect(await run(t, { rotate: "approver.pub", ask: yes })).toMatchObject({
+      problems: 0,
+    });
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+    expect(read(t, "approver.key")).toBe(key);
+  });
+
+  it("will not swap approver.pub for another key's without a terminal, and shows whose key it is", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const mine = join(t.home, "mine.key");
+    writeFileSync(mine, randomBytes(32).toString("base64"), { mode: 0o600 });
+    const env = { ...t.env, CONSENT_APPROVER_SECRET_FILE: mine };
+    for (const ask of [undefined, () => Promise.resolve("")]) {
+      const { problems, text } = await run(t, {
+        env,
+        rotate: "approver.pub",
+        ...(ask ? { ask } : {}),
+      });
+      expect(problems).toBe(1);
+      expect(text).toContain(`made from ${mine}`);
+      expect(snapshot(t)).toEqual(before);
+    }
+  });
+
+  it("stops before it creates anything when approver.key is lost, and rotates it only once confirmed", async () => {
+    const t = sandbox();
+    await run(t);
+    const old = read(t, "approver.pub");
+    rmSync(join(t.dir, "approver.key"));
+    rmSync(join(t.dir, "vapid.key"));
+    const before = snapshot(t);
+    for (const extra of [
+      {},
+      { rotate: "approver.pub", ask: yes },
+      { rotate: "service.key", ask: yes },
+    ]) {
+      const { problems, text } = await run(t, extra);
+      expect(problems).toBe(1);
+      expect(text).toMatch(
+        /PROBLEM approver\.key .* is missing, but approver\.pub .* is there\..*backup.*pnpm consent:setup --rotate approver\.key/,
+      );
+      expect(snapshot(t)).toEqual(before);
+    }
+    for (const ask of [undefined, () => Promise.resolve("no")]) {
+      const { problems } = await run(t, {
+        rotate: "approver.key",
+        ...(ask ? { ask } : {}),
+      });
+      expect(problems).toBe(1);
+      expect(snapshot(t)).toEqual(before);
+    }
+    expect(await run(t, { rotate: "approver.key", ask: yes })).toMatchObject({
+      problems: 0,
+    });
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+    expect(read(t, "approver.pub")).not.toBe(old);
+    const after = snapshot(t);
+    // Only the pair and the missing vapid.key are new.
+    for (const [name, value] of Object.entries(before))
+      if (name !== "approver.pub") expect(after[name], name).toBe(value);
+  });
+
+  it("changes nothing when approver.pub is approver.key itself: rebuilding one would destroy the other", async () => {
+    for (const same of ["path", "link", "hard link"]) {
+      const t = sandbox();
+      await run(t);
+      const key = join(t.dir, "approver.key");
+      const pub = join(t.dir, "approver.pub");
+      const env = {
+        ...t.env,
+        ...(same === "path" ? { CONSENT_APPROVER_PUBLIC_KEY_FILE: key } : {}),
+      };
+      if (same !== "path") rmSync(pub);
+      if (same === "link") symlinkSync(key, pub);
+      if (same === "hard link") linkSync(key, pub);
+      const before = snapshot(t);
+      for (const rotate of [undefined, "approver.pub", "approver.key"]) {
+        const { problems, text } = await run(t, {
+          env,
+          ask: yes,
+          ...(rotate ? { rotate } : {}),
+        });
+        expect(problems, same).toBe(1);
+        expect(text).toMatch(/PROBLEM approver\.pub .* is the same file as/);
+        expect(snapshot(t)).toEqual(before);
+      }
+    }
+  });
+
+  it("changes nothing when any other file is an approver file: writing it would replace that", async () => {
+    const others = FILES.map((f) => f.name).filter((n) => !/^approver/.test(n));
+    for (const approver of ["approver.key", "approver.pub"])
+      for (const [i, name] of others.entries()) {
+        const t = sandbox();
+        await run(t);
+        const target = join(t.dir, approver);
+        rmSync(join(t.dir, name));
+        (i % 2 ? symlinkSync : linkSync)(target, join(t.dir, name));
+        const before = snapshot(t);
+        // Its own rotation, one that also writes the URL built from it, and a plain run.
+        for (const rotate of [
+          name,
+          "postgres.password",
+          "postgres-app.password",
+          undefined,
+        ]) {
+          const { problems, text } = await run(t, {
+            ask: yes,
+            ...(rotate ? { rotate } : {}),
+          });
+          expect(problems, name).toBe(1);
+          expect(text).toContain(
+            `PROBLEM ${name} ${join(t.dir, name)} is the same file as ${approver} ${target}: nothing was changed`,
+          );
+          expect(snapshot(t)).toEqual(before);
+        }
+      }
+  });
+
+  it("finds an approver file behind a variable: its path, through a linked directory, or not there yet", async () => {
+    for (const approver of ["approver.key", "approver.pub"])
+      for (const there of [true, false]) {
+        const t = sandbox();
+        await run(t);
+        const linked = join(t.home, "linked");
+        symlinkSync(t.dir, linked);
+        const moved = join(t.home, "moved");
+        if (!there) {
+          rmSync(join(t.dir, "approver.key"));
+          rmSync(join(t.dir, "approver.pub"));
+        }
+        const before = snapshot(t);
+        for (const env of [
+          { CONSENT_SESSION_SECRET_FILE: join(t.dir, approver) },
+          { CONSENT_SESSION_SECRET_FILE: join(linked, approver) },
+          // Where it is by default counts too, whatever another variable says.
+          {
+            CONSENT_DATABASE_URL_FILE: join(t.dir, approver),
+            CONSENT_APPROVER_SECRET_FILE: `${moved}.key`,
+            CONSENT_APPROVER_PUBLIC_KEY_FILE: `${moved}.pub`,
+          },
+        ])
+          for (const rotate of ["session.key", "postgres-app.password"]) {
+            const { problems, text } = await run(t, {
+              env: { ...t.env, ...env },
+              rotate,
+              ask: yes,
+            });
+            expect(problems).toBe(1);
+            expect(text).toContain(`is the same file as ${approver} `);
+            expect(snapshot(t)).toEqual(before);
+            expect(existsSync(`${moved}.key`)).toBe(false);
+          }
+      }
   });
 
   it("an existing vapid.key that is not a P-256 key is kept and named, with the command that replaces it", async () => {
@@ -162,13 +510,18 @@ describe("consent:setup", () => {
     expect(mode(join(t.dir, "data.key"))).toBe(0o600);
   });
 
-  it("data.key and audit.key rotate only after a typed rotate; otherwise nothing happens", async () => {
-    for (const name of ["data.key", "audit.key"])
+  it("the approver files, data.key and audit.key rotate only after a typed rotate; otherwise nothing happens", async () => {
+    for (const name of [
+      "approver.key",
+      "approver.pub",
+      "data.key",
+      "audit.key",
+    ])
       for (const ask of [undefined, () => Promise.resolve("y")]) {
         const t = sandbox();
         await run(t);
         rmSync(join(t.dir, "session.key"));
-        const before = read(t, name);
+        const before = snapshot(t);
         const { problems, text } = await run(t, {
           rotate: name,
           ...(ask ? { ask } : {}),
@@ -177,9 +530,8 @@ describe("consent:setup", () => {
         expect(text).toContain(
           ask ? `${name} was not rotated` : `${name} needs a terminal`,
         );
-        expect(read(t, name)).toBe(before);
         // Not even a missing file is created.
-        expect(existsSync(join(t.dir, "session.key"))).toBe(false);
+        expect(snapshot(t)).toEqual(before);
       }
   });
 
@@ -248,8 +600,9 @@ describe("consent:setup", () => {
     put(t, "session.key", `${key}\n`);
     put(t, "redis.password", "\n");
     const { problems, text } = await run(t);
-    expect(problems).toBe(3);
+    expect(problems).toBe(4);
     expect(text).toMatch(/approver\.key .*--rotate approver\.key/);
+    expect(text).toMatch(/approver\.pub .*: needs a usable approver\.key/);
     expect(text).toMatch(/redis\.password .*is empty/);
     expect(text).toMatch(/audit\.key and session\.key hold the same value/);
     expect(read(t, "approver.key")).toBe("not a key\n");
@@ -262,9 +615,13 @@ describe("consent:setup", () => {
     const before = snapshot(t);
     chmodSync(join(t.dir, "approver.key"), 0o644);
     const { problems, text } = await run(t);
-    expect(problems).toBe(1);
+    // approver.pub cannot be checked against a key nobody may read.
+    expect(problems).toBe(2);
     expect(text).toContain(
       `PROBLEM approver.key: ${join(t.dir, "approver.key")} is readable by other users; run chmod 600`,
+    );
+    expect(text).toMatch(
+      /PROBLEM approver\.pub .*: needs a usable approver\.key/,
     );
     expect(text).toContain(
       "(or replace it: pnpm consent:setup --rotate approver.key)",

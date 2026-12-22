@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  approverPublicKey,
   readKeyFile,
   requestBinding,
   signServiceToken,
@@ -178,6 +179,14 @@ export async function runDemo(
         mode: 0o600,
       },
     );
+  // All the API gets of the approver's key.
+  writeFileSync(
+    join(keys, "approver.pub"),
+    approverPublicKey(
+      readKeyFile("approver", join(keys, "approver.key")),
+    ).toString("base64"),
+    { mode: 0o600 },
+  );
   // Throwaway keys and state, all under the temp dir.
   const baseEnv: Record<string, string> = {
     PATH: process.env.PATH ?? "",

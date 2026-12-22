@@ -1,7 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
-import { requestBinding, verifyServiceToken } from "@consent-layer/core";
+import {
+  approverPublicKey,
+  requestBinding,
+  verifyServiceToken,
+} from "@consent-layer/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiError, approverClient } from "./approver-client.js";
 
@@ -72,7 +76,7 @@ describe("approverClient", () => {
     };
     const verifies = (method: string, path: string, body?: unknown) =>
       verifyServiceToken(
-        secret,
+        approverPublicKey(secret),
         seen.token,
         "approver",
         Date.now(),
@@ -85,7 +89,7 @@ describe("approverClient", () => {
     const read = (await call("GET", "/token/list")) as { token: string };
     expect(
       verifyServiceToken(
-        secret,
+        approverPublicKey(secret),
         read.token,
         "approver",
         Date.now(),

@@ -63,7 +63,7 @@ export const CONTROLLERS = [
 export class AppModule {
   static register(
     service: ActionsService,
-    secrets: Readonly<Record<TokenScope, Buffer>>,
+    keys: Readonly<Record<TokenScope, Buffer>>,
     policies?: PoliciesService,
     audit?: AuditLog,
     browser?: {
@@ -93,7 +93,7 @@ export class AppModule {
           provide: APP_GUARD,
           useFactory: (reflector: Reflector) =>
             new TokenGuard(
-              secrets,
+              keys,
               reflector,
               browser?.sessions,
               browser?.webOrigins,
@@ -219,7 +219,7 @@ export async function createApi(
   const app = await NestFactory.create<NestExpressApplication>(
     AppModule.register(
       service,
-      { gateway: env.serviceSecret, approver: env.approverSecret },
+      { gateway: env.serviceSecret, approver: env.approverPublicKey },
       policies,
       audit,
       {

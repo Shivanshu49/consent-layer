@@ -103,6 +103,7 @@ export const MAX_PATH_BYTES = 4096;
 /** File names no other project is likely to use: a bare one names the protected file. */
 export const DISTINCTIVE_NAMES = new Set([
   "approver.key",
+  "approver.pub",
   "audit-checkpoints.log",
 ]);
 const MAX_LINK_HOPS = 40;

@@ -123,7 +123,7 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
     interactive: true,
     ask: () => Promise.resolve(answers.shift() ?? ""),
     print: (line) => lines.push(line),
-    call: approverClient(t.base, t.env.approverSecret),
+    call: approverClient(t.base, t.approverSecret),
   });
   expect(exit).toBe(0);
   expect(lines).toContainEqual(expect.stringContaining("confirm the revision"));

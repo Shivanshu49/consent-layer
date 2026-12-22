@@ -1,4 +1,4 @@
-import { statSync, unwatchFile, watchFile } from "node:fs";
+import { unwatchFile, watchFile } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -12,11 +12,13 @@ import {
   CREDENTIAL_FILES,
   type CredentialKind,
   DEV_SECRETS_FLAG,
+  approverPublicKeyFile,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
   canonicalJson,
   credentialFile,
+  fileId,
   forwarderSecretFile,
   vapidKeyFile,
   keyDirectory,
@@ -29,7 +31,14 @@ import {
 import { z } from "zod";
 
 /** The Consent Layer CLIs' entry files in this checkout (rule 1c: no tool may run them). */
-export const CLI_FILES = ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
+export const CLI_FILES = [
+  "approve.js",
+  "enroll.js",
+  "passkeys.js",
+  "consent-setup.js",
+  // Its old name: a build leaves the old file in dist, and it still runs.
+  "setup.js",
+].map((f) =>
   fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
 );
 
@@ -221,16 +230,6 @@ export function serverEnv(
   );
 }
 
-/** Device and inode: the same file under any name, link or letter case. */
-function fileId(path: string): string | undefined {
-  try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The gateway must never hold the approver's secret: with it, an agent that can read the
  * gateway's environment could approve its own held actions.
@@ -238,7 +237,7 @@ function fileId(path: string): string | undefined {
 export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
   if (env.CONSENT_APPROVER_SECRET !== undefined)
     throw new Error(
-      "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only the API reads the approver secret, from its own chmod 600 file.",
+      "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only your own terminal commands read the approver secret, from its own chmod 600 file.",
     );
 }
 
@@ -247,6 +246,10 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
   return [
     // Its path only: the gateway never reads it.
     { path: approverSecretFile(env, home), label: "the approver secret file" },
+    {
+      path: approverPublicKeyFile(env, home),
+      label: "the approver public key file",
+    },
     { path: serviceSecretFile(env, home), label: "the gateway's secret file" },
     { path: auditKeyFile(env, home), label: "the audit key file" },
     { path: auditAnchorFile(env, home), label: "the audit checkpoint log" },

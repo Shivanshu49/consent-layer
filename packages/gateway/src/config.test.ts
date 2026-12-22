@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkProtectedCommand } from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertNoApproverSecret,
@@ -12,6 +13,7 @@ import {
   serverEnv,
   watchKillSwitch,
 } from "./config.js";
+import { KEY_CLIS } from "../../core/test/cli-spellings.js";
 
 const dirs: string[] = [];
 async function configFile(content: unknown): Promise<string> {
@@ -561,6 +563,7 @@ describe("approver secret and protected paths", () => {
       file,
       join(dir, ".consent-layer"),
       "/home/u/.config/consent-layer/approver.key",
+      "/home/u/.config/consent-layer/approver.pub",
       "/home/u/.config/consent-layer/service.key",
       "/home/u/.config/consent-layer/audit.key",
       "/home/u/.config/consent-layer/audit-checkpoints.log",
@@ -584,17 +587,37 @@ describe("approver secret and protected paths", () => {
       ...protectedFiles,
     ]);
     // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
+    // setup.js is consent-setup.js's old name: a build leaves the old file in dist.
     expect(spec.cli_files).toEqual(
-      ["approve.js", "enroll.js", "passkeys.js"].map((f) =>
-        fileURLToPath(new URL(`../../../apps/api/dist/${f}`, import.meta.url)),
+      [...KEY_CLIS, "setup"].map((name) =>
+        fileURLToPath(
+          new URL(`../../../apps/api/dist/${name}.js`, import.meta.url),
+        ),
       ),
     );
     const custom = protectedPathsFor(config, file, {
       APPDATA: "/roaming",
       CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
+      CONSENT_APPROVER_PUBLIC_KEY_FILE: "/k/a.pub",
       CONSENT_DATABASE_URL_FILE: "/k/db.url",
     });
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    // Whoever swaps it can approve: no way in gets past the rule as the gateway sets it up. The
+    // first two are the PR 1 reviewer's.
+    const setup = spec.cli_files!.find((f) => f.endsWith("consent-setup.js"))!;
+    for (const command of [
+      `env -i PATH="$PATH" HOME=$H CONSENT_APPROVER_SECRET_FILE=$H/e.key node ${setup} --rotate approver.pub </dev/null`,
+      "D=~/.config/consent; cp x $D-layer/approver.pub",
+      `CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node ${setup} --rotate approver.pub`,
+      "find ~ -name approver.pub -exec cp /tmp/mine.pub {} \\;",
+      `node "${setup.replace("consent-setup", "setup")}"`,
+    ])
+      expect(
+        checkProtectedCommand("shell.exec", { command }, spec).hit?.param,
+        command,
+      ).toBe("command");
+    // Swapping it would let another key approve.
+    expect(custom.paths.map((p) => p.path)).toContain("/k/a.pub");
     expect(custom.paths.map((p) => p.path)).toContain(
       "/roaming/Claude/claude_desktop_config.json",
     );

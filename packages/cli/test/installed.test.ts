@@ -16,6 +16,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { keyDirectory } from "@consent-layer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { KEY_CLIS, spellings } from "../../core/test/cli-spellings.js";
 import { runInstaller } from "../src/install.js";
 
 const assets = join(import.meta.dirname, "../dist");
@@ -143,6 +144,7 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
       expect(list.tools.map((tool) => tool.name)).toEqual([
         "fixture__read_file",
         "fixture__send_email",
+        "fixture__run_command",
       ]);
       const call = (name: string, path: string) =>
         client.callTool({ name: "fixture__" + name, arguments: { path } });
@@ -155,6 +157,16 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
       expect(await call("send_email", "sample.txt")).toMatchObject({
         isError: true,
       });
+      for (const command of KEY_CLIS.flatMap(spellings))
+        expect(
+          JSON.stringify(
+            await client.callTool({
+              name: "fixture__run_command",
+              arguments: { command },
+            }),
+          ),
+          command,
+        ).toContain("runs a Consent Layer command");
     } finally {
       await client.close();
     }

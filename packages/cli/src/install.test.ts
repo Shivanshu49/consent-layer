@@ -15,8 +15,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { keyDirectory, PromptAborted } from "@consent-layer/core";
-import { loadConfig, mcpClientFiles, serverEnv } from "@consent-layer/gateway";
+import {
+  CREDENTIAL_FILES,
+  keyDirectory,
+  PromptAborted,
+} from "@consent-layer/core";
+import {
+  loadConfig,
+  mcpClientFiles,
+  protectedPathsFor,
+  serverEnv,
+} from "@consent-layer/gateway";
 import { z } from "zod";
 import { runInstaller, type Terminal } from "./install.js";
 
@@ -326,6 +335,95 @@ it("rejects a missing service key even if the shell has a development key", asyn
   expect(await run()).toBe(1);
   expect(read(cursor)).toBe(original);
   expect(fetchApi).not.toHaveBeenCalled();
+});
+
+it("passes the path of every key and credential file that was moved, never a value", async () => {
+  file(cursor, original);
+  const secret = randomBytes(32).toString("base64");
+  const moved: Record<string, string> = {};
+  for (const name of [
+    "APPROVER_SECRET",
+    "APPROVER_PUBLIC_KEY",
+    "AUDIT_KEY",
+    "AUDIT_ANCHOR",
+    "SESSION_SECRET",
+    "FORWARDER_SECRET",
+    "VAPID_KEY",
+    ...Object.values(CREDENTIAL_FILES).map(([variable]) =>
+      variable.slice("CONSENT_".length, -"_FILE".length),
+    ),
+  ]) {
+    const path = join(home, "elsewhere", name);
+    file(path, secret);
+    moved[`CONSENT_${name}_FILE`] = path;
+  }
+  Object.assign(env, moved, {
+    CONSENT_APPROVER_SECRET: secret,
+    CONSENT_DATA_KEY: secret,
+    DATABASE_URL: `postgres://u:${secret}@127.0.0.1/c`,
+  });
+  expect(await run()).toBe(0);
+  const passed = entry(cursor).env!;
+  expect(passed).toEqual({
+    XDG_CONFIG_HOME: dirname(keys),
+    CONSENT_SERVICE_SECRET_FILE: join(keys, "service.key"),
+    ...moved,
+  });
+  expect(read(cursor) + output.join("\n")).not.toContain(secret);
+  // What it is for: the installed gateway protects them where they are.
+  const config = entry(cursor).args[2]!;
+  const paths = protectedPathsFor(
+    await loadConfig(config, passed),
+    config,
+    passed,
+    home,
+  ).paths.map((p) => p.path);
+  expect(paths).toEqual(expect.arrayContaining(Object.values(moved)));
+});
+
+it("passes the audit log's path before the log exists, but only as an absolute path to a file", async () => {
+  file(cursor, original);
+  const pastedKey = `/${randomBytes(32).toString("base64").slice(1)}`;
+  for (const value of [
+    "",
+    "logs/audit.log",
+    join(home, ".cursor"),
+    pastedKey,
+  ]) {
+    output = [];
+    env.CONSENT_AUDIT_ANCHOR_FILE = value;
+    expect(await run(), value).toBe(1);
+    expect(read(cursor)).toBe(original);
+    expect(output.join("\n")).toContain("CONSENT_AUDIT_ANCHOR_FILE");
+    expect(output.join("\n")).not.toContain(pastedKey);
+  }
+  const log = join(home, "not-yet", "audit.log");
+  env.CONSENT_AUDIT_ANCHOR_FILE = log;
+  expect(await run()).toBe(0);
+  const { args, env: passed } = entry(cursor);
+  expect(passed!.CONSENT_AUDIT_ANCHOR_FILE).toBe(log);
+  // Protected before it is there; the installer does not create it.
+  expect(existsSync(dirname(log))).toBe(false);
+  expect(
+    protectedPathsFor(
+      await loadConfig(args[2]!, passed),
+      args[2]!,
+      passed,
+      home,
+    ).paths.map((p) => p.path),
+  ).toContain(log);
+});
+
+it("stops, naming the variable and never its value, when one does not name a file", async () => {
+  file(cursor, original);
+  for (const value of ["", "keys/a.pub", "/c2VjcmV0", join(home, ".cursor")]) {
+    output = [];
+    env.CONSENT_APPROVER_PUBLIC_KEY_FILE = value;
+    expect(await run(), value).toBe(1);
+    expect(read(cursor)).toBe(original);
+    expect(output.join("\n")).toContain("CONSENT_APPROVER_PUBLIC_KEY_FILE");
+    if (value) expect(output.join("\n")).not.toContain(value);
+  }
 });
 
 it("does not accept a different backup at the uninstall prompt", async () => {

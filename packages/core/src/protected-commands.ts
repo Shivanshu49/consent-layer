@@ -35,7 +35,7 @@ const COMMAND_PARAM = new Set([
   "command", "commands", "cmd", "cmds", "cmdline", "script", "scripts", "args", "argv",
   "argument", "arguments", "shell", "exec",
 ]); // prettier-ignore
-const CLI_NAMES = new Set(["approve", "enroll", "passkeys"]);
+const CLI_NAMES = new Set(["approve", "enroll", "passkeys", "consent-setup"]);
 const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "bun", "deno"]);
 /** A segment that only searches or reads history mentions a CLI name; it does not run it. */
 const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
@@ -458,7 +458,8 @@ function scriptsOf(words: string[]): string[] {
 }
 
 /**
- * Every obfuscation tool a text runs, including in the scripts it hands on (three levels). Each
+ * Every obfuscation tool a text runs, and RUNS_CLI if it runs a Consent Layer CLI by name,
+ * including in the scripts it hands on (three levels). Each
  * script re-read counts against the call's MAX_TOTAL_SCAN; past it, `note` says so and it stops.
  */
 function obfuscationsIn(
@@ -469,6 +470,8 @@ function obfuscationsIn(
 ): string[] {
   const found: string[] = [];
   for (const words of shellSegments(text)) {
+    // Quotes read as the shell does: `node "/a b/approve.js"` is two words, not three.
+    if (runsCliByName(words.map((w) => w.toLowerCase()))) found.push(RUNS_CLI);
     const tool = obfuscationOf(words);
     if (tool) found.push(tool);
     if (depth >= 3) continue;
@@ -701,7 +704,9 @@ function judgeCommand(
     note("couldn't check every value (too much text)");
     return undefined;
   }
-  for (const tool of obfuscationsIn(kept, ctx, note))
+  const tools = obfuscationsIn(kept, ctx, note);
+  if (tools.includes(RUNS_CLI)) return RUNS_CLI;
+  for (const tool of tools)
     note(`uses ${tool}, so Consent Layer can't read what it runs`);
   for (const form of forms) {
     const lower = form.toLowerCase();
@@ -731,6 +736,11 @@ function judgeCommand(
         note("mentions Consent Layer's key helpers");
       }
       if (runsCliByName(words)) return RUNS_CLI;
+      // A full path with a space in it is more than one word to the checks below.
+      if (ctx.cliAbsolute.some((f) => / .*\.js$/.test(f) && seg.includes(f))) {
+        const deny = cliFile();
+        if (deny) return deny;
+      }
       for (const [needle, what] of ctx.needles)
         if (seg.includes(needle)) return what;
       if (seg.includes("consent.config.json"))
