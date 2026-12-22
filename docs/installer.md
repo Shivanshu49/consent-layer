@@ -49,7 +49,7 @@ For a different Cursor project, open its root directory in the terminal.
 Use the absolute path to the built command in your checkout.
 
 ```sh
-node "/absolute/path/to/Consent Layer/packages/cli/dist/cli.mjs" init
+node "/absolute/path/to/Consent Layer/packages/cli/dist/consent-layer.mjs" init
 ```
 
 1. Check each file path, backup location and server name. The diff hides original arguments, URLs and environment values.

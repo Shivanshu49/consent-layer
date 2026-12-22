@@ -440,6 +440,28 @@ describe("the API in a container", () => {
     await (await openRuntimeDb(runtime(url))).close();
   });
 
+  it("refuses a role that can become a superuser, directly or through another role", async () => {
+    const url = await freshDatabase();
+    const id = randomBytes(4).toString("hex");
+    await migrateDb(runtime(url), url.toString());
+    await admin(
+      `create role boss_${id} superuser; create role team_${id} in role boss_${id}`,
+    );
+    for (const [name, how] of [
+      ["direct", `in role boss_${id}`],
+      ["through", `in role team_${id}`],
+      ["noinherit", `noinherit in role boss_${id}`],
+    ] as const) {
+      const role = `${name}_${id}`;
+      await admin(`create role ${role} login password 'pw' ${how}`);
+      // It is no superuser when it logs in: one SET ROLE makes it one.
+      await expect(openRuntimeDb(as(url, role, "pw")), name).rejects.toThrow(
+        /plain runtime role/,
+      );
+    }
+    await (await openRuntimeDb(runtime(url))).close();
+  });
+
   it("starts after the migration step and holds, approves and hands out an action", async () => {
     const t = await startTestApi({
       freshDatabase: true,

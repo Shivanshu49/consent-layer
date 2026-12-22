@@ -13,7 +13,7 @@ import {
   serverEnv,
   watchKillSwitch,
 } from "./config.js";
-import { KEY_CLIS } from "../../core/test/cli-spellings.js";
+import { KEY_CLIS, cliFile } from "../../core/test/cli-spellings.js";
 
 const dirs: string[] = [];
 async function configFile(content: unknown): Promise<string> {
@@ -589,10 +589,8 @@ describe("approver secret and protected paths", () => {
     // The CLIs' entry files, where this checkout builds them (rule 1c resolves tokens against them).
     // setup.js is consent-setup.js's old name: a build leaves the old file in dist.
     expect(spec.cli_files).toEqual(
-      [...KEY_CLIS, "setup"].map((name) =>
-        fileURLToPath(
-          new URL(`../../../apps/api/dist/${name}.js`, import.meta.url),
-        ),
+      [...KEY_CLIS.slice(0, -1), "setup", "consent-layer"].map((name) =>
+        fileURLToPath(new URL(`../../../${cliFile(name)}`, import.meta.url)),
       ),
     );
     const custom = protectedPathsFor(config, file, {

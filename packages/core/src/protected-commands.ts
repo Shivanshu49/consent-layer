@@ -1,6 +1,12 @@
-import { statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 import { runsCommands, tokenize } from "./manifest.js";
+import {
+  MAX_LOOKUPS,
+  type PackageNames,
+  isOwnCode,
+  packageName,
+} from "./own-package.js";
 import {
   DISTINCTIVE_NAMES,
   MAX_PATH_BYTES,
@@ -35,13 +41,41 @@ const COMMAND_PARAM = new Set([
   "command", "commands", "cmd", "cmds", "cmdline", "script", "scripts", "args", "argv",
   "argument", "arguments", "shell", "exec",
 ]); // prettier-ignore
-const CLI_NAMES = new Set([
+const API_CLIS = [
   "approve",
   "enroll",
   "passkeys",
   "consent-setup",
   "consent-migrate",
-]);
+];
+/** By name: what `node`, `tsx`, ... is given first. `consent-layer` is the npm package's command. */
+const CLI_NAMES = new Set([...API_CLIS, "consent-layer"]);
+/**
+ * By place, in any folder: an installed gateway does not know where a checkout is. Another project
+ * with exactly `apps/api/dist/approve.js` is denied too (accepted, docs/policies.md).
+ */
+const CLI_PLACES = `apps/api/dist/(?:${API_CLIS.join("|")})`;
+const CLI_PLACE = new RegExp(
+  `(?:^|/)(?:${CLI_PLACES}(?:\\.js)?|consent-layer\\.mjs)$`,
+);
+/** The same in any text, such as a list in a script; not `approve.js.map` or `my-apps/api/...`. */
+const CLI_IN_TEXT = new RegExp(
+  `(?<![\\w.-])(?:${CLI_PLACES}\\.js|consent-layer\\.mjs)(?![\\w-]|\\.\\w)`,
+);
+/** By package: the files in its `dist`, and what its folder is called in a checkout or by npm. */
+const CLI_PACKAGES = [
+  {
+    name: "@consent-layer/api",
+    folders: ["api"],
+    // consent-setup.js's old name: too common to go by its place.
+    files: [...API_CLIS.map((name) => `${name}.js`), "setup.js"],
+  },
+  {
+    name: "consent-layer",
+    folders: ["consent-layer", "cli"],
+    files: ["consent-layer.mjs"],
+  },
+];
 const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "bun", "deno"]);
 /** A segment that only searches or reads history mentions a CLI name; it does not run it. */
 const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
@@ -238,8 +272,9 @@ function globRegex(glob: string): RegExp {
   let body = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
-    if (c === "*") body += "[^/]*";
-    else if (c === "?") body += "[^/]";
+    if (c === "*") {
+      if (glob[i - 1] !== "*") body += "[^/]*"; // `**` as `*`: a run of them never ends
+    } else if (c === "?") body += "[^/]";
     else if (c === "[") {
       // `[!x]` and `[^x]` negate; a `]` right after the opening is part of the set.
       let j = i + 1;
@@ -269,6 +304,69 @@ const globReaches = (segments: string[], target: string) => {
     globRegex(segments.slice(0, k).join("/")).test(target)
   );
 };
+
+const GLOB = /[*?[]/;
+/** Whether a path segment, which may be a pattern, is `name` (lowercase). Can throw: globRegex(). */
+const segmentIs = (segment: string, name: string) =>
+  GLOB.test(segment)
+    ? globRegex(segment.toLowerCase()).test(name)
+    : segment.toLowerCase() === name;
+
+/** The folders these segments name, patterns looked up on disk; undefined past MAX_LOOKUPS. */
+function foldersAt(segments: string[]): string[] | undefined {
+  let found = [segments[0] ?? ""];
+  for (const segment of segments.slice(1)) {
+    if (!GLOB.test(segment)) {
+      found = found.map((folder) => `${folder}/${segment}`);
+      continue;
+    }
+    const pattern = globRegex(segment.toLowerCase());
+    const next: string[] = [];
+    for (const folder of found) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(`${folder}/`);
+      } catch {
+        // not a folder, or one a shell could not list either
+      }
+      for (const name of names)
+        if (pattern.test(name.toLowerCase())) next.push(`${folder}/${name}`);
+      if (next.length > MAX_LOOKUPS) return undefined;
+    }
+    found = next;
+  }
+  return found;
+}
+
+/**
+ * Whether an absolute path, which may hold patterns, is a CLI's entry file: by its place, or
+ * because the package it is in the `dist` of is ours. A pattern counts by the package only:
+ * `apps/api/dist/*.js` is any project's build. null: a package.json that decides it can't be read.
+ */
+function isCliFile(absolute: string, names: PackageNames): boolean | null {
+  const path = absolute.replace(/\\/g, "/");
+  if (CLI_PLACE.test(path.toLowerCase())) return true;
+  const segments = path.split("/");
+  const [folder = "", dist = "", file = ""] = segments.slice(-3);
+  if (!segmentIs(dist, "dist")) return false;
+  let unread = false;
+  for (const cli of CLI_PACKAGES) {
+    if (!cli.files.some((name) => segmentIs(file, name))) continue;
+    const folders = GLOB.test(folder)
+      ? cli.folders.filter((name) => segmentIs(folder, name))
+      : [folder];
+    if (!folders.length) continue;
+    const parents = foldersAt(segments.slice(0, -3));
+    if (!parents) unread = true;
+    for (const parent of parents ?? [])
+      for (const name of folders) {
+        const found = packageName(`${parent}/${name}`, names);
+        if (found === cli.name) return true;
+        if (found === null) unread = true;
+      }
+  }
+  return unread ? null : false;
+}
 
 /** `a.sh` -> `.sh`, but `.bashrc` has none. */
 const withoutExt = (name: string) =>
@@ -512,6 +610,8 @@ interface Context {
   scanned: number;
   /** Protected paths resolved once for this call, per list and directory. */
   targets: TargetCache;
+  /** The package names read for this call, by folder. */
+  packages: PackageNames;
 }
 
 function context(spec?: ProtectedPaths): Context {
@@ -525,6 +625,7 @@ function context(spec?: ProtectedPaths): Context {
       pathTokens: 0,
       scanned: 0,
       targets: newTargetCache(),
+      packages: new Map(),
     };
   const home = resolve(spec.home_dir).toLowerCase();
   const base = resolve(spec.base_dir);
@@ -579,6 +680,7 @@ function context(spec?: ProtectedPaths): Context {
     pathTokens: 0,
     scanned: 0,
     targets: newTargetCache(),
+    packages: new Map(),
   };
 }
 
@@ -678,6 +780,8 @@ function directoriesOf(
 const IMPORTS =
   /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+|--(?:import|require|loader|experimental-loader)=|--require\s+|(?:^|\s)-r\s+)\s*['"`]?([^'"`)\s;,]+)/g;
 const LOADS_OWN_CODE = "loads Consent Layer's own code";
+const UNREAD_PACKAGE =
+  "has a file whose package.json Consent Layer couldn't read";
 
 /**
  * Judges one string of a command-running call: a DENY (returned), or notes for review (added).
@@ -733,6 +837,17 @@ function judgeCommand(
         note("mentions a Consent Layer command");
         return undefined;
       };
+      const isCli = (absolute: string) => {
+        if (reads) return false;
+        try {
+          const is = isCliFile(absolute, ctx.packages);
+          if (is === null) note(UNREAD_PACKAGE);
+          return !!is;
+        } catch {
+          note("has a pattern Consent Layer couldn't read");
+          return false;
+        }
+      };
       if (CLI_SCRIPT.test(seg)) {
         if (!mention) return RUNS_CLI;
         note("mentions a Consent Layer command");
@@ -743,7 +858,10 @@ function judgeCommand(
       }
       if (runsCliByName(words)) return RUNS_CLI;
       // A full path with a space in it is more than one word to the checks below.
-      if (ctx.cliAbsolute.some((f) => / .*\.js$/.test(f) && seg.includes(f))) {
+      if (
+        CLI_IN_TEXT.test(seg.replace(/\\/g, "/")) ||
+        ctx.cliAbsolute.some((f) => / .*\.js$/.test(f) && seg.includes(f))
+      ) {
         const deny = cliFile();
         if (deny) return deny;
       }
@@ -773,10 +891,26 @@ function judgeCommand(
           const absolute = resolve(dir, word).toLowerCase();
           const file = ctx.protectedAbsolute.find((p) => p.path === absolute);
           if (file) return `uses ${file.label}`;
-          if (ctx.cliAbsolute.includes(absolute)) {
+          if (ctx.cliAbsolute.includes(absolute) || isCli(resolve(dir, word))) {
             const deny = cliFile();
             if (deny) return deny;
           }
+        }
+      }
+      // A pattern without a slash (`cd dist && node *.js`), and a quoted path with a space in it.
+      for (const word of new Set([
+        ...plainWords.filter((w) => GLOB.test(w) && !isPathLike(w)),
+        // Only the text as written still has its quotes.
+        ...(form === kept && /["'\\]/.test(segment)
+          ? shellSegments(segment)
+              .flat()
+              .filter((w) => /\s/.test(w))
+          : []),
+      ])) {
+        if (Buffer.byteLength(word) > MAX_PATH_BYTES) continue;
+        if (dirs.some((dir) => isCli(resolve(dir, word)))) {
+          const deny = cliFile();
+          if (deny) return deny;
         }
       }
       for (const token of segment.split(/[\s=,<>]+/)) {
@@ -804,8 +938,12 @@ function judgeCommand(
               `has a path Consent Layer couldn't resolve (${reach.refuse ?? reach.unresolved})`,
             );
           if (
-            ctx.cli &&
-            pathReach(token, { ...ctx.cli, base_dir: dir }, ctx.targets).inside
+            (ctx.cli &&
+              pathReach(token, { ...ctx.cli, base_dir: dir }, ctx.targets)
+                .inside) ||
+            pathForms(token, { ...spec, base_dir: dir }, ctx.targets).some(
+              isCli,
+            )
           ) {
             const deny = cliFile();
             if (deny) return deny;
@@ -854,7 +992,7 @@ function judgeCommand(
           );
           continue;
         }
-        if (/^@consent-layer(?:\/|$)/i.test(specifier)) return LOADS_OWN_CODE;
+        if (/^@?consent-layer(?:\/|$)/i.test(specifier)) return LOADS_OWN_CODE;
         if (!spec) continue;
         for (const dir of dirs) {
           if (
@@ -867,7 +1005,7 @@ function judgeCommand(
             specifier,
             { ...spec, base_dir: dir },
             ctx.targets,
-          ))
+          )) {
             for (const root of ctx.installRoots) {
               const inside = relative(root, absolute.toLowerCase());
               if (
@@ -876,6 +1014,10 @@ function judgeCommand(
               )
                 return LOADS_OWN_CODE;
             }
+            const own = isOwnCode(absolute, ctx.packages);
+            if (own) return LOADS_OWN_CODE;
+            if (own === null) note(UNREAD_PACKAGE);
+          }
         }
       }
     if (lower.includes("consent-layer"))
@@ -915,7 +1057,11 @@ function judgeContent(text: string, ctx: Context): string | undefined {
       if (lower.includes(needle)) return what;
     if (lower.includes("consent.config.json"))
       return "uses a Consent Layer config file";
-    if (ctx.cliAbsolute.some((f) => lower.includes(f))) return RUNS_CLI;
+    if (
+      CLI_IN_TEXT.test(lower) ||
+      ctx.cliAbsolute.some((f) => lower.includes(f))
+    )
+      return RUNS_CLI;
   }
   return undefined;
 }

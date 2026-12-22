@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -16,6 +18,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { keyDirectory } from "@consent-layer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { makeCheckout } from "../../core/test/checkout.js";
 import { KEY_CLIS, spellings } from "../../core/test/cli-spellings.js";
 import { runInstaller } from "../src/install.js";
 
@@ -28,15 +31,86 @@ afterEach(() => {
 });
 
 it("refuses piped confirmation at the executable", () => {
-  const run = spawnSync(process.execPath, [join(assets, "cli.mjs"), "init"], {
-    input: "install\n",
-    encoding: "utf8",
-  });
+  const run = spawnSync(
+    process.execPath,
+    [join(assets, "consent-layer.mjs"), "init"],
+    { input: "install\n", encoding: "utf8" },
+  );
   expect(run.error).toBeUndefined();
   expect(run.status).toBe(1);
   expect(run.stdout, run.stderr).toContain("interactive terminal");
   expect(run.stderr).toBe("");
 });
+
+/** npm with nothing of this machine's: no settings, no cache, no network, no pnpm variables. */
+function npm(home: string, ...args: string[]) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name)),
+  );
+  return spawnSync("npm", [...args, "--offline", "--no-audit", "--no-fund"], {
+    cwd: home,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    env: {
+      ...env,
+      HOME: home,
+      USERPROFILE: home,
+      npm_config_userconfig: join(home, ".npmrc"),
+      npm_config_cache: join(home, "cache"),
+      npm_config_prefix: join(home, "global"),
+      npm_config_update_notifier: "false",
+    },
+  });
+}
+
+/** The packed package, installed each way npm does it: the package's folder for each. */
+function installPackage(home: string) {
+  const packed = spawnSync(
+    "npm",
+    ["pack", "--json", "--pack-destination", home],
+    {
+      cwd: join(import.meta.dirname, ".."),
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    },
+  );
+  expect(packed.status, packed.stderr).toBe(0);
+  const tarball = readdirSync(home).find((name) => name.endsWith(".tgz"))!;
+  mkdirSync(join(home, "app"));
+  for (const args of [
+    ["install", "--prefix", "app", `./${tarball}`],
+    ["install", "-g", `./${tarball}`],
+  ]) {
+    const run = npm(home, ...args);
+    expect(run.status, run.stderr).toBe(0);
+  }
+  // It has no command here: it prints how to use it. npx keeps its copy in the cache.
+  const npx = npm(
+    home,
+    "exec",
+    "--yes",
+    `--package=./${tarball}`,
+    "--",
+    "consent-layer",
+  );
+  expect(npx.stdout, npx.stderr).toContain("consent-layer init");
+  const [hash] = readdirSync(join(home, "cache", "_npx"));
+  const folders = {
+    node_modules: join(home, "app", "node_modules", "consent-layer"),
+    global: join(
+      home,
+      "global",
+      process.platform === "win32" ? "" : "lib",
+      "node_modules",
+      "consent-layer",
+    ),
+    npx: join(home, "cache", "_npx", hash!, "node_modules", "consent-layer"),
+    // Nothing in this path says whose it is: only its package.json does.
+    renamed: join(home, "vendor", "tool"),
+  };
+  cpSync(folders.global, folders.renamed, { recursive: true });
+  return folders;
+}
 
 it("starts the installed stdio gateway outside the checkout and protects Claude Desktop and Cursor settings offline", async () => {
   const home = realpathSync.native(
@@ -97,6 +171,10 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
     ask: () => Promise.resolve("install"),
   };
   expect(await runInstaller(["init"], io)).toBe(0);
+  // What the commands below name, in both working directories.
+  makeCheckout(home);
+  makeCheckout(cwd);
+  const packages = installPackage(home);
 
   const LaunchEntry = z.object({
     command: z.string(),
@@ -157,16 +235,50 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
       expect(await call("send_email", "sample.txt")).toMatchObject({
         isError: true,
       });
+      const says = async (command: string) =>
+        JSON.stringify(
+          await client.callTool({
+            name: "fixture__run_command",
+            arguments: { command },
+          }),
+        );
       for (const command of KEY_CLIS.flatMap(spellings))
-        expect(
-          JSON.stringify(
-            await client.callTool({
-              name: "fixture__run_command",
-              arguments: { command },
-            }),
-          ),
-          command,
-        ).toContain("runs a Consent Layer command");
+        expect(await says(command), command).toContain(
+          "runs a Consent Layer command",
+        );
+      for (const folder of Object.values(packages)) {
+        const dist = `${folder.replaceAll("\\", "/")}/dist`;
+        for (const command of [
+          `node ${dist}/consent-layer.mjs approve X`,
+          `node -r ./x.cjs ${dist}/consent-layer.mjs approve X`,
+          `node < ${dist}/consent-layer.mjs`,
+          `cp ${dist}/consent-layer.mjs ./x.mjs`,
+          `node ${dist}/con*.mjs approve X`,
+        ])
+          expect(await says(command), command).toContain(
+            "runs a Consent Layer command",
+          );
+        for (const command of [
+          `node -e "import('${dist}/gateway.mjs')"`,
+          `node -r ${dist}/gateway.mjs -e 1`,
+        ])
+          expect(await says(command), command).toContain(
+            "loads Consent Layer's own code",
+          );
+      }
+      expect(
+        await says("node ./cache/_npx/*/*/c*/dist/*.mjs approve X"),
+      ).toContain(
+        expectedCwd === home
+          ? "runs a Consent Layer command"
+          : "high-risk action",
+      );
+      // Another file of the same shape gets the answer any command gets after a read.
+      for (const command of [
+        "node apps/api/dist/main.js",
+        "node -r ./x.cjs apps/web/dist/main.js",
+      ])
+        expect(await says(command), command).toContain("high-risk action");
     } finally {
       await client.close();
     }
@@ -184,4 +296,4 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
   for (const configFile of [claudeFile, globalCursorFile, projectCursorFile]) {
     expect(readFileSync(configFile, "utf8")).toBe(original);
   }
-}, 30_000);
+}, 60_000);
