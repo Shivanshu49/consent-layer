@@ -3,6 +3,7 @@ import {
   chmodSync,
   linkSync,
   mkdtempSync,
+  readFileSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -10,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approverPublicKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
-import { BROWSER_APPROVALS_REMOVED, loadEnv } from "./env.js";
+import { BROWSER_APPROVALS_REMOVED, loadEnv, loadMigrationEnv } from "./env.js";
 
 const key = () => randomBytes(32).toString("base64");
 /** A P-256 private key, as consent:setup writes vapid.key. */
@@ -435,4 +436,179 @@ describe("loadEnv", () => {
       expect(env.warnings?.join("\n")).toContain("for development only");
     },
   );
+});
+
+describe("CONSENT_CONTAINER", () => {
+  /** As `up` starts the API: the runtime role's URL, and no owner's. */
+  const inContainer = (
+    url = "postgres://consent:pw@127.0.0.1:5432/consent",
+  ) => ({
+    ...base(),
+    CONSENT_CONTAINER: "1",
+    CONSENT_DATABASE_URL_FILE: keyFile(url),
+    CONSENT_MIGRATION_DATABASE_URL_FILE: missing,
+  });
+  const elsewhere = [
+    "postgresql://consent_app@%2Frun%2Fpostgresql/consent",
+    "postgres://consent:s3cret-pw@db.example.com:5432/consent",
+    "postgres://consent:s3cret-pw@127.0.0.2/consent",
+    "postgres://consent:s3cret-pw@127.0.0.1.example.com/consent",
+    "postgres:///consent",
+    // pg takes its address from these options before the one in the URL.
+    "postgres://consent:s3cret-pw@127.0.0.1:5432/consent?host=db.example.com",
+    "postgres://consent:s3cret-pw@127.0.0.1:5432/consent?sslmode=disable&port=6000",
+  ];
+
+  it("changes nothing when it is not set: both URLs are used as written, wherever they lead", () => {
+    for (const url of [
+      "postgres://my%20user:p%40ss@127.0.0.1:5433/my-db?sslmode=disable",
+      ...elsewhere,
+    ]) {
+      const env = {
+        ...base(),
+        CONSENT_DATABASE_URL_FILE: keyFile(url),
+        CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile(url),
+      };
+      expect(loadEnv(env)).toMatchObject({
+        databaseUrl: url,
+        migrationDatabaseUrl: url,
+        host: "127.0.0.1",
+      });
+      expect(loadEnv(env)).not.toHaveProperty("container");
+    }
+  });
+
+  it("is 1 or not set: anything else is refused", () => {
+    for (const value of ["", "0", "true", "yes", " 1", "11"]) {
+      expect(() => loadEnv({ ...base(), CONSENT_CONTAINER: value })).toThrow(
+        "CONSENT_CONTAINER",
+      );
+      expect(() =>
+        loadMigrationEnv({ ...base(), CONSENT_CONTAINER: value }),
+      ).toThrow("CONSENT_CONTAINER");
+    }
+  });
+
+  it("reaches Postgres by its container name, and changes nothing else in the URL or its file", () => {
+    for (const [written, used] of [
+      [
+        "postgres://consent:pw@127.0.0.1:5432/consent",
+        "postgres://consent:pw@consent-layer-postgres:5432/consent",
+      ],
+      // Custom names and port from v0.1.0; the port was only the host's.
+      [
+        "postgresql://my%20app:p%40ss%2Fw%3Ard@localhost:15432/my%20db?sslmode=disable&application_name=x%26y",
+        "postgresql://my%20app:p%40ss%2Fw%3Ard@consent-layer-postgres:5432/my%20db?sslmode=disable&application_name=x%26y",
+      ],
+      [
+        "postgres://u:p@LOCALHOST/db",
+        "postgres://u:p@consent-layer-postgres:5432/db",
+      ],
+      // Not encoded, as someone may have typed it: every byte stays.
+      [
+        "postgres://u:a@b$&c'd%zz e@[::1]:5432/db",
+        "postgres://u:a@b$&c'd%zz e@consent-layer-postgres:5432/db",
+      ],
+      [
+        "postgres://u@127.0.0.1/db@127.0.0.1",
+        "postgres://u@consent-layer-postgres:5432/db@127.0.0.1",
+      ],
+    ] as const) {
+      const env = inContainer(written);
+      const api = loadEnv(env);
+      expect(api.databaseUrl).toBe(used);
+      expect(api.container).toBe(true);
+      expect(new URL(api.databaseUrl).host).toBe("consent-layer-postgres:5432");
+      const owner = keyFile(written);
+      expect(
+        loadMigrationEnv({
+          ...env,
+          CONSENT_MIGRATION_DATABASE_URL_FILE: owner,
+        }),
+      ).toMatchObject({ databaseUrl: used, migrationDatabaseUrl: used });
+      for (const file of [env.CONSENT_DATABASE_URL_FILE, owner])
+        expect(readFileSync(file, "utf8")).toBe(`${written}\n`);
+    }
+  });
+
+  it("refuses a socket or another server, without echoing the URL", () => {
+    for (const url of elsewhere)
+      for (const load of [
+        () => loadEnv(inContainer(url)),
+        () => loadMigrationEnv({ ...base(), ...inContainer(url) }),
+        () =>
+          loadMigrationEnv({
+            ...inContainer(),
+            CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile(url),
+          }),
+      ]) {
+        let message = "";
+        try {
+          load();
+        } catch (err) {
+          message = (err as Error).message;
+        }
+        expect(message, url).toMatch(/DATABASE_URL must name this machine/);
+        expect(message).not.toMatch(/s3cret|example\.com/);
+      }
+  });
+
+  it("refuses the API the owner's URL, from a file or the environment", () => {
+    expect(loadEnv(inContainer())).not.toHaveProperty("migrationDatabaseUrl");
+    // Nor the warning that one role does both: here it cannot.
+    expect(loadEnv(inContainer()).warnings).toEqual([]);
+    const secret = "postgres://owner:s3cret-pw@127.0.0.1:5432/consent";
+    for (const given of [
+      { CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile(secret) },
+      // Not readable, or a directory a container engine made: still not for the API.
+      { CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile(secret, 0o000) },
+      { CONSENT_MIGRATION_DATABASE_URL_FILE: dir },
+      { MIGRATION_DATABASE_URL: secret, CONSENT_DEV_SECRETS_IN_ENV: "1" },
+    ]) {
+      let message = "";
+      try {
+        loadEnv({ ...inContainer(), ...given });
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toContain("must not get the database owner's URL");
+      expect(message).not.toContain("s3cret");
+    }
+  });
+});
+
+describe("loadMigrationEnv", () => {
+  it("works in the container only: on the host it could give any role access to the database", () => {
+    expect(() => loadMigrationEnv(base())).toThrow(
+      "The migration step runs in its container only",
+    );
+  });
+
+  it("needs both database URLs and nothing else", () => {
+    const {
+      CONSENT_DATABASE_URL_FILE,
+      CONSENT_MIGRATION_DATABASE_URL_FILE: owner,
+    } = base();
+    const only = {
+      CONSENT_CONTAINER: "1",
+      CONSENT_DATABASE_URL_FILE,
+      CONSENT_MIGRATION_DATABASE_URL_FILE: owner,
+    };
+    expect(loadMigrationEnv(only)).toEqual({
+      databaseUrl: "postgres://consent:pw@consent-layer-postgres:5432/consent",
+      migrationDatabaseUrl:
+        "postgres://owner:pw@consent-layer-postgres:5432/consent",
+      warnings: [],
+    });
+    for (const name of Object.keys(only).slice(1))
+      expect(() => loadMigrationEnv({ ...only, [name]: missing })).toThrow(
+        `${name}: cannot read`,
+      );
+    expect(() =>
+      loadMigrationEnv({
+        ...only,
+        CONSENT_MIGRATION_DATABASE_URL_FILE: keyFile("postgres://x", 0o644),
+      }),
+    ).toThrow("chmod 600");
+  });
 });

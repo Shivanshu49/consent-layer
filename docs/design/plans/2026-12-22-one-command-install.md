@@ -34,7 +34,7 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 
 **4. macOS is labelled "untested" in v0.2.0.** There is no Mac to test on.
 
-**5. Only the migration container gets the owner's database URL.** The API container gets the app role's URL only. In container mode the API never migrates. It refuses to start if it is given an owner URL, if its role owns the tables, or if a migration is still to run. (`postgres.password` is the owner's password too; only Postgres itself also gets that.)
+**5. Only the migration container gets the owner's database URL.** The API container gets the app role's URL only. In container mode the API never migrates. It refuses to start if it is given an owner URL, if its role owns the tables, or if a migration is still to run. The migration step runs in container mode only: it creates the role that `database.url` names, so on the host an agent could use it to get a database login of its own. (`postgres.password` is the owner's password too; only Postgres itself also gets that.)
 
 **6. First npm publish:** a short-lived token, limited as far as npm allows and revoked right after. Then trusted publishing. The details are decided before PR 6; the facts so far are under "Release".
 

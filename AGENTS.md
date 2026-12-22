@@ -340,3 +340,11 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Second PR 1 review:** `setup.ts` is now `consent-setup.ts` and `consent-setup` is in `CLI_NAMES`: an installed gateway knows the CLIs by name only. `setup.js` stays in `CLI_FILES`, because a build leaves the old file in `dist`. `packages/core/test/cli-spellings.ts` is the shared table for every CLI that handles the approver's keys, run against a checkout's and an installed gateway: add a new CLI to it. Rule 1c reads quotes as the shell does when it looks for a CLI name (a checkout path with a space got past it).
 - Setup stops before it writes anything if any file it manages is the same file as an approver file under another name (path, link, hard link), at its configured or default path.
 - Setup copies a password out of a database URL only to `join(keyDir, <password file>)`: with another `HOME`, a password-file variable naming the owner's `approver.pub` got a key chosen by whoever wrote the URL.
+
+**PR 2, separate migration step (2026-12-22):**
+
+- `CONSENT_CONTAINER=1` is set by our two images only; any other value is refused, and without it the API behaves as before (`inContainer` in `env.ts`).
+- `migrate.ts` runs in container mode only. It creates the role `database.url` names, so on the host whoever picks that file could give themselves a database login; in container mode its address resolves on the containers' network only. That is why it is not in rule 1c's lists.
+- In container mode the API uses `openRuntimeDb`: it never migrates, and refuses `migration-database.url` (file or environment), a role that owns the tables or is a member of their owner, and a database that is older or newer than its own migrations. `openDb` (host) is as before, but also refuses a newer database.
+- Both URLs get `consent-layer-postgres:5432` by a text replacement in memory: a URL parser would rewrite passwords that pg accepts as written. `?host=` and `?port=` are refused, because pg prefers them over the address.
+- The runtime role's password goes to Postgres as a SCRAM verifier: a failed statement is quoted in Postgres's log and in Drizzle's error.

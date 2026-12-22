@@ -30,6 +30,7 @@ import {
   authSession,
   authVerification,
   openDb,
+  openRuntimeDb,
 } from "./db.js";
 import type { ApiEnv } from "./env.js";
 import { HealthController } from "./health.controller.js";
@@ -121,8 +122,9 @@ export interface Api {
 }
 
 /**
- * Builds the API and migrates Postgres. Call `app.listen()` to start serving and run
- * the timer worker, push recovery and the once-a-minute sweep.
+ * Builds the API and migrates Postgres (not in a container: the migration step does). Call
+ * `app.listen()` to start serving and run the timer worker, push recovery and the once-a-minute
+ * sweep.
  */
 export async function createApi(
   env: ApiEnv,
@@ -141,10 +143,9 @@ export async function createApi(
     llm?: LLMProvider;
   } = {},
 ): Promise<Api> {
-  const { db, close: closeDb } = await openDb(
-    env.databaseUrl,
-    env.migrationDatabaseUrl,
-  );
+  const { db, close: closeDb } = env.container
+    ? await openRuntimeDb(env.databaseUrl)
+    : await openDb(env.databaseUrl, env.migrationDatabaseUrl);
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);

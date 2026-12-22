@@ -1,10 +1,12 @@
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   ACTION_STATUSES,
   DECISION_KINDS,
   type PolicySet,
 } from "@consent-layer/core";
-import { sql } from "drizzle-orm";
+import { DrizzleQueryError, sql } from "drizzle-orm";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import { type NodePgDatabase, drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import {
@@ -405,7 +407,11 @@ export type ActionRow = typeof actions.$inferSelect;
 
 const MIGRATIONS = fileURLToPath(new URL("../drizzle", import.meta.url));
 
-const roleOf = (url: string) => decodeURIComponent(new URL(url).username);
+/** The role and password pg logs in with (its own reading of the URL). Connects to nothing. */
+const loginOf = (url: string) => {
+  const { user, password } = new pg.Client({ connectionString: url });
+  return { role: user ?? "", password: password ?? "" };
+};
 
 /**
  * What the runtime role may do: read and write the lifecycle tables, but only INSERT and SELECT
@@ -432,26 +438,54 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   await db.execute(
     sql`grant select, insert on audit_events, audit_checkpoints to ${r}`,
   );
+  // So that the API can tell whether a migration is still to run (openRuntimeDb).
+  await db.execute(sql`grant usage on schema drizzle to ${r}`);
+  await db.execute(sql`grant select on drizzle.__drizzle_migrations to ${r}`);
 }
 
-/**
- * Applies migrations as the migration role (the owner), grants the runtime role what it needs,
- * and connects as the runtime role. Without a migration URL, one role does both (dev only).
- */
-export async function openDb(
-  url: string,
-  migrationUrl?: string,
-): Promise<{ db: Db; close: () => Promise<void> }> {
-  const connect = (connectionString: string, max: number) => {
-    const pool = new pg.Pool({ connectionString, max });
-    // An idle client losing its connection must not crash the process.
-    pool.on("error", () => undefined);
-    return { pool, db: drizzle(pool, { schema, casing: "snake_case" }) };
+const connect = (connectionString: string, max: number) => {
+  const pool = new pg.Pool({ connectionString, max });
+  // An idle client losing its connection must not crash the process.
+  pool.on("error", () => undefined);
+  return {
+    db: drizzle(pool, { schema, casing: "snake_case" }),
+    close: () => pool.end(),
   };
-  const owner = connect(migrationUrl ?? url, migrationUrl ? 2 : 20);
-  await migrate(owner.db, { migrationsFolder: MIGRATIONS });
-  await owner.db.insert(settings).values({ id: 1 }).onConflictDoNothing();
-  await owner.db
+};
+
+/**
+ * How many of our migrations this database still needs. Refuses a database that has one we do not
+ * know: this version could misread what a newer one stored.
+ */
+async function pendingMigrations(db: Db, folder: string): Promise<number> {
+  const ours = readMigrationFiles({ migrationsFolder: folder }).map(
+    (m) => m.folderMillis,
+  );
+  let last = 0;
+  try {
+    const { rows } = await db.execute<{ last: string | null }>(
+      sql`select max(created_at) as last from drizzle.__drizzle_migrations`,
+    );
+    last = Number(rows[0]?.last ?? 0);
+  } catch (err) {
+    // No such table: nothing has run yet. Not allowed to read it: v0.1.0 migrated last, and the
+    // migration step grants that. Both mean the step has to run.
+    const code =
+      err instanceof DrizzleQueryError && (err.cause as { code?: string }).code;
+    if (code !== "42P01" && code !== "42501") throw err;
+  }
+  if (last > ours.at(-1)!)
+    throw new Error(
+      "A newer version of Consent Layer has migrated this database. Update Consent Layer, or restore the backup made before that update. Nothing was changed.",
+    );
+  return ours.filter((at) => at > last).length;
+}
+
+/** Applies what is pending, in one transaction (Drizzle's), and adds the rows the API relies on. */
+async function applyMigrations(db: Db, folder: string): Promise<void> {
+  await migrate(db, { migrationsFolder: folder });
+  await db.insert(settings).values({ id: 1 }).onConflictDoNothing();
+  await db
     .insert(authUser)
     .values({
       id: OWNER_ID,
@@ -460,13 +494,129 @@ export async function openDb(
       emailVerified: true,
     })
     .onConflictDoNothing();
-  if (!migrationUrl) return { db: owner.db, close: () => owner.pool.end() };
+}
+
+/**
+ * What Postgres stores for a password (RFC 5803), worked out here as psql's `\password` does:
+ * a failed statement ends up in the server's log, and the password must not be in it.
+ */
+function scramVerifier(password: string): string {
+  const hmac = (key: Buffer, text: string) =>
+    createHmac("sha256", key).update(text).digest();
+  const salt = randomBytes(16);
+  const iterations = 4096;
+  // ponytail: NFKC covers setup's passwords (hex) and ordinary text. pg also drops invisible
+  // characters (SASLprep); a role with those in its password has to be created by hand.
+  const salted = pbkdf2Sync(
+    password.normalize("NFKC"),
+    salt,
+    iterations,
+    32,
+    "sha256",
+  );
+  const stored = createHash("sha256")
+    .update(hmac(salted, "Client Key"))
+    .digest("base64");
+  return `SCRAM-SHA-256$${iterations}:${salt.toString("base64")}$${stored}:${hmac(salted, "Server Key").toString("base64")}`;
+}
+
+/** Creates the runtime role if it is missing. One that exists is left as it is. */
+async function ensureRole(
+  db: Db,
+  { role, password }: { role: string; password: string },
+): Promise<void> {
+  const { rows } = await db.execute(
+    sql`select 1 from pg_roles where rolname = ${role}`,
+  );
+  if (rows.length) return;
+  if (!password)
+    throw new Error(
+      "The runtime role in database.url does not exist, and there is no password in that URL to create it with.",
+    );
+  // CREATE ROLE takes no bind parameters. The verifier (base64, `$`, `:`, `-`) needs no escaping.
+  await db.execute(
+    sql`create role ${sql.identifier(role)} login password ${sql.raw(`'${scramVerifier(password)}'`)}`,
+  );
+}
+
+/**
+ * The migration step (migrate.ts), the only thing that gets the owner's URL when Consent Layer
+ * runs in containers: creates the runtime role `url` names, migrates, and grants that role what it
+ * needs. Returns how many migrations it applied. Safe to run again.
+ */
+export async function migrateDb(
+  url: string,
+  migrationUrl: string,
+  folder = MIGRATIONS,
+): Promise<number> {
+  const runtime = loginOf(url);
+  if (runtime.role === loginOf(migrationUrl).role)
+    throw new Error(
+      "database.url and migration-database.url name the same role. The API's role must not own the tables: it could switch off the audit log's protection.",
+    );
+  const owner = connect(migrationUrl, 2);
   try {
-    if (roleOf(url) !== roleOf(migrationUrl))
-      await grantRuntime(owner.db, roleOf(url));
+    const pending = await pendingMigrations(owner.db, folder);
+    await ensureRole(owner.db, runtime);
+    await applyMigrations(owner.db, folder);
+    await grantRuntime(owner.db, runtime.role);
+    return pending;
   } finally {
-    await owner.pool.end();
+    await owner.close();
   }
-  const runtime = connect(url, 20);
-  return { db: runtime.db, close: () => runtime.pool.end() };
+}
+
+/**
+ * The API's connection when it runs in a container: never migrates, and refuses a role that owns
+ * the tables (or can become their owner) and a database that is not at exactly this version.
+ */
+export async function openRuntimeDb(
+  url: string,
+): Promise<{ db: Db; close: () => Promise<void> }> {
+  const { db, close } = connect(url, 20);
+  try {
+    // "member" is also true for a superuser, and for a role that only has to SET ROLE.
+    const { rows } = await db.execute<{ owner: boolean }>(
+      sql`select exists (
+        select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname in ('public', 'drizzle') and c.relkind in ('r', 'p')
+          and pg_has_role(current_user, c.relowner, 'member')) as owner`,
+    );
+    if (rows[0]?.owner !== false)
+      throw new Error(
+        "The role in database.url owns the tables, or can act as their owner: it could switch off the audit log's protection. Use the runtime role there (docs/api.md, Two database roles).",
+      );
+    if (await pendingMigrations(db, MIGRATIONS))
+      throw new Error(
+        "The database needs a migration. In a container the API never migrates: run the migration step first.",
+      );
+    return { db, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
+}
+
+/**
+ * The API's connection outside a container. Applies migrations as the migration role (the owner),
+ * grants the runtime role what it needs, and connects as the runtime role. Without a migration
+ * URL, one role does both (dev only).
+ */
+export async function openDb(
+  url: string,
+  migrationUrl?: string,
+): Promise<{ db: Db; close: () => Promise<void> }> {
+  const owner = connect(migrationUrl ?? url, migrationUrl ? 2 : 20);
+  try {
+    await pendingMigrations(owner.db, MIGRATIONS);
+    await applyMigrations(owner.db, MIGRATIONS);
+    if (migrationUrl && loginOf(url).role !== loginOf(migrationUrl).role)
+      await grantRuntime(owner.db, loginOf(url).role);
+  } catch (err) {
+    await owner.close();
+    throw err;
+  }
+  if (!migrationUrl) return owner;
+  await owner.close();
+  return connect(url, 20);
 }
