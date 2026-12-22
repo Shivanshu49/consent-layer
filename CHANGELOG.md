@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+
+- The API no longer reads `approver.key`. Terminal commands sign with it (Ed25519), and the API checks them with its public key, `approver.pub`. **Run `pnpm consent:setup` once after you update**, then restart the API. It keeps your `approver.key` and your passkeys. Without `approver.pub` the API refuses to start. It refuses approver tokens from older commands and tells you to update. Setup and doctor check that the two files match.
+
 ### Added
 
 - The [guide](https://consent.shivanshudev.me/) is published with GitHub Pages. `.github/workflows/pages.yml` deploys `docs/site` on each push to `main` that changes it.

@@ -34,7 +34,7 @@ export async function signedInBrowser(
   const browser = new Browser(t.base);
   const { id, url } = await enroll({
     apiUrl: t.base,
-    approverSecret: t.env.approverSecret,
+    approverSecret: t.approverSecret,
   });
   expect((await browser.register(key, codeOf(url))).status).toBe(200);
   expect((await t.user("POST", `/enrollments/${id}/activate`)).status).toBe(
@@ -53,7 +53,7 @@ export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
   const browser = new Browser(t.base);
   const { id, url } = await enroll({
     apiUrl: t.base,
-    approverSecret: t.env.approverSecret,
+    approverSecret: t.approverSecret,
     phone: true,
   });
   const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });

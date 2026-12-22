@@ -12,6 +12,7 @@ import {
   CREDENTIAL_FILES,
   type CredentialKind,
   DEV_SECRETS_FLAG,
+  approverPublicKeyFile,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
@@ -238,7 +239,7 @@ function fileId(path: string): string | undefined {
 export function assertNoApproverSecret(env: NodeJS.ProcessEnv): void {
   if (env.CONSENT_APPROVER_SECRET !== undefined)
     throw new Error(
-      "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only the API reads the approver secret, from its own chmod 600 file.",
+      "CONSENT_APPROVER_SECRET is set in the gateway's environment. Remove it: only your own terminal commands read the approver secret, from its own chmod 600 file.",
     );
 }
 
@@ -247,6 +248,10 @@ function ownSecretFiles(env: NodeJS.ProcessEnv, home: string) {
   return [
     // Its path only: the gateway never reads it.
     { path: approverSecretFile(env, home), label: "the approver secret file" },
+    {
+      path: approverPublicKeyFile(env, home),
+      label: "the approver public key file",
+    },
     { path: serviceSecretFile(env, home), label: "the gateway's secret file" },
     { path: auditKeyFile(env, home), label: "the audit key file" },
     { path: auditAnchorFile(env, home), label: "the audit checkpoint log" },

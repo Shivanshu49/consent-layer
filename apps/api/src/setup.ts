@@ -28,6 +28,8 @@ import {
   ABORTED_EXIT,
   PromptAborted,
   askLine,
+  approverPublicKey,
+  approverPublicKeyFile,
   approverSecretFile,
   auditKeyFile,
   credentialFile,
@@ -47,8 +49,8 @@ import { newVapidKey, parseVapidKey } from "./web-push.js";
 type Env = NodeJS.ProcessEnv;
 interface Spec {
   name: string;
-  /** `vapid`: a key that must also be a P-256 private key. */
-  kind: "key" | "vapid" | "password" | "url";
+  /** `vapid`: a key that must also be a P-256 private key. `public`: approver.key's public half. */
+  kind: "key" | "public" | "vapid" | "password" | "url";
   path: (env: Env, home: string) => string;
   /** A URL: the password file it is built from and the variable naming its role. */
   from?: { password: string; user: "POSTGRES_USER" | "CONSENT_DB_APP_USER" };
@@ -61,9 +63,10 @@ interface Spec {
 const ALTER =
   "Postgres keeps the old password: set the new one there too (ALTER ROLE ... PASSWORD, as the owner) or recreate the volume (pnpm infra:down -v deletes the data).";
 
-/** In order: a URL comes after the password it is built from. */
+/** In order: a URL comes after the password it is built from, approver.pub after approver.key. */
 export const FILES: readonly Spec[] = [
   { name: "approver.key", kind: "key", path: approverSecretFile, rotated: "Restart the API." },
+  { name: "approver.pub", kind: "public", path: approverPublicKeyFile, rotated: "Restart the API." },
   { name: "service.key", kind: "key", path: serviceSecretFile, rotated: "Restart the API and the gateway." },
   { name: "audit.key", kind: "key", path: auditKeyFile, rotated: "Restart the API. Checkpoints signed with the old key no longer verify.", confirm: true },
   { name: "session.key", kind: "key", path: sessionSecretFile, rotated: "Restart the API. Every browser session ends." },
@@ -319,7 +322,22 @@ export async function setup(input: SetupInput): Promise<number> {
         if (!(await clearDirectory(path, input.ask, problem))) continue;
         found = undefined;
       }
-      const rotating = found !== undefined && rotate === spec.name;
+      // approver.pub follows approver.key: the API refuses every approval while they differ.
+      const rotating =
+        found !== undefined &&
+        (rotate === spec.name ||
+          (spec.kind === "public" && rotate === "approver.key"));
+      let publicKey: string | undefined;
+      if (spec.kind === "public") {
+        const approver = values.get("approver.key");
+        if (!approver) {
+          problem(`${spec.name} ${path}: needs a usable approver.key (above)`);
+          continue;
+        }
+        publicKey = approverPublicKey(
+          parseKey("approver.key", approver),
+        ).toString("base64");
+      }
       if (found && !rotating) {
         // As its reader would: a regular file, yours, chmod 600, not empty; then its format.
         let value: string;
@@ -330,6 +348,13 @@ export async function setup(input: SetupInput): Promise<number> {
             `${(err as Error).message} (or replace it: pnpm consent:setup --rotate ${spec.name})`,
           );
           continue;
+        }
+        if (publicKey && value !== publicKey) {
+          // Maybe swapped: whoever holds the other key could approve. Nothing after it is touched.
+          problem(
+            `${spec.name} ${path} does not match approver.key, so the API would refuse your approvals and take another key's. If you did not change either file, find out who did. Setup stopped and left both as they are. To rebuild it from approver.key: pnpm consent:setup --rotate ${spec.name}`,
+          );
+          return problems;
         }
         const why = invalid(spec, value);
         if (why)
@@ -347,6 +372,7 @@ export async function setup(input: SetupInput): Promise<number> {
       let note = "";
       if (spec.kind === "key") value = randomBytes(32).toString("base64");
       else if (spec.kind === "vapid") value = newVapidKey();
+      else if (publicKey) value = publicKey;
       else if (spec.kind === "password") {
         // A URL already holding a password (an older .env moved by hand): keep the two in step.
         const url = FILES.find((f) => f.from?.password === spec.name);

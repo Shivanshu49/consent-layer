@@ -5,8 +5,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { approverPublicKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { type DoctorInput, type Finding, doctor, report } from "./doctor.js";
 
@@ -19,6 +21,7 @@ const KEYS = [
   "vapid",
   "data",
 ];
+const approver = randomBytes(32);
 const me = userInfo().username;
 const uid = process.getuid?.() ?? -1;
 
@@ -54,6 +57,8 @@ function setup({
     chmodSync(join(keyDir, name), keyMode);
   };
   for (const k of KEYS) write(`${k}.key`, "x");
+  write("approver.key", approver.toString("base64"));
+  write("approver.pub", approverPublicKey(approver).toString("base64"));
   write("audit-checkpoints.log", "");
   write("database.url", "postgres://consent_app@%2Frun%2Fpostgresql/consent");
   if (redis !== null) write("redis.password", redis);
@@ -72,6 +77,30 @@ const warnings = (findings: Finding[]) =>
   findings.filter((f) => f.level === "warn").map((f) => f.text);
 
 describe("consent:doctor", () => {
+  it("warns when approver.pub is not approver.key's, or either is not a key, and shows neither", () => {
+    const pair = (name: string, text: string) => {
+      const input = setup();
+      const path = join(input.home, ".config", "consent-layer", name);
+      writeFileSync(path, text);
+      const found = warnings(doctor(input));
+      expect(found.join("\n")).not.toContain(text);
+      return found;
+    };
+    expect(warnings(doctor(setup()))).toEqual([]);
+    const other = approverPublicKey(randomBytes(32)).toString("base64");
+    expect(pair("approver.pub", other)).toEqual([
+      expect.stringMatching(
+        /^approver public key .*approver\.pub does not match approver\.key.*pnpm consent:setup --rotate approver\.pub/,
+      ),
+    ]);
+    for (const name of ["approver.key", "approver.pub"])
+      expect(pair(name, "garbled")).toEqual([
+        expect.stringMatching(
+          new RegExp(`^${name} must be 32 bytes, base64-encoded`),
+        ),
+      ]);
+  });
+
   it("has no warnings for the recommended setup", () => {
     const findings = doctor(setup());
     expect(warnings(findings)).toEqual([]);
@@ -125,6 +154,7 @@ describe("consent:doctor", () => {
     const input = setup({ redis: null });
     const keyDir = join(input.home, ".config", "consent-layer");
     for (const name of [
+      "approver.pub",
       "forwarder.key",
       "vapid.key",
       "data.key",
@@ -133,6 +163,7 @@ describe("consent:doctor", () => {
       rmSync(join(keyDir, name));
     const found = warnings(doctor(input));
     for (const label of [
+      "approver public key",
       "forwarder key",
       "vapid key",
       "data key file",

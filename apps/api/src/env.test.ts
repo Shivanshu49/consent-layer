@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { approverPublicKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { BROWSER_APPROVALS_REMOVED, loadEnv } from "./env.js";
 
@@ -14,6 +15,9 @@ const vapidKey = () =>
     }).d!,
     "base64url",
   ).toString("base64");
+/** approver.pub's text for an approver.key's. */
+const publicKey = (secret = key()) =>
+  approverPublicKey(Buffer.from(secret, "base64")).toString("base64");
 const dir = mkdtempSync(join(tmpdir(), "consent-env-"));
 function keyFile(value = key(), mode = 0o600) {
   const file = join(dir, `${randomBytes(4).toString("hex")}.key`);
@@ -33,7 +37,7 @@ const base = (): NodeJS.ProcessEnv => ({
   CONSENT_REDIS_PASSWORD_FILE: keyFile("redis pw/1"),
   CONSENT_DATA_KEY_FILE: keyFile(),
   CONSENT_SERVICE_SECRET_FILE: keyFile(),
-  CONSENT_APPROVER_SECRET_FILE: keyFile(),
+  CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(publicKey()),
   CONSENT_AUDIT_KEY_FILE: keyFile(),
   CONSENT_SESSION_SECRET_FILE: keyFile(),
   CONSENT_FORWARDER_SECRET_FILE: keyFile(),
@@ -48,7 +52,7 @@ describe("loadEnv", () => {
     expect(env.askExpiryMs).toBe(3_600_000);
     expect(env.leaseMs).toBe(600_000);
     expect(env.dataKey).toHaveLength(32);
-    expect(env.approverSecret).toHaveLength(32);
+    expect(env.approverPublicKey).toHaveLength(32);
   });
 
   it("refuses to start without a data key, or with a weak one", () => {
@@ -88,23 +92,66 @@ describe("loadEnv", () => {
     expect(loadEnv(base()).warnings).toEqual([]);
   });
 
-  it("reads the approver secret only from a 0600 file, never from the environment", () => {
+  it("never reads approver.key: starts without it and holds only the public key", () => {
+    const secret = key();
+    const env = loadEnv({
+      ...base(),
+      CONSENT_APPROVER_SECRET_FILE: missing,
+      CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(publicKey(secret)),
+    });
+    expect(env.approverPublicKey.toString("base64")).toBe(publicKey(secret));
+    expect(env).not.toHaveProperty("approverSecret");
     expect(() =>
-      loadEnv({ ...base(), CONSENT_APPROVER_SECRET: key() }),
+      loadEnv({ ...base(), CONSENT_APPROVER_SECRET: secret }),
     ).toThrow("must not be set in the environment");
+  });
+
+  it("takes the approver's public key only from a file nobody else can change, and says how to make it", () => {
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_APPROVER_SECRET_FILE: keyFile(key(), 0o644),
+        CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(publicKey(), 0o666),
       }),
     ).toThrow("chmod 600");
     expect(() =>
-      loadEnv({
-        ...base(),
-        CONSENT_APPROVER_SECRET_FILE: join(dir, "missing"),
-      }),
-    ).toThrow("cannot read");
+      loadEnv({ ...base(), CONSENT_APPROVER_PUBLIC_KEY_FILE: missing }),
+    ).toThrowError(/^approver\.pub is missing\. Run pnpm consent:setup\.$/);
+    for (const malformed of [
+      "",
+      "not a key",
+      publicKey().slice(4),
+      `${publicKey()}${publicKey()}`,
+      Buffer.alloc(32).toString("base64"),
+    ])
+      expect(
+        () =>
+          loadEnv({
+            ...base(),
+            CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(malformed),
+          }),
+        malformed,
+      ).toThrow("CONSENT_APPROVER_PUBLIC_KEY_FILE");
   });
+
+  it.each([
+    "CONSENT_DATA_KEY_FILE",
+    "CONSENT_SERVICE_SECRET_FILE",
+    "CONSENT_AUDIT_KEY_FILE",
+    "CONSENT_SESSION_SECRET_FILE",
+    "CONSENT_FORWARDER_SECRET_FILE",
+  ])(
+    "refuses a %s that is approver.key itself, or its public key",
+    (variable) => {
+      const secret = key();
+      const approver = {
+        CONSENT_APPROVER_PUBLIC_KEY_FILE: keyFile(publicKey(secret)),
+      };
+      for (const value of [secret, publicKey(secret)])
+        expect(() =>
+          loadEnv({ ...base(), ...approver, [variable]: keyFile(value) }),
+        ).toThrow("seven different keys");
+    },
+  );
 
   it("refuses any two of the three keys being the same", () => {
     const same = key();
@@ -119,7 +166,7 @@ describe("loadEnv", () => {
       loadEnv({
         ...base(),
         CONSENT_SERVICE_SECRET_FILE: keyFile(same),
-        CONSENT_APPROVER_SECRET_FILE: keyFile(same),
+        CONSENT_AUDIT_KEY_FILE: keyFile(same),
       }),
     ).toThrow("seven different keys");
   });
@@ -157,7 +204,7 @@ describe("loadEnv", () => {
     expect(() =>
       loadEnv({
         ...base(),
-        CONSENT_APPROVER_SECRET_FILE: keyFile(same),
+        CONSENT_DATA_KEY_FILE: keyFile(same),
         CONSENT_SESSION_SECRET_FILE: keyFile(same),
       }),
     ).toThrow("seven different keys");

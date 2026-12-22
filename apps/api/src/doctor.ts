@@ -1,7 +1,8 @@
 /**
  * `pnpm consent:doctor`: checks the recommended setup (docs/THREAT_MODEL.md#recommended-setup) and
  * says what is off. It reads file modes and owners, the names in `.env` and the server commands in
- * `consent.config.json`; it never prints (or reads) a key, and never prints a value from `.env`.
+ * `consent.config.json`, and compares approver.pub with approver.key (it reads no other key); it
+ * never prints a key, or a value from `.env`.
  */
 import { readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -11,6 +12,8 @@ import {
   CREDENTIAL_FILES,
   CredentialFileName,
   type CredentialKind,
+  approverPublicKey,
+  approverPublicKeyFile,
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
@@ -20,6 +23,8 @@ import {
   forTerminal,
   keyDirectory,
   looksSecret,
+  parseKey,
+  readSecretFile,
   secretsInConfig,
   serviceSecretFile,
   sessionSecretFile,
@@ -347,6 +352,45 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
   return findings;
 }
 
+/**
+ * approver.pub must be approver.key's public half: the API takes approvals from whoever holds the
+ * key it names. Says nothing about a file that cannot be read: checkPrivate has.
+ */
+function checkApproverPair(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  uid: number,
+): Finding[] {
+  const pub = approverPublicKeyFile(env, home);
+  let texts: [string, string];
+  try {
+    texts = [
+      readSecretFile("approver.key", approverSecretFile(env, home), uid),
+      readSecretFile("approver.pub", pub, uid),
+    ];
+  } catch {
+    return [];
+  }
+  try {
+    const expected = approverPublicKey(parseKey("approver.key", texts[0]));
+    return expected.equals(parseKey("approver.pub", texts[1]))
+      ? [
+          {
+            level: "ok",
+            text: `approver public key ${pub}: matches approver.key`,
+          },
+        ]
+      : [
+          {
+            level: "warn",
+            text: `approver public key ${pub} does not match approver.key: the API would refuse your approvals and take another key's. If you did not change either file, find out who did. To rebuild it from approver.key: pnpm consent:setup --rotate approver.pub`,
+          },
+        ];
+  } catch (err) {
+    return [{ level: "warn", text: (err as Error).message }];
+  }
+}
+
 /** Every check of the recommended setup, in the order they are printed. */
 export function doctor(input: DoctorInput): Finding[] {
   const { env, home, uid } = input;
@@ -357,6 +401,7 @@ export function doctor(input: DoctorInput): Finding[] {
   ];
   const files: [string, string, boolean][] = [
     ["approver key", approverSecretFile(env, home), false],
+    ["approver public key", approverPublicKeyFile(env, home), false],
     ["gateway key", serviceSecretFile(env, home), false],
     ["audit key", auditKeyFile(env, home), false],
     ["session key", sessionSecretFile(env, home), false],
@@ -383,6 +428,7 @@ export function doctor(input: DoctorInput): Finding[] {
       continue;
     findings.push(found);
   }
+  findings.push(...checkApproverPair(env, home, uid));
   const dotenvPath = join(input.cwd, ".env");
   findings.push(...checkDotenv(dotenvPath));
   let vars = new Map<string, string>();

@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { approverPublicKey } from "@consent-layer/core";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { RedisContainer } from "@testcontainers/redis";
 import { freePort, raw } from "./helpers";
@@ -31,7 +32,7 @@ async function until(what: string, ready: () => Promise<boolean>, log: string) {
 }
 
 /**
- * Throwaway Postgres and Redis, a key directory with all six keys and the credentials (chmod 600,
+ * Throwaway Postgres and Redis, a key directory with every key and the credentials (chmod 600,
  * as consent:setup writes them), the real API and the production build of the app on loopback.
  * Tests reach them through E2E_WEB_PORT, E2E_API_URL and E2E_CONFIG_DIR.
  */
@@ -51,9 +52,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       .start(),
   ]);
   const key = () => `${randomBytes(32).toString("base64")}\n`;
+  const approver = randomBytes(32);
   const files: Record<string, string> = {
     "service.key": key(),
-    "approver.key": key(),
+    "approver.key": `${approver.toString("base64")}\n`,
+    "approver.pub": `${approverPublicKey(approver).toString("base64")}\n`,
     "audit.key": key(),
     "session.key": key(),
     "forwarder.key": key(),

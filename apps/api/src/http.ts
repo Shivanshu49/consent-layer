@@ -3,6 +3,7 @@ import {
   IllegalTransitionError,
   ReviewedContentSchema,
   type TokenScope,
+  isOldApproverToken,
   requestBinding,
   verifiedServiceClaims,
 } from "@consent-layer/core";
@@ -187,7 +188,7 @@ interface HttpResponse {
 
 /**
  * Every route needs `Authorization: Bearer <token>` of one of its @Scopes, each verified with its
- * own secret (an approver token only for the request it was signed for). A valid token of another scope is a 403 (a gateway token cannot approve), anything
+ * own key (an approver token only for the request it was signed for). A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
  * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
  * CSRF checks, and on @DeviceProof routes with a paired phone's request proof; never as the
@@ -195,7 +196,8 @@ interface HttpResponse {
  */
 export class TokenGuard implements CanActivate {
   constructor(
-    private readonly secrets: Readonly<Record<TokenScope, Buffer>>,
+    /** What checks each scope's tokens: the gateway's secret, the approver's public key. */
+    private readonly keys: Readonly<Record<TokenScope, Buffer>>,
     private readonly reflector: Reflector,
     private readonly sessions: SessionLookup = () => Promise.resolve(null),
     private readonly webOrigins: readonly string[] = [],
@@ -265,7 +267,7 @@ export class TokenGuard implements CanActivate {
     }
     for (const scope of ALL_SCOPES) {
       const claims = verifiedServiceClaims(
-        this.secrets[scope],
+        this.keys[scope],
         token,
         scope,
         Date.now(),
@@ -290,7 +292,11 @@ export class TokenGuard implements CanActivate {
       req.consentScope = scope;
       return true;
     }
-    throw new UnauthorizedException("Invalid or expired token");
+    throw new UnauthorizedException(
+      isOldApproverToken(token)
+        ? "This command is from an older Consent Layer, and this API refuses its approver tokens. Update Consent Layer, then run the command again. Your approver.key stays the same."
+        : "Invalid or expired token",
+    );
   }
 
   /** For a session on a @DeviceProof route: the phone's proof for exactly this request. */

@@ -18,6 +18,7 @@ import {
   gatewayHash,
   heldParamsHash,
   requestBinding,
+  approverPublicKey,
   signServiceToken,
 } from "@consent-layer/core";
 import pg from "pg";
@@ -140,6 +141,8 @@ export async function startTestApi({
     name: inject("runtimeUser"),
     password: inject("runtimePassword"),
   };
+  // approver.key: the user's terminal has it, the API only its public key.
+  const approverSecret = randomBytes(32);
   const env: ApiEnv = {
     // The API runs as the runtime role; migrations (and the grants) as the owner.
     databaseUrl: urlFor(database, runtime),
@@ -149,7 +152,7 @@ export async function startTestApi({
     host: "127.0.0.1",
     dataKey: randomBytes(32),
     serviceSecret: randomBytes(32),
-    approverSecret: randomBytes(32),
+    approverPublicKey: approverPublicKey(approverSecret),
     auditKey: randomBytes(32),
     sessionSecret: randomBytes(32),
     forwarderSecret: randomBytes(32),
@@ -190,7 +193,7 @@ export async function startTestApi({
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
     approver: (method: string, path: string, body?: unknown) =>
       signServiceToken(
-        env.approverSecret,
+        approverSecret,
         "approver",
         Date.now(),
         requestBinding(method, path, body),
@@ -262,6 +265,8 @@ export async function startTestApi({
 
   return {
     env,
+    /** What approver.key holds: the user's, never given to the API. */
+    approverSecret,
     /** The API's base URL, e.g. http://127.0.0.1:41234. */
     base,
     service: api.service,

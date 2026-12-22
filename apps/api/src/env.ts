@@ -2,7 +2,8 @@ import {
   CREDENTIAL_FILES,
   type CredentialKind,
   DEV_SECRETS_FLAG,
-  approverSecretFile,
+  approverPublicKey,
+  approverPublicKeyFile,
   auditAnchorFile,
   auditKeyFile,
   credentialFile,
@@ -57,8 +58,11 @@ export interface ApiEnv {
   dataKey: Buffer;
   /** HMAC secret shared with the gateway (its chmod 600 file): gateway-scope tokens. */
   serviceSecret: Buffer;
-  /** HMAC secret for approver-scope tokens, read from a 0600 file the gateway never sees. */
-  approverSecret: Buffer;
+  /**
+   * Checks approver-scope tokens (Ed25519), from approver.pub. The API never reads approver.key:
+   * only the user's terminal commands can sign one.
+   */
+  approverPublicKey: Buffer;
   /** Signs audit checkpoints (HMAC of the chain head). Read from a 0600 file, never stored in the DB. */
   auditKey: Buffer;
   /** Every checkpoint is also appended here (chmod 600, outside the DB). */
@@ -190,9 +194,13 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     throw new Error(
       "CONSENT_APPROVER_SECRET must not be set in the environment; put it in a chmod 600 file outside the workspace (CONSENT_APPROVER_SECRET_FILE)",
     );
-  const approverSecret = readKeyFile(
-    "CONSENT_APPROVER_SECRET_FILE",
-    approverSecretFile(env),
+  // New in v0.2.0, like forwarder.key in P2.1b.
+  const approverFile = approverPublicKeyFile(env);
+  if (!existsSync(approverFile))
+    throw new Error("approver.pub is missing. Run pnpm consent:setup.");
+  const approverPublic = readKeyFile(
+    "CONSENT_APPROVER_PUBLIC_KEY_FILE",
+    approverFile,
   );
   if (env.CONSENT_AUDIT_KEY !== undefined)
     throw new Error(
@@ -230,18 +238,19 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   const vapidKey = parseVapidKey(
     readSecretFile("CONSENT_VAPID_KEY_FILE", vapidFile),
   );
-  const keys = [
+  const own = [
     dataKey,
     serviceSecret,
-    approverSecret,
     auditKey,
     sessionSecret,
     forwarderSecret,
     vapidKey,
   ];
+  // approver.key is not here to compare: a copy of it under another name has its public key.
+  const keys = [...own, approverPublic, ...own.map(approverPublicKey)];
   if (new Set(keys.map((k) => k.toString("base64"))).size !== keys.length)
     throw new Error(
-      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver secret, the audit key, the session key, the forwarder key and the VAPID key must be seven different keys",
+      "CONSENT_DATA_KEY, CONSENT_SERVICE_SECRET, the approver key, the audit key, the session key, the forwarder key and the VAPID key must be seven different keys",
     );
   // Better Auth turns telemetry on from this variable even when its options say off.
   if (/^(1|true|yes|on)$/i.test(env.BETTER_AUTH_TELEMETRY?.trim() ?? ""))
@@ -264,7 +273,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     host: API_HOST,
     dataKey,
     serviceSecret,
-    approverSecret,
+    approverPublicKey: approverPublic,
     auditKey,
     auditAnchorFile: auditAnchorFile(env),
     sessionSecret,

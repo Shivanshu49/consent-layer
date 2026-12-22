@@ -561,6 +561,7 @@ describe("approver secret and protected paths", () => {
       file,
       join(dir, ".consent-layer"),
       "/home/u/.config/consent-layer/approver.key",
+      "/home/u/.config/consent-layer/approver.pub",
       "/home/u/.config/consent-layer/service.key",
       "/home/u/.config/consent-layer/audit.key",
       "/home/u/.config/consent-layer/audit-checkpoints.log",
@@ -592,9 +593,12 @@ describe("approver secret and protected paths", () => {
     const custom = protectedPathsFor(config, file, {
       APPDATA: "/roaming",
       CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
+      CONSENT_APPROVER_PUBLIC_KEY_FILE: "/k/a.pub",
       CONSENT_DATABASE_URL_FILE: "/k/db.url",
     });
     expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    // Swapping it would let another key approve.
+    expect(custom.paths.map((p) => p.path)).toContain("/k/a.pub");
     expect(custom.paths.map((p) => p.path)).toContain(
       "/roaming/Claude/claude_desktop_config.json",
     );

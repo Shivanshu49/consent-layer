@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseKey } from "@consent-layer/core";
+import { approverPublicKey, parseKey } from "@consent-layer/core";
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "./env.js";
 import { FILES, type SetupInput, setup, writeSecret } from "./setup.js";
@@ -55,8 +55,11 @@ function put(t: Sandbox, name: string, text: string) {
   mkdirSync(t.dir, { recursive: true, mode: 0o700 });
   writeFileSync(join(t.dir, name), text, { mode: 0o600 });
 }
+/** What approver.pub must hold: the public half of the approver.key there now. */
+const publicKeyOf = (t: Sandbox) =>
+  `${approverPublicKey(parseKey("approver.key", read(t, "approver.key"))).toString("base64")}\n`;
 const snapshot = (t: Sandbox) =>
-  Object.fromEntries(FILES.map((f) => [f.name, read(t, f.name)]));
+  Object.fromEntries(readdirSync(t.dir).map((name) => [name, read(t, name)]));
 
 describe("consent:setup", () => {
   it("creates the directory and every file, chmod 600, in the format the API reads", async () => {
@@ -75,6 +78,7 @@ describe("consent:setup", () => {
       ...["forwarder.key", "data.key"],
     ]);
     for (const name of KEYS) parseKey(name, read(t, name));
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
     // The seventh key: a P-256 private key, not just 32 random bytes.
     expect(FILES.find((f) => f.name === "vapid.key")?.kind).toBe("vapid");
     parseVapidKey(read(t, "vapid.key"));
@@ -110,6 +114,54 @@ describe("consent:setup", () => {
     expect(problems).toBe(0);
     expect(snapshot(t)).toEqual(before);
     expect(text).not.toContain("created");
+  });
+
+  it("gives an install from before approver.pub its public key, keeping approver.key", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    rmSync(join(t.dir, "approver.pub"));
+    const { problems, text } = await run(t);
+    expect(problems).toBe(0);
+    expect(text).toMatch(/created approver\.pub/);
+    expect(snapshot(t)).toEqual(before);
+  });
+
+  it("rotating approver.key replaces approver.pub with it", async () => {
+    const t = sandbox();
+    await run(t);
+    const before = snapshot(t);
+    const { problems, text } = await run(t, { rotate: "approver.key" });
+    expect(problems).toBe(0);
+    expect(text).toMatch(/rotated approver\.key/);
+    expect(text).toMatch(/rotated approver\.pub/);
+    expect(read(t, "approver.key")).not.toBe(before["approver.key"]);
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+  });
+
+  it("reports an approver.pub that is not approver.key's, and rebuilds it only when asked", async () => {
+    const t = sandbox();
+    await run(t);
+    const other = `${approverPublicKey(Buffer.from(read(t, "data.key"), "base64")).toString("base64")}\n`;
+    put(t, "approver.pub", other);
+    rmSync(join(t.dir, "vapid.key"));
+    const before = snapshot(t);
+    // Whatever else was asked: it stops there, and changes nothing.
+    for (const rotate of [undefined, "service.key"]) {
+      const { problems, text } = await run(t, rotate ? { rotate } : {});
+      expect(problems).toBe(1);
+      expect(text).toMatch(
+        /PROBLEM approver\.pub .* does not match approver\.key.*Setup stopped.*pnpm consent:setup --rotate approver\.pub/,
+      );
+      expect(snapshot(t)).toEqual(before);
+    }
+    expect(read(t, "approver.pub")).toBe(other);
+    const key = read(t, "approver.key");
+    expect(await run(t, { rotate: "approver.pub" })).toMatchObject({
+      problems: 0,
+    });
+    expect(read(t, "approver.pub")).toBe(publicKeyOf(t));
+    expect(read(t, "approver.key")).toBe(key);
   });
 
   it("an existing vapid.key that is not a P-256 key is kept and named, with the command that replaces it", async () => {
@@ -248,8 +300,9 @@ describe("consent:setup", () => {
     put(t, "session.key", `${key}\n`);
     put(t, "redis.password", "\n");
     const { problems, text } = await run(t);
-    expect(problems).toBe(3);
+    expect(problems).toBe(4);
     expect(text).toMatch(/approver\.key .*--rotate approver\.key/);
+    expect(text).toMatch(/approver\.pub .*: needs a usable approver\.key/);
     expect(text).toMatch(/redis\.password .*is empty/);
     expect(text).toMatch(/audit\.key and session\.key hold the same value/);
     expect(read(t, "approver.key")).toBe("not a key\n");
@@ -262,9 +315,13 @@ describe("consent:setup", () => {
     const before = snapshot(t);
     chmodSync(join(t.dir, "approver.key"), 0o644);
     const { problems, text } = await run(t);
-    expect(problems).toBe(1);
+    // approver.pub cannot be checked against a key nobody may read.
+    expect(problems).toBe(2);
     expect(text).toContain(
       `PROBLEM approver.key: ${join(t.dir, "approver.key")} is readable by other users; run chmod 600`,
+    );
+    expect(text).toMatch(
+      /PROBLEM approver\.pub .*: needs a usable approver\.key/,
     );
     expect(text).toContain(
       "(or replace it: pnpm consent:setup --rotate approver.key)",

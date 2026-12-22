@@ -327,3 +327,10 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 | Package                                       | Pinned            | Licence | Maintenance (checked 2026-12-13)                                                                                                                                 |
 | --------------------------------------------- | ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`esbuild`](https://github.com/evanw/esbuild) | 0.28.2 (dev, CLI) | MIT     | The workspace already uses this version through Vite. The CLI build uses it to bundle local workspace packages. Run the installed gateway tests on each upgrade. |
+
+## Agreed decisions (2026-12-22, one-command install, v0.2.0)
+
+[Implementation plan](docs/design/plans/2026-12-22-one-command-install.md)
+
+- **Approver tokens are Ed25519 signatures.** The 32 bytes in `approver.key` are the seed, so existing keys stay. Only the terminal commands read it. The API reads `approver.pub` (`CONSENT_APPROVER_PUBLIC_KEY_FILE`; `chmod 600`, protected path, reserved name) and refuses to start without it. The scope picks the algorithm, never the token. No fallback: an HMAC approver token is always a `401`, and one shaped like v0.1.0's gets a message that says to update (core `isOldApproverToken`, for the message only). Request binding, single-use `jti`, expiry and `PHONE_REQUIRED` are unchanged. Gateway and forwarder tokens stay HMAC-SHA256.
+- `consent:setup` derives `approver.pub`; `--rotate approver.key` replaces both files; on a mismatch it stops, explains and changes nothing (fix: `--rotate approver.pub`), and `consent:doctor` warns. The API refuses any of its own keys that is a copy of `approver.key` or `approver.pub`.

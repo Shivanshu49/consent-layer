@@ -37,7 +37,7 @@ const newDevice = () => {
 const codeFor = (token: string, fingerprint: string) =>
   pairingCode(sha(pairingInput({ token, fingerprint })));
 const issue = (phone = true) =>
-  enroll({ apiUrl: t.base, approverSecret: t.env.approverSecret, phone });
+  enroll({ apiUrl: t.base, approverSecret: t.approverSecret, phone });
 const activate = (id: string, pairing_code?: string) =>
   t.user(
     "POST",
@@ -284,7 +284,7 @@ describe("pairing a phone", () => {
   ])("the terminal accepts the code typed %s", async (_, typed) => {
     const { id, right } = await registered();
     const printed: string[] = [];
-    const call = approverClient(t.base, t.env.approverSecret);
+    const call = approverClient(t.base, t.approverSecret);
     const outcome = await confirmPairing({
       ask: () => Promise.resolve(typed(right)),
       print: (line) => printed.push(line),

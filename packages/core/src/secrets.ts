@@ -1,8 +1,12 @@
 import {
   createHash,
   createHmac,
+  createPrivateKey,
+  createPublicKey,
   randomUUID,
+  sign,
   timingSafeEqual,
+  verify,
 } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,6 +62,19 @@ export function approverSecretFile(
   home: string = homedir(),
 ): string {
   return env.CONSENT_APPROVER_SECRET_FILE ?? keyFile(env, home, "approver.key");
+}
+
+/**
+ * Where the approver's public key lives by default: all the API needs to check approver tokens, so
+ * it never reads approver.key. `CONSENT_APPROVER_PUBLIC_KEY_FILE` overrides it.
+ */
+export function approverPublicKeyFile(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  return (
+    env.CONSENT_APPROVER_PUBLIC_KEY_FILE ?? keyFile(env, home, "approver.pub")
+  );
 }
 
 /** Where the gateway-scope secret lives by default. `CONSENT_SERVICE_SECRET_FILE` overrides it. */
@@ -155,12 +172,12 @@ export function credentialFile(
 }
 
 /**
- * Consent Layer's own files in the key directory, by default name: the six keys, every credential
- * file, the audit checkpoint log, and web push's key still to come. No tool server is ever handed
- * one.
+ * Consent Layer's own files in the key directory, by default name: the keys, the approver's public
+ * key, every credential file and the audit checkpoint log. No tool server is ever handed one.
  */
 export const RESERVED_FILE_NAMES: readonly string[] = [
   "approver.key",
+  "approver.pub",
   "service.key",
   "audit.key",
   "session.key",
@@ -359,7 +376,7 @@ export function readSecretFile(
 /**
  * Who a token speaks for. `gateway` proposes, claims and reports, and may only turn the kill
  * switch on; `approver` (the user) approves, denies, cancels and may turn it off. Each has its own
- * secret, and the gateway never holds the approver's.
+ * secret. Only the user's terminal commands hold the approver's: the API has its public key.
  */
 export type TokenScope = "gateway" | "approver";
 /**
@@ -400,15 +417,62 @@ export const requestBinding = (method: string, path: string, body?: unknown) =>
     )
     .digest("hex");
 
-// The scope is in the MAC input too: a token never verifies for the other scope, whatever the key.
-const mac = (secret: Buffer, scope: TokenSubject, payload: string) =>
-  createHmac("sha256", secret)
-    .update(`consent-layer/token/v1/${scope}\n${payload}`)
-    .digest("base64url");
+/** RFC 8410's fixed PKCS#8 header for an Ed25519 private key; the 32-byte seed follows it. */
+const ED25519_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+const approverPrivateKey = (secret: Buffer) =>
+  createPrivateKey({
+    key: Buffer.concat([ED25519_PKCS8, secret]),
+    format: "der",
+    type: "pkcs8",
+  });
 
 /**
- * Short-lived HMAC-SHA256 token, `<claims>.<mac>` in base64url, for `Authorization: Bearer`;
- * `request` (requestBinding()) limits it to that one request.
+ * approver.pub's 32 bytes for approver.key's: the secret is an Ed25519 seed. Whoever holds the
+ * public key can check approver tokens but never make one.
+ */
+export const approverPublicKey = (secret: Buffer): Buffer =>
+  Buffer.from(
+    createPublicKey(approverPrivateKey(secret)).export({ format: "jwk" }).x!,
+    "base64url",
+  );
+
+// The scope is signed too: a token never verifies for the other scope, whatever the key.
+const signedText = (scope: TokenSubject, payload: string) =>
+  Buffer.from(`consent-layer/token/v1/${scope}\n${payload}`);
+const mac = (secret: Buffer, scope: TokenSubject, payload: string) =>
+  createHmac("sha256", secret).update(signedText(scope, payload)).digest();
+
+/**
+ * True if `sig` is `payload`'s for that scope. The scope picks the algorithm, never the token: an
+ * approver token is an Ed25519 signature checked with the public key, the others an HMAC-SHA256
+ * with the shared secret. One spelling per signature (base64url decoding forgives others).
+ */
+function signatureOk(
+  key: Buffer,
+  scope: TokenSubject,
+  payload: string,
+  sig: string,
+): boolean {
+  const given = Buffer.from(sig, "base64url");
+  if (given.toString("base64url") !== sig) return false;
+  if (scope === "approver")
+    return verify(
+      null,
+      signedText(scope, payload),
+      createPublicKey({
+        key: { kty: "OKP", crv: "Ed25519", x: key.toString("base64url") },
+        format: "jwk",
+      }),
+      given,
+    );
+  const expected = mac(key, scope, payload);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/**
+ * Short-lived token, `<claims>.<signature>` in base64url, for `Authorization: Bearer`; `request`
+ * (requestBinding()) limits it to that one request. `secret` is the scope's own key file: an
+ * approver token is signed with approver.key (Ed25519), the others with an HMAC-SHA256.
  */
 export function signServiceToken(
   secret: Buffer,
@@ -425,27 +489,51 @@ export function signServiceToken(
       ...(request === undefined ? {} : { req: request }),
     }),
   ).toString("base64url");
-  return `${payload}.${mac(secret, scope, payload)}`;
+  const signature =
+    scope === "approver"
+      ? sign(null, signedText(scope, payload), approverPrivateKey(secret))
+      : mac(secret, scope, payload);
+  return `${payload}.${signature.toString("base64url")}`;
 }
 
 /**
- * True only for an untampered, unexpired token of exactly `scope`, signed with `secret`, no
- * longer-lived than SERVICE_TOKEN_TTL_MS. Approver tokens require the matching requestBinding()
- * even when the caller only wants to check the signature.
+ * True only for an untampered, unexpired token of exactly `scope`, no longer-lived than
+ * SERVICE_TOKEN_TTL_MS. `key` is approverPublicKey() for approver tokens, else the shared secret.
+ * Approver tokens require the matching requestBinding() even when the caller only wants to check
+ * the signature.
  */
 export function verifyServiceToken(
-  secret: Buffer,
+  key: Buffer,
   token: unknown,
   scope: TokenSubject,
   now = Date.now(),
   request?: string,
 ): boolean {
-  return verifiedServiceClaims(secret, token, scope, now, request) !== null;
+  return verifiedServiceClaims(key, token, scope, now, request) !== null;
+}
+
+/**
+ * True for an approver token as v0.1.0 signed it (an HMAC: 32 bytes, not 64). Never accepted, and
+ * nothing here is verified: it only lets the refusal say "update" instead of "invalid".
+ */
+export function isOldApproverToken(token: unknown): boolean {
+  if (typeof token !== "string" || token.length > 512) return false;
+  const [payload = "", sig = "", ...rest] = token.split(".");
+  if (rest.length > 0 || Buffer.from(sig, "base64url").length !== 32)
+    return false;
+  try {
+    const claims = Claims.safeParse(
+      JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
+    );
+    return claims.success && claims.data.sub === "approver";
+  } catch {
+    return false;
+  }
 }
 
 /** The guard uses the verified id and expiry to spend an approver token exactly once. */
 export function verifiedServiceClaims(
-  secret: Buffer,
+  key: Buffer,
   token: unknown,
   scope: TokenSubject,
   now: number,
@@ -454,10 +542,7 @@ export function verifiedServiceClaims(
   if (typeof token !== "string" || token.length > 512) return null;
   const [payload, sig, ...rest] = token.split(".");
   if (!payload || !sig || rest.length > 0) return null;
-  const expected = Buffer.from(mac(secret, scope, payload));
-  const given = Buffer.from(sig);
-  if (given.length !== expected.length || !timingSafeEqual(given, expected))
-    return null;
+  if (!signatureOk(key, scope, payload, sig)) return null;
   let claims: unknown;
   try {
     claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));

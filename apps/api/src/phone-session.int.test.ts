@@ -579,7 +579,7 @@ describe("deny: any session may, and a proof it carries must verify", () => {
     const second = await startTestApi({
       env: {
         sessionSecret: t.env.sessionSecret,
-        approverSecret: t.env.approverSecret,
+        approverPublicKey: t.env.approverPublicKey,
       },
     });
     try {
