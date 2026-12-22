@@ -129,6 +129,10 @@ Rule 1c is frozen: it is a net for literal mentions, and only fail-open, crash a
 - a script written now and run later by a command that does not name it (reading the files a command names is backlog item H1b);
 - a tool that runs commands under another name (`tmux.send_keys`; backlog item L3);
 - a recursive glob that crosses directories (`**` in zsh, or in bash with `globstar`): `cat ~/**/service.key` is not matched, since a glob segment is checked against one directory level;
+- a package script chosen by a pattern: `pnpm run /consent.setup/` runs `consent:setup`, and `pnpm run /consent.approve/` runs `consent:approve`, without either name in the command;
+- a runner the rule does not know: `npx vite-node apps/api/src/approve.ts`, `tsx watch apps/api/src/approve.ts`;
+- on an installed gateway, which does not know where a checkout is, a CLI that is not the runtime's first argument: `node -r ./x.cjs apps/api/dist/approve.js`, `node < apps/api/dist/approve.js`, a glob, or a copy run under another name. A gateway run from the checkout denies these;
+- a `cd` into a directory whose path has a space in it is not followed: after `cd "/home/you/my keys"`, a bare `service.key` is not recognised;
 - anything that runs as your OS user, which can read the keys directly.
 
 ### Recommended setup
@@ -179,7 +183,7 @@ What this changes: the tools can no longer read the keys, fake your terminal wit
 
 **Other gaps:**
 
-- the first `approver.pub` is created without asking, because every new install and every upgrade from v0.1.0 needs it. Until it exists, a program running as you can run `pnpm consent:setup` with `CONSENT_APPROVER_SECRET_FILE` naming its own key, and that key can then approve. Setup prints the key it used ("made from ..."): check that it is yours. Rule 1c denies agents that command through the hook and the gateway. Once the file exists, setup never replaces it without your typed `rotate`;
+- the first `approver.pub` is created without asking when both approver files are at their default paths, because every new install and every upgrade from v0.1.0 needs it. Setup prints the key it used ("made from ..."): check that it is yours. If `CONSENT_APPROVER_SECRET_FILE` or `CONSENT_APPROVER_PUBLIC_KEY_FILE` is set, setup shows both paths and creates nothing until you type `create` in a terminal, so a command with another key or another `HOME` cannot make it quietly. What is left: until the file exists, a program running as you can put its own `approver.key` at the default path, or fake a terminal. Once it exists, setup never replaces it without your typed `rotate`;
 - the desktop browser reads redacted previews, denies, cancels, verifies the audit log and turns the kill switch on. A paired phone can also approve, turn the switch off, change revisions and gateways, and receive notifications. The password + TOTP fallback is in the backlog;
 - a swapped desktop passkey (above) reads every preview and the audit log, and can deny asks, cancel scheduled actions and turn the kill switch on;
 - whoever holds the approver key (a shell as you) can remove all phones or pair a software "phone" of their own (above; Phase 5);

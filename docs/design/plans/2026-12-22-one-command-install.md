@@ -13,7 +13,8 @@
 - `approver.pub` is public, but whoever replaces it can approve. It is protected from writes like the keys (reserved file name, rule 1b). The API reads it once at start and refuses a missing or malformed file.
 - Setup and doctor check that it matches `approver.key`. On a mismatch setup stops, explains and replaces nothing.
 - Rotating either file needs a terminal and the typed word `rotate`. If `approver.key` is lost, setup stops before it creates anything, and `--rotate approver.key` makes a new pair. One file under both names is refused.
-- Rule 1c denies commands that run `setup.js` or name `approver.pub` (a fail-open fix; the rule is otherwise frozen).
+- If `CONSENT_APPROVER_SECRET_FILE` or `CONSENT_APPROVER_PUBLIC_KEY_FILE` is set, making the first `approver.pub` needs a terminal and the typed word `create`, after both paths are shown. `up` follows the same rule.
+- Rule 1c denies commands that run `consent-setup.js` or name `approver.pub` (a fail-open fix; the rule is otherwise frozen).
 - No API server code path reads `approver.key`. An older CLI gets a clear "update" error.
 
 **2. Container network, behind one setting.** `CONSENT_CONTAINER=1`, set only by our two images (`ENV` in their Dockerfiles). No host command, `.env.example` or host instruction sets it. Any other value is refused. Without it, the API and the app behave exactly as today, and a test proves it. With it, the API is stricter about the database (decision 5), reaches it by a fixed name ("Database addresses"), and exactly three rules are relaxed:

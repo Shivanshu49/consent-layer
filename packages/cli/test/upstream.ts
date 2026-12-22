@@ -18,4 +18,9 @@ for (const name of ["read_file", "send_email"]) {
     }),
   );
 }
+server.registerTool(
+  "run_command",
+  { inputSchema: z.object({ command: z.string() }) },
+  () => ({ content: [{ type: "text", text: "ran" }] }),
+);
 await server.connect(new StdioServerTransport());

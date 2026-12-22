@@ -92,6 +92,14 @@ function stat(path: string) {
   }
 }
 
+function isBlank(path: string): boolean {
+  try {
+    return readFileSync(path, "utf8").trim() === "";
+  } catch {
+    return false;
+  }
+}
+
 /** A file or directory that should be yours alone: `want` is 700 for a directory, 600 for a file. */
 function checkPrivate(
   label: string,
@@ -102,12 +110,15 @@ function checkPrivate(
     optional,
     ifMissing,
     mayBeEmpty,
+    readBlank,
   }: {
     uid: number;
     dir: boolean;
     optional?: boolean;
     ifMissing?: string;
     mayBeEmpty?: boolean;
+    /** Read it to see whether it is only whitespace (doctor reads the approver files anyway). */
+    readBlank?: boolean;
   },
 ): Finding {
   const s = stat(path);
@@ -136,7 +147,7 @@ function checkPrivate(
       text: `${where}: other users can reach it (mode ${mode(s.mode)}): ${fix}`,
     };
   // By size, not read: no key or credential is this short, only a file left empty (or a line break).
-  if (!dir && !mayBeEmpty && s.size <= 2)
+  if (!dir && !mayBeEmpty && (s.size <= 2 || (readBlank && isBlank(path))))
     return {
       level: "warn",
       text: `${where}: empty${ifMissing ? `. ${ifMissing}` : ""}`,
@@ -443,6 +454,7 @@ export function doctor(input: DoctorInput): Finding[] {
       optional,
       ifMissing: SETUP,
       mayBeEmpty: path === auditAnchorFile(env, home),
+      readBlank: label.startsWith("approver "),
     });
     // A missing Redis password is said once, below, with why it matters.
     if (path === credentialFile("redis_password", env, home) && !stat(path))

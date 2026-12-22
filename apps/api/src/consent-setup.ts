@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -39,6 +39,7 @@ import {
   forTerminal,
   keyDirectory,
   parseKey,
+  pathForms,
   readSecretFile,
   serviceSecretFile,
   sessionSecretFile,
@@ -155,6 +156,20 @@ export function writeSecret(path: string, value: string, replace: boolean) {
   }
 }
 
+/**
+ * Whether two paths are one file: the same path, a link (also through a directory, or to a file
+ * not there yet), a hard link or another letter case. Opens neither.
+ */
+function sameFile(a: string, b: string, home: string): boolean {
+  const id = fileId(a);
+  if (id !== undefined && id === fileId(b)) return true;
+  const spec = { base_dir: process.cwd(), home_dir: home, paths: [] };
+  const forms = (path: string) =>
+    pathForms(path, spec).map((form) => form.toLowerCase());
+  const others = new Set(forms(b));
+  return forms(a).some((form) => others.has(form));
+}
+
 /** The password in a postgres URL file, if it has one (to keep the two files in step). */
 function urlPassword(path: string): string | undefined {
   const text = read(path);
@@ -243,16 +258,32 @@ export async function setup(input: SetupInput): Promise<number> {
 
   const keyDir = keyDirectory(env, home);
   input.print(forTerminal(`Consent Layer setup: ${keyDir}`, 600));
-  // Before anything is written: two names for one file, a lost approver.key, a rotation declined
-  // or with no terminal to ask on. Nothing changes.
+  // Before anything is written: another file that is an approver file, a lost approver.key, a
+  // first approver.pub or a rotation declined, or with no terminal to ask on. Nothing changes.
   const approverKey = approverSecretFile(env, home);
   const approverPub = approverPublicKeyFile(env, home);
-  if (
-    resolve(approverKey) === resolve(approverPub) ||
-    (fileId(approverPub) ?? "none") === fileId(approverKey)
-  ) {
+  // Where they are, and where they are by default. Setup writes only to the paths in FILES, so
+  // checking each of them covers every write.
+  const defaults = {
+    ...env,
+    CONSENT_APPROVER_SECRET_FILE: undefined,
+    CONSENT_APPROVER_PUBLIC_KEY_FILE: undefined,
+  };
+  const approverFiles = [
+    { name: "approver.key", path: approverKey },
+    { name: "approver.pub", path: approverPub },
+    { name: "approver.key", path: approverSecretFile(defaults, home) },
+    { name: "approver.pub", path: approverPublicKeyFile(defaults, home) },
+  ];
+  // Last first, so that approver.key is the one to keep.
+  for (const spec of FILES.toReversed()) {
+    const path = spec.path(env, home);
+    const twin = approverFiles.find(
+      (f) => f.name !== spec.name && sameFile(path, f.path, home),
+    );
+    if (!twin) continue;
     problem(
-      `approver.pub ${approverPub} is the same file as approver.key ${approverKey}: nothing was changed. Keep approver.key, give approver.pub its own path or remove that link, then run pnpm consent:setup again`,
+      `${spec.name} ${path} is the same file as ${twin.name} ${twin.path}: nothing was changed. Keep ${twin.name}, give ${spec.name} its own path or remove that link, then run pnpm consent:setup again`,
     );
     return problems;
   }
@@ -268,27 +299,55 @@ export async function setup(input: SetupInput): Promise<number> {
     );
     return problems;
   }
+  /** Asks for a typed word; without it, or without a terminal, reports why nothing changed. */
+  const typed = async (
+    word: string,
+    what: string,
+    needs: string,
+    declined: string,
+  ) => {
+    const answer = await input.ask?.(`Type "${word}" to ${what}: `);
+    if (answer?.trim().toLowerCase() === word) return true;
+    problem(input.ask ? declined : needs);
+    return false;
+  };
+  const showPair = () =>
+    input.print(
+      forTerminal(
+        `${approverPub} will be made from ${approverKey}${isFile(approverKey) ? "" : " (a new key)"}.`,
+        600,
+      ),
+    );
+  // A variable you did not set could make your first approver.pub from someone else's key.
+  const moved = [
+    "CONSENT_APPROVER_SECRET_FILE",
+    "CONSENT_APPROVER_PUBLIC_KEY_FILE",
+  ].filter((name) => env[name] !== undefined);
+  if (moved.length > 0 && !isFile(approverPub)) {
+    showPair();
+    if (
+      !(await typed(
+        "create",
+        "make approver.pub (anything else stops)",
+        `approver.pub needs a terminal to confirm, because ${moved.join(" and ")} ${moved.length > 1 ? "are" : "is"} set: nothing was changed. Whoever holds that approver.key can approve. Run pnpm consent:setup in a terminal`,
+        "approver.pub was not created: nothing was changed",
+      ))
+    )
+      return problems;
+  }
   const target = FILES.find((f) => f.name === rotate);
   if (target?.confirm && (lost || isFile(target.path(env, home)))) {
     input.print(forTerminal(`--rotate ${target.name}: ${target.rotated}`, 600));
-    // Its path: a CONSENT_APPROVER_SECRET_FILE you did not set would let someone else approve.
-    if (target.kind === "public")
-      input.print(
-        forTerminal(`${approverPub} will be made from ${approverKey}.`, 600),
-      );
-    if (!input.ask) {
-      problem(
+    if (target.kind === "public") showPair();
+    if (
+      !(await typed(
+        "rotate",
+        `replace ${target.name} (anything else keeps it)`,
         `${target.name} needs a terminal to confirm: nothing was changed`,
-      );
+        `${target.name} was not rotated: nothing was changed`,
+      ))
+    )
       return problems;
-    }
-    const answer = await input.ask(
-      `Type "rotate" to replace ${target.name} (anything else keeps it): `,
-    );
-    if (answer.trim().toLowerCase() !== "rotate") {
-      problem(`${target.name} was not rotated: nothing was changed`);
-      return problems;
-    }
   }
   const uid = input.uid ?? process.getuid?.();
   try {
@@ -403,7 +462,8 @@ export async function setup(input: SetupInput): Promise<number> {
       else if (spec.kind === "vapid") value = newVapidKey();
       else if (publicKey) {
         value = publicKey;
-        // Created without asking, as a new install and an upgrade need: say whose key can approve.
+        // At its default path it is created without asking, as a new install and an upgrade need:
+        // say whose key can approve.
         note = ` (made from ${approverKey})`;
       } else if (spec.kind === "password") {
         // A URL already holding a password (an older .env moved by hand): keep the two in step.

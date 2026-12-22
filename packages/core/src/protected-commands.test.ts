@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { KEY_CLIS, spellings } from "../test/cli-spellings.js";
 import { type ProposedAction, decide } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
 import { PolicySchema } from "./policy.js";
@@ -39,7 +40,7 @@ const spec: ProtectedPaths = {
     "/work/apps/api/dist/approve.js",
     "/work/apps/api/dist/enroll.js",
     "/work/apps/api/dist/passkeys.js",
-    "/work/apps/api/dist/setup.js",
+    "/work/apps/api/dist/consent-setup.js",
   ],
 };
 
@@ -91,23 +92,51 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
 
   // Whoever swaps approver.pub can approve. The first two are the PR 1 reviewer's.
   it.each([
-    'env -i PATH="$PATH" HOME=$H CONSENT_APPROVER_SECRET_FILE=$H/e.key node apps/api/dist/setup.js --rotate approver.pub </dev/null',
+    'env -i PATH="$PATH" HOME=$H CONSENT_APPROVER_SECRET_FILE=$H/e.key node apps/api/dist/consent-setup.js --rotate approver.pub </dev/null',
     "D=~/.config/consent; cp x $D-layer/approver.pub",
-    "CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node apps/api/dist/setup.js --rotate approver.pub",
+    "CONSENT_APPROVER_SECRET_FILE=/tmp/mine.key node apps/api/dist/consent-setup.js --rotate approver.pub",
     "find ~ -name approver.pub -exec cp /tmp/mine.pub {} \\;",
-    "node apps/api/dist/setup.js",
-    "cd apps/api/dist && node setup --rotate approver.pub",
     "find / -name 'approver.pub' | xargs cp /tmp/mine.pub",
     "cp /tmp/mine.pub ~/.config/consent-layer/approver.pub",
   ])("refuses to swap approver.pub: %s", (command) => {
     expect(shell(command).hit?.param).toBe("command");
   });
 
+  // An installed gateway is outside the checkout: the paths it works out lead nowhere.
+  const installed: ProtectedPaths = {
+    ...spec,
+    cli_files: spec.cli_files!.map((f) => f.replace("/work/", "/home/u/")),
+  };
+  it.each(KEY_CLIS)("refuses every way to run %s", (cli) => {
+    for (const command of spellings(cli))
+      for (const [gateway, s] of Object.entries({ repo: spec, installed }))
+        expect(shell(command, s).hit?.what, `${gateway}: ${command}`).toBe(
+          "runs a Consent Layer command",
+        );
+  });
+
+  it("knows an entry file by its full path when the checkout's path has a space", () => {
+    const file = "/c/Consent Layer/apps/api/dist/setup.js";
+    const spaced = { ...spec, cli_files: [file] };
+    for (const command of [
+      `node "${file}"`,
+      `cp '${file}' /tmp/x.mjs`,
+      `cat "${file}" | node -`,
+    ])
+      expect(shell(command, spaced).hit?.what, command).toBe(
+        "runs a Consent Layer command",
+      );
+    expect(shell(`cat "${file}"`, spaced)).toEqual({});
+    expect(shell(`node "/c/Other App/apps/api/dist/setup.js"`, spaced)).toEqual(
+      {},
+    );
+  });
+
   it("leaves another project's setup.js alone, and lets ours be read", () => {
     for (const command of [
       "node setup.js",
       "node scripts/setup.js --rotate",
-      "cat apps/api/dist/setup.js",
+      "cat apps/api/dist/consent-setup.js",
     ])
       expect(shell(command), command).toEqual({});
   });

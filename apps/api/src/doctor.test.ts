@@ -122,6 +122,23 @@ describe("consent:doctor", () => {
     expect(warnings(doctor(input))).toEqual([]);
   });
 
+  it("warns about an approver file that holds only whitespace, whatever its size", () => {
+    const input = setup();
+    const dir = join(input.home, ".config", "consent-layer");
+    for (const [name, label] of [
+      ["approver.key", "approver key"],
+      ["approver.pub", "approver public key"],
+    ] as const)
+      for (const blank of ["   \n", "\t \r\n".repeat(20), " ".repeat(45)]) {
+        const kept = readFileSync(join(dir, name), "utf8");
+        writeFileSync(join(dir, name), blank);
+        expect(warnings(doctor(input)), name).toEqual([
+          `${label} ${join(dir, name)}: empty. Run pnpm consent:setup.`,
+        ]);
+        writeFileSync(join(dir, name), kept);
+      }
+  });
+
   it("has no warnings for the recommended setup", () => {
     const findings = doctor(setup());
     expect(warnings(findings)).toEqual([]);
