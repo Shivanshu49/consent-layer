@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -381,6 +382,24 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
 });
 
 describe("proposals", () => {
+  it.runIf(process.platform === "linux")(
+    "holds a command whose package.json never ends, and answers the next call",
+    async () => {
+      const base_dir = mkdtempSync(join(tmpdir(), "consent-endless-"));
+      mkdirSync(join(base_dir, "lib"));
+      symlinkSync("/proc/self/pagemap", join(base_dir, "lib/package.json"));
+      const held = await t.propose({
+        tool: "run_command",
+        manifest: { ...READ_CALL.manifest, action: "shell.exec", risk: 1 },
+        params: { command: "node -r ./lib/x.js test.js" },
+        protected_paths: { base_dir, home_dir: "/home/test", paths: [] },
+      });
+      expect(held).toMatchObject({ decision: "ASK", rule_id: "needs_review" });
+      expect(held.reason).toContain("couldn't read");
+      expect((await t.propose(READ_CALL)).decision).toBe("ALLOW");
+    },
+  );
+
   it("holds a risk-2 call for approval, storing params only encrypted", async () => {
     const res = await t.propose();
     expect(res).toMatchObject({

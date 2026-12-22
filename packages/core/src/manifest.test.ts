@@ -175,6 +175,13 @@ describe("loadManifests", () => {
     );
   });
 
+  it("rejects a file over 1 MB without reading it", async () => {
+    const dir = await dirWith({ "big.json": " ".repeat((1 << 20) + 1) });
+    await expect(loadManifests(dir)).rejects.toThrow(
+      /big\.json: .*larger than/,
+    );
+  });
+
   it("rejects the same action declared twice", async () => {
     const dir = await dirWith({
       "a.json": base,

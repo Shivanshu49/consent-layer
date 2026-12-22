@@ -1,5 +1,4 @@
 import { unwatchFile, watchFile } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -22,6 +21,7 @@ import {
   forwarderSecretFile,
   vapidKeyFile,
   keyDirectory,
+  readBoundedAsync,
   readSecretFile,
   secretsInConfig,
   serviceSecretFile,
@@ -78,7 +78,7 @@ export async function loadConfig(
   const file = resolve(path);
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(file, "utf8"));
+    raw = JSON.parse(await readBoundedAsync(file));
   } catch (err) {
     // JSON.parse messages quote the file's text, which may hold tokens: never pass them on.
     const detail =

@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { lstatSync, readlinkSync } from "node:fs";
 import { userInfo } from "node:os";
 import {
   basename,
@@ -11,6 +11,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { tokenize } from "./manifest.js";
+import { readBounded } from "./read-bounded.js";
 import { isContentKey } from "./redact.js";
 
 export const POLICY_SAVE_FILE = ".consent.config.json.save";
@@ -220,11 +221,12 @@ const TILDE_USER = /^~([A-Za-z_][A-Za-z0-9_.-]*\$?)(?=[/\\]|$)/;
 
 // ponytail: read once per process; a user added later needs a restart to be looked up here.
 let passwd: Map<string, string> | undefined;
+const MAX_PASSWD = 16 * 1024 * 1024;
 function passwdHome(user: string): string | undefined {
   if (!passwd) {
     passwd = new Map();
     try {
-      for (const line of readFileSync("/etc/passwd", "utf8").split("\n")) {
+      for (const line of readBounded("/etc/passwd", MAX_PASSWD).split("\n")) {
         const fields = line.split(":");
         if (fields[0] && fields[5]) passwd.set(fields[0], fields[5]);
       }

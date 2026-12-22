@@ -1,5 +1,11 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -411,6 +417,16 @@ describe("approver secret file", () => {
     expect(() => readKeyFile("K", join(dir, "missing"))).toThrow("cannot read");
     expect(() => readKeyFile("K", dir)).toThrow("not a regular file");
   });
+
+  it.runIf(process.platform === "linux")(
+    "refuses one that says it is empty and never ends",
+    () => {
+      // Yours and chmod 400, so only the read can tell.
+      const file = join(mkdtempSync(join(tmpdir(), "secret-")), "x.key");
+      symlinkSync("/proc/self/pagemap", file);
+      expect(() => readSecretFile("K", file)).toThrow(`K: cannot read ${file}`);
+    },
+  );
 
   it("refuses a secret file someone else owns", () => {
     const uid = statSync(file).uid;

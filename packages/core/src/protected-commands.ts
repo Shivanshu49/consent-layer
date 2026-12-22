@@ -68,7 +68,7 @@ const CLI_PACKAGES = [
     name: "@consent-layer/api",
     folders: ["api"],
     // consent-setup.js's old name: too common to go by its place.
-    files: [...API_CLIS.map((name) => `${name}.js`), "setup.js"],
+    files: [...API_CLIS, "setup"].flatMap((name) => [name, `${name}.js`]),
   },
   {
     name: "consent-layer",
@@ -97,7 +97,7 @@ const RUNS_LATER = new Set([
 /** Commands that only show a file: reading a CLI entry file is fine, running or copying it is not. */
 const READERS = new Set([
   "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "wc", "file", "stat", "ls", "diff",
-  "cmp", "md5sum", "sha1sum", "sha256sum", "sha512sum", "od", "hexdump", "strings",
+  "cmp", "md5sum", "sha1sum", "sha256sum", "sha512sum", "od", "hexdump", "strings", "du",
 ]); // prettier-ignore
 /** Commands that, anywhere in a command, can run or copy what a reader shows: `cat x | node`. */
 const RUNS_INPUT = new Set(["source", ".", "eval", "script", "tee", "xargs"]);
@@ -775,10 +775,11 @@ function directoriesOf(
 
 /**
  * Specifiers a runtime is asked to load: `import('./x.js')`, `require("x")`, `from 'x'`, and
- * `--import`, `--require`, `-r`, `--loader` options.
+ * `--import`, `--require`, `-r`, `--loader` options. A quoted one (`\"` inside a quoted script)
+ * ends at its closing quote: its path may have a space in it.
  */
 const IMPORTS =
-  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+|--(?:import|require|loader|experimental-loader)=|--require\s+|(?:^|\s)-r\s+)\s*['"`]?([^'"`)\s;,]+)/g;
+  /(?:\bimport\s*\(|\brequire\s*\(|\bfrom\s+|\bimport\s+|--(?:import|require|loader|experimental-loader)=|--require\s+|(?:^|\s)-r\s+)\s*(?:\\*(['"`])([^'"`]+)\1|['"`]?([^'"`)\s;,]+))/g;
 const LOADS_OWN_CODE = "loads Consent Layer's own code";
 const UNREAD_PACKAGE =
   "has a file whose package.json Consent Layer couldn't read";
@@ -985,7 +986,7 @@ function judgeCommand(
     // is installed (its key helpers, its approver client), rather than a list of helper names.
     if (wordsOf(lower).some((w) => RUNTIMES.has(basename(w))))
       for (const m of form.matchAll(IMPORTS)) {
-        const specifier = m[1]!;
+        const specifier = m[2] ?? m[3]!;
         if (Buffer.byteLength(specifier) > MAX_PATH_BYTES) {
           note(
             "has a path longer than 4,096 bytes, so Consent Layer did not check it",

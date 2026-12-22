@@ -133,7 +133,14 @@ Rule 1c is frozen: it is a net for literal mentions, and only fail-open, crash a
 - a runner the rule does not know, or a TypeScript source that is not the runtime's first argument: `npx vite-node apps/api/src/approve.ts`, `tsx watch apps/api/src/approve.ts`, `node --import ./x.mjs apps/api/src/approve.ts`;
 - a CLI found by another program: `find apps/api/dist -name 'app*.js' | xargs node`;
 - a copy of a whole folder (`cp -r apps/api /tmp/x`), or a link made earlier, used later under a name and place the rule does not know; or a pattern for the folder of a renamed copy (`node vendor/*/dist/*.mjs`);
-- a path with a space in it: a `cd` there is not followed (after `cd "/home/you/my keys"`, a bare `service.key` is not recognised), nor is a pattern in one inside a script handed to a shell (`bash -c "node '/home/you/Consent Layer/apps/api/dist/app*.js'"`);
+- a path with a space in it: a `cd` there is not followed (after `cd "/home/you/my keys"`, a bare `service.key` is not recognised), nor is a pattern in one inside a script handed to a shell (`bash -c "node '/home/you/Consent Layer/apps/api/dist/app*.js'"`), nor our own code loaded from one when the whole option is quoted or the space is escaped (`node "--import=/home/you/Consent Layer/packages/core/dist/index.js"`, `node --import /home/you/Consent\ Layer/…`);
+- a `cwd` parameter: `node -r ./x.cjs dist/approve.js` with `cwd` set to `apps/api`. **PR 3c closes this before v0.2.0**;
+- a command split over parameters: `command: "node"` with `args: ["-e", "import('…/packages/core/dist/index.js')"]`. **PR 3c closes this before v0.2.0**;
+- a directory changed in a way the rule does not follow: `cd -- apps/api/dist`, `cd -P …`, `env -C …`, `pnpm -C …`, `{ cd …; }` and `if cd …`, followed by `node -r ./x.cjs approve.js`;
+- a pattern the rule reads differently from a shell: `[!A]pprove.js` (the rule ignores case), `[[:alpha:]]pprove.js` and `approv{e..e}.js`;
+- a changed `package.json`, on an installed gateway only. A pattern for a CLI's file (`node apps/api/dist/app*.js`) and the common name `setup.js` count only by the `package.json` beside `dist`, so after `cp other.json apps/api/package.json` they pass. Our other code is still known by the `package.json` in the checkout's root, until that one is changed too;
+- padding that turns a DENY into an ASK: about 70 made-up `-r` paths, 28 folders deep, placed before the real import use up the 50 ms or the 2,000 folders. The call still needs your approval and never runs silently, but the reason says only "check took too long" or "couldn't read", not what it runs. If the call may come from content the agent read, it is still denied at risk 2 or more;
+- some ways to run the installed npm package: `node_modules/.bin/c*`, its file in pnpm's store (stored under a hash), `npx ./packages/cli` and `cd packages/cli && npx .`. Today they reach only `init` and `uninstall`, which need a terminal. From PR 3b on, every other command also refuses to run from anywhere but its fixed path;
 - anything that runs as your OS user, which can read the keys directly.
 
 ### Recommended setup

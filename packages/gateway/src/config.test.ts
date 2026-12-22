@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -179,6 +180,20 @@ describe("loadConfig", () => {
       /^Cannot read /,
     );
   });
+
+  it.runIf(process.platform === "linux")(
+    "reports one that says it is empty and never ends, and one that never answers",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "consent-endless-"));
+      dirs.push(dir);
+      const file = join(dir, "consent.config.json");
+      symlinkSync("/proc/self/pagemap", file);
+      await expect(loadConfig(file)).rejects.toThrow(/^Cannot read /);
+      const pipe = join(dir, "pipe.json");
+      execFileSync("mkfifo", [pipe]);
+      await expect(loadConfig(pipe)).rejects.toThrow(/not a regular file/);
+    },
+  );
 });
 
 describe("loadConfig: no secret as text in consent.config.json", () => {

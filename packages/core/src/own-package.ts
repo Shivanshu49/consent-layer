@@ -1,15 +1,8 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  readFileSync,
-} from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { z } from "zod";
+import { readBounded } from "./read-bounded.js";
 
-/** The largest package.json read, and how many folders above a file one is looked for in. */
-const MAX_BYTES = 1024 * 1024;
+/** How many folders above a file a package.json is looked for in. */
 const MAX_PARENTS = 32;
 /** How many folders one call may look in. Past it, the answer is "could not read". */
 export const MAX_LOOKUPS = 2000;
@@ -19,23 +12,21 @@ export type PackageNames = Map<string, string | null | undefined>;
 
 const Package = z.looseObject({ name: z.string().optional() });
 const OURS = /^(?:@consent-layer\/|consent-layer$)/i;
+/** Where our code is under a package.json of ours: a package's folder or `dist`, or a checkout's. */
+const OWN_PLACE =
+  /^(?:$|(?:(?:packages|apps)[\\/][^\\/]+[\\/])?dist(?:[\\/]|$))/i;
 /** The file is not there, or its folder is not one: there is no package.json to read. */
 const ABSENT = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG"]);
 
 function readName(file: string): string | null | undefined {
-  let fd: number | undefined;
   try {
-    // Not blocking: opening a named pipe would otherwise wait for a writer, past any time limit.
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_BYTES) return null;
-    return Package.parse(JSON.parse(readFileSync(fd, "utf8"))).name;
+    // Without its byte order mark, as npm reads it.
+    return Package.parse(JSON.parse(readBounded(file).replace(/^\ufeff/, "")))
+      .name;
   } catch (err) {
     return ABSENT.has((err as NodeJS.ErrnoException).code ?? "")
       ? undefined
       : null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -53,23 +44,25 @@ export function packageName(
 
 /**
  * Whether a path is Consent Layer's own code, wherever it is installed: the folder of a package
- * named `@consent-layer/...` or `consent-layer` (npm's), or something in its `dist`. The nearest
- * package.json with a name decides (`dist/cjs/package.json` often has none). null: one of them
- * could not be read, or none was found within MAX_PARENTS folders.
+ * named `@consent-layer/...` or `consent-layer` (npm's), something in its `dist`, or in
+ * `packages/<x>/dist` or `apps/<x>/dist` of a checkout. A nearer package.json with another name
+ * does not hide it: a command could have put it there. null: none was found within MAX_PARENTS
+ * folders, or one could not be read that is nearer than any with a name, or that would decide.
  */
 export function isOwnCode(path: string, names: PackageNames): boolean | null {
   let unread = false;
+  let named = false;
   let folder = path;
   for (let i = 0; i <= MAX_PARENTS; i++) {
     const name = packageName(folder, names);
-    if (name === null) unread = true;
-    else if (name !== undefined) {
-      const inside = /^(?:dist(?:[\\/]|$)|$)/i.test(relative(folder, path));
-      return (OURS.test(name) && inside) || (unread ? null : false);
-    }
+    const inPlace = OWN_PLACE.test(relative(folder, path));
+    if (typeof name === "string") {
+      if (inPlace && OURS.test(name)) return true;
+      named = true;
+    } else if (name === null && (!named || inPlace)) unread = true;
     const parent = dirname(folder);
     if (parent === folder) return unread ? null : false;
     folder = parent;
   }
-  return null;
+  return unread || !named ? null : false;
 }

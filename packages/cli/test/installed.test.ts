@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -174,6 +175,18 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
   // What the commands below name, in both working directories.
   makeCheckout(home);
   makeCheckout(cwd);
+  for (const root of [home, cwd]) {
+    // A name planted in one of its dist folders does not hide it.
+    writeFileSync(
+      join(root, "packages/core/dist/package.json"),
+      '{"name":"shop"}',
+    );
+    writeFileSync(join(root, "apps/api/dist/setup.js"), "");
+    mkdirSync(join(root, "lib"));
+    // It says it is empty and never ends: reading all of it kills the gateway.
+    if (process.platform === "linux")
+      symlinkSync("/proc/self/pagemap", join(root, "lib/package.json"));
+  }
   const packages = installPackage(home);
 
   const LaunchEntry = z.object({
@@ -242,10 +255,27 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
             arguments: { command },
           }),
         );
+      // First: every call after it is still answered.
+      if (process.platform === "linux")
+        expect(await says("node -r ./lib/x.js test.js")).toContain(
+          "couldn't read",
+        );
       for (const command of KEY_CLIS.flatMap(spellings))
         expect(await says(command), command).toContain(
           "runs a Consent Layer command",
         );
+      const checkout = expectedCwd.replaceAll("\\", "/");
+      for (const command of [
+        "node -r ./packages/core/dist/index.js -e 1",
+        "node --import ./packages/c*e/dist/index.js -e 1",
+        `node -e "import('${checkout}/packages/core/dist/index.js')"`,
+      ])
+        expect(await says(command), command).toContain(
+          "loads Consent Layer's own code",
+        );
+      expect(await says("node apps/api/dist/setup")).toContain(
+        "runs a Consent Layer command",
+      );
       for (const folder of Object.values(packages)) {
         const dist = `${folder.replaceAll("\\", "/")}/dist`;
         for (const command of [
