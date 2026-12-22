@@ -67,6 +67,47 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 - Redis needs no change: its address holds no secret, and the password is its own file.
 - Tests: a v0.1.0 install with custom user, app user, database and port upgrades and keeps its data; special characters in names and passwords; a socket and a remote URL are refused; the files are byte-identical afterwards.
 
+## Passwords: a mismatch, and `--rotate`
+
+**A mismatch stops `up`. It never resets a password on its own.** The password files can agree with each other and still not be what Postgres has, for example after a v0.1.0 `--rotate` without the `ALTER ROLE` it asked for.
+
+- As soon as Postgres is healthy, and before the backup and the migration, `up` runs the migration container with `--check` (new in this PR). It logs in with both URLs over the network and changes nothing. A runtime role that does not exist yet is fine: the migration step creates it.
+- If Postgres refuses a password, `up` puts the old containers back, as for a failed migration, and exits 1. It names the role and the two files, never a value: "The database role `consent_app` exists, but Postgres does not accept the password in `database.url`. No password was changed. If you have the old password, put it back in `postgres-app.password` and `database.url`. If not, set a new one: `~/.config/consent-layer/bin/consent-layer setup --rotate postgres-app.password`. If this database is not from this installation, stop here." The owner's message is the same, with its own files.
+
+**`--rotate postgres.password` and `--rotate postgres-app.password`.** You need no `ALTER ROLE` and no old password. The command does it inside the Postgres container, over its local socket, which trusts the database owner (tested).
+
+1. It takes the same lock as `up`, runs the same volume and file checks (but not whether the passwords agree, which a rotation repairs), and starts Postgres if it is stopped. If Postgres does not let it in over the socket (a changed `pg_hba.conf`), it stops and nothing has changed. With no database yet, it only replaces the files.
+2. It shows the role and the database, and asks you to type `rotate`. Without a terminal, nothing changes.
+3. It writes the new password to `<name>.next` in the key directory (`chmod 600`). From here the rotation only goes forward.
+4. It stops the API, so only reads run. Held and delayed actions stay in Postgres.
+5. It runs `ALTER ROLE` and ends that role's open sessions, which would otherwise keep working (tested). The SQL goes in on stdin with a SCRAM hash, never the password, so nothing secret is on a command line or in Postgres's log (tested).
+6. It puts the new password in the URL file, then renames `<name>.next` over the password file. Both replacements are atomic.
+7. It carries on as `up`: recreate the containers whose files changed, check, migrate, start.
+
+**If it stops halfway**, run `up` or the same `--rotate` again. While `<name>.next` exists, both say "Finishing the rotation of `<name>`" and start again at step 4 with the password in that file. Every step can be repeated.
+
+- Stopped before step 3: nothing has changed.
+- Stopped at steps 3 to 6: the API is still running on the old password or is stopped, never on a wrong one. `up` finishes the rotation before it compares the files with each other.
+- Stopped in step 7: the rotation is done, and `up` starts what is missing.
+- `up` sets a password only when `<name>.next` exists, and only a `--rotate` you confirmed writes that file. `up` checks it like every other key file, and `status` and `doctor` report it.
+
+**`--rotate redis.password`.** Redis reads its password only when it starts and does not store it, so there is one file to replace and no `.next`. The command replaces the file, stops the API, recreates Redis on the same volume, then starts the API.
+
+- Stopped before the containers change: Redis and the API both go on with the old password (tested). Stopped later: the API is stopped. In both cases `up` sees that the file is newer than the containers and finishes.
+- Timers survive in `redisdata`. If they are lost, the API's sweep picks the actions up from Postgres.
+
+Two limits:
+
+- In a checkout, `pnpm consent:setup --rotate` stays as it is: it replaces the files and tells you to run `ALTER ROLE`. Used by mistake on a stack that `up` runs, it makes `up` stop with the message above, and the installed `--rotate` repairs it.
+- A backup made before a rotation restores without the old password: `pg_dump` holds no roles or passwords (tested).
+
+Tests, on real containers:
+
+- Each of the three on a running stack: the new password works and the old one is refused, from another container on the network. One held and one delayed action survive.
+- Kill it after every step above, then finish once with `up` and once with `--rotate`: same end state, one password everywhere, no `.next` left.
+- An existing role with another password: `up` exits 1 and names the role, the files and the command. The role's stored hash and all files are unchanged, and the old containers run again. The same for the owner, and for a v0.1.0 install rotated without `ALTER ROLE`, which `--rotate` then repairs.
+- No password in logs, `inspect`, environments or command lines, also when `ALTER ROLE` fails.
+
 ## Volumes
 
 - `up` reuses `consent-layer_pgdata` and `consent-layer_redisdata`. It refuses to start if any other running or paused container uses either one, by volume name or by its path on disk. It asks both Docker and Podman, and checks again just before Postgres starts. Two Postgres servers on one volume destroy it.
@@ -121,7 +162,7 @@ From v0.1.0: stop the API and app, run `pnpm infra:down`, then `up`. It reuses y
    - **Blocks the v0.2.0 release:** close the installed gateway's gaps in rule 1c. It does not know where a checkout is, so it misses a CLI that is not the runtime's first argument (`node -r ./x.cjs apps/api/dist/approve.js`, `node < …`, `cat … | node`), a copy (`cp …/approve.js /tmp/x.mjs`) and a glob (`node apps/api/dist/app*.js`). A checkout's gateway denies all of these already.
    - Tests: add them to the shared table, so that every one is DENY for each CLI on both gateways, in the rule and through a real installed gateway. Reading a CLI file stays allowed, and other projects' files stay alone. Then remove the gap from the threat model.
 4. **Images.** `apps/api/Dockerfile`, `apps/web/Dockerfile`, `.dockerignore`, Next standalone output, `apps/web/lib/config.ts`, `hostAllowed()` and the listen address for container mode. Base images pinned by digest, amd64 and arm64, health checks. Tests: both start as a random uid on a read-only filesystem; the host, URL and listen-address rules in decision 2 with the setting, and today's behaviour of the API and the app without it; only the two Dockerfiles set it.
-5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount and restore tests above. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
+5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
 6. **Release.** `release.yml`, `SECURITY.md`, action SHAs in `ci.yml`. See "Release".
 7. **README and live guide.** Merge only after publishing, because merging deploys the guide.
 
