@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   consentCommand,
   forTerminal,
+  inPackage,
   isEntry,
   projectDirectory,
 } from "@consent-layer/core";
@@ -95,7 +96,7 @@ function checkStatus(input: Settings & { status: unknown }): {
       origins.length === 1 && origins[0] === origin
         ? ok(`CONSENT_WEB_ORIGINS is ${origin}.`)
         : problem(
-            `CONSENT_WEB_ORIGINS is ${origins.join(",") || "not set"}; for the phone it must be exactly ${origin} (one origin: the computer opens it too). Set it, then restart the API and the app.`,
+            `CONSENT_WEB_ORIGINS is ${origins.join(",") || "not set"}; for the phone it must be exactly ${origin} (one origin: the computer opens it too). ${inPackage ? `Run: CONSENT_WEB_ORIGINS=${origin} ${consentCommand("up")}` : "Set it, then restart the API and the app."}`,
           ),
     ],
   };

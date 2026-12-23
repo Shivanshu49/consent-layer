@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
     "test:integration": "npm ci --prefix test/tools --no-audit --no-fund && vitest run test/",
+    "test:up": "node test/up/build.ts && node --test test/up/dist/flow.mjs test/up/dist/interrupt.mjs test/up/dist/kill.mjs test/up/dist/trouble.mjs",
     "lint": "eslint ."
   },
   "devDependencies": {

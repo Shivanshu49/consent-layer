@@ -656,7 +656,11 @@ describe("consent:setup", () => {
   it("removes the temp files an interrupted setup left, and nothing else", async () => {
     const t = sandbox();
     await run(t);
-    const stale = [".approver.key.123.0badc0de.tmp", "data.key.99.tmp"];
+    const stale = [
+      ".approver.key.123.0badc0de.tmp",
+      ".settings.json.7.0badc0de.tmp",
+      "data.key.99.tmp",
+    ];
     const others = ["github.token.1.tmp", "notes.tmp", ".data.key.1.xyz.tmp"];
     for (const name of [...stale, ...others]) put(t, name, "x");
     symlinkSync(

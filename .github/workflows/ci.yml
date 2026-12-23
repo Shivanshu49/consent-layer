@@ -62,6 +62,69 @@ jobs:
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
       - run: pnpm test:images
 
+  # `consent-layer up`, down and status. The next job runs the packed file without a checkout.
+  up-build:
+    name: Build for up (${{ matrix.engine }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy: &up
+      fail-fast: false
+      matrix:
+        # Docker on ubuntu-24.04 is older than up accepts.
+        include:
+          - { engine: docker, arch: amd64, os: ubuntu-latest }
+          - { engine: docker, arch: arm64, os: ubuntu-26.04-arm }
+          - { engine: podman, arch: amd64, os: ubuntu-latest }
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "consent-layer^..." build
+      - if: matrix.engine == 'podman'
+        run: echo "DOCKER_HOST=unix:///run/user/$(id -u)/podman/podman.sock" >> "$GITHUB_ENV"
+      - run: node test/up/build.ts
+        working-directory: packages/cli
+      - run: >
+          ${{ matrix.engine }} save --output packages/cli/test/up/dist/images.tar
+          ${{ matrix.engine == 'podman' && '--multi-image-archive' || '' }}
+          localhost/consent-layer-test/api:${{ matrix.arch }}
+          localhost/consent-layer-test/web:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: up-${{ matrix.engine }}-${{ matrix.arch }}
+          path: packages/cli/test/up/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  up:
+    name: Up (${{ matrix.engine }}, ${{ matrix.arch }})
+    needs: up-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy: *up
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      # No checkout and no install: only Node.js, the packed files, the images and the tests.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v8
+        with:
+          name: up-${{ matrix.engine }}-${{ matrix.arch }}
+      - run: ${{ matrix.engine }} load --input images.tar
+      # Alone, because it restarts Docker as a restart of the computer would.
+      - run: node --test --test-reporter=spec flow.mjs
+        env:
+          RESTART_DOCKER: ${{ matrix.engine == 'docker' && '1' || '' }}
+      - run: node --test --test-reporter=spec interrupt.mjs kill.mjs trouble.mjs
+
   installer:
     name: Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

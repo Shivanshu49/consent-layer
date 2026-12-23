@@ -316,7 +316,7 @@ it("refuses links, a change during review, a missing API and a stopped prompt", 
   vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
   output = [];
   expect(await run("install")).toBe(1);
-  expect(output.join("\n")).toContain("start the local API");
+  expect(output.join("\n")).toContain("Start Consent Layer first");
   expect(read()).toBe('{"theme":"dark"}\n');
 });
 

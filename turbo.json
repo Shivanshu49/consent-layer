@@ -39,6 +39,11 @@
         "PLAYWRIGHT_BROWSERS_PATH",
         "CI"
       ]
+    },
+    "test:up": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "passThroughEnv": ["DOCKER_HOST", "ENGINE", "XDG_RUNTIME_DIR"]
     }
   }
 }

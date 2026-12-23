@@ -61,6 +61,13 @@ CONSENT_WEB_ORIGINS=https://<machine>.<tailnet>.ts.net
 Use only this origin. The computer opens the app at this address too: one origin keeps passkeys,
 cookies and push in one place. Restart the API and the approvals app.
 
+If you started Consent Layer with [`consent-layer up`](./up.md), there is no `.env`. Run this once
+instead. It saves the address and starts the two again:
+
+```sh
+CONSENT_WEB_ORIGINS=https://<machine>.<tailnet>.ts.net ~/.config/consent-layer/bin/consent-layer up
+```
+
 ## 4. Check
 
 ```sh

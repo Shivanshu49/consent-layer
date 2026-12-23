@@ -2,7 +2,7 @@
 
 `npx consent-layer up` starts Postgres, Redis, the API and the approvals app from pinned images, with no checkout.
 
-**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1, 2 and 3a are merged. PR 3 is split into 3a, 3b and 3c (3c comes before 3b), and its command list is approved (2026-12-23). 3c and 3b are open as draft PRs. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
+**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1, 2 and 3a are merged. PR 3 is split into 3a, 3b and 3c (3c comes before 3b), and its command list is approved (2026-12-23). PRs 3c, 3b and 4 are merged too. PR 5 is split into 5a, 5b and 5c (2026-12-23), and 5a is open as a draft PR. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
 
 ## Decisions (2026-12-22)
 
@@ -178,7 +178,13 @@ From v0.1.0: stop the API and app, run `pnpm infra:down`, then `up`. It reuses y
      - Tests: both reproductions and their variants (`working_directory`, `workdir`, `argv`) on both gateways, the limits (the joined text counts against the 2 MB and the 64 KB), and other projects' calls unchanged.
      - Then rule 1c is frozen again: only fail-open, crash and performance bugs get fixed, and new tricks go to the threat model.
 4. **Images** ([docs/images.md](../../images.md)). `apps/api/Dockerfile`, `apps/web/Dockerfile`, `.dockerignore`, Next standalone output, `apps/web/lib/config.ts`, `hostAllowed()` and the listen address for container mode. Base images pinned by digest, amd64 and arm64, health checks. Tests: both start as a random uid on a read-only filesystem; the host, URL and listen-address rules in decision 2 with the setting, and today's behaviour of the API and the app without it; only the two Dockerfiles set it. Found while building: Next's build keys must not be in a public image (see docs/images.md), and `up` must give Podman `--read-only-tmpfs=false`.
-5. **`up`, `down`, `status`, `delete-data`.** `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `consent-migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
+5. **`up`, `down`, `status`, `delete-data`,** in three PRs:
+   - **5a.** `up`, `down` and `status` on a machine with no data ([docs/up.md](../../up.md)). `up` refuses a volume that it did not make.
+   - **5b.** Upgrade from v0.1.0: volumes, backup, migration, failure and restore. Also the volume check in `infra/check-secrets.sh`.
+   - **5c.** `--rotate` for the three passwords, and `delete-data`.
+
+   All three: `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `consent-migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
+
 6. **Release.** `release.yml`, `SECURITY.md`, action SHAs in `ci.yml`. See "Release".
 7. **README and live guide.** Merge only after publishing, because merging deploys the guide.
 

@@ -57,6 +57,12 @@ SCREENSHOT_DIR=/tmp/consent-shots pnpm test:e2e -- screenshots
 
 `pnpm test:images` builds both [images](./docs/images.md) for amd64 and arm64, and runs the end-to-end tests against the ones for your machine. The setup is the same as above. The images stay on your machine as `localhost/consent-layer-test/...`; remove them with `podman rmi` or `docker rmi`.
 
+## Tests for up
+
+`pnpm test:up` builds both images for your machine, packs the npm package with them, and runs [`consent-layer up`](./docs/up.md), `down` and `status` from the packed file on a real engine: Docker, or Podman with `ENGINE=podman` and `DOCKER_HOST` set to Podman's socket (as above). It takes about five minutes.
+
+It uses a throwaway home directory, free ports, and containers and volumes named `consent-layer-test-<random>`. A test package cannot have the real name, and the tests stop before they do anything if it has. At the end they check that your other containers and volumes are the same as before. If you stop them halfway, remove what is left with that name.
+
 If you add a command to a text in the approvals app, use `command("...")` from `apps/web/lib/command.ts`, never `pnpm consent:...`. In the API use core's `consentCommand("...")`.
 
 ## Database migrations

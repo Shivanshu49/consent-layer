@@ -1,0 +1,9 @@
+{
+  "name": "consent-layer",
+  "images": {
+    "postgres": "docker.io/library/postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+    "redis": "docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+    "api": null,
+    "web": null
+  }
+}
