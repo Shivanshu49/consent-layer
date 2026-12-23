@@ -72,6 +72,7 @@ const runs = (handler: Handler, script: string) =>
 
 /** Whether every event still has the hook, for every tool, and a failed check still blocks. */
 const complete = (settings: Settings, script: string) =>
+  exists(script) &&
   EVENTS.every((event) =>
     settings.hooks?.[event]?.some(
       (group) =>
@@ -284,6 +285,17 @@ async function change(
     );
   applyChanges([edit]);
   if (!runtime) {
+    // Changed by hand, or another tool's: not ours to remove, and it may still run the script.
+    const left = Object.entries(removed(settings, script).hooks ?? {}).find(
+      ([, groups]) =>
+        JSON.stringify(groups).includes(JSON.stringify(script).slice(1, -1)),
+    );
+    if (left) {
+      print(
+        `Removed the entries that hook install wrote. An entry under ${left[0]} still names ${script}. If it runs the Consent Layer hook, remove it yourself. Then start a new Claude Code session.`,
+      );
+      return 1;
+    }
     // Without its files too: the entry must go even if they are lost.
     if (exists(dir)) renameSync(dir, `${dir}.removed-${randomUUID()}`);
     print("Removed the hook. Start a new Claude Code session.");

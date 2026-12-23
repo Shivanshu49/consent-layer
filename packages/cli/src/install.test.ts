@@ -106,6 +106,17 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+it("explains a key directory that is a file", async () => {
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_CONFIG_HOME", undefined);
+  rmSync(keys, { recursive: true });
+  writeFileSync(keys, "");
+  file(cursor, original);
+  expect(await run()).toBe(1);
+  vi.unstubAllEnvs();
+  expect(output.join("\n")).toContain("Use a private key directory");
+});
+
 it("shows a redacted diff before creating any file and accepts only install", async () => {
   file(cursor, original);
   const ask = vi.fn(() => {

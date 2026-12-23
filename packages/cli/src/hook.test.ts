@@ -331,6 +331,32 @@ it.each<[string, (hooks: Hooks) => void]>([
   expect(output).toEqual([`The hook is already in ${settings}.`]);
 });
 
+it("uninstall says so when an entry that runs our script was changed and stays", async () => {
+  file(settings, "{}\n");
+  expect(await run("install")).toBe(0);
+  const edited = JSON.parse(read()) as { hooks: Hooks };
+  const handler = edited.hooks.PreToolUse![0]!.hooks[0]!;
+  handler.args = ["-u", "NODE_OPTIONS", handler.command, ...handler.args!];
+  handler.command = "/usr/bin/env";
+  writeFileSync(settings, JSON.stringify(edited));
+  output = [];
+  expect(await run("uninstall")).toBe(1);
+  expect(output.join("\n")).toMatch(/under PreToolUse .*remove it yourself/);
+  expect(output.join("\n")).not.toContain("Removed the hook");
+  expect(parsed()).toEqual({ hooks: { PreToolUse: edited.hooks.PreToolUse } });
+  // It still runs, so its files stay.
+  expect(clients()).toEqual([expect.not.stringContaining(".removed-")]);
+});
+
+it("does not call the hook installed when its files are gone", async () => {
+  file(settings, "{}\n");
+  expect(await run("install")).toBe(0);
+  rmSync(join(keys, "clients"), { recursive: true });
+  output = [];
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toContain("is incomplete");
+});
+
 it("uninstall keeps another tool's handler that only names our files", async () => {
   file(settings, "{}\n");
   expect(await run("install")).toBe(0);
@@ -342,7 +368,9 @@ it("uninstall keeps another tool's handler that only names our files", async () 
   ];
   edited.hooks.Stop = [{ hooks: others }];
   writeFileSync(settings, JSON.stringify(edited));
-  expect(await run("uninstall")).toBe(0);
+  output = [];
+  expect(await run("uninstall")).toBe(1);
+  expect(output.join("\n")).toMatch(/under Stop .*still names/);
   expect(parsed()).toEqual({ hooks: { Stop: [{ hooks: others }] } });
   // It could be one of ours: install asks you to look, and says where.
   output = [];

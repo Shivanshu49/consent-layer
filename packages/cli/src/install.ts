@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
+  existsSync,
   cpSync,
   lstatSync,
   mkdirSync,
@@ -83,7 +84,7 @@ export const write = (path: string, body: string | Buffer) =>
 
 /** `init` runs from npx too, before anything is at the installed path. */
 const setupCommand = () =>
-  exists(installedCommand())
+  existsSync(installedCommand())
     ? consentCommand("setup")
     : "pnpm consent:setup in a checkout";
 
