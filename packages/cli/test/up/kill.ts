@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import {
   KIND,
+  READY,
   cl,
   clean,
+  engine,
   home,
   interrupt,
-  keys,
   newHome,
   orphans,
   run,
@@ -50,13 +50,14 @@ void step(
     );
     assert.ok(killed, out);
     await until("its engine commands to end", () => !orphans());
-    const settings = readFileSync(join(keys(), "settings.json"), "utf8");
-    assert.match(settings, /creating_database/);
     const up = await cl("up");
     assert.equal(up.code, 0, up.out);
-    assert.doesNotMatch(
-      readFileSync(join(keys(), "settings.json"), "utf8"),
-      /creating_database/,
-    );
+    assert.match(up.out, /no database yet\. Starting it over/);
+    engine("exec", `${stack.name}-postgres`, "test", "-e", READY);
+    // An `up` that has to look at the volume again: now the database stays.
+    engine("rm", "-f", `${stack.name}-api`);
+    const again = await cl("up");
+    assert.equal(again.code, 0, again.out);
+    assert.doesNotMatch(again.out, /Starting it over/);
   },
 );

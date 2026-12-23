@@ -9,15 +9,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { terminal } from "../pack.ts";
 import {
   HERE,
   KIND,
+  READY,
   SERVICES,
   cl,
   command,
@@ -181,6 +180,10 @@ void step("the containers are closed off and hold no secret", () => {
   const processes = (service: string) =>
     engine(
       "exec",
+      // The servers run as these users. Root in the container may not read their environment.
+      ...(service === "postgres" || service === "redis"
+        ? [`--user=${service}`]
+        : []),
       `${stack.name}-${service}`,
       ...(service === "api" || service === "web"
         ? [
@@ -191,7 +194,8 @@ void step("the containers are closed off and hold no secret", () => {
         : [
             "sh",
             "-c",
-            "cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null; true",
+            // Process 1 is the server. The scan itself has another environment and is left out.
+            "cat /proc/1/environ /proc/1/cmdline && for p in $(pgrep -u $(id -u)); do [ $p = $$ ] || cat /proc/$p/environ /proc/$p/cmdline 2>/dev/null; done; true",
           ]),
     );
   noSecrets(
@@ -206,8 +210,10 @@ void step("the containers are closed off and hold no secret", () => {
     ),
     ...SERVICES.map(processes),
   );
-  // Postgres's own scan would be worth nothing if it could not see the processes.
-  assert.match(processes("postgres"), /postgres/);
+  // The scan would be worth nothing if it could not see the servers. (Redis writes its title over its
+  // own environment; what it was started with is in `inspect`.)
+  assert.match(processes("postgres"), /PG_VERSION=/);
+  assert.match(processes("redis"), /redis-server/);
 });
 
 void step(
@@ -236,8 +242,23 @@ void step(
     const before = ids();
     const file = join(keys(), "forwarder.key");
     writeFileSync(file, readFileSync(file));
-    const again = await cl("up");
+    // Your proxy, with its password. Engines copy it into containers.
+    const proxy = "http://me:proxy-password@127.0.0.1:9";
+    mkdirSync(join(home, ".docker"), { recursive: true });
+    writeFileSync(
+      join(home, ".docker", "config.json"),
+      JSON.stringify({ proxies: { default: { httpProxy: proxy } } }),
+    );
+    const again = await run(command, ["up"], undefined, {
+      HTTP_PROXY: proxy,
+      http_proxy: proxy,
+    });
     assert.equal(again.code, 0, again.out);
+    rmSync(join(home, ".docker"), { recursive: true });
+    assert.doesNotMatch(
+      engine("inspect", ...Object.values(ids())),
+      /proxy-password/,
+    );
     const now = ids();
     const same = SERVICES.filter(
       (name) => now[names(name)[0]!] === before[names(name)[0]!],
@@ -282,13 +303,17 @@ void step("an engine on another machine is refused", async () => {
 });
 
 void step("two at once: the second one stops", async () => {
+  // Work for the first one, so that the second one comes while it runs.
+  const file = join(keys(), "forwarder.key");
+  writeFileSync(file, readFileSync(file));
   let second: Promise<Ended> | undefined;
   const first = await run(command, ["up"], (line) => {
     if (/ok {2}Checked/.test(line)) second ??= cl("up");
   });
   assert.equal(first.code, 0, first.out);
   const { code, out } = (await second)!;
-  if (code !== 0) assert.match(out, /Another up or down is running/);
+  assert.equal(code, 1, out);
+  assert.match(out, /Another up or down is running/);
 });
 
 void step("init, a held action and an approval in a terminal", async () => {
@@ -363,6 +388,8 @@ void step("uninstall gives the client its own file back", async () => {
 void step("up again: the data is still there", async () => {
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);
+  // This mark keeps a used database from being started over.
+  engine("exec", `${stack.name}-postgres`, "test", "-e", READY);
   const list = await cl("approve");
   assert.ok(list.out.includes(waiting), list.out);
   const audit = await cl("audit");
@@ -393,38 +420,4 @@ void step("after a restart of the computer", async () => {
   assert.match(status.out, /only reads run/);
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);
-});
-
-void step("down ends while Redis cannot be reached", async () => {
-  engine("rm", "-f", `${stack.name}-redis`);
-  await sleep(2000);
-  const start = Date.now();
-  const down = await cl("down");
-  assert.equal(down.code, 0, down.out);
-  assert.ok(Date.now() - start < 60_000, `${Date.now() - start} ms`);
-  assert.deepEqual(ids(), {});
-});
-
-void step("a key file is missing: up makes no new one", async () => {
-  const file = join(keys(), "data.key");
-  const value = readFileSync(file);
-  rmSync(file);
-  const up = await cl("up");
-  assert.equal(up.code, 1);
-  assert.match(up.out, /these key files are missing: .*data\.key/);
-  assert.ok(!existsSync(file));
-  writeFileSync(file, value, { mode: 0o600 });
-});
-
-void step("a port is taken: nothing is started", async () => {
-  const { api_port } = JSON.parse(
-    readFileSync(join(keys(), "settings.json"), "utf8"),
-  ) as { api_port: number };
-  const server = createServer().listen(api_port, "127.0.0.1");
-  await new Promise((done) => server.once("listening", done));
-  const up = await cl("up");
-  server.close();
-  assert.equal(up.code, 1);
-  assert.match(up.out, new RegExp(`Port ${api_port}, for the API, is in use`));
-  assert.deepEqual(ids(), {});
 });

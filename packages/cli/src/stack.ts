@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 
-import { readSecretFile } from "@consent-layer/core";
+import { ABORTED_EXIT, readSecretFile } from "@consent-layer/core";
 import { z } from "zod";
 import {
   findEngines,
@@ -37,7 +37,8 @@ export interface Stack {
 
 export const MARK = "consent-layer.stack";
 export const CONFIG = "consent-layer.config";
-export const VOLUME_ID = "consent-layer.id";
+export const PORT = "consent-layer.port";
+export const MADE_BY = "consent-layer.made-by";
 export const AUDIT_LOG = "audit-checkpoints.log";
 export const PG_DATA = "pgdata";
 export const REDIS_DATA = "redisdata";
@@ -88,6 +89,14 @@ export const bind = (plan: Plan, src: string, dst: string, writable = false) =>
   `--mount=type=bind,src=${src},dst=${dst}${writable ? "" : ",readonly"}${
     plan.kind === "podman" ? ",relabel=shared" : ""
   }`;
+
+/** Engines copy your proxy settings into containers, and those can hold a password. */
+const withoutProxy = (kind: Kind) =>
+  kind === "podman"
+    ? ["--http-proxy=false"]
+    : ["http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"]
+        .flatMap((name) => [name, name.toUpperCase()])
+        .map((name) => `--env=${name}=`);
 
 /** What our own images get: your user id, nothing writable and no capabilities. */
 export const confined = ({ kind, uid, gid }: Plan) => [
@@ -144,8 +153,8 @@ export function container(
     redis: [REDIS_DATA, "/data"],
   }[name as string];
   const published = {
-    api: `127.0.0.1:${plan.apiPort}:3001`,
-    web: `127.0.0.1:${webPort(plan.webOrigins)}:3000`,
+    api: [plan.apiPort, 3001],
+    web: [webPort(plan.webOrigins), 3000],
   }[name as string];
   return {
     args: [
@@ -159,7 +168,13 @@ export function container(
       // Docker's default log grows without a limit.
       ...(kind === "docker" ? ["--log-driver=local"] : []),
       ...(ours ? confined(plan) : ["--security-opt=no-new-privileges"]),
-      ...(published ? [`--publish=${published}`] : []),
+      ...withoutProxy(kind),
+      ...(published
+        ? [
+            `--publish=127.0.0.1:${published.join(":")}`,
+            `--label=${PORT}=${published[0]}`,
+          ]
+        : []),
       ...(data
         ? [`--mount=type=volume,src=${stack.name}_${data[0]},dst=${data[1]}`]
         : []),
@@ -193,7 +208,7 @@ export function configuration(name: Service, plan: Plan): string {
     .digest("hex");
 }
 
-/** An engine's answer, or an error with the last thing it said. */
+/** An engine's answer, or an error with the last thing it said: for `run`, the program in it too. */
 export async function ask(
   engine: Engine,
   what: string,
@@ -202,9 +217,16 @@ export async function ask(
 ): Promise<string> {
   const { status, stdout, stderr } = await engine.run(args, options);
   if (status === 0) return stdout;
-  const said = stderr.trim().split("\n").slice(-3).join(" ");
+  const said = [
+    ...lines(stderr).slice(-3),
+    ...(args[0] === "run" ? lines(stdout).slice(-1) : []),
+  ].join(" ");
   throw new StackError(
-    `${what}: ${said || `${TITLE[engine.kind]} did not answer in time`}`,
+    `${what}: ${
+      status === null
+        ? `${TITLE[engine.kind]} did not answer in time. ${said}`
+        : said || "no reason was given"
+    }`.trim(),
   );
 }
 
@@ -289,9 +311,26 @@ export const ready = (found: Engines) =>
     return it.state === "ready" ? [it.engine] : [];
   });
 
+/** Whether the network with our name is there and ours. It stops if another one has the name. */
+export async function ownNetwork(engine: Engine, stack: Stack) {
+  const named = async (...filter: string[]) =>
+    lines(
+      await ask(engine, "Cannot list the networks", [
+        ...["network", "ls", ...filter, "--format={{.Name}}"],
+      ]),
+    ).includes(stack.name);
+  if (await named(`--filter=label=${MARK}=${stack.name}`)) return true;
+  if (await named())
+    throw new StackError(
+      `Another network already has the name ${stack.name}. Remove it first: ${engine.kind} network rm ${stack.name}`,
+    );
+  return false;
+}
+
 /**
  * Two Postgres servers on one volume destroy it. So no other container may run on the data, in
- * either engine, by the volume's name or by its path on disk.
+ * either engine, by the volume's name or by its path on disk. Ours is known by its label and its
+ * name: a renamed one is another one, because `up` would start a second one next to it.
  */
 export async function checkUnused(
   found: Engines,
@@ -307,7 +346,11 @@ export async function checkUnused(
   const paths = existing.flat().map(({ path }) => path);
   engines.forEach((e, i) => {
     for (const other of all[i]!) {
-      if (!runs(other) || (e === engine && isOurs(stack)(other))) continue;
+      const own =
+        e === engine &&
+        isOurs(stack)(other) &&
+        [`${stack.name}-postgres`, `${stack.name}-redis`].includes(other.name);
+      if (!runs(other) || own) continue;
       const used = other.mounts.find(
         ({ Name, Source }) =>
           (Name && names.includes(Name)) ||
@@ -407,10 +450,13 @@ export async function lock(keys: string): Promise<() => void> {
   const db = new DatabaseSync(path);
   try {
     db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
-  } catch {
+  } catch (error) {
     db.close();
+    // 5 is SQLITE_BUSY.
     throw new StackError(
-      "Another up or down is running. Wait until it ends, or press Ctrl-C there.",
+      (error as { errcode?: number }).errcode === 5
+        ? "Another up or down is running. Wait until it ends, or press Ctrl-C there."
+        : `Cannot use the lock file ${path} (${(error as Error).message}). Nothing is kept in it: remove it, then try again.`,
     );
   }
   return () => db.close();
@@ -453,6 +499,8 @@ const get = (port: number, path: string, host?: string) =>
   });
 const healthy = (body: string | undefined) =>
   body?.replaceAll(/\s/g, "") === '{"status":"ok"}';
+export const apiAddress = ({ api_port }: Pick<Settings, "api_port">) =>
+  `http://127.0.0.1:${api_port}`;
 /** Where the app was asked. A phone's address goes through Tailscale, which nothing here checks. */
 export const appAddress = ({ web_origins }: Pick<Settings, "web_origins">) =>
   web_origins[0]!.startsWith("http://")
@@ -476,9 +524,11 @@ export const answers = async (
 /** Stops a container with a time limit (the engine then kills it) and removes it. Never its data. */
 export async function remove(
   engine: Engine,
-  { id, name }: Container,
+  { id, name, status }: Container,
   seconds = 10,
 ) {
+  // Podman does not stop a paused container.
+  if (status === "paused") await engine.run(["unpause", id]);
   const stopped = await engine.run(["stop", "-t", String(seconds), id], {
     ms: (seconds + 15) * 1000,
   });
@@ -489,15 +539,37 @@ export async function remove(
 }
 export const grace = (name: string) => (name.endsWith("-postgres") ? 30 : 10);
 
+/** What works now: not one that is paused, or that stops and starts again and again. */
 export const running = (stack: Stack, all: Container[]) =>
   SERVICES.filter((name) =>
     all.some(
-      (c) => isOurs(stack)(c) && runs(c) && c.name === `${stack.name}-${name}`,
+      (c) =>
+        isOurs(stack)(c) &&
+        c.status === "running" &&
+        c.name === `${stack.name}-${name}`,
     ),
   );
 export const list = (names: readonly Service[]) =>
   names.map((name) => NAMES[name]).join(", ");
 export const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+/** The first Ctrl-C calls `first`, a second one ends the program. Returns how to undo this. */
+export function onInterrupt(first: () => void, second: () => void) {
+  let asked = false;
+  const handler = () => {
+    if (asked) {
+      second();
+      process.exit(ABORTED_EXIT);
+    }
+    asked = true;
+    first();
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const name of signals) process.on(name, handler);
+  return () => {
+    for (const name of signals) process.off(name, handler);
+  };
+}
 
 /** What `up` needs besides the terminal. */
 export interface Program {

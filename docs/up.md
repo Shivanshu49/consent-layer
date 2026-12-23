@@ -31,11 +31,13 @@ Then make your passkey and protect your MCP servers:
 
 `up` puts the command in your key directory. Use that path from now on: the other commands [run from there only](./installer.md#the-commands-in-the-npm-package). You can run `up` again at any time. It changes only what is not right, and starts a container again if one of its key files changed.
 
-To use other ports or a phone's address, set them for one `up`. It saves them.
+To use other ports or a [phone's address](./phone.md#3-set-the-apps-address), set them for one `up`. It saves them.
 
 ```sh
 CONSENT_WEB_ORIGINS=http://localhost:3100 API_PORT=3101 ~/.config/consent-layer/bin/consent-layer up
 ```
+
+With only a phone's address, the app always uses port 3000. If you change the API's port, MCP clients that you connected before still use the old one: run `uninstall`, then `init` (and `hook uninstall`, then `hook install`).
 
 With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`; it saves this too.
 
@@ -50,7 +52,7 @@ With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`
 
 Only two ports are open, both on `127.0.0.1`: 3001 (the API) and 3000 (the app). Postgres and Redis have none. Each container gets only the key files it needs, one mount each. No container gets `approver.key`, and only the short migration step gets the database owner's URL. No secret is in a variable or on a command line.
 
-Two database servers on the same files destroy them. So `up` stops if any other container uses the volumes, in Docker or in Podman. It also stops if your data is in the other engine, or if the audit checkpoint log has entries but there is no database.
+Two database servers on the same files destroy them. So `up` stops if any other container uses the volumes, in Docker or in Podman, also one of ours that was renamed. It also stops if your data is in the other engine, or if the audit checkpoint log has entries but there is no database.
 
 **Do not run `pnpm infra:up` in a checkout while `up` runs.** It uses the same volume and does not check this yet.
 
@@ -67,17 +69,17 @@ Two database servers on the same files destroy them. So `up` stops if any other 
 
 While Consent Layer is stopped, only reads run.
 
-**After a restart of the computer:** Docker starts everything again. Podman does not: run `up`. `status` says which of the two you have.
+**After a restart of the computer:** Docker starts everything again. Podman does not: run `up`. `status` says which of the two you have. Podman can also stop your containers when you log out. `loginctl enable-linger` prevents that.
 
 ## If it stops halfway
 
 `up` says what it did, what still runs and what to do next. Correct the problem and run it again: it goes on from there. The same is true after Ctrl-C or a power cut. Press Ctrl-C twice to stop at once.
 
-If a database was never ready even once, `up` starts it over. It never does this to a database that was.
+If the very first start of Postgres was cut off, there is no database yet. Then `up` says so and starts it over. It knows this from a file that it puts next to the database's own files as soon as the database answers, before the first table is made. It never starts over a volume that has this file, that `up` did not make, or that has audit checkpoints.
 
 ## settings.json
 
-`up` saves the engine, the ports, the origins and the paths of moved key files in `settings.json` in the key directory. The other commands use these values too, unless you set the variable yourself.
+`up` saves the engine, the ports, the origins and the paths of moved key files in `settings.json` in the key directory. The other commands use these values too, unless you set the variable yourself. While Consent Layer runs, new ports are saved only when the containers change to them.
 
 It is read like a key file: it must be yours and `chmod 600`. A field or value that `up` does not know stops the commands, because someone else may have written it. Only `down`, `uninstall` and `doctor` go on.
 

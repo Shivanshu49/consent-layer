@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -10,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,8 @@ import type { Engine, Found, Kind } from "./engine.js";
 import type { Terminal } from "./install.js";
 import { down, status } from "./down.js";
 import {
+  answers,
+  ask,
   checkSource,
   container,
   webPort,
@@ -277,6 +279,19 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         }
   });
 
+  it("refuse a running container of our own under another name", async () => {
+    const labels = { ...OURS, "consent-layer.config": "x" };
+    const text = await refused(
+      ready(
+        new Fake("docker", { [pgdata]: OURS }, [
+          { name: `${NAME}-old`, labels, mounts: [{ Name: pgdata }] },
+        ]),
+      ),
+      absent,
+    );
+    expect(text).toContain(`docker stop ${NAME}-old`);
+  });
+
   it("refuse data that up did not make, and data in the other engine", async () => {
     const compose = { "com.docker.compose.project": "consent-layer" };
     expect(
@@ -313,7 +328,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       ready(new Fake("docker", { [pgdata]: OURS })),
       absent,
     );
-    expect(text).toMatch(/missing: .*vapid\.key.*data\.key/);
+    expect(text).toMatch(/missing in .*: vapid\.key, data\.key\. .*backup/);
   });
 
   it("refuse a name that another container has, a port in use and equal ports", async () => {
@@ -387,47 +402,140 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     expect(said.join("\n")).toContain("Another up or down is running");
   });
 
+  /** Lets `up` pass the images, the mount check and the network. */
+  const passes = (args: string[]) => {
+    if (args[0] === "image" || args[0] === "network") return "";
+    if (args[0] === "run" && args.join().includes(".mount-check"))
+      return `${process.getuid!()} 600 ${readFileSync(join(keys, ".mount-check"), "utf8")}`;
+    return undefined;
+  };
+
   it("start over a database that was never ready, and no other", async () => {
     await makeKeys();
-    const id = randomBytes(16).toString("hex");
-    const other = randomBytes(16).toString("hex");
-    for (const { label, saved, log = "", over } of [
-      { label: id, saved: id, over: true },
-      { label: other, saved: id, over: false },
-      { label: id, saved: undefined, over: false },
+    for (const { madeBy = "up", says, log = "", over } of [
+      { says: "never\n", over: true },
+      { says: "used\n", over: false },
+      // No clear answer.
+      { says: "", over: false },
+      { says: null, over: false },
       // A volume that you labelled by hand, for example from a backup.
-      { label: undefined, saved: undefined, over: false },
+      { madeBy: "", says: "never\n", over: false },
       // Checkpoints: this database was used.
-      { label: id, saved: id, log: "1 checkpoint\n", over: false },
+      { says: "never\n", log: "1 checkpoint\n", over: false },
     ]) {
+      said = [];
       writeFileSync(join(keys, "audit-checkpoints.log"), log, { mode: 0o600 });
-      writeFileSync(
-        join(keys, "settings.json"),
-        JSON.stringify({
-          version: 1,
-          engine: "docker",
-          api_port: 47101,
-          web_origins: ["http://localhost:47100"],
-          files: {},
-          ...(saved ? { creating_database: saved } : {}),
-        }),
-        { mode: 0o600 },
-      );
       const docker = new Fake("docker", {
-        [pgdata]: { ...OURS, ...(label ? { "consent-layer.id": label } : {}) },
+        [pgdata]: { ...OURS, "consent-layer.made-by": madeBy },
       });
       docker.reply = (args) => {
-        if (args[0] === "image" || args[0] === "network") return "";
-        if (args[0] === "run" && args.includes("--rm"))
-          return `${process.getuid!()} 600 ${readFileSync(join(keys, ".mount-check"), "utf8")}`;
-        return args.join(" ") === `volume rm ${pgdata}` ? "" : undefined;
+        if (args.includes("--entrypoint=sh")) return says;
+        return args.join(" ") === `volume rm ${pgdata}` ? "" : passes(args);
       };
       await up([], io(), program(ready(docker), absent));
       const removed = docker.calls.some(
         (args) => args.join(" ") === `volume rm ${pgdata}`,
       );
       expect(removed).toBe(over);
+      expect(said.join("\n").includes("Starting it over")).toBe(over);
     }
+  });
+
+  it("look at the volumes again after the download", async () => {
+    const docker = new Fake("docker");
+    docker.reply = (args) => {
+      // pnpm infra:up and infra:down while the images came.
+      if (args[0] === "image") docker.volumes[pgdata] = {};
+      return passes(args);
+    };
+    expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+    expect(said.join("\n")).toContain("up did not make the volume");
+    const starts = docker.calls.filter((args) => args.includes("--detach"));
+    expect(starts).toEqual([]);
+  });
+
+  it("keep the saved ports while a stack runs on them and a step fails", async () => {
+    env = {};
+    await makeKeys();
+    const saved = {
+      version: 1,
+      engine: "docker",
+      api_port: 47105,
+      web_origins: ["http://localhost:47104"],
+      files: {},
+    };
+    const file = join(keys, "settings.json");
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+    const docker = new Fake("docker", { [pgdata]: OURS }, [
+      { name: `${NAME}-api`, labels: OURS },
+    ]);
+    // CONSENT_API_URL is for the other commands: it does not change the port here.
+    env = { CONSENT_API_URL: "http://127.0.0.1:47199" };
+    for (const port of [undefined, "47101"]) {
+      said = [];
+      if (port) env.API_PORT = port;
+      env.CONSENT_WEB_ORIGINS = "http://localhost:47104";
+      expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+      expect(said.join("\n")).toContain("Cannot download");
+      expect(said.join("\n")).toContain("give them again");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+    }
+    // Nothing runs: they are saved at once, and the port of before stays without API_PORT.
+    docker.containers.length = 0;
+    delete env.API_PORT;
+    await up([], io(), program(ready(docker), absent));
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+  });
+
+  it("refuse a Redis password that Redis would print", async () => {
+    await makeKeys();
+    for (const bad of ["correct horse", "a'b", 'a"b', "a\\b"]) {
+      said = [];
+      writeFileSync(join(keys, "redis.password"), bad, { mode: 0o600 });
+      const docker = new Fake("docker");
+      expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+      expect(docker.calls).toEqual([]);
+      expect(said.join("\n")).toContain("setup --rotate redis.password");
+      expect(said.join("\n")).not.toContain(bad);
+    }
+  });
+
+  it("say why, and not that the engine was slow, if a step in a container fails", async () => {
+    const engine = (status: number | null, stdout: string, stderr = "") =>
+      ({
+        kind: "docker",
+        run: () => Promise.resolve({ status, stdout, stderr }),
+      }) as unknown as Engine;
+    await expect(
+      ask(engine(1, "Migration failed: x\n", "a warning\n"), "No", ["run"]),
+    ).rejects.toThrow("No: a warning Migration failed: x");
+    await expect(ask(engine(1, "y\n"), "No", ["pull"])).rejects.toThrow(
+      "No: no reason was given",
+    );
+    await expect(ask(engine(null, ""), "No", ["run"])).rejects.toThrow(
+      "No: Docker did not answer in time.",
+    );
+  });
+
+  it("do not wait for an API that takes a call and never answers", async () => {
+    const server = createServer().listen(47101, "127.0.0.1");
+    await new Promise((done) => server.once("listening", done));
+    try {
+      const start = Date.now();
+      const settings = { api_port: 47101, web_origins: [] };
+      expect(await answers("api", settings)).toBe(false);
+      expect(Date.now() - start).toBeLessThan(8000);
+    } finally {
+      server.close();
+    }
+  }, 10_000);
+
+  it("say that the lock file is damaged, not that another up runs", async () => {
+    await makeKeys();
+    writeFileSync(join(keys, "up.lock"), "garbage ".repeat(20));
+    const text = await refused(ready(new Fake("docker")), absent);
+    expect(text).toContain("Cannot use the lock file");
+    expect(text).not.toContain("Another up");
   });
 
   it("stop an engine that shows key files with another owner, before any key is mounted", async () => {
@@ -437,6 +545,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     expect(await up([], io(), program(ready(docker), absent))).toBe(1);
     expect(said.join("\n")).toContain("No key was mounted");
     const runs = docker.calls.filter(([first]) => first === "run");
+    expect(runs[0]).toContain(`--name=${NAME}-check`);
     expect(runs).toHaveLength(1);
     expect(runs[0]!.join(" ")).not.toMatch(/\.key|\.url|\.password/);
     expect(existsSync(join(keys, ".mount-check"))).toBe(false);
@@ -472,6 +581,69 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const text = said.join("\n");
     expect(text).toContain("1 call(s) had not reported a result: gmail.send.");
     expect(text).toContain("only reads run");
+  });
+
+  it("down does not say that all is stopped if it cannot know", async () => {
+    await makeKeys();
+    const file = join(keys, "settings.json");
+    const saved = {
+      version: 1,
+      engine: "docker",
+      api_port: 47101,
+      web_origins: ["http://localhost:47100"],
+      files: {},
+    };
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+    const none = ready(new Fake("podman"));
+    expect(await down([], io(), program({ state: "stopped" }, none))).toBe(1);
+    expect(said.join("\n")).toContain("Docker is not running.");
+    expect(said.join("\n")).not.toContain("Consent Layer is not running");
+
+    const server = createHttpServer((_, reply) =>
+      reply.end('{"status":"ok"}'),
+    ).listen(47101, "127.0.0.1");
+    await new Promise((done) => server.once("listening", done));
+    said = [];
+    try {
+      const empty = ready(new Fake("docker"));
+      expect(await down([], io(), program(empty, none))).toBe(1);
+      expect(said.join("\n")).toContain("something answers on");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("down names a running call also if the API had stopped, and leaves another's network", async () => {
+    const docker = new Fake("docker", { [pgdata]: OURS }, [
+      { name: `${NAME}-api`, labels: OURS, status: "exited" },
+      { name: `${NAME}-postgres`, labels: OURS },
+    ]);
+    docker.reply = (args) => {
+      if (args[0] === "exec") return "gmail.send\n";
+      if (args[0] === "network")
+        return args.some((arg) => arg.includes("filter")) ? "" : `${NAME}\n`;
+      return ["ps", "inspect", "volume"].includes(args[0]!) ? undefined : "";
+    };
+    expect(await down([], io(), program(ready(docker), absent))).toBe(0);
+    expect(said.join("\n")).toContain("gmail.send");
+    expect(docker.calls.map((args) => args.join(" "))).not.toContain(
+      `network rm ${NAME}`,
+    );
+  });
+
+  it("status does not say that a paused container runs", async () => {
+    await makeKeys();
+    const docker = new Fake(
+      "docker",
+      {},
+      ["postgres", "redis", "api", "web"].map((name) => ({
+        name: `${NAME}-${name}`,
+        labels: OURS,
+        status: name === "postgres" ? "paused" : "running",
+      })),
+    );
+    expect(await status([], io(), program(ready(docker), absent))).toBe(1);
+    expect(said.join("\n")).toMatch(/Postgres +paused/);
   });
 
   it("status says that Podman is stopped and names the command", async () => {

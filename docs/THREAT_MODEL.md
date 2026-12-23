@@ -189,7 +189,7 @@ What this changes: the tools can no longer read the keys, fake your terminal wit
 
 ### Consent Layer in containers
 
-With [`consent-layer up`](./up.md), Postgres, Redis, the API and the approvals app run in containers. This protects the keys from a compromised web app (it has one key), and nobody can guess at Postgres or Redis from the machine's ports, because they have none. The rules of `up`:
+With [`consent-layer up`](./up.md), Postgres, Redis, the API and the approvals app run in containers. This protects the keys from a compromised web app: it has only one. Postgres and Redis open no port on the machine. With Docker on Linux, a local program can still reach them at the container's own address, so their passwords still count. The rules of `up`:
 
 - The image digests, the names of the containers and the network are written into the package when it is built. No option, variable or `settings.json` entry changes them: whoever picks the image gets the mounted keys. A test build needs its own stack name, so it cannot use your volumes.
 - It uses an engine on this machine only (a local unix socket), and passes the engine a short list of your environment variables. It refuses an engine that it cannot ask what runs there.

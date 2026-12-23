@@ -44,7 +44,8 @@ mkdirSync(out, { recursive: true });
 const { images } = (
   await import("../../stack.json", { with: { type: "json" } })
 ).default;
-for (const part of ["flow", "interrupt", "kill"]) {
+const parts = ["flow", "interrupt", "kill", "trouble"];
+for (const part of parts) {
   const stack = join(out, `${part}.json`);
   const folder = join(out, part);
   writeFileSync(
@@ -66,7 +67,7 @@ for (const part of ["flow", "interrupt", "kill"]) {
   rmSync(folder, { recursive: true });
 }
 await build({
-  entryPoints: ["flow", "interrupt", "kill", "fixture"].map((name) =>
+  entryPoints: [...parts, "fixture"].map((name) =>
     join(import.meta.dirname, `${name}.ts`),
   ),
   outdir: out,

@@ -65,7 +65,6 @@ it("refuses every value that up does not write", () => {
     [{ ...good, web_origins: ["http://192.168.1.2:3000"] }, /web_origins/],
     [{ ...good, files: { PATH: "/x" } }, /files/],
     [{ ...good, files: { CONSENT_DATA_KEY_FILE: "data.key" } }, /files/],
-    [{ ...good, creating_database: "x" }, /creating_database/],
     ['{"__proto__": {}}', /settings\.json|JSON/],
     ["{", /not valid JSON/],
     ["[]", /settings\.json/],

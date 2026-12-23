@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createKeys } from "@consent-layer/api/cli";
 import {
@@ -24,6 +24,7 @@ import {
   installedCommand,
   keyDirectory,
   parseWebOrigins,
+  readSecretFile,
 } from "@consent-layer/core";
 import { z } from "zod";
 import {
@@ -49,7 +50,8 @@ import {
   NAMES,
   MARK,
   CONFIG,
-  VOLUME_ID,
+  PORT,
+  MADE_BY,
   AUDIT_LOG,
   PG_DATA,
   DATA,
@@ -72,6 +74,9 @@ import {
   lock,
   makeKeyDirectory,
   answers,
+  apiAddress,
+  onInterrupt,
+  ownNetwork,
   appAddress,
   remove,
   grace,
@@ -154,18 +159,15 @@ export async function up(
 
   const stop = new AbortController();
   const { signal } = stop;
-  const onSignal = () => {
-    if (signal.aborted) {
-      print(`Stopped at once. See what runs: ${command("status")}`);
-      process.exit(ABORTED_EXIT);
-    }
-    print(
-      "Stopping as soon as this step can stop. Press Ctrl-C again to stop at once.",
-    );
-    stop.abort();
-  };
-  for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-    process.on(name, onSignal);
+  const ignore = onInterrupt(
+    () => {
+      print(
+        "Stopping as soon as this step can stop. Press Ctrl-C again to stop at once.",
+      );
+      stop.abort();
+    },
+    () => print(`Stopped at once. See what runs: ${command("status")}`),
+  );
 
   const done: string[] = [];
   let doing = "";
@@ -182,6 +184,7 @@ export async function up(
   let owner: string | undefined;
   let unlock: (() => void) | undefined;
   let commandIsThere = installed;
+  let unsaved = false;
   const keys = keyDirectory(env, home);
 
   try {
@@ -190,12 +193,14 @@ export async function up(
     let plan!: Plan;
     let existing!: Volume[];
     let mine!: Container[];
-    const own = (name: Service | "migrate") =>
+    const own = (name: Service | "migrate" | "check") =>
       mine.find((c) => c.name === `${stack.name}-${name}`);
     const refresh = async () => {
       const all = await containers(engine!);
       mine = all.filter(isOurs(stack));
-      const names = [...SERVICES, "migrate"].map((n) => `${stack.name}-${n}`);
+      const names = [...SERVICES, "migrate", "check"].map(
+        (n) => `${stack.name}-${n}`,
+      );
       const taken = all.find(
         (c) => names.includes(c.name) && !isOurs(stack)(c),
       );
@@ -206,6 +211,21 @@ export async function up(
     };
     const volume = (data: string) =>
       existing.find(({ name }) => name === `${stack.name}_${data}`);
+    const lookAtVolumes = async () => {
+      existing = await volumes(engine!, stack);
+      const foreign = existing.find(
+        ({ labels }) => labels[MARK] !== stack.name,
+      );
+      if (foreign)
+        throw new StackError(
+          `up did not make the volume ${foreign.name}. If it is from pnpm infra:up (v0.1.0), this version cannot take it over yet: go on with that version. Your data is unchanged.`,
+        );
+    };
+    let saved: Settings | undefined;
+    const save = () => {
+      writeSettings(env, home, settings);
+      unsaved = false;
+    };
 
     await step(
       "Check Docker or Podman, your data, keys and ports",
@@ -213,7 +233,7 @@ export async function up(
         found = await find(env);
         makeKeyDirectory(keys, uid);
         unlock = await lock(keys);
-        const saved = readSettings(env, home);
+        saved = readSettings(env, home);
         engine = pick(found, options.data ?? saved?.engine);
         const other = found[engine.kind === "docker" ? "podman" : "docker"];
         if (other.state === "refused")
@@ -221,7 +241,7 @@ export async function up(
             `${other.why} up must know that nothing there uses your data. Stop that engine, or let your user use it, then try again.`,
           );
         await checkUnused(found, engine, stack);
-        existing = await volumes(engine, stack);
+        await lookAtVolumes();
         const elsewhere =
           other.state === "ready" ? await volumes(other.engine, stack) : [];
         const database = `${stack.name}_${PG_DATA}`;
@@ -234,13 +254,6 @@ export async function up(
             `Your data is in ${TITLE[kind]} (the volume ${database}), not in ${TITLE[engine.kind]}. Use it: ${command(`up --engine ${kind}`)}`,
           );
         }
-        const foreign = existing.find(
-          ({ labels }) => labels[MARK] !== stack.name,
-        );
-        if (foreign)
-          throw new StackError(
-            `up did not make the volume ${foreign.name}. If it is from pnpm infra:up (v0.1.0), this version cannot take it over yet: go on with that version. Your data is unchanged.`,
-          );
         const log = auditAnchorFile(env, home);
         if (
           !volume(PG_DATA) &&
@@ -260,11 +273,11 @@ export async function up(
           );
           if (missing.length)
             throw new StackError(
-              `Your data is there, but these key files are missing: ${missing.map(([, path]) => path).join(", ")}. New ones would not open it. Put them back from a backup, then try again.`,
+              `Your data is there, but these key files are missing in ${keys}: ${missing.map(([name, path]) => (dirname(path) === keys ? name : path)).join(", ")}. New ones would not open it. Put them back from a backup, then try again.`,
             );
         }
         await refresh();
-        const apiPort = Port.safeParse(env.API_PORT || 3001);
+        const apiPort = Port.safeParse(env.API_PORT || saved?.api_port || 3001);
         if (!apiPort.success)
           throw new StackError("API_PORT must be a port number (1-65535).");
         const { webOrigins } = parseWebOrigins(env.CONSENT_WEB_ORIGINS);
@@ -273,20 +286,24 @@ export async function up(
           throw new StackError(
             `The API and the approvals app cannot both use port ${ports.api}. Change API_PORT or CONSENT_WEB_ORIGINS.`,
           );
-        const before = saved && {
-          api: saved.api_port,
-          web: webPort(saved.web_origins),
-        };
-        const up = running(stack, mine);
+        const phone = !webOrigins.some((origin) => origin.startsWith("http:"));
         for (const name of ["api", "web"] as const) {
-          if (up.includes(name) && before?.[name] === ports[name]) continue;
+          // One of ours has it already.
+          if (
+            mine.some((c) => runs(c) && c.labels[PORT] === String(ports[name]))
+          )
+            continue;
           if (await portIsFree(ports[name])) continue;
           throw new StackError(
-            `Port ${ports[name]}, for ${NAMES[name]}, is in use by another program or not allowed. Stop that program, or choose another port: ${
-              name === "api"
-                ? "API_PORT=3101"
-                : "CONSENT_WEB_ORIGINS=http://localhost:3100"
-            } ${command("up")}`,
+            `Port ${ports[name]}, for ${NAMES[name]}, is in use by another program or not allowed. Stop that program${
+              name === "web" && phone
+                ? ": with a phone's address the app always uses this port."
+                : `, or choose another port: ${
+                    name === "api"
+                      ? "API_PORT=3101"
+                      : "CONSENT_WEB_ORIGINS=http://localhost:3100"
+                  } ${command("up")}`
+            }`,
           );
         }
         settings = {
@@ -295,9 +312,6 @@ export async function up(
           api_port: ports.api,
           web_origins: webOrigins,
           files: {},
-          ...(saved?.creating_database
-            ? { creating_database: saved.creating_database }
-            : {}),
         };
         return `Checked ${TITLE[engine.kind]} ${engine.version}, your data, keys and ports`;
       },
@@ -328,6 +342,15 @@ export async function up(
           `${problems} problem(s) with the key files. Each line above says what to do.`,
         );
       settings.files = movedFiles(env);
+      // It becomes a line of Redis's configuration. Redis prints a line that it cannot read.
+      const redisPassword = readSecretFile(
+        "redis.password",
+        keyFiles(env, home)["redis.password"]!,
+      );
+      if (/[\s"'\\]/.test(redisPassword))
+        throw new StackError(
+          `redis.password has a space, a quote or a backslash, which Redis cannot take. Make a new one: ${command("setup --rotate redis.password")}`,
+        );
       const names = database(env, home);
       owner = names.owner;
       const log = auditAnchorFile(env, home);
@@ -345,7 +368,9 @@ export async function up(
       };
       for (const name of new Set(Object.values(MOUNTS).flat()))
         checkSource(name, plan.files[name]!, uid);
-      writeSettings(env, home, settings);
+      // While containers run on the saved ports, the other commands need those.
+      if (mine.some(runs)) unsaved = true;
+      else save();
       return `The key files and settings are in ${keys}`;
     });
 
@@ -366,26 +391,40 @@ export async function up(
         : "All images are on this machine";
     });
 
-    // A database that was never ready holds nothing: its first start was cut off. Only `up` itself
-    // writes both ids, and a used database has checkpoints: anything else is never thrown away.
-    const unfinished =
-      settings.creating_database !== undefined &&
-      volume(PG_DATA)?.labels[VOLUME_ID] === settings.creating_database &&
-      statSync(plan.files[AUDIT_LOG]!).size === 0;
     const wanted = Object.fromEntries(
       SERVICES.map((name) => [name, configuration(name, plan)]),
     ) as Record<Service, string>;
     const same = (name: Service) => {
       const it = own(name);
-      return !!it && runs(it) && it.labels[CONFIG] === wanted[name];
+      return it?.status === "running" && it.labels[CONFIG] === wanted[name];
+    };
+    /** Just after Docker started it, a good one needs a moment. */
+    const works = async (name: "api" | "web") => {
+      if (!same(name)) return false;
+      const end = Date.now() + 10_000;
+      while (!(await answers(name, settings))) {
+        if (Date.now() > end) return false;
+        await sleep(300, undefined, { signal });
+      }
+      return true;
     };
     // The API needs the other two, and nothing may use the database while it is prepared.
-    const core =
-      !unfinished && (["postgres", "redis", "api"] as const).every(same);
+    let core = false;
+    let app = false;
+    await step("Ask what runs already", async () => {
+      core = same("postgres") && same("redis") && (await works("api"));
+      app = core && (await works("web"));
+      if (core) return `The API answers on ${apiAddress(settings)}`;
+    });
 
+    const recheck = (name: Service | "migrate") => {
+      for (const file of MOUNTS[name])
+        checkSource(file, plan.files[file]!, uid);
+    };
     const start = async (name: Service) => {
       const old = own(name);
       if (old) await remove(engine!, old, grace(old.name));
+      recheck(name);
       const { args: options, image, command: inside } = container(name, plan);
       const id = await ask(engine!, `Cannot start ${NAMES[name]}`, [
         "run",
@@ -404,6 +443,8 @@ export async function up(
       probe: () => Promise<boolean>,
     ) => {
       const end = Date.now() + seconds * 1000;
+      let before: number | undefined;
+      let gone = 0;
       while (!(await probe())) {
         signal.throwIfAborted();
         const state = await engine!.run([
@@ -413,17 +454,22 @@ export async function up(
           id,
         ]);
         const [status, restarts] = state.stdout.trim().split(" ");
-        const ended = status === "exited" || Number(restarts) >= 3;
+        // It can have been started again before this `up`, for example while Docker started.
+        before ??= Number(restarts);
+        gone = status === "exited" ? gone + 1 : 0;
+        const ended = gone >= 3 || Number(restarts) - before >= 3;
         if (ended || Date.now() > end) {
           const { stdout, stderr } = await engine!.run([
             "logs",
             "--tail=8",
             id,
           ]);
-          // It would start again and again. Its messages stay. The other two may still be at work
-          // on your data: never cut those off.
-          if (name === "api" || name === "web")
-            await engine!.run(["stop", "-t", "10", id]);
+          // It would start again and again. Its messages stay. A database that is slow may be at
+          // work on your data: never cut that off.
+          if (ended || name === "api" || name === "web")
+            await engine!.run(["stop", "-t", String(grace(name)), id], {
+              ms: 45_000,
+            });
           const said = new Set(lines(stdout + stderr));
           throw new StackError(
             `${capital(NAMES[name])} ${ended ? "stopped again" : `did not answer in ${seconds} seconds`}. Its last messages:\n${[...said].join("\n")}`,
@@ -436,7 +482,7 @@ export async function up(
       (await engine!.run(["exec", id, "sh", "-c", script], { ms: 10_000 }))
         .stdout;
 
-    if (!core || !same("web"))
+    if (!app)
       await step("Check that containers can read your key files", async () => {
         if (engine!.selinux && engine!.kind === "docker") {
           // Podman's mount option does this. Only these files, never the directory.
@@ -446,7 +492,9 @@ export async function up(
             env,
           );
         }
+        if (own("check")) await remove(engine!, own("check")!);
         await checkMount(engine!, plan, keys, env);
+        save();
         return "Containers can read your key files, and only you can";
       });
 
@@ -455,7 +503,15 @@ export async function up(
         // The API and the app stay stopped until the database is ready: only reads run.
         for (const name of ["web", "api"] as const)
           if (own(name)) await remove(engine!, own(name)!);
-        if (unfinished) {
+        // The download can take long: look again.
+        await lookAtVolumes();
+        if (
+          volume(PG_DATA)?.labels[MADE_BY] === "up" &&
+          (await neverReady(engine!, plan))
+        ) {
+          print(
+            "      The first start of Postgres was cut off, so there is no database yet. Starting it over.",
+          );
           for (const name of ["migrate", "postgres"] as const)
             if (own(name)) await remove(engine!, own(name)!);
           await ask(engine!, "Cannot start the database over", [
@@ -463,15 +519,10 @@ export async function up(
             "rm",
             `${stack.name}_${PG_DATA}`,
           ]);
-          existing = existing.filter((v) => v !== volume(PG_DATA));
+          await lookAtVolumes();
         }
         await refresh();
-        const networks = await ask(engine!, "Cannot list the networks", [
-          "network",
-          "ls",
-          "--format={{.Name}}",
-        ]);
-        if (!lines(networks).includes(stack.name))
+        if (!(await ownNetwork(engine!, stack)))
           await ask(engine!, "Cannot make the network", [
             "network",
             "create",
@@ -480,16 +531,11 @@ export async function up(
           ]);
         for (const data of DATA) {
           if (volume(data)) continue;
-          const id = randomBytes(16).toString("hex");
-          if (data === PG_DATA) {
-            settings.creating_database = id;
-            writeSettings(env, home, settings);
-          }
           await ask(engine!, "Cannot make a volume", [
             "volume",
             "create",
             `--label=${MARK}=${stack.name}`,
-            `--label=${VOLUME_ID}=${id}`,
+            `--label=${MADE_BY}=up`,
             `${stack.name}_${data}`,
           ]);
         }
@@ -504,10 +550,10 @@ export async function up(
         await until("postgres", id, 180, async () =>
           (await inside(id, DATABASE_READY)).startsWith("1"),
         );
-        if (settings.creating_database) {
-          delete settings.creating_database;
-          writeSettings(env, home, settings);
-        }
+        // Before the first table: from now on this volume is never started over.
+        await ask(engine!, "Cannot mark the database as ready", [
+          ...["exec", "--user=postgres", id, "sh", "-c", MARK_READY],
+        ]);
         return "Postgres runs";
       });
 
@@ -523,6 +569,7 @@ export async function up(
       await step("Prepare the database", async () => {
         const old = own("migrate");
         if (old) await remove(engine!, old);
+        recheck("migrate");
         const { args: options, image, command } = container("migrate", plan);
         // Not cut off by Ctrl-C: it ends by itself, and the API starts only after a full run.
         await ask(
@@ -537,20 +584,22 @@ export async function up(
       await step("Start the API", async () => {
         const id = await start("api");
         await until("api", id, 90, () => answers("api", settings));
-        return `The API answers on http://127.0.0.1:${settings.api_port}`;
+        return `The API answers on ${apiAddress(settings)}`;
       });
-    } else
-      await step("Ask the API", async () => {
-        await until("api", own("api")!.id, 30, () => answers("api", settings));
-        return `The API answers on http://127.0.0.1:${settings.api_port}`;
-      });
+    }
 
     await step("Start the approvals app", async () => {
-      const id = same("web") && core ? own("web")!.id : await start("web");
-      await until("web", id, 90, () => answers("web", settings));
+      if (!app)
+        await until("web", await start("web"), 90, () =>
+          answers("web", settings),
+        );
       return `The approvals app answers on ${appAddress(settings)}`;
     });
 
+    if (saved && saved.api_port !== settings.api_port)
+      print(
+        `The API has another port now. MCP clients and the Claude Code hook still use the old one: run ${command("uninstall")}, then ${command("init")} (and hook uninstall, then hook install).`,
+      );
     print("Consent Layer runs. Next:");
     print(`  Make your passkey:           ${command("enroll")}`);
     print(`  Protect your MCP servers:    ${command("init")}`);
@@ -594,13 +643,16 @@ export async function up(
       if (!now.includes("api"))
         print("The API does not run: until it does, only reads run.");
     }
+    if (unsaved)
+      print(
+        "The ports and origins of before are still saved. If you gave new ones, give them again.",
+      );
     print(
       `Next: ${stopped ? "to go on" : "correct that, then"} run ${commandIsThere ? command("up") : "npx consent-layer up"}${now?.length ? `, or stop everything: ${command("down")}` : ""}`,
     );
     return stopped ? ABORTED_EXIT : 1;
   } finally {
-    for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-      process.off(name, onSignal);
+    ignore();
     unlock?.();
   }
 }
@@ -615,6 +667,36 @@ async function stillRuns(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * A file that `up` puts next to Postgres's own when the database answers for the first time. It is
+ * in the volume, so it goes where the data goes, also through a backup.
+ */
+const READY = "/var/lib/postgresql/data/consent-layer.ready";
+const MARK_READY = `test -e ${READY} || echo 1 | dd of=${READY} conv=fsync 2>/dev/null`;
+
+/**
+ * Whether Postgres's first start on this volume was cut off, which leaves files without a database.
+ * Only a clear "never" counts, and never for a database that has checkpoints.
+ */
+async function neverReady(engine: Engine, plan: Plan): Promise<boolean> {
+  if (statSync(plan.files[AUDIT_LOG]!).size > 0) return false;
+  const { name, images } = plan.stack;
+  const { status, stdout } = await engine.run([
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network=none",
+    `--name=${name}-check`,
+    `--label=${MARK}=${name}`,
+    `--mount=type=volume,src=${name}_${PG_DATA},dst=${dirname(READY)},readonly`,
+    "--entrypoint=sh",
+    images.postgres,
+    "-c",
+    `ls -A ${dirname(READY)} >/dev/null && if test -e ${READY}; then echo used; else echo never; fi`,
+  ]);
+  return status === 0 && stdout.trim() === "never";
 }
 
 /** Docker has no mount option for the SELinux label that lets a container read a file. */
@@ -648,6 +730,7 @@ async function checkMount(
       "--rm",
       "--pull=never",
       "--network=none",
+      `--name=${plan.stack.name}-check`,
       `--label=${MARK}=${plan.stack.name}`,
       ...confined(plan),
       bind(plan, path, "/etc/consent-layer/mount-check"),

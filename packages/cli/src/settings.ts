@@ -53,14 +53,6 @@ export const Settings = z.strictObject({
     z.enum(FILE_VARIABLES),
     z.string().refine(isAbsolute, "a full path"),
   ),
-  /**
-   * The label of a database volume in which Postgres has not been ready even once. Its first start
-   * can be cut off, which leaves a server without a database. `up` then starts that volume over.
-   */
-  creating_database: z
-    .string()
-    .regex(/^[0-9a-f]{32}$/)
-    .optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 

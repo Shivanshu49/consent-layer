@@ -123,7 +123,7 @@ jobs:
       - run: node --test --test-reporter=spec flow.mjs
         env:
           RESTART_DOCKER: ${{ matrix.engine == 'docker' && '1' || '' }}
-      - run: node --test --test-reporter=spec interrupt.mjs kill.mjs
+      - run: node --test --test-reporter=spec interrupt.mjs kill.mjs trouble.mjs
 
   installer:
     name: Installer (${{ matrix.os }})

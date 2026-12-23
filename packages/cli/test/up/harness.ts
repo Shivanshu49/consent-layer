@@ -26,6 +26,8 @@ export const stack = JSON.parse(
 ) as { name: string };
 export const TARBALL = join(HERE, `${PART}.tgz`);
 const VOLUMES = [`${stack.name}_pgdata`, `${stack.name}_redisdata`];
+/** What `up` puts next to Postgres's files when the database answers for the first time. */
+export const READY = "/var/lib/postgresql/data/consent-layer.ready";
 const REAL = ["consent-layer_pgdata", "consent-layer_redisdata"];
 export const SERVICES = ["postgres", "redis", "api", "web"];
 

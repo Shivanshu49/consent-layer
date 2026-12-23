@@ -17,6 +17,9 @@ import {
   lock,
   makeKeyDirectory,
   answers,
+  apiAddress,
+  onInterrupt,
+  ownNetwork,
   appAddress,
   remove,
   grace,
@@ -25,9 +28,9 @@ import {
   type Program,
 } from "./stack.js";
 
-function savedEngine(env: NodeJS.ProcessEnv, home: string) {
+function savedSettings(env: NodeJS.ProcessEnv, home: string) {
   try {
-    return readSettings(env, home)?.engine;
+    return readSettings(env, home);
   } catch {
     // `down` must work without it. What is wrong with it was said before.
     return undefined;
@@ -57,6 +60,14 @@ export async function down(
   }
   let unlock: (() => void) | undefined;
   let problems = 0;
+  const saved = savedSettings(env, home);
+  const ignore = onInterrupt(
+    () =>
+      print(
+        "down goes on, so that nothing is left half stopped. Press Ctrl-C again to stop at once.",
+      ),
+    () => print(`Stopped at once. See what runs: ${command("status")}`),
+  );
   try {
     const found = await find(env);
     const keys = keyDirectory(env, home);
@@ -69,10 +80,12 @@ export async function down(
         problems++;
       }
     }
-    if (found.docker.state === "stopped" && savedEngine(env, home) !== "podman")
+    if (found.docker.state === "stopped" && saved?.engine !== "podman") {
       print(
         "Docker is not running. If Consent Layer is in Docker, it starts again with Docker: start Docker, then run down.",
       );
+      if (saved) problems++;
+    }
     let any = false;
     for (const engine of ready(found)) {
       const mine = (await containers(engine)).filter(isOurs(stack));
@@ -98,15 +111,23 @@ export async function down(
       const [database] = byName("postgres").filter(runs);
       const last = [...byName("redis"), ...byName("postgres")];
       const apiRan = byName("api").some(runs);
+      const ourNetwork = await ownNetwork(engine, stack).catch(() => false);
       await end(mine.filter((c) => !last.includes(c)));
       // Only now is the answer final: nothing can report a result any more.
-      if (apiRan) await reportCalls(engine, database, print);
+      if (database || apiRan)
+        await reportCalls(engine, database, print, apiRan);
       await end(byName("redis"));
       await end(byName("postgres"));
-      await engine.run(["network", "rm", stack.name]);
+      if (ourNetwork) await engine.run(["network", "rm", stack.name]);
     }
     if (problems) {
       print(`Not everything was stopped. Run ${command("down")} again.`);
+      return 1;
+    }
+    if (!any && saved && (await answers("api", saved))) {
+      print(
+        `Docker and Podman show no containers of Consent Layer, but something answers on ${apiAddress(saved)}. It can be in another engine, or started from a checkout. down did not stop it.`,
+      );
       return 1;
     }
     print(
@@ -120,6 +141,7 @@ export async function down(
     print(`Not everything may be stopped. See ${command("status")}`);
     return 1;
   } finally {
+    ignore();
     unlock?.();
   }
 }
@@ -128,6 +150,7 @@ async function reportCalls(
   engine: Engine,
   database: Container | undefined,
   print: (line: string) => void,
+  apiRan: boolean,
 ) {
   const asked =
     database &&
@@ -142,7 +165,7 @@ async function reportCalls(
       { ms: 10_000 },
     ));
   if (asked?.status !== 0) {
-    print("Could not check whether a call was still running.");
+    if (apiRan) print("Could not check whether a call was still running.");
     return;
   }
   const calls = lines(asked.stdout);
@@ -201,14 +224,14 @@ export async function status(
     );
   let good = settings ? 0 : -1;
   for (const name of SERVICES) {
-    let says = up.includes(name) ? "runs" : "stopped";
     let ok = up.includes(name);
+    const it = each[chosen]?.find((c) => c.name === `${stack.name}-${name}`);
+    // Else it is paused, or stops and starts again and again.
+    let says = ok ? "runs" : it && runs(it) ? it.status : "stopped";
     if (ok && settings && (name === "api" || name === "web")) {
       ok = await answers(name, settings);
       const where =
-        name === "api"
-          ? `http://127.0.0.1:${settings.api_port}`
-          : appAddress(settings);
+        name === "api" ? apiAddress(settings) : appAddress(settings);
       says = ok
         ? `answers on ${where}`
         : `runs, but does not answer on ${where}. Its messages: ${kind} logs ${stack.name}-${name}`;
@@ -219,13 +242,13 @@ export async function status(
   if (good === SERVICES.length) return 0;
   if (kind && found[kind].state === "stopped")
     print(
-      `${TITLE[kind]} is not running. Start it: Docker then starts Consent Layer again by itself.`,
+      `${TITLE[kind]} is not running. Start it: Consent Layer starts with it, unless you had stopped it with down.`,
     );
   else if (!up.length) {
     print(`Consent Layer is stopped. Start it: ${command("up")}`);
     if (kind === "podman")
       print(
-        "Podman does not start it by itself after a restart of the computer.",
+        "Podman does not start it by itself after a restart of the computer. It can also stop it when you log out: loginctl enable-linger prevents that.",
       );
   } else print(`Not everything works. Run ${command("up")}`);
   if (!up.includes("api")) print("Until the API runs, only reads run.");
