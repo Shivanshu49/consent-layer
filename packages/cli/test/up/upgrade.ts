@@ -404,7 +404,7 @@ void step("the restore steps bring it back, as the docs say", async () => {
   const backup = join(keys(), "backups", backups()[0]!);
   // Something else uses the volume: no second server.
   const user = `${stack.name}-user`;
-  engine("run", "--detach", `--name=${user}`, "--network=none", "--entrypoint=sleep", `--mount=type=volume,src=${PGDATA},dst=/v,readonly`, OLD_POSTGRES, "600"); // prettier-ignore
+  engine("run", "--detach", `--name=${user}`, "--network=none", "--entrypoint=sleep", "--tmpfs=/var/lib/postgresql/data", `--mount=type=volume,src=${PGDATA},dst=/v,readonly`, OLD_POSTGRES, "600"); // prettier-ignore
   const used = await steps(backup);
   assert.equal(used.code, 1, used.out);
   assert.ok(used.out.includes(`Stop this first, it uses the data: ${user}`), used.out); // prettier-ignore

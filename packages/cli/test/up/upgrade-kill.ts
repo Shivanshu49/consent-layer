@@ -85,37 +85,49 @@ POINTS.forEach(({ line, container, crash = [] }, i) => {
   if (i % shards !== shard - 1) return;
   const name = `${line.trim()}${container ? `, ${container}` : ""}${crash.length ? `, and ${crash.join(" and ")}` : ""}`; // prettier-ignore
   void step(`killed at: ${name}`, async () => {
-    backToOld();
-    assert.deepEqual([contents(PGDATA), contents(REDISDATA)], files);
+    // Some containers run for a tenth of a second. If it was gone before the kill, `up` was further.
+    const inTime = () =>
+      !container ||
+      out.split("\n").findLast((it) => /^ {2}ok | {6}Wrote /.test(it))?.startsWith(line); // prettier-ignore
+    let out = "";
     let killed = false;
-    const { out } = await typed(
-      TAKE_OVER,
-      process.execPath,
-      [unpacked(), "up", "--engine", KIND],
-      (said, kill) => {
-        if (killed || !said.startsWith(line)) return;
-        killed = true;
-        const now = () => {
-          kill("SIGKILL");
-          for (const it of crash) spawnSync(KIND, ["kill", "-s", "KILL", named(it)]); // prettier-ignore
-        };
-        if (!container) return now();
-        const end = Date.now() + 20_000;
-        const timer = setInterval(() => {
-          const state = spawnSync(
-            KIND,
-            ["inspect", "--format={{.State.Status}}", named(container)],
-            { encoding: "utf8" },
-          );
-          if (state.stdout.trim() !== "running" && Date.now() < end) return;
-          clearInterval(timer);
-          now();
-        }, 30);
-      },
-    );
+    let tries = 0;
+    let timer: NodeJS.Timeout | undefined;
+    do {
+      assert.ok(tries++ < 6, `never killed in time: ${out}`);
+      killed = false;
+      backToOld();
+      assert.deepEqual([contents(PGDATA), contents(REDISDATA)], files);
+      ({ out } = await typed(
+        TAKE_OVER,
+        process.execPath,
+        [unpacked(), "up", "--engine", KIND],
+        (said, kill) => {
+          if (killed || !said.startsWith(line)) return;
+          killed = true;
+          const now = () => {
+            kill("SIGKILL");
+            for (const it of crash) spawnSync(KIND, ["kill", "-s", "KILL", named(it)]); // prettier-ignore
+          };
+          if (!container) return now();
+          const end = Date.now() + 20_000;
+          timer = setInterval(() => {
+            const state = spawnSync(
+              KIND,
+              ["inspect", "--format={{.State.Status}}", named(container)],
+              { encoding: "utf8" },
+            );
+            if (state.stdout.trim() !== "running" && Date.now() < end) return;
+            clearInterval(timer);
+            now();
+          }, 30);
+        },
+      ));
+      clearInterval(timer);
+      await until("its engine commands to end", () => !orphans());
+    } while (!inTime());
     assert.ok(killed, out);
     assert.doesNotMatch(out, /Consent Layer runs/);
-    await until("its engine commands to end", () => !orphans());
 
     if (i < UNTOUCHED)
       assert.deepEqual([contents(PGDATA), contents(REDISDATA)], files);
