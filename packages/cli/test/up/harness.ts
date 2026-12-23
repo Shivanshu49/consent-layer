@@ -133,6 +133,11 @@ export function run(
   watch?: (line: string, kill: (signal: NodeJS.Signals) => void) => void,
   extra: NodeJS.ProcessEnv = {},
 ): Promise<Ended> {
+  // Else `up` takes the default ports: those of your real installation.
+  assert.ok(
+    env.API_PORT ?? existsSync(join(keys(), "settings.json")),
+    "this test has no ports of its own",
+  );
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       cwd: home,

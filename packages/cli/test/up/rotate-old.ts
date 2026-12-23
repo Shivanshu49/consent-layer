@@ -8,7 +8,6 @@ import {
   cl,
   engine,
   keys,
-  later,
   rows,
   stack,
   step,
@@ -75,7 +74,6 @@ void step(
     const second = await cut(`${TAKE_OVER}\nrotate`, 0, "setup", "--rotate", "postgres-app.password"); // prettier-ignore
     assert.equal(second.code, 0, second.out);
     assert.match(second.out, /ok {2}Made a backup and checked it[^]*Finishing the rotation of postgres\.password/); // prettier-ignore
-    later();
     agree();
     await newWorks(before);
   },
