@@ -14,6 +14,7 @@ import {
   test,
   ulid,
   virtualAuthenticator,
+  command,
 } from "./helpers";
 
 // Written as code points, never typed raw: a raw bidi control or look-alike in source is a hazard.
@@ -88,7 +89,7 @@ test("the oldest waiting action is in focus: preview, why, expiry, Deny left and
   const older = await proposeHeld();
   const newer = await proposeHeld();
   await page.goto("/");
-  await expect(card(page)).toContainText(`pnpm consent:approve ${older}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${older}`);
   await expect(page.getByText("2 waiting")).toBeVisible();
   await expect(
     card(page).getByRole("heading", { name: "mail.send" }),
@@ -137,14 +138,14 @@ test("the oldest waiting action is in focus: preview, why, expiry, Deny left and
     card(page).getByRole("button", { name: "Copied" }),
   ).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    `pnpm consent:approve ${older}`,
+    `${command("approve")} ${older}`,
   );
 
   // The queue: picking one puts it in focus and moves focus to it.
   const queue = page.getByRole("region", { name: "Also waiting" });
   await expect(queue.getByRole("button")).toHaveCount(1);
   await queue.getByRole("button").click();
-  await expect(card(page)).toContainText(`pnpm consent:approve ${newer}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${newer}`);
   await expect(
     card(page).getByRole("heading", { name: "mail.send" }),
   ).toBeFocused();
@@ -241,7 +242,7 @@ test("while a deny is on its way every Deny waits, and the card moves on only if
   const first = await proposeHeld();
   const second = await proposeHeld();
   await page.goto("/");
-  await expect(card(page)).toContainText(`pnpm consent:approve ${first}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${first}`);
   let releaseDeny = () => {};
   const held = new Promise<void>((resolve) => (releaseDeny = resolve));
   await page.route(`**/api/actions/${first}/deny`, async (route) => {
@@ -262,7 +263,7 @@ test("while a deny is on its way every Deny waits, and the card moves on only if
     .getByRole("region", { name: "Also waiting" })
     .getByRole("button")
     .click();
-  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${second}`);
   await expect(deny(page)).toHaveAttribute("aria-disabled", "true");
   await expect(deny(page)).not.toHaveAttribute("aria-busy", "true");
   await expectAccessible(page);
@@ -272,7 +273,7 @@ test("while a deny is on its way every Deny waits, and the card moves on only if
   await expect(page.getByText(DENIED, { exact: true }).first()).toBeVisible();
   await expect(page.getByText("1 waiting")).toBeVisible();
   // Still the one you picked: the card did not move under you.
-  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${second}`);
   await expect(deny(page)).not.toHaveAttribute("aria-disabled", "true");
   expect(sent).toEqual([`/api/actions/${first}/deny`]);
   expect((await action(first)).status).toBe("denied");
@@ -285,7 +286,7 @@ test("an action gone from the list whose read fails says so, never No longer wai
   await page.clock.install();
   const id = await proposeHeld();
   await page.goto("/");
-  await expect(card(page)).toContainText(`pnpm consent:approve ${id}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${id}`);
   await page.route(listRead, (route) => route.fulfill({ json: [] }));
   await page.route(`**/api/actions/${id}`, (route) =>
     route.fulfill({ status: 500, body: "Internal Server Error" }),
@@ -340,7 +341,7 @@ test("an action that stops waiting while on the card stays there, saying so, unt
   const first = await proposeHeld();
   const second = await proposeHeld();
   await page.goto("/");
-  await expect(card(page)).toContainText(`pnpm consent:approve ${first}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${first}`);
   // Denied in the terminal: the next read no longer lists it.
   expect((await approver("POST", `/actions/${first}/deny`)).status).toBe(200);
   await page.clock.runFor(5_000);
@@ -364,7 +365,7 @@ test("an action that stops waiting while on the card stays there, saying so, unt
   await expectAccessible(page);
 
   await card(page).getByRole("button", { name: "Next waiting action" }).click();
-  await expect(card(page)).toContainText(`pnpm consent:approve ${second}`);
+  await expect(card(page)).toContainText(`${command("approve")} ${second}`);
   await expect(
     card(page).getByRole("heading", { name: "mail.send" }),
   ).toBeFocused();

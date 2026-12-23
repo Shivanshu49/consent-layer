@@ -1,0 +1,31 @@
+# What the two images are built from (apps/api/Dockerfile, apps/web/Dockerfile), and nothing else:
+# no key, .env file, git history, test or build of yours is ever sent to the engine.
+*
+!LICENSE
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/api/
+!apps/web/
+!packages/core/
+!packages/cli/notices.ts
+
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/test
+**/e2e
+**/*.test.ts
+**/vitest*.config.ts
+**/playwright.config.ts
+**/.*
+**/*.key
+**/*.pub
+**/*.pem
+**/*.url
+**/*.password
+**/*.log
+**/consent.config.json*
+**/consent-layer

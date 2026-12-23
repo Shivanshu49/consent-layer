@@ -2,13 +2,11 @@ import {
   chmodSync,
   copyFileSync,
   cpSync,
-  readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
 import { build } from "esbuild";
+import { notices, packageFolders } from "./notices.ts";
 
 // The package ships everything in dist: leave nothing from an older build there.
 rmSync("dist", { recursive: true, force: true });
@@ -45,21 +43,8 @@ writeFileSync(
 copyFileSync("../../LICENSE", "dist/LICENSE");
 cpSync("../gateway/manifests", "dist/manifests", { recursive: true });
 
-// Include each bundled package's own licence. esbuild's legal comments alone can omit it.
-const libraries = new Map<string, string>();
-for (const input of Object.keys(metafile.inputs)) {
-  const dir = input.match(/^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//);
-  if (!dir || libraries.has(dir[1]!)) continue;
-  const license = readdirSync(dir[1]!).find((name) =>
-    /^licen[cs]e(\.\w+)?$/i.test(name),
-  );
-  if (!license) throw new Error(`Missing licence for ${dir[2]}`);
-  libraries.set(
-    dir[1]!,
-    `${dir[2]}\n\n${readFileSync(join(dir[1]!, license), "utf8")}`,
-  );
-}
+// esbuild's legal comments alone can omit a package's licence.
 writeFileSync(
   "dist/THIRD-PARTY-NOTICES.txt",
-  [...libraries.values()].sort().join("\n\n"),
+  notices(packageFolders(Object.keys(metafile.inputs))),
 );

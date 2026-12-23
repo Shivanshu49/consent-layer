@@ -3,11 +3,13 @@
   "compilerOptions": {
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true,
-    "noEmit": true
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": true
   },
   "include": [
     "src",
     "test",
+    "image.ts",
     "vitest.config.ts",
     "vitest.integration.config.ts",
     "drizzle.config.ts"

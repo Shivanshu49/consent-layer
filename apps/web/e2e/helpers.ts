@@ -17,6 +17,13 @@ import {
   test as base,
   expect,
 } from "@playwright/test";
+import { INSIDE } from "./images";
+
+/** How the texts name a command: in our images the installed one, as you run it on your machine. */
+export const command = (name: string) =>
+  process.env.E2E_IMAGES === "1"
+    ? `~/.config/consent-layer/bin/consent-layer ${name}`
+    : `pnpm consent:${name}`;
 
 /** A port free on loopback right now. */
 export function freePort(): Promise<number> {
@@ -72,6 +79,14 @@ export function gateway(
   return bearer("gateway", method, path, body);
 }
 
+const parse = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
 async function bearer(
   scope: TokenScope,
   method: "GET" | "POST",
@@ -86,7 +101,9 @@ async function bearer(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  return { status: res.status, body: await res.json().catch(() => null) };
+  const text = await res.text();
+  if (process.env.E2E_IMAGES === "1") expect(text).not.toMatch(INSIDE);
+  return { status: res.status, body: parse(text) };
 }
 
 /**
@@ -138,6 +155,20 @@ export const test = base.extend({
         ),
       );
     });
+    // From our images: no reply, script or page names what only exists in a container.
+    const inside: Promise<string[]>[] = [];
+    if (process.env.E2E_IMAGES === "1")
+      context.on("response", (res) => {
+        inside.push(
+          res.text().then(
+            (text) => {
+              const found = INSIDE.exec(text)?.[0];
+              return found ? [`${res.url()}: ${found}`] : [];
+            },
+            () => [], // A redirect, or the page has gone.
+          ),
+        );
+      });
     await use(context);
     // Each test owns its phone. Leaving one paired would disable the next test's terminal.
     for (const id of phones) {
@@ -145,6 +176,7 @@ export const test = base.extend({
       expect([200, 404]).toContain(reply.status);
       phones.delete(id);
     }
+    expect((await Promise.all(inside)).flat()).toEqual([]);
   },
 });
 

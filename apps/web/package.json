@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:images": "node e2e/build-images.ts && E2E_IMAGES=1 playwright test"
   },
   "dependencies": {
     "@consent-layer/core": "workspace:*",
@@ -26,6 +27,7 @@
     "@testcontainers/postgresql": "12.2.2",
     "@testcontainers/redis": "12.2.2",
     "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0"
+    "@types/react-dom": "^19.3.0",
+    "testcontainers": "12.2.2"
   }
 }
