@@ -1469,6 +1469,23 @@ describe("gateway: protected paths (built-in deny)", () => {
     expect(files.ran).toEqual([]);
   });
 
+  it("refuses a link to a protected file that the API, in its container, allowed", async () => {
+    const files = await fakeFiles();
+    symlinkSync(join(files.dir, ".env"), join(files.dir, "innocent.txt"));
+    const { agent, fake } = await connect([files.upstream], {
+      protectedPaths: files.protectedPaths,
+    });
+    fake.state.decideNext = "ALLOW";
+    const res = await agent.callTool({
+      name: "files__read_file",
+      arguments: { path: "innocent.txt" },
+    });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toContain("points at a .env file");
+    expect(files.ran).toEqual([]);
+    await eventually(() => expect(fake.calls.reports).toHaveLength(1));
+  });
+
   it("checks again right before a held action runs: a path swapped for a symlink to .env is refused", async () => {
     const files = await fakeFiles();
     const { agent, fake } = await connect([files.upstream], {
