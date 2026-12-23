@@ -34,6 +34,14 @@ const EVENTS = [
   "UserPromptSubmit",
 ];
 
+type Hooks = Record<
+  string,
+  {
+    matcher?: string;
+    hooks: { command: string; args?: string[]; onFailure?: string }[];
+  }[]
+>;
+
 let home: string;
 let keys: string;
 let settings: string;
@@ -119,7 +127,9 @@ it("shows the exact change and writes nothing without the typed word", async () 
   output = [];
   expect(await run("install")).toBe(0);
   expect(output.filter((l) => /^[+-] /.test(l))).toEqual(shown);
-  const lines = read().split("\n");
+  const lines = read()
+    .split("\n")
+    .map((line) => line.replace(/,$/, ""));
   for (const line of shown.filter((l) => l.startsWith("+")))
     expect(lines).toContain(line.slice(2));
   expect(output.join("\n")).toContain("other PreToolUse hooks");
@@ -276,12 +286,78 @@ it("refuses links, a change during review, a missing API and a stopped prompt", 
   expect(read()).toBe('{"theme":"dark"}\n');
 });
 
-it("masks a credential on a line the change touches", async () => {
-  const token = `ghp_${"a1B2".repeat(9)}`;
-  file(settings, `${JSON.stringify({ last: token }, null, 2)}\n`);
+it.each([
+  ["a known token", `ghp_${"a1B2".repeat(9)}`],
+  ["a key in a command", `echo ${"0123456789abcdef".repeat(4)}`],
+  ["a password in a URL", "http://me:hunter2hunter2@proxy.example:3128"],
+])("never shows %s on a line that only gets a comma", async (_, secret) => {
+  file(settings, `${JSON.stringify({ apiKeyHelper: secret }, null, 2)}\n`);
+  for (const word of ["install", "uninstall"]) {
+    expect(await run(word)).toBe(0);
+    expect(output.join("\n")).not.toContain("apiKeyHelper");
+    expect(output.join("\n")).not.toContain(secret);
+    expect(parsed().apiKeyHelper).toBe(secret);
+  }
+});
+
+it.each<[string, (hooks: Hooks) => void]>([
+  ["the PreToolUse entry is gone", (hooks) => delete hooks.PreToolUse],
+  [
+    "it no longer blocks when the check fails",
+    (hooks) => delete hooks.PreToolUse![0]!.hooks[0]!.onFailure,
+  ],
+  [
+    "it only sees some tools",
+    (hooks) => (hooks.PreToolUse![0]!.matcher = "Read"),
+  ],
+  ["another event's entry is gone", (hooks) => delete hooks.UserPromptSubmit],
+])("does not call the hook installed when %s", async (_, change) => {
+  file(settings, "{}\n");
   expect(await run("install")).toBe(0);
-  expect(output.join("\n")).not.toContain(token);
-  expect(parsed().last).toBe(token);
+  const edited = JSON.parse(read()) as { hooks: Hooks };
+  change(edited.hooks);
+  const text = JSON.stringify(edited);
+  writeFileSync(settings, text);
+  output = [];
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toContain("is incomplete");
+  expect(output.join("\n")).not.toContain("already");
+  expect(read()).toBe(text);
+  // The way out that it names.
+  expect(await run("uninstall")).toBe(0);
+  expect(await run("install")).toBe(0);
+  output = [];
+  expect(await run("install")).toBe(0);
+  expect(output).toEqual([`The hook is already in ${settings}.`]);
+});
+
+it("uninstall keeps another tool's handler that only names our files", async () => {
+  file(settings, "{}\n");
+  expect(await run("install")).toBe(0);
+  const edited = JSON.parse(read()) as { hooks: Hooks };
+  const script = edited.hooks.PreToolUse![0]!.hooks[0]!.args![0]!;
+  const others = [
+    { type: "command", command: "sha256sum", args: [script] },
+    { type: "command", command: "prettier ~/notes/claude-code.js" },
+  ];
+  edited.hooks.Stop = [{ hooks: others }];
+  writeFileSync(settings, JSON.stringify(edited));
+  expect(await run("uninstall")).toBe(0);
+  expect(parsed()).toEqual({ hooks: { Stop: [{ hooks: others }] } });
+  // It could be one of ours: install asks you to look, and says where.
+  output = [];
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toMatch(/under Stop .*may be/);
+});
+
+it("keeps CLAUDE_CONFIG_DIR in the entry, so the hook protects that folder", async () => {
+  env.CLAUDE_CONFIG_DIR = join(home, "elsewhere");
+  settings = join(home, "elsewhere", "settings.json");
+  expect(await run("install")).toBe(0);
+  const { hooks } = JSON.parse(read()) as { hooks: Hooks };
+  expect(hooks.PreToolUse![0]!.hooks[0]!.args).toContain(
+    `CLAUDE_CONFIG_DIR=${join(home, "elsewhere")}`,
+  );
 });
 
 it("takes install or uninstall only", async () => {

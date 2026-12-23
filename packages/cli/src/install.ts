@@ -22,6 +22,7 @@ import {
   secretsInConfig,
   serviceSecretFile,
   consentCommand,
+  installedCommand,
 } from "@consent-layer/core";
 import { httpConsentApi, mcpClientFiles } from "@consent-layer/gateway";
 import { z } from "zod";
@@ -80,6 +81,12 @@ export const exists = (path: string) =>
 export const write = (path: string, body: string | Buffer) =>
   writeFileSync(path, body, { mode: 0o600, flag: "wx", flush: true });
 
+/** `init` runs from npx too, before anything is at the installed path. */
+const setupCommand = () =>
+  exists(installedCommand())
+    ? consentCommand("setup")
+    : "pnpm consent:setup in a checkout";
+
 export function privateDirectory(path: string) {
   const stat = lstatSync(path);
   if (
@@ -88,7 +95,7 @@ export function privateDirectory(path: string) {
     (process.platform !== "win32" && stat.mode & 0o077)
   )
     throw new InstallerError(
-      `Use a private key directory that you own. Run ${consentCommand("setup")}.`,
+      `Use a private key directory that you own. Run ${setupCommand()}.`,
     );
 }
 
@@ -267,7 +274,7 @@ export async function preflight({ env, home }: Terminal) {
     return { origin, settings: { api_url: url.data, policies, limits } };
   } catch {
     throw new InstallerError(
-      `Cannot read the active rules. Run ${consentCommand("setup")} and start the local API.`,
+      `Cannot read the active rules. Run ${setupCommand()} and start the local API.`,
     );
   }
 }

@@ -17,6 +17,7 @@ import {
   Ulid,
   approverSecretFile,
   consentCommand,
+  inPackage,
   forTerminal,
   isEntry,
   parseWebOrigins,
@@ -123,7 +124,7 @@ export function enrollmentLink(
     !origins.includes(parsed.origin)
   )
     throw new Error(
-      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (in .env, or exported in both), restart the API, then run ${consentCommand("enroll")}${path === "/pair" ? " --phone" : ""} again.`,
+      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (${inPackage ? "" : "in .env, or "}exported in both), restart the API, then run ${consentCommand("enroll")}${path === "/pair" ? " --phone" : ""} again.`,
     );
   if (
     !parsed ||

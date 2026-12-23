@@ -35,14 +35,15 @@ const INSTALLED_ONLY = new Map<string, Command>([
 ]);
 
 /**
- * Runs the npm package's command `argv`, whose own file is `file`. The exit code, or undefined when
- * the command has set process.exitCode itself.
+ * Runs the npm package's command `argv`, whose own file is `file`, started as `typed`. The exit
+ * code, or undefined when the command has set process.exitCode itself.
  */
 export async function runCommand(
   argv: string[],
   file: string,
   io: Terminal,
   platform: NodeJS.Platform = process.platform,
+  typed: string | undefined = process.argv[1],
 ): Promise<number | undefined> {
   const [name = "", ...args] = argv;
   if (name === "init" || name === "uninstall") return runInstaller(argv, io);
@@ -55,18 +56,18 @@ export async function runCommand(
       `  ${consentCommand("<command>")}`,
       `    ${[...INSTALLED_ONLY.keys()].join(", ")}`,
     ])
-      io.print(line);
+      io.print(forTerminal(line, 500));
     return 2;
   }
   if (platform === "win32") {
     io.print(`${name} is not supported on Windows yet. No files changed.`);
     return 1;
   }
-  if (!isInstalled(file, io.env, io.home)) {
+  if (!isInstalled(file, typed, io.env, io.home)) {
     io.print(`Not run. ${name} runs from its installed path only:`);
-    io.print(`  ${consentCommand(name)}`);
+    io.print(`  ${forTerminal(consentCommand(name), 500)}`);
     io.print(
-      "If you did run that one, it is a link, or its file has a second name (a hard link). Install it again.",
+      "Type that path, not a link to it. If you did, the file there is a link or has a second name (a hard link): install it again.",
     );
     return 1;
   }

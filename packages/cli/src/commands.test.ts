@@ -36,6 +36,7 @@ const run = (
       ask: () => Promise.reject(new Error("asked")),
     } satisfies Terminal,
     platform,
+    file,
   );
 
 it.each(FIXED_ONLY)("%s runs from the installed path only", async (name) => {

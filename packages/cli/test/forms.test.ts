@@ -22,6 +22,7 @@ import {
   pack,
   registry,
   serve,
+  terminal,
 } from "./pack.js";
 
 /** Exact versions (test/tools/package-lock.json). `pnpm test:integration` installs them first. */
@@ -133,6 +134,56 @@ describe.skipIf(process.platform === "win32")("the packed command", () => {
         ),
       );
   }, 60_000);
+
+  it("refuses a shortcut to the installed file or to its folder", async () => {
+    const dir = folder("shortcut");
+    symlinkSync(fixed, join(dir, "cl"));
+    symlinkSync(join(fixed, ".."), join(dir, "b"));
+    await refuses("approve", dir, join(dir, "cl"), "approve", "X");
+    await refuses("approve", dir, "sh", "-c", 'PATH="$PWD:$PATH" cl approve X');
+    await refuses("approve", dir, "b/consent-layer", "approve", "X");
+    // From its own folder it is the installed path.
+    await ok(join(fixed, ".."), "./consent-layer", "approve");
+  });
+
+  it("prints no escape sequence from the environment", async () => {
+    const file = join(folder("escape"), "consent-layer.mjs");
+    copyFileSync(fixed, file);
+    for (const args of [["approve"], []]) {
+      const { stdout } = await exec(node, [file, ...args], {
+        cwd: home,
+        env: { ...env, XDG_CONFIG_HOME: join(home, "\u001b[2Kx") },
+      });
+      expect(stdout).toContain("x/consent-layer/bin/consent-layer");
+      expect(stdout).not.toContain("\u001b");
+    }
+  });
+
+  it("init names the installed setup only when it is there", async () => {
+    const file = join(folder("init"), "consent-layer.mjs");
+    copyFileSync(fixed, file);
+    const init = async (at: string) => {
+      mkdirSync(join(at, ".cursor"), { recursive: true });
+      writeFileSync(
+        join(at, ".cursor/mcp.json"),
+        '{"mcpServers":{"notes":{"command":"notes"}}}',
+      );
+      // Nothing listens there: the API is off.
+      const result = await terminal("", node, [file, "init"], {
+        cwd: at,
+        env: { ...env, HOME: at, CONSENT_API_URL: "http://127.0.0.1:9" },
+      });
+      expect(result.code).toBe(1);
+      return result.stdout;
+    };
+    expect(await init(join(home, "fresh"))).toContain(
+      "Run pnpm consent:setup in a checkout and start the local API.",
+    );
+    expect(await init(home)).toContain(
+      "Run ~/.config/consent-layer/bin/consent-layer setup and start",
+    );
+    rmSync(join(home, ".cursor"), { recursive: true });
+  });
 
   it("refuses a symlink or a hard link to the packed file at the installed path", async () => {
     const other = join(home, "other");

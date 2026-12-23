@@ -35,7 +35,7 @@ Type `uninstall` when prompted, then restart your MCP clients.
 
 ## The other commands
 
-`approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`. Through `npx`, or from a copy or a link, they stop and print that path. Nothing in this version puts the file there yet: use the commands of a checkout (`pnpm consent:approve`) until `consent-layer up` does. They do not work on Windows yet.
+`approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`. Through `npx`, or from a copy or a link to the file or its folder, they stop and print that path. Nothing in this version puts the file there yet: use the commands of a checkout (`pnpm consent:approve`) until `consent-layer up` does. They do not work on Windows yet.
 
 They read no `.env` file. Set the variables below in your terminal instead.
 

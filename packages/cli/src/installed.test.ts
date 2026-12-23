@@ -26,8 +26,9 @@ beforeEach(() => {
   writeFileSync(packed, "the packed file");
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
-const installed = (file: string, env: NodeJS.ProcessEnv = {}) =>
-  isInstalled(file, env, home);
+/** `file` as node gets it: its real path is the program's own file. */
+const installed = (file: string, env: NodeJS.ProcessEnv = {}, typed = file) =>
+  isInstalled(file, typed, env, home);
 
 it("accepts only the regular file at the fixed path", () => {
   expect(installed(fixed)).toBe(false);
@@ -35,9 +36,20 @@ it("accepts only the regular file at the fixed path", () => {
   copyFileSync(packed, fixed);
   expect(installed(fixed)).toBe(true);
   expect(installed(packed)).toBe(false);
-  // The same file, reached through a link: its real path is the installed one.
-  symlinkSync(fixed, join(home, "shortcut"));
-  expect(installed(join(home, "shortcut"))).toBe(true);
+  // From the folder itself, and as a program that another one loads.
+  expect(installed(fixed, {}, `${dirname(fixed)}/../bin/consent-layer`)).toBe(
+    true,
+  );
+  expect(isInstalled(fixed, undefined, {}, home)).toBe(false);
+  expect(installed(fixed, {}, packed)).toBe(false);
+});
+
+it("refuses the installed file under another name, which rule 1c would not know", () => {
+  copyFileSync(packed, fixed);
+  symlinkSync(fixed, join(home, "cl"));
+  expect(installed(join(home, "cl"))).toBe(false);
+  symlinkSync(dirname(fixed), join(home, "b"), "dir");
+  expect(installed(join(home, "b", "consent-layer"))).toBe(false);
 });
 
 it("refuses a copy, a symlink and a hard link of the installed file", () => {
@@ -70,6 +82,8 @@ it("refuses a bin directory that is a link, and takes a linked config directory"
   renameSync(join(home, ".config"), join(home, "dotfiles"));
   symlinkSync(join(home, "dotfiles"), join(home, ".config"), "dir");
   expect(installed(fixed)).toBe(true);
+  // `cd` there and `./consent-layer`: node gives the real folder.
+  expect(installed(join(home, "dotfiles/consent-layer/bin/consent-layer"))).toBe(true); // prettier-ignore
 });
 
 it("follows XDG_CONFIG_HOME, as the key directory does", () => {

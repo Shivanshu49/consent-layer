@@ -365,12 +365,12 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 
 **PR 3b, the commands in the npm package (2026-12-23):**
 
-- `packages/cli/src/commands.ts` is the dispatcher. All but `init` and `uninstall` run only if `isInstalled()`: the file's real path is `<key directory>/bin/consent-layer` and it has one name (`nlink` 1). Else: not run, the path printed, exit 1. A new command goes into `INSTALLED_ONLY` unless you approve otherwise.
+- `packages/cli/src/commands.ts` is the dispatcher. All but `init` and `uninstall` run only if `isInstalled()`: the file's real path is `<key directory>/bin/consent-layer`, the path as typed (`process.argv[1]`) is that path and not a link to it (rule 1c does not know a shortcut's name), and it has one name (`nlink` 1). Else: not run, the path printed, exit 1. A new command goes into `INSTALLED_ONLY` unless you approve otherwise.
 - API command files export `main(argv)` and start with `if (isEntry(import.meta.url))`; `apps/api/src/cli.ts` lists them for the package. In the bundle every file has the same `import.meta.url`, so `isEntry` is always false there (`CONSENT_LAYER_PACKAGE`, set by `packages/cli/build.ts`).
 - A message never spells out `pnpm consent:…`: use core `consentCommand("approve")`, which prints the installed path in the package. `commands.test.ts` checks the tarball for leftovers.
 - The package reads no project `.env` and takes no default config from the current folder (`projectDirectory()` is undefined there).
 - `dist/package.json` ships beside the command: without it, a `"type": "commonjs"` in the user's home makes the file, which has no extension, do nothing.
-- `hook install` writes absolute `--env NAME=VALUE` pairs into the hook's arguments, so a project's Claude Code settings cannot move the keys. It uses the installer's `stage` and `applyChanges`.
+- `hook install` writes absolute `--env NAME=VALUE` pairs into the hook's arguments, so a project's Claude Code settings cannot move the keys. It uses the installer's `stage` and `applyChanges`. "Already installed" needs our handler under all five events, with no matcher, and `onFailure: "block"` on `PreToolUse`. The preview compares lines without their last comma, so a line that only gets one (and may hold a secret) is not shown.
 - `packages/cli/test/forms.test.ts` runs the packed file in every form of the PR 3a review. The tools are pinned in `packages/cli/test/tools` (its own `package-lock.json`, installed by `test:integration`, not part of the workspace). A missing tool fails the test.
 - **Next:** PR 4 (images). In container mode `consentCommand` prints the installed path too, and the app's `pnpm consent:*` texts follow.
 

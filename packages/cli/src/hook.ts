@@ -64,12 +64,32 @@ function added(settings: Settings, handler: object): Settings {
   return { ...settings, hooks };
 }
 
+type Handler = z.infer<typeof Handler>;
+
+/** A handler that `added` wrote, not another tool's that only names the file. */
+const runs = (handler: Handler, script: string) =>
+  handler.args?.[0] === script && handler.args[1] === "--config";
+
+/** Whether every event still has the hook, for every tool, and a failed check still blocks. */
+const complete = (settings: Settings, script: string) =>
+  EVENTS.every((event) =>
+    settings.hooks?.[event]?.some(
+      (group) =>
+        !group.matcher &&
+        group.hooks.some(
+          (h) =>
+            runs(h, script) &&
+            (event !== "PreToolUse" || h.onFailure === "block"),
+        ),
+    ),
+  );
+
 /** The settings without the handlers that run `script`, and without what only held them. */
 function removed(settings: Settings, script: string): Settings {
   const hooks = Object.entries(settings.hooks ?? {}).flatMap(
     ([event, groups]) => {
       const kept = groups.flatMap((group) => {
-        const others = group.hooks.filter((h) => !h.args?.includes(script));
+        const others = group.hooks.filter((h) => !runs(h, script));
         if (others.length === group.hooks.length) return [group];
         return others.length ? [{ ...group, hooks: others }] : [];
       });
@@ -155,24 +175,29 @@ async function change(
       `Cannot read the hooks in ${path}. Check its JSON. No files changed.`,
     );
   }
-  const handlers = Object.values(settings.hooks ?? {}).flatMap((groups) =>
-    groups.flatMap((group) => group.hooks),
+  const handlers = Object.entries(settings.hooks ?? {}).flatMap(
+    ([event, groups]) =>
+      groups.flatMap((group) => group.hooks.map((h) => ({ event, h }))),
   );
-  const ours = handlers.some((h) => h.args?.includes(script));
+  const ours = handlers.some(({ h }) => runs(h, script));
   // The docs' manual entry, or one from another key directory: two would check every call twice.
-  if (
-    handlers.some(
-      (h) =>
-        !h.args?.includes(script) &&
-        /\bclaude-code\.m?js\b/.test(JSON.stringify(h)),
-    )
-  )
+  const other = handlers.find(
+    ({ h }) =>
+      !runs(h, script) && /\bclaude-code\.m?js\b/.test(JSON.stringify(h)),
+  );
+  if (other && !(word === "uninstall" && ours))
     throw new InstallerError(
-      `${path} has a Consent Layer hook that this command did not add. Remove that entry yourself, then run this again.`,
+      `${path} has an entry under ${other.event} that names claude-code.js. It may be a Consent Layer hook that this command did not add. Remove that entry yourself, then run this again.`,
     );
   if (word === "install" && ours) {
-    print(`The hook is already in ${path}.`);
-    return 0;
+    if (complete(settings, script)) {
+      print(`The hook is already in ${path}.`);
+      return 0;
+    }
+    print(
+      `The hook in ${path} is incomplete, so some calls are not checked. Run ${consentCommand("hook uninstall")}, then ${consentCommand("hook install")}.`,
+    );
+    return 1;
   }
   if (word === "uninstall" && !ours) {
     print(`No Consent Layer hook in ${path}.`);
@@ -194,6 +219,10 @@ async function change(
             ...Object.entries({
               XDG_CONFIG_HOME: dirname(keys),
               ...movedFiles(env),
+              // The hook protects the folder of the settings it is in.
+              ...(env.CLAUDE_CONFIG_DIR && {
+                CLAUDE_CONFIG_DIR: dirname(path),
+              }),
               CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
             }).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
           ],
@@ -203,7 +232,10 @@ async function change(
   );
   const now = render(settings);
   print(`${missing ? "Create" : "Change"} ${path}:`);
-  for (const [op, line] of util.diff(now.split("\n"), next.split("\n")))
+  // Without the commas: a line that only gets one is no change, and may hold a secret.
+  const lines = (text: string) =>
+    text.split("\n").map((line) => line.replace(/,$/, ""));
+  for (const [op, line] of util.diff(lines(now), lines(next)))
     if (op) print(`${op < 0 ? "+" : "-"} ${line}`);
   if (now !== text)
     print(
