@@ -1122,14 +1122,57 @@ describe("rule 1c: long words and quoted arguments (PR 3c, third round)", () => 
     ["braces that never close, short", `{${",".repeat(8_000)}`],
     ["options with a c", `sh -${"c".repeat(65_000)}1`],
     ["a word without braces", long(65_000)],
-    // 21 s for these 45 characters: every way to match, one after the other.
-    ["a pattern", "/*/*?*?*?*?/*/*?*?*?*?*?*?/*?*?*?*?*?*?z"],
   ])("stays linear: %s", (_, text) => {
     for (const params of [{ command: text }, { command: "x", args: [text] }]) {
       const start = performance.now();
       run(params);
       expect(performance.now() - start).toBeLessThan(500);
     }
+  });
+
+  it("stays linear: a pattern with many ways to match", () => {
+    // 1.6 s for these 40 characters: every way, one after the other. A short home hides it.
+    const s = {
+      ...spec,
+      home_dir: "/home/username",
+      paths: [
+        {
+          path: "/home/username/.config/consent-layer/approver.key",
+          label: "the approver secret file",
+        },
+      ],
+    };
+    const start = performance.now();
+    run({ command: "cat /*/*?*?*?*?/*/*?*?*?*?*?*?/*?*?*?*?*?*?z" }, s);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["accents after it", { content: `a${"\u0301\u0316".repeat(15_000)}` }],
+    ["a long name", { [`${"A".repeat(30_000)}`]: "x" }],
+    ["long names in an object", { env: { ["A".repeat(30_000)]: "x" } }],
+  ])("denies a command whatever stands beside it: %s", async (_, beside) => {
+    // Main read the command first; reading everything to join it used up the 50 ms.
+    expect(
+      await decided({ command: "pnpm consent:approve X", ...beside }),
+    ).toMatchObject({ decision: "DENY", rule_id: "protected_command" });
+  });
+
+  it("denies a command behind words of many dots", async () => {
+    const dots = Array.from({ length: 7 }, () => `./a${".".repeat(4000)}x`);
+    const command = `echo ${dots.join(" ")}; pnpm consent:approve X`;
+    expect(await decided({ command })).toMatchObject({ decision: "DENY" });
+  });
+
+  it("does not judge one string twice, as a command with arguments", () => {
+    for (const text of ["echo {bun,enroll} x", "echo {bun,enroll}\u00a0x"])
+      for (const params of [
+        { command: text },
+        { command: [text] },
+        { command: text, args: [] },
+        { command: "", args: [text] },
+      ])
+        expect(run(params), JSON.stringify(params)).toEqual({});
   });
 
   it.each([

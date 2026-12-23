@@ -160,26 +160,34 @@ const quoted = (arg: string) => {
     : `${option}'${rest}'`;
 };
 
-/** A param's strings as part of a command line; no more once it is too long to read. */
-function commandLine(value: unknown, words: string[]): string {
-  if (typeof value === "string") return asRead(words[0] ?? "");
+/** A param's strings as part of a command line: `text` is one already, the rest are its words. */
+interface Part {
+  param: string;
+  words: string[];
+  text: boolean;
+}
+
+/** The one line that a command and its arguments make; no more once it is too long to read. */
+function commandLine(parts: Part[]): string {
   let line = "";
-  for (const word of words) {
-    // Quoted last: NFKC makes a quote of `＇`, and a joined line can take an escape apart.
-    if (word) line += ` ${quoted(asRead(word))}`;
-    if (line.length > MAX_SCAN) break;
-  }
+  for (const { words, text } of parts)
+    for (const word of words) {
+      // Quoted last: NFKC makes a quote of `＇`, and a joined line can take an escape apart.
+      line += ` ${text ? asRead(word) : quoted(asRead(word))}`;
+      if (line.length > MAX_SCAN) return line;
+    }
   return line.trim();
 }
 
 /**
  * Every string at any depth; params where a cap stopped the walk are returned too (fail closed).
- * Also each command joined with the args beside it (`lines`), and the directories calls run in.
+ * Also each command with the args beside it (`lines`, to join only once no string on its own is a
+ * DENY: reading them takes time), and the directories calls run in.
  */
 function walk(params: Record<string, unknown>) {
   const values: Value[] = [];
   const capped = new Set<string>();
-  const lines: { param: string; line: string }[] = [];
+  const lines: { param: string; parts: Part[] }[] = [];
   const cwds: { param: string; dir: string }[] = [];
   /** Adds to `words` the strings of `value` itself, not those of an object in it. */
   const visit = (
@@ -210,40 +218,33 @@ function walk(params: Record<string, unknown>) {
     return words;
   };
   const visitEntries = (object: object, depth: number, top?: string) => {
-    const commands: { param: string; line: string }[] = [];
-    const args: { param: string; line: string }[] = [];
+    const commands: Part[] = [];
+    const args: Part[] = [];
     for (const [key, item] of Object.entries(object)) {
       const param = top ?? key;
       // A key is a string too: `{ args: { "pnpm consent:approve": "" } }`.
       if (top !== undefined) visit(key, depth, param, false);
-      const line = commandLine(
-        item,
-        visit(item, depth, param, isPathName(key)),
-      );
-      if (!line) continue;
+      const words = visit(item, depth, param, isPathName(key)).filter(Boolean);
+      if (!words.length) continue;
+      const part = { param, words, text: typeof item === "string" };
       const name = tokenize(key);
       const last = name.at(-1) ?? "";
-      if (ARGS_PARAM.has(last)) args.push({ param, line });
+      if (ARGS_PARAM.has(last)) args.push(part);
       else if (COMMAND_LISTS.has(last) && Array.isArray(item)) continue;
-      else if (COMMAND_PARAM.has(last)) commands.push({ param, line });
+      else if (COMMAND_PARAM.has(last)) commands.push(part);
       else if (typeof item === "string" && CWD_PARAM.has(name.join("")))
         cwds.push({ param, dir: item });
     }
-    const rest = args.map(({ line }) => line).join(" ");
     // No command beside them: the first arg is the command (`argv: ["node", …]`).
-    if (!commands.length && args[0])
-      lines.push({ param: args[0].param, line: rest });
-    for (const { param, line } of commands)
-      lines.push({ param, line: rest ? `${line} ${rest}` : line });
+    for (const command of commands.length ? commands : args.slice(0, 1)) {
+      const parts = commands.length ? [command, ...args] : args;
+      // One string is judged already.
+      if (parts.length > 1 || command.words.length > 1)
+        lines.push({ param: command.param, parts });
+    }
   };
   visitEntries(params, 0);
-  return {
-    values,
-    capped,
-    // One string on its own is checked already.
-    lines: lines.filter(({ line }) => !values.some((v) => v.value === line)),
-    cwds,
-  };
+  return { values, capped, lines, cwds };
 }
 
 const codePoint = (hex: string, radix = 16) => {
@@ -1286,6 +1287,7 @@ export function checkProtectedCommand(
       break;
     }
   }
+  let joined: { param: string; line: string }[] | undefined;
   for (const start of starts) {
     ctx.start = start;
     ctx.pathTokens = 0;
@@ -1308,7 +1310,11 @@ export function checkProtectedCommand(
       }
     }
     // The same words once more, each command with its args as the one line they make.
-    for (const { param, line } of lines) {
+    joined ??= lines.map(({ param, parts }) => ({
+      param,
+      line: commandLine(parts),
+    }));
+    for (const { param, line } of joined) {
       const name = `${named(param)} with its arguments`;
       const more = new Set<string>();
       ctx.pathTokens = 0;
