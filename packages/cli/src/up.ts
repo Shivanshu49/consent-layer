@@ -302,7 +302,7 @@ export async function up(
       async () => {
         found = await find(env);
         makeKeyDirectory(keys, uid);
-        unlock = await lock(keys);
+        unlock = await lock(stack, ids.locks);
         saved = readSettings(env, home);
         engine = pick(found, options.data ?? saved?.engine);
         const other = found[engine.kind === "docker" ? "podman" : "docker"];

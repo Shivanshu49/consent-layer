@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -471,22 +472,45 @@ export function database(env: NodeJS.ProcessEnv, home: string) {
   return { owner: owner.user, name: owner.name };
 }
 
-/** One `up` or `down` at a time. The system frees this lock when the process ends, however it ends. */
-export async function lock(keys: string): Promise<() => void> {
-  const path = join(keys, "up.lock");
-  closeSync(openSync(path, "a", 0o600));
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path);
+/**
+ * Where the locks are: in your home directory as the system's user database has it. So no variable
+ * (HOME, XDG_CONFIG_HOME) gives a second lock for the same containers and volumes.
+ */
+export const locksDirectory = () =>
+  join(userInfo().homedir, ".local", "state", "consent-layer");
+
+/**
+ * One `up`, `down`, `setup --rotate` or `delete-data` at a time, for each user and stack. The system
+ * frees this lock when the process ends, however it ends. The file stays: removing it would let two in.
+ */
+export async function lock(
+  stack: Pick<Stack, "name">,
+  directory = locksDirectory(),
+): Promise<() => void> {
+  const path = join(directory, `${stack.name}.lock`);
+  const wrong = (error: unknown) =>
+    new StackError(
+      `Cannot use the lock file ${path} (${(error as Error).message}). Nothing is kept in it: remove it, then try again.`,
+    );
+  let db;
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    closeSync(openSync(path, "a", 0o600));
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(path);
+  } catch (error) {
+    throw wrong(error);
+  }
   try {
     db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
   } catch (error) {
     db.close();
     // 5 is SQLITE_BUSY.
-    throw new StackError(
-      (error as { errcode?: number }).errcode === 5
-        ? "Another up or down is running. Wait until it ends, or press Ctrl-C there."
-        : `Cannot use the lock file ${path} (${(error as Error).message}). Nothing is kept in it: remove it, then try again.`,
-    );
+    throw (error as { errcode?: number }).errcode === 5
+      ? new StackError(
+          "Another command is at work on Consent Layer (up, down, setup --rotate or delete-data). Wait until it ends, or press Ctrl-C there.",
+        )
+      : wrong(error);
   }
   return () => db.close();
 }
@@ -628,4 +652,6 @@ export interface Program {
   find?: typeof findEngines;
   uid?: number;
   gid?: number;
+  /** Only for the unit tests: where the lock is. */
+  locks?: string;
 }

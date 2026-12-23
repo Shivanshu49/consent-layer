@@ -75,7 +75,7 @@ export async function down(
     const found = await find(env);
     const keys = keyDirectory(env, home);
     makeKeyDirectory(keys, ids.uid ?? process.getuid!());
-    unlock = await lock(keys);
+    unlock = await lock(stack, ids.locks);
     for (const kind of KINDS) {
       const it = found[kind];
       if (it.state === "refused") {

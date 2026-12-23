@@ -207,9 +207,9 @@ export const RESERVED_FILE_NAMES: readonly string[] = [
   "forwarder.key",
   "vapid.key",
   "audit-checkpoints.log",
-  // The installed command's: what `up` remembers, and its lock.
+  // The installed command's: what `up` remembers, and what `delete-data` has begun to delete.
   "settings.json",
-  "up.lock",
+  "delete-data.json",
   ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
 ];
 

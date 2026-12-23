@@ -255,10 +255,7 @@ void step("up refuses while v0.1.0 runs, and changes nothing", async () => {
 const backups = () => readdirSync(join(keys(), "backups")).sort();
 void step("up takes it over after a checked backup", async () => {
   const files = readdirSync(keys(), { withFileTypes: true })
-    .filter(
-      (it) =>
-        it.isFile() && !["up.lock", "audit-checkpoints.log"].includes(it.name),
-    ) // prettier-ignore
+    .filter((it) => it.isFile() && it.name !== "audit-checkpoints.log") // prettier-ignore
     .map(({ name }) => [name, readFileSync(join(keys(), name), "utf8")]);
   const pristine = contents(PGDATA);
   let checked = "";
