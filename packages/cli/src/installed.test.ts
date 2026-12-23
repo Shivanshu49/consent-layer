@@ -3,6 +3,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -83,7 +84,9 @@ it("refuses a bin directory that is a link, and takes a linked config directory"
   symlinkSync(join(home, "dotfiles"), join(home, ".config"), "dir");
   expect(installed(fixed)).toBe(true);
   // `cd` there and `./consent-layer`: node gives the real folder.
-  expect(installed(join(home, "dotfiles/consent-layer/bin/consent-layer"))).toBe(true); // prettier-ignore
+  const real = realpathSync.native(fixed);
+  expect(real).toContain("dotfiles");
+  expect(installed(real)).toBe(true);
 });
 
 it("follows XDG_CONFIG_HOME, as the key directory does", () => {

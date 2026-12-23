@@ -147,7 +147,9 @@ it("adds the hook after the others, keeps every setting and its order, and saves
   expect(after.hooks!.Stop).toEqual([mine]);
   expect(after.hooks!.PreToolUse![0]).toEqual(mine);
   expect(read()).toMatch(/^\{\n {4}"zeta"/);
-  expect(statSync(settings).mode & 0o777).toBe(0o644);
+  // Windows has no such modes.
+  if (process.platform !== "win32")
+    expect(statSync(settings).mode & 0o777).toBe(0o644);
   const [dir] = clients();
   const runtime = join(keys, "clients", dir!);
   for (const event of EVENTS) {
@@ -175,7 +177,8 @@ it("adds the hook after the others, keeps every setting and its order, and saves
     api_url: "http://127.0.0.1:3001",
     policies: [{ id: "stop" }],
   });
-  expect(statSync(runtime).mode & 0o077).toBe(0);
+  if (process.platform !== "win32")
+    expect(statSync(runtime).mode & 0o077).toBe(0);
 
   output = [];
   expect(await run("install")).toBe(0);
