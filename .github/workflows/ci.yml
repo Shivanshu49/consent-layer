@@ -36,6 +36,32 @@ jobs:
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e
 
+  # Builds both images for amd64 and arm64, then runs the browser suite on the runner's own.
+  images:
+    name: Images (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
+      - run: pnpm test:images
+
   installer:
     name: Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

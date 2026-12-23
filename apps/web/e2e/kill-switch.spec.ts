@@ -10,14 +10,14 @@ import {
   signIn,
   test,
   virtualAuthenticator,
+  command,
 } from "./helpers";
 
 const SESSION = sessionFile("kill-switch");
 const bar = (page: Page) => page.getByRole("region", { name: "Kill switch" });
 const stop = (page: Page) =>
   page.getByRole("button", { name: "Stop everything" });
-const TERMINAL_ON =
-  "Couldn't turn the kill switch on. Try again, or run pnpm consent:kill-switch on in your terminal.";
+const TERMINAL_ON = `Couldn't turn the kill switch on. Try again, or run ${command("kill-switch on")} in your terminal.`;
 
 /** Page time stands still: a check runs only on load or when the test moves the clock. */
 async function pauseClock(page: Page) {
@@ -87,9 +87,7 @@ test.describe("signed in", () => {
     await expect(status).toBeFocused();
     expect(posts).toBe(1);
     await expectWordsAndIcon(page, "Kill switch on");
-    await expect(
-      bar(page).getByText("pnpm consent:kill-switch off"),
-    ).toBeVisible();
+    await expect(bar(page).getByText(command("kill-switch off"))).toBeVisible();
     await expect(page.getByRole("button", { name: /off/i })).toHaveCount(0);
     await expectAccessible(page);
 
@@ -97,7 +95,7 @@ test.describe("signed in", () => {
     await page.getByRole("button", { name: "Copy command" }).click();
     await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-      "pnpm consent:kill-switch off",
+      command("kill-switch off"),
     );
     expect(await cspViolations(page)).toEqual([]);
   });
@@ -126,7 +124,7 @@ test.describe("signed in", () => {
     await context.clearCookies();
     await stop(page).click();
     await expect(bar(page).getByRole("alert")).toHaveText(
-      "Your session ended. Run pnpm consent:kill-switch on in your terminal, then sign in again.",
+      `Your session ended. Run ${command("kill-switch on")} in your terminal, then sign in again.`,
     );
     await expectWordsAndIcon(page, "Kill switch off");
   });
@@ -460,7 +458,7 @@ for (const width of [390, 320]) {
           bar(page).getByText(/Agents can't run anything/),
         ).toBeVisible();
         await expect(
-          bar(page).getByText("pnpm consent:kill-switch off", { exact: true }),
+          bar(page).getByText(command("kill-switch off"), { exact: true }),
         ).toBeVisible();
       });
     }

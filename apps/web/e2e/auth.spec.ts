@@ -7,16 +7,15 @@ import {
   expectAccessible,
   test,
   virtualAuthenticator,
+  command,
 } from "./helpers";
 
 const ADDED =
   "Go back to your terminal and type activate to turn it on. You have 10 minutes. Then sign in here.";
-const USED =
-  "This link was used or has expired. Run pnpm consent:enroll for a new one.";
+const USED = `This link was used or has expired. Run ${command("enroll")} for a new one.`;
 const LINUX =
   "On Linux, the browser needs a passkey manager, such as Bitwarden, or Google Password Manager signed in to Chrome. Without one, Chrome asks only for a security key.";
-const NOT_ACTIVE =
-  "This passkey is not active yet: answer the question in the terminal where you ran pnpm consent:enroll, then sign in.";
+const NOT_ACTIVE = `This passkey is not active yet: answer the question in the terminal where you ran ${command("enroll")}, then sign in.`;
 
 test("an enrolment link's code leaves the address bar at once, and is spent only by the press", async ({
   page,
@@ -62,7 +61,7 @@ test("/enroll without a whole code says how to get one", async ({ page }) => {
   await page.goto("/enroll");
   await expect(
     page.getByText(
-      "To add a passkey, run pnpm consent:enroll in your terminal and open the link it shows.",
+      `To add a passkey, run ${command("enroll")} in your terminal and open the link it shows.`,
     ),
   ).toBeVisible();
   await expectAccessible(page);
@@ -70,7 +69,7 @@ test("/enroll without a whole code says how to get one", async ({ page }) => {
   await expect(page).toHaveURL(/\/enroll$/);
   await expect(
     page.getByText(
-      "This link is incomplete. Copy the whole link from your terminal and open it again, or run pnpm consent:enroll for a new one.",
+      `This link is incomplete. Copy the whole link from your terminal and open it again, or run ${command("enroll")} for a new one.`,
     ),
   ).toBeVisible();
   await expect(page.getByRole("button")).toHaveCount(0);
@@ -125,7 +124,7 @@ test("a cancelled passkey says so, and focus stays on the button", async ({
   await button.click();
   // A cancel and "no passkey for this address" look the same to the page.
   await expect(page.getByRole("main").getByRole("alert")).toHaveText(
-    "No passkey was used. If you don't have one for this address yet, run pnpm consent:enroll.",
+    `No passkey was used. If you don't have one for this address yet, run ${command("enroll")}.`,
   );
   // Under it, the browser's own reason, for whoever is debugging.
   await expect(page.getByText(/^NotAllowedError: \S/)).toBeVisible();

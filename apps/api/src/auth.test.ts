@@ -123,6 +123,34 @@ describe("hostAllowed (DNS rebinding)", () => {
       expect(hostAllowed(host, ORIGINS)).toBe(false);
     expect(hostAllowed(undefined, ORIGINS)).toBe(false);
   });
+
+  it("in our container also takes the app's container, by exactly one name and port", () => {
+    expect(hostAllowed("consent-layer-api:3001", ORIGINS)).toBe(false);
+    expect(hostAllowed("consent-layer-api:3001", ORIGINS, false)).toBe(false);
+    expect(hostAllowed("consent-layer-api:3001", ORIGINS, true)).toBe(true);
+    for (const container of [false, true]) {
+      for (const host of [
+        "consent-layer-api",
+        "consent-layer-api:3000",
+        "consent-layer-api:80",
+        "consent-layer-api.evil.com:3001",
+        "evil-consent-layer-api:3001",
+        "consent-layer-api:3001.evil.com",
+        "user@consent-layer-api:3001",
+        " consent-layer-api:3001",
+        "consent-layer-web:3000",
+        "consent-layer-postgres:5432",
+        "consent-layer-redis:6379",
+        "0.0.0.0:3001",
+        "evil.com",
+        "",
+        undefined,
+      ])
+        expect(hostAllowed(host, ORIGINS, container), host).toBe(false);
+      expect(hostAllowed("127.0.0.1:3001", ORIGINS, container)).toBe(true);
+      expect(hostAllowed("localhost:3000", ORIGINS, container)).toBe(true);
+    }
+  });
 });
 
 describe("authPathAllowed (Better Auth endpoints we use)", () => {
@@ -164,6 +192,7 @@ describe("authMiddleware (in front of every route)", () => {
     handler: () => Promise<void>,
     host = "127.0.0.1:3001",
     extra: Record<string, string> = {},
+    container = false,
   ) {
     const headers: Record<string, string> = {};
     const res = {
@@ -178,7 +207,7 @@ describe("authMiddleware (in front of every route)", () => {
       },
     };
     let nexted = false;
-    const middleware = authMiddleware(handler, ORIGINS, FORWARDER);
+    const middleware = authMiddleware(handler, ORIGINS, FORWARDER, container);
     middleware(
       {
         url,
@@ -193,6 +222,14 @@ describe("authMiddleware (in front of every route)", () => {
     return { res, headers, nexted: () => nexted };
   }
   const neverCalled = () => Promise.reject(new Error("must not be called"));
+
+  it("answers the app's container only when it is in our container too", () => {
+    const host = "consent-layer-api:3001";
+    const outside = run("/actions", neverCalled, host);
+    expect(outside.res.statusCode).toBe(421);
+    expect(outside.nexted()).toBe(false);
+    expect(run("/actions", neverCalled, host, {}, true).nexted()).toBe(true);
+  });
 
   it("passes other routes on, asking for no caching", () => {
     const r = run("/actions", neverCalled);

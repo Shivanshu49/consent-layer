@@ -1,3 +1,4 @@
+import { command } from "./command";
 import * as z from "zod/mini";
 import { ApiError, api, plain } from "./api";
 
@@ -130,8 +131,6 @@ export async function addPasskey(handle: string): Promise<void> {
 const CODES: Record<string, string> = {
   CHALLENGE_NOT_FOUND: "The passkey request expired. Try again.",
   AUTHENTICATION_FAILED: "Your passkey couldn't be verified. Try again.",
-  PASSKEY_NOT_FOUND:
-    "Consent Layer doesn't know this passkey. It may have been removed: run pnpm consent:enroll to add a new one.",
   FAILED_TO_VERIFY_REGISTRATION: "Your passkey couldn't be added. Try again.",
   PREVIOUSLY_REGISTERED:
     "This passkey is already added. Sign in with it instead.",
@@ -159,9 +158,11 @@ export function passkeyError(
     err instanceof DOMException &&
     err.name === "NotAllowedError"
   )
-    return "No passkey was used. If you don't have one for this address yet, run pnpm consent:enroll.";
+    return `No passkey was used. If you don't have one for this address yet, run ${command("enroll")}.`;
   if (err instanceof Unsupported)
     return "This browser can't use passkeys here. Use a current Chrome, Edge, Firefox or Safari.";
+  if (err instanceof ApiError && err.code === "PASSKEY_NOT_FOUND")
+    return `Consent Layer doesn't know this passkey. It may have been removed: run ${command("enroll")} to add a new one.`;
   if (err instanceof ApiError)
     return (err.code && CODES[err.code]) ?? err.reason;
   const dom = err instanceof DOMException ? DOM[err.name] : undefined;

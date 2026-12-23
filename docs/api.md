@@ -53,7 +53,7 @@ The API connects as a **runtime role** that owns nothing. It may read and write 
 
 **An older version refuses a newer database.** If a newer version of Consent Layer has migrated the database, the API stops at startup and changes nothing. Update Consent Layer, or restore the backup from before that update. All pending migrations run in one transaction: if one fails, the database stays as it was.
 
-**In Consent Layer's own container images** (from v0.2.0), a separate migration step (`apps/api/dist/consent-migrate.js`) does this work, and the API never migrates:
+**In Consent Layer's own [container images](./images.md)** (from v0.2.0), a separate migration step (`dist/consent-migrate.mjs` in the API's image) does this work, and the API never migrates:
 
 - Only the migration step gets `migration-database.url`. It creates the role that `database.url` names if it is missing (it sends Postgres the password's SCRAM hash, never the password), migrates, and grants that role its privileges. A role that exists is left as it is. A password with an invisible character or an unusual space is refused, because Postgres does not keep it as written.
 - Only one migration step runs at a time. A second one stops with "Another migration is running". The step can be run again at any time. If it dies halfway, run it to the end before you start the API, because the API's role may still lack rights on a new table.

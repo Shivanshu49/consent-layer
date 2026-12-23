@@ -6,6 +6,7 @@ import {
   raw,
   test,
   token,
+  command,
 } from "./helpers";
 
 test("pages carry a fresh nonce on every script and break no CSP rule", async ({
@@ -124,8 +125,7 @@ test("a normal fetch() with a JSON body reaches the API: it sends Content-Length
   const small = await post("x");
   expect(small.status).toBe(401);
   expect(JSON.parse(small.body)).toMatchObject({
-    message:
-      "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.",
+    message: `This enrolment link is invalid, used or expired. Run ${command("enroll")} for a new one.`,
   });
   const big = await post("x".repeat(100 * 1024));
   // The API's schema refuses a code that long (400), not the proxy's limit (413).

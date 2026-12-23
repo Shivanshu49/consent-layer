@@ -28,6 +28,17 @@
         "CI",
         "SCREENSHOT_DIR"
       ]
+    },
+    "test:images": {
+      "dependsOn": ["^build", "@consent-layer/gateway#build"],
+      "cache": false,
+      "passThroughEnv": [
+        "DOCKER_*",
+        "XDG_RUNTIME_DIR",
+        "TESTCONTAINERS_*",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "CI"
+      ]
     }
   }
 }

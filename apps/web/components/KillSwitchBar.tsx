@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../lib/command";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -17,17 +18,16 @@ import styles from "./KillSwitchBar.module.css";
 import { LiveRegion } from "./LiveRegion";
 
 const POLL_MS = 5_000;
-const OFF_COMMAND = "pnpm consent:kill-switch off";
-const ON_COMMAND = <code>pnpm consent:kill-switch on</code>;
-const TAP_FAILED = (
+const tapFailed = () => (
   <>
-    Couldn&apos;t turn the kill switch on. Try again, or run {ON_COMMAND} in
-    your terminal.
+    Couldn&apos;t turn the kill switch on. Try again, or run{" "}
+    <code>{command("kill-switch on")}</code> in your terminal.
   </>
 );
-const SESSION_ENDED = (
+const sessionEnded = () => (
   <>
-    Your session ended. Run {ON_COMMAND} in your terminal, then sign in again.
+    Your session ended. Run <code>{command("kill-switch on")}</code> in your
+    terminal, then sign in again.
   </>
 );
 
@@ -243,8 +243,8 @@ export function KillSwitchBar({
           : err instanceof ApiError &&
               err.status === 401 &&
               err.code !== "FORWARDER_MISMATCH"
-            ? SESSION_ENDED
-            : TAP_FAILED,
+            ? sessionEnded()
+            : tapFailed(),
       );
     } finally {
       taps.current += 1;
@@ -295,8 +295,8 @@ export function KillSwitchBar({
                 terminal:
               </p>
               <div className={styles.command}>
-                <code>{OFF_COMMAND}</code>
-                <CopyCommand command={OFF_COMMAND} />
+                <code>{command("kill-switch off")}</code>
+                <CopyCommand command={command("kill-switch off")} />
               </div>
             </>
           ) : (

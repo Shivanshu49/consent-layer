@@ -1,3 +1,4 @@
+import { command } from "./command";
 import { STATUS_WORDS } from "@consent-layer/core/action-words";
 import { HOOK_WAITING } from "@consent-layer/core/describe";
 import * as z from "zod/mini";
@@ -247,7 +248,7 @@ export const isActionId = (id: string) => ULID.test(id);
 /** The command that approves an action in the terminal. Only a ULID goes into it. */
 export function approveCommand(id: string): string {
   if (!ULID.test(id)) throw new Error("not an action id");
-  return `pnpm consent:approve ${id}`;
+  return command(`approve ${id}`);
 }
 
 /** GET /agents: the first 200 agents, sorted, and whether there are more. */

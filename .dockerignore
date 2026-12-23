@@ -1,0 +1,41 @@
+# What the two images are built from (apps/api/Dockerfile, apps/web/Dockerfile), and nothing else:
+# no .env file, git history, test or build of yours is sent to the engine, and no file named like a
+# key. The two folders below are copied into an image, so their files are listed.
+*
+!LICENSE
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/api/
+!apps/web/
+!packages/core/
+!packages/cli/notices.ts
+
+apps/web/public/*
+!apps/web/public/icon-*.png
+!apps/web/public/sw.js
+apps/api/drizzle/*
+!apps/api/drizzle/*.sql
+!apps/api/drizzle/meta/
+apps/api/drizzle/meta/*
+!apps/api/drizzle/meta/_journal.json
+
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/test
+**/e2e
+**/*.test.ts
+**/vitest*.config.ts
+**/playwright.config.ts
+**/.*
+**/*.key
+**/*.pub
+**/*.pem
+**/*.url
+**/*.password
+**/*.log
+**/consent.config.json*
+**/consent-layer

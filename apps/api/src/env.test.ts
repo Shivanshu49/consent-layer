@@ -478,6 +478,13 @@ describe("CONSENT_CONTAINER", () => {
     }
   });
 
+  it("listens on every address of the container, and only on this machine without the setting", () => {
+    expect(loadEnv(inContainer()).host).toBe("0.0.0.0");
+    expect(loadEnv(base()).host).toBe("127.0.0.1");
+    for (const env of [inContainer(), base()])
+      expect(loadEnv({ ...env, API_HOST: "127.0.0.3" }).host).toBe("127.0.0.3");
+  });
+
   it("is 1 or not set: anything else is refused", () => {
     for (const value of ["", "0", "true", "yes", " 1", "11"]) {
       expect(() => loadEnv({ ...base(), CONSENT_CONTAINER: value })).toThrow(

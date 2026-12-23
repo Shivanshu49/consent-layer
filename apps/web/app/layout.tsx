@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { connection } from "next/server";
 import type { ReactNode } from "react";
+import { commandPrefix } from "../lib/command";
 import "./tokens.css";
 import "./globals.css";
 
@@ -25,7 +26,7 @@ export default async function RootLayout({
   // Every page renders per request, so Next can put this request's CSP nonce on its scripts.
   await connection();
   return (
-    <html lang="en">
+    <html lang="en" data-command-prefix={commandPrefix()}>
       <body>{children}</body>
     </html>
   );

@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../../lib/command";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import * as z from "zod/mini";
@@ -326,14 +327,14 @@ export function PairForm() {
         <h1>Pair this phone</h1>
         {state === "missing" && (
           <p className={auth.lead}>
-            To pair this phone, run <code>pnpm consent:enroll --phone</code> in
+            To pair this phone, run <code>{command("enroll --phone")}</code> in
             your terminal and scan the QR code with this phone&apos;s camera.
           </p>
         )}
         {state === "incomplete" && (
           <p className={auth.lead}>
             This link is incomplete. Scan the QR code in your terminal again, or
-            run <code>pnpm consent:enroll --phone</code> for a new one.
+            run <code>{command("enroll --phone")}</code> for a new one.
           </p>
         )}
         {(state === "ready" || state === "pending" || state === "loading") && (
@@ -396,7 +397,7 @@ export function PairForm() {
             <>
               This link was used or has expired. Don&apos;t type any code in
               your terminal. Press Ctrl-C there, then run{" "}
-              <code>pnpm consent:enroll --phone</code> for a new one.
+              <code>{command("enroll --phone")}</code> for a new one.
             </>
           ) : (
             error

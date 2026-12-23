@@ -50,16 +50,21 @@ export function authLogLine(message: string, args: unknown[]): string {
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** What the app's container sends as Host: the API's name and port on the containers' network. */
+const CONTAINER_HOST = "consent-layer-api:3001";
 
 /**
  * DNS rebinding: a web page on evil.com that resolves to 127.0.0.1 reaches the API with
- * `Host: evil.com`. Only loopback names and the approvals app's own hostname are served.
+ * `Host: evil.com`. Only loopback names and the approvals app's own hostname are served, and in our
+ * container exactly the name the app's container uses.
  */
 export function hostAllowed(
   host: string | undefined,
   webOrigins: readonly string[],
+  container = false,
 ): boolean {
   if (!host) return false;
+  if (container && host === CONTAINER_HOST) return true;
   let hostname: string;
   try {
     const url = new URL(`http://${host}`);
@@ -152,11 +157,12 @@ export function authMiddleware(
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>,
   webOrigins: readonly string[],
   forwarderSecret: Buffer,
+  container = false,
 ) {
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const forwarded = checkForwarded(req.headers, forwarderSecret, webOrigins);
     if (forwarded) return reply(res, forwarded.status, forwarded.message);
-    if (!hostAllowed(req.headers.host, webOrigins))
+    if (!hostAllowed(req.headers.host, webOrigins, container))
       return reply(res, 421, "Unknown host");
     // Nothing the API answers (actions, the audit log, sessions) belongs in a cache.
     res.setHeader("cache-control", "no-store");

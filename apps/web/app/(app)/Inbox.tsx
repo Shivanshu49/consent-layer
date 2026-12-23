@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../../lib/command";
 import Link from "next/link";
 import { type Ref, use, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -324,7 +325,7 @@ export function Inbox() {
       )}
       {full && (
         <p className={styles.more}>
-          More are waiting: <code>pnpm consent:approve</code> lists them all.
+          More are waiting: <code>{command("approve")}</code> lists them all.
         </p>
       )}
       {phone && <NotificationsOn notifications={notifications} />}

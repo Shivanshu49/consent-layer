@@ -14,10 +14,10 @@ import {
   test,
   ulid,
   virtualAuthenticator,
+  command,
 } from "./helpers";
 
-const USED =
-  "This link was used or has expired. Don't type any code in your terminal. Press Ctrl-C there, then run pnpm consent:enroll --phone for a new one.";
+const USED = `This link was used or has expired. Don't type any code in your terminal. Press Ctrl-C there, then run ${command("enroll --phone")} for a new one.`;
 const DONE =
   "You have 5 minutes. Then sign in here with the passkey you just made.";
 
@@ -220,7 +220,7 @@ test("without a link, outside the Home Screen app: how to get one, nothing to pr
   await page.goto("/pair");
   await expect(
     page.getByText(
-      "To pair this phone, run pnpm consent:enroll --phone in your terminal and scan the QR code with this phone's camera.",
+      `To pair this phone, run ${command("enroll --phone")} in your terminal and scan the QR code with this phone's camera.`,
     ),
   ).toBeVisible();
   await expect(page.getByRole("button")).toHaveCount(0);
@@ -315,7 +315,7 @@ test("links for the other page: a computer's on /pair, a phone's on /enroll", as
   await pairButton(page).click();
   const refused = pageAlert(page);
   await expect(refused).toHaveText(
-    "This link adds a passkey on a computer. Open it in your computer's browser, or run pnpm consent:enroll --phone to pair a phone.",
+    `This link adds a passkey on a computer. Open it in your computer's browser, or run ${command("enroll --phone")} to pair a phone.`,
   );
   await expect(refused).toBeFocused();
   await expect(pairButton(page)).toHaveCount(0);

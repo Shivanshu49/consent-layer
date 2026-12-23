@@ -16,6 +16,7 @@ import {
   token,
   ulid,
   virtualAuthenticator,
+  command,
 } from "./helpers";
 
 // Written as code points, never typed raw: a raw bidi control or look-alike in source is a hazard.
@@ -27,8 +28,7 @@ const CYRILLIC_A = String.fromCharCode(0x430);
 const CANCELLED = "Cancelled or timed out. Try again.";
 const CLOCK =
   "Your phone's clock is more than 2 minutes off. Set date and time to automatic, then try again.";
-const repairText =
-  "Open the action on your paired phone. To pair this phone again, run pnpm consent:enroll --phone in your terminal and scan the code.";
+const repairText = `Open the action on your paired phone. To pair this phone again, run ${command("enroll --phone")} in your terminal and scan the code.`;
 const INCOMPLETE =
   "Couldn't load the full action. Approve stays off until it loads.";
 const TOO_LARGE =

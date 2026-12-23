@@ -44,6 +44,45 @@ describe("loadConfig", () => {
       );
   });
 
+  it("in our container also forwards to the API's container, by exactly one address", () => {
+    const api = "http://consent-layer-api:3001";
+    const container = { CONSENT_CONTAINER: "1" };
+    expect(loadConfig(env(container)).apiUrl.href).toBe(`${api}/`);
+    expect(
+      loadConfig(env({ ...container, CONSENT_API_URL: api })).apiUrl.origin,
+    ).toBe(api);
+    expect(
+      loadConfig(
+        env({ ...container, CONSENT_API_URL: "http://127.0.0.1:4001" }),
+      ).apiUrl.origin,
+    ).toBe("http://127.0.0.1:4001");
+    expect(() => loadConfig(env({ CONSENT_API_URL: api }))).toThrow(
+      "CONSENT_API_URL",
+    );
+    for (const url of [
+      `${api}/`,
+      `${api}/v1`,
+      "http://consent-layer-api",
+      "http://consent-layer-api:3000",
+      "https://consent-layer-api:3001",
+      "http://consent-layer-api.evil.com:3001",
+      "http://user:pw@consent-layer-api:3001",
+      "http://consent-layer-postgres:5432",
+      "http://localhost:3001",
+      "http://0.0.0.0:3001",
+      "http://10.0.0.5:3001",
+      "",
+    ])
+      expect(
+        () => loadConfig(env({ ...container, CONSENT_API_URL: url })),
+        url,
+      ).toThrow("CONSENT_API_URL must be http://consent-layer-api:3001: unset");
+    for (const value of ["", "0", "true"])
+      expect(() => loadConfig(env({ CONSENT_CONTAINER: value }))).toThrow(
+        "CONSENT_CONTAINER",
+      );
+  });
+
   it("validates CONSENT_WEB_ORIGINS as the API does", () => {
     expect(() =>
       loadConfig(env({ CONSENT_WEB_ORIGINS: "http://127.0.0.1:3000" })),

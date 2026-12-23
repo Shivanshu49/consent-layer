@@ -45,6 +45,7 @@
     "@testcontainers/redis": "12.2.2",
     "@types/pg": "^8",
     "drizzle-kit": "^0.31",
+    "esbuild": "0.28.2",
     "testcontainers": "12.2.2",
     "unplugin-swc": "^2.0.0"
   }

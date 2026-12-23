@@ -373,7 +373,6 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - `hook install` writes absolute `--env NAME=VALUE` pairs into the hook's arguments, so a project's Claude Code settings cannot move the keys. It uses the installer's `stage` and `applyChanges`. "Already installed" needs, under all five events and with no matcher, exactly the handler it would write now (`process.execPath`, our script and config, `onFailure: "block"` on `PreToolUse`, no other key); only its `--env` values may differ. The preview compares lines without their last comma, so a line that only gets one (and may hold a secret) is not shown.
 - `packages/cli/test/forms.test.ts` runs the packed file in every form of the PR 3a review. The tools are pinned in `packages/cli/test/tools` (its own `package-lock.json`, installed by `test:integration`, not part of the workspace). A missing tool fails the test.
 - **After PRs 12 to 14:** a path from a `CONSENT_*_FILE` variable comes only from core's getters (`secrets.ts`). They refuse a value that is not a full path below an existing folder, by the variable's name, because it may be a pasted key. So a path may be printed, the variable's raw value never. `packages/cli/test/pasted-key.test.ts` runs every program that reads one: add a new one to its table.
-- **Next:** PR 4 (images). In container mode `consentCommand` prints the installed path too, and the app's `pnpm consent:*` texts follow.
 
 | Package (tests only, `packages/cli/test/tools`) | Pinned  | Licence      | Maintenance (checked 2026-12-23)                                                                            |
 | ----------------------------------------------- | ------- | ------------ | ----------------------------------------------------------------------------------------------------------- |
@@ -381,3 +380,20 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 | `@yarnpkg/cli-dist`                             | 4.19.0  | BSD-2-Clause | The Yarn team's build of Yarn 4, for `yarn dlx`.                                                            |
 | `bun`                                           | 1.4.5   | MIT          | Oven, frequent releases (1.4.5 on 2026-11-19). Its install script fetches the binary for the platform.      |
 | `pnpm`                                          | 9.15.9  | MIT          | The workspace's own major version.                                                                          |
+
+**PR 4, container images (2026-12-23):** [docs/images.md](docs/images.md).
+
+- `apps/api/Dockerfile` and `apps/web/Dockerfile`, built from the repo root. `image.ts` in each app puts together what the image holds: the API is three esbuild bundles (no `node_modules`), the app is Next's standalone output. The build stage runs on the builder's own platform and the final stage has no `RUN`, so arm64 needs no emulator. Never add a `RUN` there, a build argument, or a package with a compiled add-on. `USER 0:0` stays before `WORKDIR`: Docker gives that folder to the user set before it (Podman gives it to root), and the image's user must not own its program files. Found by CI, the only place where the tests run with Docker.
+- `.dockerignore` is an allowlist. A new folder that a build needs has to be added there.
+- `CONSENT_CONTAINER` is read with core `inContainer` (`container.ts`, safe in the browser) and set only by the two Dockerfiles. It relaxes four rules: the listen address, `CONSENT_API_URL` (also exactly `http://consent-layer-api:3001`, its default there), `hostAllowed` (also exactly `consent-layer-api:3001`), and no migration by the API. Each has a test with and without it.
+- Keys are mounted one by one in `/etc/consent-layer` (`XDG_CONFIG_HOME=/etc` in the images).
+- **Messages in a container** name `~/.config/consent-layer/bin/consent-layer` (or `CONSENT_HOST_COMMAND`, accepted only in the form core's `shellPath` writes) and files by name only (core `shownPath`, `fileReason`). The app's texts use `command("...")` from `apps/web/lib/command.ts`: the page carries the prefix in `<html data-command-prefix>`, because the browser cannot read the app's environment.
+- **Next's build keys are `false` in the image** (`apps/web/image.ts`). A request with the preview key skips `proxy.ts` (no Host check, no CSP), and with one more header it uses up the server's memory (reproduced). Zeros do not help: they are as public as the random key. After a Next upgrade, the test in `images.spec.ts` must still pass.
+- `pnpm test:images` builds both images for both platforms from a copy with fake secrets in it, then runs the whole browser suite against them (`E2E_IMAGES=1`), and fails on any reply or log line with `pnpm` or a path inside the container. CI runs it on amd64 and on arm64.
+- Podman's `--read-only` leaves `/tmp` writable: `up` must add `--read-only-tmpfs=false`.
+- **Next:** PR 5 (`up`, `down`, `status`, `delete-data`).
+
+| Base image (by digest)                        | Licence                             | Maintenance (checked 2026-12-23)                                                                                |
+| --------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `gcr.io/distroless/nodejs24-debian13:nonroot` | Apache-2.0 (Node MIT, Debian's own) | Google's distroless project: Node.js 24.24.0 on Debian 13, no shell or package manager. amd64 and arm64.        |
+| `docker.io/library/node:24-bookworm-slim`     | MIT (Node), Debian's own            | Docker official image, build stage only: nothing of it is in our images. Node.js 24.24.0, published 2026-12-19. |

@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../../lib/command";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -58,7 +59,7 @@ export function SignInForm() {
       <div className={styles.stack}>
         <h1>Sign in</h1>
         <p className={styles.lead}>
-          Use the passkey you added with <code>pnpm consent:enroll</code>.
+          Use the passkey you added with <code>{command("enroll")}</code>.
         </p>
       </div>
       <div className={styles.stack}>
@@ -76,7 +77,7 @@ export function SignInForm() {
         {detail && <p className={styles.detail}>{detail}</p>}
       </div>
       <p className={styles.hint}>
-        No passkey yet? Run <code>pnpm consent:enroll</code> in your terminal
+        No passkey yet? Run <code>{command("enroll")}</code> in your terminal
         and open the link it shows. On a phone:{" "}
         <Link href="/pair">Pair this phone</Link>.
       </p>

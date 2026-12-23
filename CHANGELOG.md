@@ -22,6 +22,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [Container images](./docs/images.md) for the API (with the migration step) and the approvals app, for amd64 and arm64. They are not published yet, and the command that starts them comes next. They run as any user id on a read-only filesystem, without capabilities, a shell or a package manager. No key, password or token is inside. In them, messages name the command on your machine, never `pnpm` or a path in the container. `pnpm test:images` builds them and runs the whole browser suite against them.
 - The npm package has the terminal commands: `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check` and `hook`. [They run from `~/.config/consent-layer/bin/consent-layer` only](./docs/installer.md#the-commands-in-the-npm-package). Anywhere else they stop and print that path. `consent-layer up`, which puts the file there, comes later in v0.2.0. Not on Windows yet.
 - `hook install` adds the [Claude Code hook](./docs/claude-code.md#2-install-the-hook) to your settings. It shows the exact change, asks for a typed confirmation, saves a backup and keeps your other hooks. `hook uninstall` removes only that entry.
 - `pnpm consent:audit` checks the audit log in the terminal. It exits 1 and lists every problem if the check fails.

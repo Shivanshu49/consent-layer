@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../../lib/command";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import * as z from "zod/mini";
@@ -130,14 +131,14 @@ export function EnrollForm() {
         <h1>Add a passkey</h1>
         {state === "missing" && (
           <p className={styles.lead}>
-            To add a passkey, run <code>pnpm consent:enroll</code> in your
+            To add a passkey, run <code>{command("enroll")}</code> in your
             terminal and open the link it shows.
           </p>
         )}
         {state === "incomplete" && (
           <p className={styles.lead}>
             This link is incomplete. Copy the whole link from your terminal and
-            open it again, or run <code>pnpm consent:enroll</code> for a new
+            open it again, or run <code>{command("enroll")}</code> for a new
             one.
           </p>
         )}
@@ -182,7 +183,7 @@ export function EnrollForm() {
           {state === "used" ? (
             <>
               This link was used or has expired. Run{" "}
-              <code>pnpm consent:enroll</code> for a new one.
+              <code>{command("enroll")}</code> for a new one.
             </>
           ) : (
             error
