@@ -229,6 +229,8 @@ export async function up(
   let fromOld = false;
   /** Then: whether the database is migrated anyway. Undefined if nobody can tell. */
   let migrated: boolean | undefined = false;
+  /** And: whether its Postgres can have the new password of a rotation. */
+  let altered = false;
   /** The backup that this run made and checked. */
   let kept: string | undefined;
   const keys = keyDirectory(env, home);
@@ -331,17 +333,9 @@ export async function up(
         "rotate",
         `This makes a new password for the role ${role} of the database ${names.name}: in Postgres, in ${rotate} and in ${PASSWORDS[rotate]} (${keys}).${id ? " Consent Layer stops for a moment and starts again. Your data and the actions that wait stay." : ""}`,
       );
+      // Now, not just before the change: if both passwords are wrong, the next one repairs this one too.
+      begin(keys, rotate);
       agreed = true;
-    };
-    /** Only just before the change: if something fails until then, nothing has begun. */
-    const beginRotation = () => {
-      if (
-        rotate &&
-        rotate !== "redis.password" &&
-        !begun(keys).includes(rotate)
-      )
-        // prettier-ignore
-        begin(keys, rotate);
     };
 
     await step(
@@ -487,6 +481,7 @@ export async function up(
             fromOld = true;
             // v0.1.0 used it last, so it can go on. Else an `up` was killed, maybe after the migration.
             migrated = ours ? undefined : false;
+            altered = ours;
           }
         }
         return `Checked ${TITLE[engine.kind]} ${engine.version}, your data, keys and ports`;
@@ -561,7 +556,6 @@ export async function up(
     if (rotate && !volume(PG_DATA)) {
       await step("Replace the password", async () => {
         await agree();
-        beginRotation();
         for (const it of unfinished(keys)) replaceFiles(env, home, keys, it);
         return `Changed ${rotate} in your files. There is no database yet`;
       });
@@ -856,9 +850,7 @@ export async function up(
             check: async (copy) => {
               await agree(copy);
               // The copy takes what the files have now: your database gets the new one after the backup.
-              const names = new Set(unfinished(keys).map(({ name }) => name));
-              if (rotate && rotate !== "redis.password") names.add(rotate);
-              for (const name of names) {
+              for (const { name } of unfinished(keys)) {
                 const { password } = new URL(readSecretFile(PASSWORDS[name], plan.files[PASSWORDS[name]]!)); // prettier-ignore
                 await setPassword(engine!, copy, roleOf(name), decodeURIComponent(password), "commit"); // prettier-ignore
               }
@@ -898,12 +890,12 @@ export async function up(
       if (rotating())
         await step("Change the password", async () => {
           await agree(postgresId);
-          beginRotation();
           const all = unfinished(keys);
           for (const it of all) {
             print(`      Finishing the rotation of ${it.name}`);
             // The API of before has the old password: it must not start again.
             paused = [];
+            altered = true;
             await setPassword(engine!, postgresId, roleOf(it.name), it.password, "commit"); // prettier-ignore
             replaceFiles(env, home, keys, it);
           }
@@ -1015,12 +1007,14 @@ export async function up(
         migrated,
         paused,
         saved,
-        rotating: begun(keys).length > 0,
+        altered: altered && begun(keys).length > 0,
       }))
         print(line);
     for (const name of begun(keys))
       print(
-        `The rotation of ${name} has begun: Postgres can have the new password already. Only ${command("up")} or ${command(`setup --rotate ${name}`)} finishes it. Do not change that password or start v0.1.0 before that.`,
+        fromOld && !altered
+          ? `The rotation of ${name} has begun, but your database does not have the new password yet. ${command("up")} finishes it.`
+          : `The rotation of ${name} has begun: Postgres can have the new password already. Only ${command("up")} or ${command(`setup --rotate ${name}`)} finishes it. Do not change that password or start v0.1.0 before that.`,
       );
     if (kept) print(`The backup from before the change: ${kept}`);
     // Without an engine nothing is known about what runs.
@@ -1053,14 +1047,14 @@ async function goBack(
     migrated,
     paused,
     saved,
-    rotating,
+    altered,
   }: {
     fromOld: boolean;
     migrated: boolean | undefined;
     paused: Container[];
     saved: Settings | undefined;
     /** Postgres can have another password than the files. */
-    rotating: boolean;
+    altered: boolean;
   },
 ): Promise<string[]> {
   try {
@@ -1076,7 +1070,7 @@ async function goBack(
       const order = lastOnes(stack);
       mine.sort((a, b) => order(a) - order(b));
       for (const it of mine) await remove(engine, it);
-      if (rotating) return [];
+      if (altered) return [];
       return [
         "Your data is as it was, and v0.1.0 can use it again: run pnpm infra:up in its checkout, then start its API and app.",
       ];

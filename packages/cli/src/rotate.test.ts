@@ -336,10 +336,11 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
     expect(its.out()).toContain("a bad backup");
     expect([...volume.roles]).toEqual(roles);
     expect(its.files("postgres.password", "migration-database.url")).toEqual(files); // prettier-ignore
-    // Nothing has begun, so v0.1.0 can go on.
-    expect(next()).toEqual([]);
+    // It has begun, but only the copy has the new one: v0.1.0 can go on.
+    expect(next()).toEqual(["postgres.password.next"]);
     expect(its.out()).toContain("v0.1.0 can use it again");
-    expect(its.out()).not.toContain("has begun");
+    expect(its.out()).toContain("does not have the new password yet");
+    expect(its.out()).not.toMatch(/Do not .*start v0\.1\.0/);
 
     // Cut off after Postgres has it: from now on the files of v0.1.0 are wrong.
     its.machine.before = (call, input) => {
@@ -370,6 +371,24 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
     const checked = calls.findIndex((call) => call.includes("pg_restore"));
     expect(checked).toBeGreaterThan(-1);
     expect(real).toBeGreaterThan(checked);
+    agrees();
+  });
+
+  it("repairs both passwords of v0.1.0, one after the other", async () => {
+    its.machine.containers = [];
+    const volume = its.machine.volumes.get(PG)!;
+    volume.labels = { "com.docker.compose.project": NAME };
+    its.machine.volumes.get(`${NAME}_redisdata`)!.labels = volume.labels;
+    volume.files = new Set(["PG_VERSION", "migrated"]);
+    volume.ours = false;
+    for (const role of volume.roles.keys())
+      volume.roles.set(role, verifier("the one of before"));
+    const roles = [...volume.roles];
+    const takeOver = `take over ${PG} ${NAME}_redisdata`;
+    expect(await rotate("postgres.password", takeOver, "rotate")).toBe(1);
+    expect(its.out()).toContain("setup --rotate postgres-app.password");
+    expect([...volume.roles]).toEqual(roles);
+    expect(await rotate("postgres-app.password", takeOver, "rotate"), its.out()).toBe(0); // prettier-ignore
     agrees();
   });
 

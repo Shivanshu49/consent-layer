@@ -166,7 +166,8 @@ void alone(
   "Podman itself is killed while it deletes: its files go too",
   async () => {
     if (KIND !== "podman") return;
-    const at = steps.findIndex((it) => it === `volume rm ${DATA[0]}`) + 1;
+    const at =
+      steps.findIndex((it) => it.endsWith(` volume rm ${DATA[0]}`)) + 1;
     assert.ok(at, steps.join("\n"));
     const unshare = (...args: string[]) => engine("unshare", ...args);
     for (const by of ["up", "delete-data"]) {
