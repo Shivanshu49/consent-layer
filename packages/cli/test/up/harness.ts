@@ -261,7 +261,11 @@ export const interrupt = (signal: "SIGINT" | "SIGKILL") =>
       assert.ok(seen, `${end}\n${out}`);
       if (existsSync(join(keys(), "settings.json"))) later();
       // Too late to stop the last step: all is done, and it says so.
-      if (code === 0 && STEPS.indexOf(end) >= STEPS.length - 2) {
+      // After its last line, Ctrl-C ends it like any program (null).
+      if (
+        (code === 0 || (code === null && signal === "SIGINT")) &&
+        STEPS.indexOf(end) >= STEPS.length - 2
+      ) {
         assert.match(out, /Consent Layer runs\./);
         continue;
       }

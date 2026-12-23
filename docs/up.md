@@ -75,7 +75,7 @@ While Consent Layer is stopped, only reads run.
 
 `up` says what it did, what still runs and what to do next. Correct the problem and run it again: it goes on from there. The same is true after Ctrl-C or a power cut. Press Ctrl-C twice to stop at once.
 
-If the very first start of Postgres was cut off, there is no database yet. Then `up` says so and starts it over. It knows this from a file that it puts next to the database's own files as soon as the database answers, before the first table is made. It never starts over a volume that has this file, that `up` did not make, or that has audit checkpoints.
+If the very first start of Postgres was cut off, for example by a power cut, `up` says so and starts it over. If only `up` was stopped and Postgres is still at work, `up` waits for it. As soon as the database answers, and before the first table is made, `up` puts a file next to the database's own files. It never starts over a volume that has this file, that `up` did not make, or that has audit checkpoints.
 
 ## settings.json
 

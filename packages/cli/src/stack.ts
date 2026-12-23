@@ -3,6 +3,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { ABORTED_EXIT, readSecretFile } from "@consent-layer/core";
 import { z } from "zod";
@@ -219,7 +220,9 @@ export async function ask(
   if (status === 0) return stdout;
   const said = [
     ...lines(stderr).slice(-3),
-    ...(args[0] === "run" ? lines(stdout).slice(-1) : []),
+    ...(args[0] === "run" && !args.includes("--detach")
+      ? lines(stdout).slice(-1)
+      : []),
   ].join(" ");
   throw new StackError(
     `${what}: ${
@@ -257,12 +260,12 @@ const parsed = <T>(schema: z.ZodType<T>, text: string) =>
 /** Every container of an engine. Only these fields: the environment of the others is not ours. */
 export async function containers(engine: Engine): Promise<Container[]> {
   const what = "Cannot list the containers";
-  for (let left = 3; ; left--) {
-    const ids = lines(
-      await ask(engine, what, ["ps", "--all", "--quiet", "--no-trunc"]),
-    );
-    if (!ids.length) return [];
+  for (let left = 10; ; left--) {
     try {
+      const ids = lines(
+        await ask(engine, what, ["ps", "--all", "--quiet", "--no-trunc"]),
+      );
+      if (!ids.length) return [];
       return parsed(
         Container,
         await ask(engine, what, [
@@ -273,8 +276,9 @@ export async function containers(engine: Engine): Promise<Container[]> {
         ]),
       );
     } catch (error) {
-      // One of them can have ended in between.
-      if (left === 1) throw error;
+      // Any container of this machine can be removed in between. Podman's `ps` fails then too.
+      if (left === 1 || !/no such/i.test(String(error))) throw error;
+      await sleep(200);
     }
   }
 }

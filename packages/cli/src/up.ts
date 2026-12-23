@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createKeys } from "@consent-layer/api/cli";
 import {
@@ -24,6 +24,7 @@ import {
   installedCommand,
   keyDirectory,
   parseWebOrigins,
+  readBounded,
   readSecretFile,
 } from "@consent-layer/core";
 import { z } from "zod";
@@ -119,8 +120,12 @@ function installCommand(io: Terminal, keys: string) {
 }
 
 /** Asks Postgres for the database itself: after a first start that was cut off it has none. */
-const DATABASE_READY =
-  'pg_isready -q -h 127.0.0.1 && psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"';
+const LISTENS = "pg_isready -q -h 127.0.0.1";
+const QUERY =
+  'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"';
+const DATABASE_READY = `${LISTENS} && ${QUERY}`;
+/** "1", "none", or nothing while it does not listen. */
+const FIRST_START = `${LISTENS} && { ${QUERY} || echo none; }`;
 
 export async function up(
   args: string[],
@@ -185,6 +190,7 @@ export async function up(
   let unlock: (() => void) | undefined;
   let commandIsThere = installed;
   let unsaved = false;
+  let saved: Settings | undefined;
   const keys = keyDirectory(env, home);
 
   try {
@@ -221,7 +227,6 @@ export async function up(
           `up did not make the volume ${foreign.name}. If it is from pnpm infra:up (v0.1.0), this version cannot take it over yet: go on with that version. Your data is unchanged.`,
         );
     };
-    let saved: Settings | undefined;
     const save = () => {
       writeSettings(env, home, settings);
       unsaved = false;
@@ -343,13 +348,11 @@ export async function up(
         );
       settings.files = movedFiles(env);
       // It becomes a line of Redis's configuration. Redis prints a line that it cannot read.
-      const redisPassword = readSecretFile(
-        "redis.password",
-        keyFiles(env, home)["redis.password"]!,
-      );
-      if (/[\s"'\\]/.test(redisPassword))
+      const redisFile = keyFiles(env, home)["redis.password"]!;
+      readSecretFile("redis.password", redisFile);
+      if (/[\s"'\\]/.test(readBounded(redisFile).replace(/\n$/, "")))
         throw new StackError(
-          `redis.password has a space, a quote or a backslash, which Redis cannot take. Make a new one: ${command("setup --rotate redis.password")}`,
+          `redis.password has a space, a line break, a quote or a backslash, which Redis cannot take. Make a new one: ${command("setup --rotate redis.password")}`,
         );
       const names = database(env, home);
       owner = names.owner;
@@ -482,6 +485,33 @@ export async function up(
       (await engine!.run(["exec", id, "sh", "-c", script], { ms: 10_000 }))
         .stdout;
 
+    /**
+     * For a volume that was never ready: whether our Postgres is at work on it, or done by now. Only
+     * `up` was cut off then. The image listens on 127.0.0.1 only after its first start is complete.
+     */
+    const firstStartGoesOn = async (): Promise<boolean> => {
+      const it = own("postgres");
+      if (it?.status !== "running") return false;
+      const end = Date.now() + 180_000;
+      let before: string | undefined;
+      while (Date.now() < end) {
+        const said = (await inside(it.id, FIRST_START)).trim();
+        if (said === "1") return true;
+        if (said === "none") return false;
+        const { stdout } = await engine!.run([
+          ...["inspect", "--type=container"],
+          ...["--format={{.State.Status}} {{.RestartCount}}", it.id],
+        ]);
+        const now = stdout.trim();
+        // It ended, or it was started again.
+        if (now && now !== (before ??= now)) return false;
+        await sleep(300, undefined, { signal });
+      }
+      throw new StackError(
+        "Postgres is still busy with its first start. Wait a few minutes, then try again.",
+      );
+    };
+
     if (!app)
       await step("Check that containers can read your key files", async () => {
         if (engine!.selinux && engine!.kind === "docker") {
@@ -494,7 +524,6 @@ export async function up(
         }
         if (own("check")) await remove(engine!, own("check")!);
         await checkMount(engine!, plan, keys, env);
-        save();
         return "Containers can read your key files, and only you can";
       });
 
@@ -503,14 +532,18 @@ export async function up(
         // The API and the app stay stopped until the database is ready: only reads run.
         for (const name of ["web", "api"] as const)
           if (own(name)) await remove(engine!, own(name)!);
+        // Nothing uses the old ports any more.
+        if (unsaved) save();
         // The download can take long: look again.
         await lookAtVolumes();
+        await refresh();
         if (
           volume(PG_DATA)?.labels[MADE_BY] === "up" &&
-          (await neverReady(engine!, plan))
+          (await neverReady(engine!, plan)) &&
+          !(await firstStartGoesOn())
         ) {
           print(
-            "      The first start of Postgres was cut off, so there is no database yet. Starting it over.",
+            "      The first start of Postgres was cut off before anything used its database. Starting it over.",
           );
           for (const name of ["migrate", "postgres"] as const)
             if (own(name)) await remove(engine!, own(name)!);
@@ -520,8 +553,8 @@ export async function up(
             `${stack.name}_${PG_DATA}`,
           ]);
           await lookAtVolumes();
+          await refresh();
         }
-        await refresh();
         if (!(await ownNetwork(engine!, stack)))
           await ask(engine!, "Cannot make the network", [
             "network",
@@ -588,6 +621,8 @@ export async function up(
       });
     }
 
+    // Also if nothing had to change: settings.json can be missing, or a key file moved.
+    if (unsaved) save();
     await step("Start the approvals app", async () => {
       if (!app)
         await until("web", await start("web"), 90, () =>
@@ -643,7 +678,7 @@ export async function up(
       if (!now.includes("api"))
         print("The API does not run: until it does, only reads run.");
     }
-    if (unsaved)
+    if (unsaved && saved)
       print(
         "The ports and origins of before are still saved. If you gave new ones, give them again.",
       );
@@ -694,9 +729,14 @@ async function neverReady(engine: Engine, plan: Plan): Promise<boolean> {
     "--entrypoint=sh",
     images.postgres,
     "-c",
-    `ls -A ${dirname(READY)} >/dev/null && if test -e ${READY}; then echo used; else echo never; fi`,
+    `ls -A ${dirname(READY)} && echo "that is all"`,
   ]);
-  return status === 0 && stdout.trim() === "never";
+  const names = lines(stdout);
+  return (
+    status === 0 &&
+    names.at(-1) === "that is all" &&
+    !names.includes(basename(READY))
+  );
 }
 
 /** Docker has no mount option for the SELinux label that lets a container read a file. */

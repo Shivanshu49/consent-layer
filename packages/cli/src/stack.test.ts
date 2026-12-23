@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -22,7 +23,10 @@ import {
   answers,
   ask,
   checkSource,
+  configuration,
   container,
+  containers,
+  SERVICES,
   webPort,
   type Plan,
   type Stack,
@@ -413,15 +417,16 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   it("start over a database that was never ready, and no other", async () => {
     await makeKeys();
     for (const { madeBy = "up", says, log = "", over } of [
-      { says: "never\n", over: true },
-      { says: "used\n", over: false },
+      { says: "PG_VERSION\nthat is all\n", over: true },
+      { says: "consent-layer.ready\nthat is all\n", over: false },
       // No clear answer.
       { says: "", over: false },
+      { says: "PG_VERSION\n", over: false },
       { says: null, over: false },
       // A volume that you labelled by hand, for example from a backup.
-      { madeBy: "", says: "never\n", over: false },
+      { madeBy: "", says: "that is all\n", over: false },
       // Checkpoints: this database was used.
-      { says: "never\n", log: "1 checkpoint\n", over: false },
+      { says: "that is all\n", log: "1 checkpoint\n", over: false },
     ]) {
       said = [];
       writeFileSync(join(keys, "audit-checkpoints.log"), log, { mode: 0o600 });
@@ -439,6 +444,119 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       expect(removed).toBe(over);
       expect(said.join("\n").includes("Starting it over")).toBe(over);
     }
+  });
+
+  it("wait for a first start that goes on without up, and start over only one that ended", async () => {
+    await makeKeys();
+    for (const { answers: said, state, over } of [
+      // Not listening yet, then ready.
+      { answers: ["", "", "1\n"], state: ["running 0"], over: false },
+      // It listens, and there is no database.
+      { answers: ["", "none\n"], state: ["running 0"], over: true },
+      // It stops and starts again and again.
+      { answers: [""], state: ["running 0", "running 1"], over: true },
+      { answers: [""], state: ["running 0", "restarting 0"], over: true },
+    ]) {
+      const docker = new Fake(
+        "docker",
+        { [pgdata]: { ...OURS, "consent-layer.made-by": "up" } },
+        [{ name: `${NAME}-postgres`, labels: OURS }],
+      );
+      const next = (list: string[]) =>
+        list.length > 1 ? list.shift()! : list[0]!;
+      docker.reply = (args) => {
+        if (args.includes("--entrypoint=sh"))
+          return "PG_VERSION\nthat is all\n";
+        if (args[0] === "exec") return next(said);
+        if (args[0] === "inspect" && args.join().includes("RestartCount"))
+          return next(state);
+        if (args[0] === "stop" || args[0] === "rm") return "";
+        return args.join(" ") === `volume rm ${pgdata}` ? "" : passes(args);
+      };
+      await up([], io(), program(ready(docker), absent));
+      const removed = docker.calls.some(
+        (args) => args.join(" ") === `volume rm ${pgdata}`,
+      );
+      expect(removed).toBe(over);
+    }
+  });
+
+  it("save the settings also if everything runs already", async () => {
+    // The first run writes the hashes that the containers must have.
+    await makeKeys();
+    const api = createHttpServer((_, reply) => reply.end('{"status":"ok"}'));
+    const web = createHttpServer((_, reply) => reply.end('{"status":"ok"}'));
+    api.listen(47101, "127.0.0.1");
+    web.listen(47100, "127.0.0.1");
+    await Promise.all(
+      [api, web].map((it) => new Promise((done) => it.once("listening", done))),
+    );
+    try {
+      writeFileSync(join(keys, "audit-checkpoints.log"), "", { mode: 0o600 });
+      const moved = join(home, "moved.key");
+      renameSync(join(keys, "approver.key"), moved);
+      chmodSync(moved, 0o600);
+      env.CONSENT_APPROVER_SECRET_FILE = moved;
+      const now = plan("docker", {
+        uid: process.getuid!(),
+        gid: process.getgid!(),
+        apiPort: 47101,
+        webOrigins: ["http://localhost:47100"],
+        files: Object.fromEntries(
+          FILES.map((name) => [name, join(keys, name)]),
+        ),
+        database: { owner: "consent", name: "consent" },
+      });
+      const docker = new Fake(
+        "docker",
+        { [pgdata]: OURS, [`${NAME}_redisdata`]: OURS },
+        SERVICES.map((name) => ({
+          name: `${NAME}-${name}`,
+          labels: {
+            ...OURS,
+            "consent-layer.config": configuration(name, now),
+            ...(name === "api" ? { "consent-layer.port": "47101" } : {}),
+            ...(name === "web" ? { "consent-layer.port": "47100" } : {}),
+          },
+        })),
+      );
+      docker.reply = passes;
+      expect(await up([], io(), program(ready(docker), absent))).toBe(0);
+      expect(docker.calls.every(([first]) => first === "image")).toBe(true);
+      expect(
+        JSON.parse(readFileSync(join(keys, "settings.json"), "utf8")),
+      ).toEqual({
+        version: 1,
+        engine: "docker",
+        api_port: 47101,
+        web_origins: ["http://localhost:47100"],
+        files: { CONSENT_APPROVER_SECRET_FILE: moved },
+      });
+    } finally {
+      api.close();
+      web.close();
+    }
+  });
+
+  it("list the containers again if another one was removed meanwhile, and only then", async () => {
+    const list = async (message: string, times: number) => {
+      const docker = new Fake("docker", {}, [{ name: "someone" }]);
+      const usual = docker.run.bind(docker);
+      let failed = 0;
+      docker.run = async (args) =>
+        failed < times
+          ? (failed++, { status: 125, stdout: "", stderr: message })
+          : usual(args);
+      return containers(docker).then(
+        (all) => all.map((c) => c.name).join(),
+        () => `refused after ${failed}`,
+      );
+    };
+    expect(await list("Error: no such container abc", 2)).toBe("someone");
+    expect(await list("Error: No such container: abc", 99)).toBe(
+      "refused after 10",
+    );
+    expect(await list("permission denied", 99)).toBe("refused after 1");
   });
 
   it("look at the volumes again after the download", async () => {
@@ -469,6 +587,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const docker = new Fake("docker", { [pgdata]: OURS }, [
       { name: `${NAME}-api`, labels: OURS },
     ]);
+    // Later: the old API cannot be removed, so it still runs on the old port.
+    const stuck = (args: string[]) => (args[0] === "rm" ? null : passes(args));
     // CONSENT_API_URL is for the other commands: it does not change the port here.
     env = { CONSENT_API_URL: "http://127.0.0.1:47199" };
     for (const port of [undefined, "47101"]) {
@@ -480,6 +600,12 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       expect(said.join("\n")).toContain("give them again");
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
     }
+    docker.reply = stuck;
+    said = [];
+    expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+    expect(said.join("\n")).toContain(`Cannot remove ${NAME}-api`);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
+    docker.reply = () => undefined;
     // Nothing runs: they are saved at once, and the port of before stays without API_PORT.
     docker.containers.length = 0;
     delete env.API_PORT;
@@ -489,14 +615,14 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
 
   it("refuse a Redis password that Redis would print", async () => {
     await makeKeys();
-    for (const bad of ["correct horse", "a'b", 'a"b', "a\\b"]) {
+    for (const bad of ["correct horse", "a'b", 'a"b', "a\\b", "\nabc"]) {
       said = [];
       writeFileSync(join(keys, "redis.password"), bad, { mode: 0o600 });
       const docker = new Fake("docker");
       expect(await up([], io(), program(ready(docker), absent))).toBe(1);
       expect(docker.calls).toEqual([]);
       expect(said.join("\n")).toContain("setup --rotate redis.password");
-      expect(said.join("\n")).not.toContain(bad);
+      expect(said.join("\n")).not.toContain(bad.trim());
     }
   });
 
@@ -596,8 +722,14 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
     const none = ready(new Fake("podman"));
     expect(await down([], io(), program({ state: "stopped" }, none))).toBe(1);
-    expect(said.join("\n")).toContain("Docker is not running.");
+    expect(said.join("\n")).toContain("cannot see whether Consent Layer is");
     expect(said.join("\n")).not.toContain("Consent Layer is not running");
+    // The same with a settings.json that says nothing.
+    writeFileSync(file, "{", { mode: 0o600 });
+    said = [];
+    expect(await down([], io(), program({ state: "stopped" }, none))).toBe(1);
+    expect(said.join("\n")).toContain("cannot see whether Consent Layer is");
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
 
     const server = createHttpServer((_, reply) =>
       reply.end('{"status":"ok"}'),

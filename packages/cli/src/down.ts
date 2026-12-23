@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { consentCommand, forTerminal, keyDirectory } from "@consent-layer/core";
 
 import { findEngines, TITLE, type Engine } from "./engine.js";
 import { type Terminal } from "./install.js";
-import { readSettings } from "./settings.js";
+import { readSettings, settingsFile } from "./settings.js";
 
 import {
   SERVICES,
@@ -80,12 +81,6 @@ export async function down(
         problems++;
       }
     }
-    if (found.docker.state === "stopped" && saved?.engine !== "podman") {
-      print(
-        "Docker is not running. If Consent Layer is in Docker, it starts again with Docker: start Docker, then run down.",
-      );
-      if (saved) problems++;
-    }
     let any = false;
     for (const engine of ready(found)) {
       const mine = (await containers(engine)).filter(isOurs(stack));
@@ -127,6 +122,17 @@ export async function down(
     if (!any && saved && (await answers("api", saved))) {
       print(
         `Docker and Podman show no containers of Consent Layer, but something answers on ${apiAddress(saved)}. It can be in another engine, or started from a checkout. down did not stop it.`,
+      );
+      return 1;
+    }
+    // There is a settings.json, and it does not say that Podman has it.
+    if (
+      found.docker.state === "stopped" &&
+      saved?.engine !== "podman" &&
+      existsSync(settingsFile(env, home))
+    ) {
+      print(
+        "Docker is not running, so down cannot see whether Consent Layer is there. It would start again with Docker. Start Docker, then run down.",
       );
       return 1;
     }
