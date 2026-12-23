@@ -63,6 +63,19 @@ SCREENSHOT_DIR=/tmp/consent-shots pnpm test:e2e -- screenshots
 
 It uses a throwaway home directory, free ports, and containers and volumes named `consent-layer-test-<random>`. A test package cannot have the real name, and the tests stop before they do anything if it has. At the end they check that your other containers and volumes are the same as before. If you stop them halfway, remove what is left with that name.
 
+The tests of [the upgrade from v0.1.0](./docs/up.md#upgrade-from-v010) need the real v0.1.0, built in a folder of its own, and its Chromium. After `pnpm test:up`:
+
+```bash
+git worktree add ../v0.1.0 v0.1.0
+(cd ../v0.1.0 && pnpm install --frozen-lockfile && pnpm build)
+(cd ../v0.1.0 && pnpm --filter @consent-layer/web exec playwright install chromium)
+cd packages/cli/test/up/dist
+V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade.mjs upgrade-fails.mjs
+V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade-kill*.mjs
+```
+
+They take about 15 minutes. `upgrade-full.mjs` needs `TMPDIR` on a disk of about 200 MB, because it fills it. CI mounts one.
+
 If you add a command to a text in the approvals app, use `command("...")` from `apps/web/lib/command.ts`, never `pnpm consent:...`. In the API use core's `consentCommand("...")`.
 
 ## Database migrations

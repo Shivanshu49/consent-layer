@@ -2,11 +2,15 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
+  mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { pack } from "../pack.ts";
@@ -44,16 +48,68 @@ mkdirSync(out, { recursive: true });
 const { images } = (
   await import("../../stack.json", { with: { type: "json" } })
 ).default;
-const parts = ["flow", "interrupt", "kill", "trouble"];
-for (const part of parts) {
+
+/** The API's image with one more migration: what a later version would be. Returns its name. */
+function later(name: string, statements: string): string {
+  const context = mkdtempSync(join(tmpdir(), "consent-later-"));
+  const drizzle = join(context, "drizzle");
+  cpSync(join(root, "..", "..", "apps", "api", "drizzle"), drizzle, {
+    recursive: true,
+  });
+  const file = join(drizzle, "meta", "_journal.json");
+  const journal = JSON.parse(readFileSync(file, "utf8")) as {
+    entries: { idx: number; when: number; tag: string }[];
+  };
+  const last = journal.entries.at(-1)!;
+  const tag = "9999_later";
+  journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag }); // prettier-ignore
+  writeFileSync(file, JSON.stringify(journal));
+  writeFileSync(join(drizzle, `${tag}.sql`), statements);
+  const tagged = (image: string) =>
+    `localhost/consent-layer-test/${image}:${arch}`;
+  writeFileSync(
+    join(context, "Dockerfile"),
+    `FROM ${tagged("api")}\nCOPY drizzle/ /app/drizzle/\n`,
+  );
+  execFileSync(engine, ["build", "-t", tagged(name), context], {
+    stdio: "inherit",
+  });
+  rmSync(context, { recursive: true });
+  return name;
+}
+const next = "create table later (a int);\n--> statement-breakpoint\ninsert into later values (1);"; // prettier-ignore
+const versions = {
+  "": "api",
+  ".next": later("api-next", next),
+  ".broken": later(
+    "api-broken",
+    `${next}\n--> statement-breakpoint\ndelete from actions where 1 / 0 = 1;`,
+  ),
+};
+
+// Each has a stack of its own, so they can run at the same time.
+const parts = {
+  ...{ flow: "flow", interrupt: "interrupt", kill: "kill", trouble: "trouble" },
+  ...{ upgrade: "upgrade", "upgrade-fails": "upgrade-fails" },
+  ...{ "upgrade-kill1": "upgrade-kill", "upgrade-kill2": "upgrade-kill" },
+  ...{ "upgrade-kill3": "upgrade-kill", "upgrade-kill4": "upgrade-kill" },
+  "upgrade-full": "upgrade-full",
+};
+for (const part of Object.keys(parts)) {
+  // Never the real name: its volumes are the ones with your data.
+  const name = `consent-layer-test-${randomBytes(3).toString("hex")}`;
+  for (const [version, api] of Object.entries(versions))
+    if (!version || part === "upgrade-fails")
+      makePackage(`${part}${version}`, name, api);
+}
+function makePackage(part: string, name: string, api: string) {
   const stack = join(out, `${part}.json`);
   const folder = join(out, part);
   writeFileSync(
     stack,
     JSON.stringify({
-      // Never the real name: its volumes are the ones with your data.
-      name: `consent-layer-test-${randomBytes(3).toString("hex")}`,
-      images: { ...images, api: id("api"), web: id("web") },
+      name,
+      images: { ...images, api: id(api), web: id("web") },
     }),
   );
   mkdirSync(folder);
@@ -66,9 +122,14 @@ for (const part of parts) {
   renameSync(pack(folder, folder), join(out, `${part}.tgz`));
   rmSync(folder, { recursive: true });
 }
+// A test runs the steps in it.
+copyFileSync(join(root, "..", "..", "docs", "up.md"), join(out, "up.md"));
 await build({
-  entryPoints: [...parts, "fixture"].map((name) =>
-    join(import.meta.dirname, `${name}.ts`),
+  entryPoints: Object.entries({ ...parts, fixture: "fixture" }).map(
+    ([part, file]) => ({
+      in: join(import.meta.dirname, `${file}.ts`),
+      out: part,
+    }),
   ),
   outdir: out,
   outExtension: { ".js": ".mjs" },

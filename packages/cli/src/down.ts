@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { consentCommand, forTerminal, keyDirectory } from "@consent-layer/core";
 
+import { backups, cleanUp, megabytes } from "./backup.js";
 import { findEngines, TITLE, type Engine } from "./engine.js";
 import { type Terminal } from "./install.js";
 import { readSettings, settingsFile } from "./settings.js";
@@ -8,6 +9,7 @@ import { readSettings, settingsFile } from "./settings.js";
 import {
   SERVICES,
   NAMES,
+  containerName,
   containers,
   type Container,
   lines,
@@ -23,7 +25,7 @@ import {
   ownNetwork,
   appAddress,
   remove,
-  grace,
+  reservedNames,
   running,
   capital,
   type Program,
@@ -78,19 +80,26 @@ export async function down(
       const it = found[kind];
       if (it.state === "refused") {
         print(`${it.why} What runs there was not stopped.`);
-        problems++;
+        // You told `up` that Consent Layer is not there.
+        const other = kind === "docker" ? "podman" : "docker";
+        if (saved?.engine !== other || found[other].state !== "ready")
+          problems++;
       }
     }
     let any = false;
     for (const engine of ready(found)) {
       const mine = (await containers(engine)).filter(isOurs(stack));
-      if (!mine.length) continue;
+      if (!mine.length) {
+        // An `up` that was killed can leave a copy of the database, and nothing else.
+        await cleanUp(engine, stack);
+        continue;
+      }
       any = true;
       const byName = (name: string) =>
-        mine.filter((c) => c.name === `${stack.name}-${name}`);
+        mine.filter((c) => c.name === containerName(stack, name));
       const end = async (group: Container[]) => {
         const results = await Promise.allSettled(
-          group.map((c) => remove(engine, c, grace(c.name))),
+          group.map((c) => remove(engine, c)),
         );
         for (const result of results)
           if (result.status === "rejected") {
@@ -104,7 +113,8 @@ export async function down(
       };
       print(`Stopping Consent Layer in ${TITLE[engine.kind]}.`);
       const [database] = byName("postgres").filter(runs);
-      const last = [...byName("redis"), ...byName("postgres")];
+      const names = mine.filter((c) => reservedNames(stack).includes(c.name));
+      const last = [...byName("redis"), ...byName("postgres"), ...names];
       const apiRan = byName("api").some(runs);
       const ourNetwork = await ownNetwork(engine, stack).catch(() => false);
       await end(mine.filter((c) => !last.includes(c)));
@@ -113,6 +123,8 @@ export async function down(
         await reportCalls(engine, database, print, apiRan);
       await end(byName("redis"));
       await end(byName("postgres"));
+      await end(names);
+      await cleanUp(engine, stack);
       if (ourNetwork) await engine.run(["network", "rm", stack.name]);
     }
     if (problems) {
@@ -228,10 +240,15 @@ export async function status(
     print(
       "settings.json is missing, so status does not know the ports and cannot ask. If you had your own, set API_PORT and CONSENT_WEB_ORIGINS for the next up.",
     );
+  const saved = backups(keyDirectory(env, home));
+  if (saved)
+    print(
+      `  ${"Backups".padEnd(18)} ${saved.count}, ${megabytes(saved.size)} together, in ${saved.path}. The newest: ${saved.newest}`,
+    );
   let good = settings ? 0 : -1;
   for (const name of SERVICES) {
     let ok = up.includes(name);
-    const it = each[chosen]?.find((c) => c.name === `${stack.name}-${name}`);
+    const it = each[chosen]?.find((c) => c.name === containerName(stack, name));
     // Else it is paused, or stops and starts again and again.
     let says = ok ? "runs" : it && runs(it) ? it.status : "stopped";
     if (ok && settings && (name === "api" || name === "web")) {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkProtectedCommand } from "@consent-layer/core";
+import { checkProtectedCommand, findProtectedPath } from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertNoApproverSecret,
@@ -631,6 +631,12 @@ describe("approver secret and protected paths", () => {
         checkProtectedCommand("shell.exec", { command }, spec).hit?.param,
         command,
       ).toBe("command");
+    // The backups that `up` makes hold everything that waited, and who approved what.
+    const dump = "backups/2026-12-23T10-00-00Z/database.dump";
+    for (const path of ["backups", dump])
+      expect(
+        findProtectedPath({ path: `/home/u/.config/consent-layer/${path}` }, spec, 0), // prettier-ignore
+      ).toMatchObject({ param: "path" });
     // Swapping it would let another key approve.
     expect(custom.paths.map((p) => p.path)).toContain("/usr/k/a.pub");
     expect(custom.paths.map((p) => p.path)).toContain(

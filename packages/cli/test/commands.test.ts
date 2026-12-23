@@ -44,7 +44,7 @@ it("has no migration step: no file of that name, and none of its code", () => {
   // Its messages and its SQL. Core's rule lists do hold the bare name.
   const code = [
     "Database migrated:",
-    "Migration failed:",
+    "Usage: consent-migrate.mjs",
     "CREATE ROLE",
     "drizzle",
   ];
@@ -71,9 +71,9 @@ it("has no migration step: no file of that name, and none of its code", () => {
 
 it("names only commands that an installed package has", () => {
   for (const file of files)
-    // `consent:<name>` in the rules' own word lists is no message.
+    // `consent:<name>` in the rules' own word lists is no message. Data of v0.1.0 has a checkout.
     expect(readFileSync(file, "utf8"), file).not.toMatch(
-      /(?:run|with:?|use) `?pnpm (?:consent|infra):/i,
+      /(?:run|with:?|use) `?pnpm (?:consent|infra):(?!(?:up|down) in (?:its|that) checkout)/i,
     );
 });
 

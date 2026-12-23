@@ -459,14 +459,15 @@ export class AuditLog {
         );
     }
     // Problems, not warnings: cutting off the newest events and checkpoints and then deleting the
-    // anchor file, or garbling its lines, leaves exactly this behind.
+    // anchor file, or emptying it, or garbling its lines, leaves exactly this behind.
     if (anchors.unreadable > 0)
       problems.push(
         `${anchors.unreadable} unreadable line(s) in the anchor file`,
       );
-    if (this.anchorFile && !anchors.present && checkpoints.length > 0)
+    const lines = anchors.entries.length + anchors.unreadable;
+    if (this.anchorFile && !lines && checkpoints.length > 0)
       problems.push(
-        "the anchor file is missing although the database has checkpoints",
+        `the anchor file is ${anchors.present ? "empty" : "missing"} although the database has checkpoints`,
       );
     if (head && head.seq - lastSigned >= CHECKPOINT_EVERY_EVENTS)
       problems.push(

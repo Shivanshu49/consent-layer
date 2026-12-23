@@ -107,12 +107,13 @@ export const exec = (
     },
   );
 
-const PTY = `
+export const PTY = `
 import os, pty, re, sys
-answer, argv = sys.argv[1], sys.argv[2:]
+answers, argv = sys.argv[1].split("\\n"), sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
-    os.execv(argv[0], argv)
+    os.execvp(argv[0], argv)
+os.write(2, f"PID {pid}\\n".encode())
 shown = b""
 while True:
     try:
@@ -123,13 +124,13 @@ while True:
         break
     os.write(1, data)
     shown += data
-    if answer and re.search(rb'Type "?[a-z]+"? to ', shown):
-        os.write(fd, answer.encode() + b"\\n")
-        answer = ""
+    if answers and answers[0] and re.search(rb'Type (?:"[^"\\r\\n]+"|[a-z]+) to ', shown):
+        os.write(fd, answers.pop(0).encode() + b"\\n")
+        shown = b""
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 
-/** As `exec`, in a terminal of its own (node has none to give): types `answer` at `Type … to …`. */
+/** As `exec`, in a terminal of its own (node has none to give): types `answer` at `Type … to …`, one line of it for each question. */
 export const terminal = (
   answer: string,
   file: string,

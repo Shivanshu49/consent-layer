@@ -5,7 +5,7 @@ import {
   DECISION_KINDS,
   type PolicySet,
 } from "@consent-layer/core";
-import { DrizzleQueryError, sql } from "drizzle-orm";
+import { DrizzleQueryError, max, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { type NodePgDatabase, drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -591,6 +591,52 @@ export async function migrateDb(
     return pending;
   } finally {
     await client.end();
+  }
+}
+
+/**
+ * Asks what the migration step would do, and changes nothing. It logs in as both roles, so a
+ * password that Postgres does not accept shows here. `pending` is what the runtime role sees: all of
+ * them for a database that v0.1.0 migrated, because only the step lets that role look.
+ * `checkpoint` is the newest one's seq, or 0: the audit checkpoint log must have it too.
+ */
+export async function checkDb(
+  url: string,
+  migrationUrl: string,
+  folder = MIGRATIONS,
+): Promise<{ pending: number; empty: boolean; checkpoint: number }> {
+  const { role } = loginOf(url);
+  const owner = connect(migrationUrl, 1);
+  try {
+    let pending = await pendingMigrations(owner.db, folder);
+    const { rows } = await owner.db.execute<{
+      role: boolean;
+      empty: boolean;
+      log: boolean;
+    }>(
+      sql`select exists (select 1 from pg_roles where rolname = ${role}) as role,
+        not exists (select 1 from pg_tables
+          where schemaname not in ('pg_catalog', 'information_schema')) as empty,
+        to_regclass('public.audit_checkpoints') is not null as log`,
+    );
+    const { role: exists, empty, log } = rows[0]!;
+    const newest = log
+      ? await owner.db
+          .select({ seq: max(auditCheckpoints.seq) })
+          .from(auditCheckpoints)
+      : [];
+    const checkpoint = newest[0]?.seq ?? 0;
+    if (exists) {
+      const runtime = connect(url, 1);
+      try {
+        pending = await pendingMigrations(runtime.db, folder);
+      } finally {
+        await runtime.close();
+      }
+    }
+    return { pending, empty, checkpoint };
+  } finally {
+    await owner.close();
   }
 }
 

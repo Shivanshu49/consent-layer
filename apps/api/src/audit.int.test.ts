@@ -487,6 +487,11 @@ describe("the anchor file: checkpoints outside the database", () => {
       "the anchor file is missing although the database has checkpoints",
     ]);
     expect(gone.warnings).toEqual([]);
+    // Emptying it hides as much.
+    await writeFile(t.env.auditAnchorFile, "\n", { mode: 0o600 });
+    expect((await verify(t)).problems).toEqual([
+      "the anchor file is empty although the database has checkpoints",
+    ]);
     // Garbling a line instead hides that checkpoint just as well.
     await writeFile(t.env.auditAnchorFile, `${text}not a checkpoint\n`, {
       mode: 0o600,

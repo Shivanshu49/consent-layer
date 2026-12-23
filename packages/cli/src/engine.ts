@@ -51,6 +51,9 @@ export interface RunOptions {
   ms?: number;
   /** Ends it early. Only for commands that can be cut off anywhere (a download, a question). */
   signal?: AbortSignal;
+  /** Open files to read its input from, or to write its output to. Then stdout stays empty. */
+  input?: number;
+  output?: number;
 }
 
 /**
@@ -61,20 +64,20 @@ export function execute(
   file: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  { ms = 60_000, signal }: RunOptions = {},
+  { ms = 60_000, signal, input, output }: RunOptions = {},
 ): Promise<Result & { missing?: true }> {
   return new Promise((resolve) => {
     const child = spawn(file, args, {
       env,
       detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input ?? "ignore", output ?? "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+    child.stdout?.setEncoding("utf8").on("data", (text: string) => {
       stdout = (stdout + text).slice(-KEPT);
     });
-    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+    child.stderr!.setEncoding("utf8").on("data", (text: string) => {
       stderr = (stderr + text).slice(-KEPT);
     });
     let last: NodeJS.Timeout | undefined;
@@ -83,8 +86,8 @@ export function execute(
       last ??= setTimeout(() => {
         child.kill("SIGKILL");
         // What it started may still hold the pipes: do not wait for that.
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout?.destroy();
+        child.stderr!.destroy();
       }, 5000);
     };
     const limit = setTimeout(end, ms);

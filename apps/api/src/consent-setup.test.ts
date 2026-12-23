@@ -766,17 +766,56 @@ describe.skipIf(!compose)(
     const composeFile = fileURLToPath(
       new URL("../../../infra/docker-compose.yml", import.meta.url),
     );
-    // The arguments pnpm infra:up passes, from a home with its own .env.
-    const check = (t: Sandbox, env: Record<string, string> = {}) =>
-      spawnSync("sh", [script, "--env-file", ".env", "-f", composeFile], {
-        cwd: t.home,
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          HOME: t.home,
-          ...env,
+    // The arguments pnpm infra:up passes, from a home with its own .env. `docker ps` never asks a
+    // real engine: PS is its answer (undefined: it fails).
+    const check = (
+      t: Sandbox,
+      { PS = "", ...env }: Record<string, string> = {},
+    ) => {
+      // prettier-ignore
+      const path = process.env.PATH ?? "/usr/bin:/bin";
+      const bin = join(t.home, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(
+        join(bin, "docker"),
+        `#!/bin/sh\nif [ "$1" = ps ]; then [ "$PS" = fail ] && exit 1; [ "$3" = "volume=$PS_VOLUME" ] && printf "$PS"; exit 0; fi\nPATH="$REAL_PATH" exec docker "$@"\n`,
+        { mode: 0o755 },
+      );
+      return spawnSync(
+        "sh",
+        [script, "--env-file", ".env", "-f", composeFile],
+        {
+          cwd: t.home,
+          env: {
+            PATH: `${bin}:${path}`,
+            REAL_PATH: path,
+            HOME: t.home,
+            PS,
+            PS_VOLUME: "consent-layer_pgdata",
+            ...env,
+          },
+          encoding: "utf8",
         },
-        encoding: "utf8",
-      });
+      );
+    };
+
+    it("refuses while another container uses a volume, and if it cannot know", async () => {
+      const t = sandbox();
+      await run(t);
+      const own = "consent-layer-postgres-1\\tconsent-layer\\n";
+      expect(check(t, { PS: own }).status).toBe(0);
+      for (const other of ["consent-layer-postgres-1\\t\\n", "x\\tother\\n"]) {
+        const r = check(t, { PS: own + other });
+        expect(r.status).toBe(1);
+        expect(r.stderr).toContain(
+          `${other.split("\\t")[0]} (consent-layer_pgdata)`,
+        );
+        expect(r.stderr).toContain("bin/consent-layer down first");
+      }
+      const unknown = check(t, { PS: "fail" });
+      expect(unknown.status).toBe(1);
+      expect(unknown.stderr).toContain("nothing was started");
+    });
 
     it("fails before setup, naming the file it checked and where setup writes it", () => {
       const t = sandbox();

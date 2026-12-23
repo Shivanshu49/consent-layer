@@ -14,10 +14,12 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
+import { PTY } from "../pack.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// The packed package, on a real engine: `node --test dist/*.mjs`. ENGINE=podman uses Podman. Each
-// file has a package of its own with its own stack name, so they can run at the same time.
+// The packed package, on a real engine: `node --test --test-force-exit dist/*.mjs`. ENGINE=podman
+// uses Podman. Each file has a package of its own with its own stack name, so they can run at the
+// same time. Without --test-force-exit, a failure can leave a browser open, and Node waits for it.
 export const HERE = import.meta.dirname;
 export const KIND = process.env.ENGINE === "podman" ? "podman" : "docker";
 const PART = basename(process.argv[1]!, ".mjs");
@@ -25,7 +27,11 @@ export const stack = JSON.parse(
   readFileSync(join(HERE, `${PART}.json`), "utf8"),
 ) as { name: string };
 export const TARBALL = join(HERE, `${PART}.tgz`);
-const VOLUMES = [`${stack.name}_pgdata`, `${stack.name}_redisdata`];
+const VOLUMES = [
+  ...[`${stack.name}_pgdata`, `${stack.name}_redisdata`],
+  // Of a backup that was cut off.
+  ...[`${stack.name}_backup`, `${stack.name}_restore`],
+];
 /** What `up` puts next to Postgres's files when the database answers for the first time. */
 export const READY = "/var/lib/postgresql/data/consent-layer.ready";
 const REAL = ["consent-layer_pgdata", "consent-layer_redisdata"];
@@ -137,6 +143,27 @@ export function run(
     child.on("close", (code) => resolve({ code, out }));
   });
 }
+/** As `run`, in a terminal of its own. It types `answer` at the first question that names a word. */
+export function typed(
+  answer: string,
+  file: string,
+  args: string[],
+  watch?: (line: string, kill: (signal: NodeJS.Signals) => void) => void,
+  extra?: NodeJS.ProcessEnv,
+): Promise<Ended> {
+  let pid = 0;
+  return run(
+    "python3",
+    ["-I", "-c", PTY, answer, file, ...args],
+    (text) => {
+      const line = text.replace(/\r$/, "");
+      const said = /^PID (\d+)$/.exec(line);
+      if (said) pid = Number(said[1]);
+      else watch?.(line, (signal) => process.kill(pid, signal));
+    },
+    extra,
+  );
+}
 export const npx = (...args: string[]) =>
   run("npm", [
     "exec",
@@ -160,8 +187,10 @@ export const ids = () =>
       ),
     ).map((row) => row.split(" ") as [string, string]),
   );
-export const names = (...services: string[]) =>
-  services.map((name) => `${stack.name}-${name}`).sort();
+/** Postgres and Redis have the names of v0.1.0's compose file. */
+export const named = (service: string) =>
+  `${stack.name}-${service}${/^(?:postgres|redis)$/.test(service) ? "-1" : ""}`;
+export const names = (...services: string[]) => services.map(named).sort();
 
 /** Removes what this test made, by its own name only. */
 export function clean() {
@@ -179,7 +208,9 @@ export function clean() {
   for (const name of VOLUMES)
     if (there.includes(name)) engine("volume", "rm", name);
   const networks = rows(engine("network", "ls", "--format={{.Name}}"));
-  if (networks.includes(stack.name)) engine("network", "rm", stack.name);
+  // The second one is from the compose file of v0.1.0.
+  for (const name of [stack.name, `${stack.name}_default`])
+    if (networks.includes(name)) engine("network", "rm", name);
 }
 
 let failed = false;
@@ -219,11 +250,15 @@ after(() => {
   assert.deepEqual(others(), untouched, "something else was changed");
 });
 
-export function unpacked(): string {
-  const dir = join(home, "unpacked");
+/** The package's own file, without npx: this one, or the one of a later `version`. */
+export function unpacked(version = ""): string {
+  const dir = join(home, `unpacked${version}`);
+  const file = join(dir, "package", "dist", "consent-layer.mjs");
+  if (existsSync(file)) return file;
   mkdirSync(dir, { recursive: true });
-  spawnSync("tar", ["-xzf", TARBALL, "-C", dir]);
-  return join(dir, "package", "dist", "consent-layer.mjs");
+  const tarball = join(HERE, `${PART}${version}.tgz`);
+  assert.equal(spawnSync("tar", ["-xzf", tarball, "-C", dir]).status, 0);
+  return file;
 }
 
 /** The engine commands of a killed `up` go on for a moment. After a power cut they would not. */

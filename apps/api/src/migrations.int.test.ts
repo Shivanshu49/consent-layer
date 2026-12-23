@@ -285,6 +285,77 @@ describe("the migration step", () => {
   });
 });
 
+describe("the check before the migration step", () => {
+  const check = async (login: string, owner: string, args = ["--check"]) => {
+    const said: string[] = [];
+    const code = await runMigrations(
+      () => ({ databaseUrl: login, migrationDatabaseUrl: owner, warnings: [] }),
+      (line) => said.push(line),
+      args,
+    );
+    return { code, said: said.join("\n") };
+  };
+
+  it("says what is to do and changes nothing", async () => {
+    const url = await freshDatabase();
+    const owner = url.toString();
+    const app = as(url, `new_${randomBytes(4).toString("hex")}`, "pw");
+    // A new server, without the runtime role.
+    expect(await check(app, owner)).toEqual({
+      code: 0,
+      said: `{"pending":${TOTAL},"empty":true,"checkpoint":0}`,
+    });
+    expect(await tables(url)).toEqual([]);
+    // v0.1.0 has all the migrations, but its role may not look: the step has to run.
+    await openDb(runtime(url), owner).then(({ close }) => close());
+    await admin(
+      `revoke usage on schema drizzle from ${pg.escapeIdentifier(inject("runtimeUser"))}`,
+      url,
+    );
+    expect(await check(runtime(url), owner)).toEqual({
+      code: 0,
+      said: `{"pending":${TOTAL},"empty":false,"checkpoint":0}`,
+    });
+    await migrateDb(runtime(url), owner);
+    expect(await check(runtime(url), owner)).toEqual({
+      code: 0,
+      said: '{"pending":0,"empty":false,"checkpoint":0}',
+    });
+    // Then the checkpoint log must have entries too.
+    await admin(
+      "insert into audit_checkpoints values (300, 'h', 'm', now()), (9, 'h', 'm', now())",
+      url,
+    );
+    expect((await check(runtime(url), owner)).said).toBe(
+      '{"pending":0,"empty":false,"checkpoint":300}',
+    );
+  });
+
+  it("refuses a password that Postgres does not have, for either role, and names the role", async () => {
+    const url = await freshDatabase();
+    await migrateDb(runtime(url), url.toString());
+    const wrong = as(url, inject("runtimeUser"), "not-the-password");
+    expect(await check(wrong, url.toString())).toEqual({
+      code: 1,
+      said: `Check failed: password authentication failed for user "${inject("runtimeUser")}"`,
+    });
+    const owner = decodeURIComponent(url.username);
+    expect(
+      await check(runtime(url), as(url, owner, "not-the-password")),
+    ).toEqual({
+      code: 1,
+      said: `Check failed: password authentication failed for user "${owner}"`,
+    });
+  });
+
+  it("refuses other arguments, so a mistake never migrates", async () => {
+    const url = await freshDatabase();
+    const { code } = await check(runtime(url), url.toString(), ["--chek"]);
+    expect(code).toBe(2);
+    expect(await tables(url)).toEqual([]);
+  });
+});
+
 describe("two migration steps at once", () => {
   it("lets one run: the other stops, says why and changes nothing", async () => {
     const url = await freshDatabase();
