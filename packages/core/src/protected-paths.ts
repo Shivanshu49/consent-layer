@@ -210,7 +210,9 @@ function fold(path: string): string {
       .split("/")
       // Windows drops trailing dots and spaces: `.env. ` is `.env`.
       .map((segment) =>
-        /^\.+$/.test(segment) ? segment : segment.replace(/[. ]+$/, ""),
+        /^\.+$/.test(segment)
+          ? segment
+          : segment.replace(/(?<![. ])[. ]+$/, ""),
       )
       .join("/")
   );

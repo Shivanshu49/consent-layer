@@ -20,7 +20,7 @@ import { keyDirectory } from "@consent-layer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { makeCheckout } from "../../core/test/checkout.js";
-import { KEY_CLIS, spellings } from "../../core/test/cli-spellings.js";
+import { KEY_CLIS, forms, spellings } from "../../core/test/cli-spellings.js";
 import { runInstaller } from "../src/install.js";
 
 const assets = join(import.meta.dirname, "../dist");
@@ -248,11 +248,11 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
       expect(await call("send_email", "sample.txt")).toMatchObject({
         isError: true,
       });
-      const says = async (command: string) =>
+      const says = async (command: string | Record<string, unknown>) =>
         JSON.stringify(
           await client.callTool({
             name: "fixture__run_command",
-            arguments: { command },
+            arguments: typeof command === "string" ? { command } : command,
           }),
         );
       // First: every call after it is still answered.
@@ -260,8 +260,8 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
         expect(await says("node -r ./lib/x.js test.js")).toContain(
           "couldn't read",
         );
-      for (const command of KEY_CLIS.flatMap(spellings))
-        expect(await says(command), command).toContain(
+      for (const params of KEY_CLIS.flatMap(spellings).flatMap(forms))
+        expect(await says(params), JSON.stringify(params)).toContain(
           "runs a Consent Layer command",
         );
       const checkout = expectedCwd.replaceAll("\\", "/");
@@ -270,9 +270,10 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
         "node --import ./packages/c*e/dist/index.js -e 1",
         `node -e "import('${checkout}/packages/core/dist/index.js')"`,
       ])
-        expect(await says(command), command).toContain(
-          "loads Consent Layer's own code",
-        );
+        for (const params of forms(command))
+          expect(await says(params), JSON.stringify(params)).toContain(
+            "loads Consent Layer's own code",
+          );
       expect(await says("node apps/api/dist/setup")).toContain(
         "runs a Consent Layer command",
       );
@@ -308,7 +309,10 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
         "node apps/api/dist/main.js",
         "node -r ./x.cjs apps/web/dist/main.js",
       ])
-        expect(await says(command), command).toContain("high-risk action");
+        for (const params of [...forms(command), { command, cwd: "apps" }])
+          expect(await says(params), JSON.stringify(params)).toContain(
+            "high-risk action",
+          );
     } finally {
       await client.close();
     }

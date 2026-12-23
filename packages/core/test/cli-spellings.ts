@@ -78,6 +78,39 @@ export const spellings = (cli: string) => {
     `node ${dir}/dist/${glob}`,
     `node ./${dir.split("/")[0]}/*/dist/${glob} x`,
     `cd ${dir}/dist && node ${glob}`,
-    `cp ${dir}/dist/*${base.slice(base.lastIndexOf("."))} /tmp/`,
+    // Not to /tmp itself: a test's home is in it, and rule 1b would answer first.
+    `cp ${dir}/dist/*${base.slice(base.lastIndexOf("."))} /tmp/x/`,
+  ];
+};
+
+/**
+ * A command as a tool takes it in two parameters: its first word, and the rest as a list with the
+ * quotes read. (A backslash is a Windows path's, unless it is before a space.)
+ */
+export const split = (command: string) => {
+  const [first = "", ...args] = (
+    command.match(/(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g) ?? []
+  ).map((word) =>
+    word.replace(
+      /"((?:[^"\\]|\\.)*)"|'([^']*)'|\\( )/g,
+      (_, dq?: string, sq?: string, space?: string) =>
+        dq?.replace(/\\(["\\$`])/g, "$1") ?? sq ?? space!,
+    ),
+  );
+  return { command: first, args };
+};
+
+/** Every form a tool may take a command in: one string, split, and with a leading `cd` as `cwd`. */
+export const forms = (command: string): Record<string, unknown>[] => {
+  const [, cwd, rest] = /^cd (\S+?)(?:;| &&) (.*)$/.exec(command) ?? [];
+  return [
+    { command },
+    split(command),
+    ...(cwd && rest
+      ? [
+          { command: rest, cwd },
+          { ...split(rest), cwd },
+        ]
+      : []),
   ];
 };
