@@ -67,7 +67,7 @@ const POINTS: Point[] = [
 ];
 /** Up to here `up` has not written to the volumes. */
 const UNTOUCHED = POINTS.findIndex(({ container }) => container === "postgres");
-const [shard, shards] = [Number(/\d$/.exec(basename(process.argv[1]!, ".mjs"))![0]), 3]; // prettier-ignore
+const [shard, shards] = [Number(/\d$/.exec(basename(process.argv[1]!, ".mjs"))![0]), 4]; // prettier-ignore
 
 let before: Tables;
 let files: string[];

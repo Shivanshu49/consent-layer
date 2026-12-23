@@ -92,7 +92,8 @@ const parts = {
   ...{ flow: "flow", interrupt: "interrupt", kill: "kill", trouble: "trouble" },
   ...{ upgrade: "upgrade", "upgrade-fails": "upgrade-fails" },
   ...{ "upgrade-kill1": "upgrade-kill", "upgrade-kill2": "upgrade-kill" },
-  ...{ "upgrade-kill3": "upgrade-kill", "upgrade-full": "upgrade-full" },
+  ...{ "upgrade-kill3": "upgrade-kill", "upgrade-kill4": "upgrade-kill" },
+  "upgrade-full": "upgrade-full",
 };
 for (const part of Object.keys(parts)) {
   // Never the real name: its volumes are the ones with your data.

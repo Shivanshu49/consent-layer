@@ -207,7 +207,9 @@ export function clean() {
   for (const name of VOLUMES)
     if (there.includes(name)) engine("volume", "rm", name);
   const networks = rows(engine("network", "ls", "--format={{.Name}}"));
-  if (networks.includes(stack.name)) engine("network", "rm", stack.name);
+  // The second one is from the compose file of v0.1.0.
+  for (const name of [stack.name, `${stack.name}_default`])
+    if (networks.includes(name)) engine("network", "rm", name);
 }
 
 let failed = false;

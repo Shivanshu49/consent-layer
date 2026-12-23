@@ -163,7 +163,7 @@ jobs:
         run: systemctl --user start podman.socket
       - run: node --test --test-reporter=spec upgrade.mjs upgrade-fails.mjs
         working-directory: up
-      - run: node --test --test-reporter=spec upgrade-kill1.mjs upgrade-kill2.mjs upgrade-kill3.mjs
+      - run: node --test --test-reporter=spec upgrade-kill1.mjs upgrade-kill2.mjs upgrade-kill3.mjs upgrade-kill4.mjs
         working-directory: up
       # A disk that is really full.
       - run: |
