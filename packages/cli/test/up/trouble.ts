@@ -62,8 +62,15 @@ void step("a password that Postgres does not have", async () => {
       up.out,
     );
     assert.doesNotMatch(up.out, /in time/);
-    assert.match(up.out, /Still running: Postgres, Redis\./);
-    assert.match(up.out, /only reads run/);
+    // The API of before does not use the first password. With a wrong second one it cannot start.
+    if (role === "consent") {
+      assert.match(up.out, /The version of before runs again/);
+      assert.match(up.out, /Still running: Postgres, Redis, the API, the approvals app\./); // prettier-ignore
+    } else {
+      assert.match(up.out, /The API of before did not start again/);
+      assert.match(up.out, /Still running: Postgres, Redis\./);
+      assert.match(up.out, /only reads run/);
+    }
   }
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);

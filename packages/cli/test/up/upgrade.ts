@@ -94,13 +94,16 @@ async function connect() {
   gateway = new Client({ name: "mcp-client", version: "1" });
   await gateway.connect(transport);
 }
-async function email(to: string): Promise<{ id: string; text: string }> {
+async function email(
+  to: string,
+  name = "fixture__send_email",
+): Promise<{ id: string; text: string }> {
   let text = "";
   // The gateway asks at most every 30 seconds whether the API is back. Until then it runs nothing.
   await until("the gateway to see the API", async () => {
     text = JSON.stringify(
       await gateway!.callTool({
-        name: "fixture__send_email",
+        name,
         arguments: { to },
       }),
     );
@@ -210,7 +213,7 @@ void step("v0.1.0, with names of its own and a paired phone", async () => {
 void step("one action waits for you, and two for their time", async () => {
   held = await email("held@example.com");
   delayed = await email(`runs${LATER}`);
-  recalled = await email(`recalled${LATER}`);
+  recalled = await email(`recalled${LATER}`, "fixture__send_slowly");
   assert.equal((await action(held.id)).status, "pending_approval");
   assert.equal((await action(delayed.id)).status, "staged");
   runsAt = Date.parse((await action(delayed.id)).execute_at!);
@@ -316,7 +319,7 @@ void step(
     assert.ok(status >= 400, JSON.stringify(body));
 
     await connect();
-    assert.deepEqual(ran(), []);
+    assert.deepEqual(sent("held@example.com"), []);
     await phone.goto(`/approvals/${held.id}`);
     await phone.getByRole("button", { name: "Approve" }).click();
     await waitFor("held@example.com");

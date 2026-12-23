@@ -140,9 +140,11 @@ POINTS.forEach(({ line, container, crash = [] }, i) => {
 });
 
 /** The next `up` right after a kill, with everything that the killed one left. */
-void step("killed again and again, then up", async () => {
+// On one volume, one kill after the other. Once is enough: it takes as long as the points above.
+const oneOf = shard === shards ? step : () => undefined;
+void oneOf("killed again and again, then up", async () => {
   backToOld();
-  for (const { line } of POINTS.slice(5 + shard)) {
+  for (const { line } of POINTS.slice(5)) {
     let killed = false;
     await typed(
       TAKE_OVER,

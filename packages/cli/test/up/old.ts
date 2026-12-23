@@ -217,7 +217,7 @@ export async function confirmRules() {
     gateway_id: GATEWAY,
     policies: [
       {
-        ...{ id: "undo-later", effect: "delay", action: "fixture.send_email" },
+        ...{ id: "undo-later", effect: "delay", action: "fixture.send_*" },
         when: [{ param: "to", op: "ends_with", value: LATER }],
       },
       {
