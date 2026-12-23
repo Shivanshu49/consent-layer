@@ -140,28 +140,33 @@ interface Value {
 }
 
 /**
- * An argument as one word of a command line. An option stays outside the quotes
- * (`--import="/a b/x.js"`), and an operator as it is: a tool may hand the whole line to a shell.
- * Quoted as a shell needs it and no more: a backslash it would leave alone (`d\x69st`) is one that
- * the program may read.
+ * An argument as one word of a command line, quoted as a shell needs it: all of it is plain text.
+ * In single quotes as it is, or, with one of those in it, in double quotes with `"`, `$`, a backtick
+ * and a backslash that would count escaped (not the one in `d\x69st`, which the program may read).
+ * An option stays outside the quotes (`--import='/a b/x.js'`), and an operator as it is: a tool may
+ * hand the whole line to a shell.
  */
-const quoted = (arg: string) =>
-  arg.length > MAX_SCAN ||
-  /^[;&|<>]+$/.test(arg) ||
-  !/[\s;&|<>()"'`\\$]/.test(arg)
-    ? arg
-    : arg.replace(
-        /^(-[\w-]+=)?([\s\S]*)$/,
-        (_, option: string | undefined, rest: string) =>
-          `${option ?? ""}"${rest.replace(/["$`]|\\(?=["\\$`\n]|$)/g, "\\$&")}"`,
-      );
+const quoted = (arg: string) => {
+  if (
+    arg.length > MAX_SCAN ||
+    /^[;&|<>]+$/.test(arg) ||
+    !/[\s;&|<>()"'`\\$]/.test(arg)
+  )
+    return arg;
+  const option = /^-[\w-]+=/.exec(arg)?.[0] ?? "";
+  const rest = arg.slice(option.length);
+  return rest.includes("'")
+    ? `${option}"${rest.replace(/["$`]|\\(?=["\\$`\n]|$)/g, "\\$&")}"`
+    : `${option}'${rest}'`;
+};
 
 /** A param's strings as part of a command line; no more once it is too long to read. */
 function commandLine(value: unknown, words: string[]): string {
-  if (typeof value === "string") return words[0] ?? "";
+  if (typeof value === "string") return asRead(words[0] ?? "");
   let line = "";
   for (const word of words) {
-    if (word) line += ` ${quoted(word)}`;
+    // Quoted last: NFKC makes a quote of `＇`, and a joined line can take an escape apart.
+    if (word) line += ` ${quoted(asRead(word))}`;
     if (line.length > MAX_SCAN) break;
   }
   return line.trim();
@@ -260,6 +265,9 @@ const clean = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "");
 /** A backslash before a line break joins the lines, as a shell reads it (`consent\<LF>:approve`). */
 const joinLines = (s: string) => s.replace(/\\\r?\n/g, "");
 
+/** A string as every check reads it, before anything in it is decoded. */
+const asRead = (s: string) => (s.length > MAX_SCAN ? s : joinLines(clean(s)));
+
 const HOME_VAR = /\$\{HOME\}|\$HOME\b/g;
 
 /**
@@ -280,6 +288,9 @@ const decoded = (s: string, spec: ProtectedPaths | undefined) => {
         .replace(/(^|[\s=:;|&(>])~(?=\/|\s|$)/g, `$1${spec.home_dir}`);
 };
 
+/** Braces with no others in them. Only what follows the first comma may hold one, so it is linear. */
+const BRACES = /\{([^{},]*,[^{}]*)\}/;
+
 /** `a{b,c}d` as `abd` and `acd`, innermost first; `capped` when there are too many to check. */
 function expandBraces(s: string): { variants: string[]; capped: boolean } {
   let variants = [s];
@@ -287,7 +298,7 @@ function expandBraces(s: string): { variants: string[]; capped: boolean } {
     const next: string[] = [];
     let changed = false;
     for (const v of variants) {
-      const m = /\{([^{}]*,[^{}]*)\}/.exec(v);
+      const m = BRACES.exec(v);
       if (!m) {
         next.push(v);
         continue;
@@ -302,7 +313,7 @@ function expandBraces(s: string): { variants: string[]; capped: boolean } {
   }
   return {
     variants,
-    capped: variants.some((v) => /\{[^{}]*,[^{}]*\}/.test(v)),
+    capped: variants.some((v) => BRACES.test(v)),
   };
 }
 
@@ -310,7 +321,7 @@ function expandBraces(s: string): { variants: string[]; capped: boolean } {
 const expandAll = (text: string) =>
   text.length <= MAX_BRACE_TEXT
     ? expandBraces(text)
-    : { variants: [text], capped: /\{[^{}]*,[^{}]*\}/.test(text) };
+    : { variants: [text], capped: BRACES.test(text) };
 
 /**
  * A command line with its braces expanded as a shell does it: every word of its own, side by side
@@ -319,7 +330,8 @@ const expandAll = (text: string) =>
 function expandWords(line: string): { variants: string[]; capped: boolean } {
   let capped = false;
   let size = 0;
-  const out = line.replace(/\S*\{\S*/g, (word) => {
+  const out = line.replace(/\S+/g, (word) => {
+    if (!word.includes("{")) return word;
     if (word.length > MAX_BRACE_TEXT || size > MAX_SCAN) {
       capped = true;
       return word;
@@ -367,32 +379,50 @@ const isPathLike = (token: string) =>
   /[/\\]/.test(token) || /^[~.]/.test(token);
 
 /**
- * A shell glob as an anchored regex: `*`, `?` and `[...]` never match `/`. An unclosed `[` is a
- * literal. Can still throw (`[z-a]`): callers catch it.
+ * A shell glob, to test a whole path or name against: `*` and `?` never match `/`, and an unclosed
+ * `[` is a literal. It follows every way to match side by side, one character at a time. As a regex,
+ * which tries them one after the other, a pattern of 45 characters took 21 s. Can throw (`[z-a]`):
+ * callers catch it.
  */
-function globRegex(glob: string): RegExp {
-  let body = "";
+function globOf(glob: string): { test: (text: string) => boolean } {
+  /** A `*`, or what takes one character. */
+  const parts: ("*" | ((c: string) => boolean))[] = [];
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
+    // `[!x]` and `[^x]` negate; a `]` right after the opening is part of the set.
+    const negated = c === "[" && /[!^]/.test(glob[i + 1] ?? "");
+    const from = i + (negated ? 2 : 1);
+    const end =
+      c === "[" ? glob.indexOf("]", glob[from] === "]" ? from + 1 : from) : -1;
     if (c === "*") {
-      if (glob[i - 1] !== "*") body += "[^/]*"; // `**` as `*`: a run of them never ends
-    } else if (c === "?") body += "[^/]";
-    else if (c === "[") {
-      // `[!x]` and `[^x]` negate; a `]` right after the opening is part of the set.
-      let j = i + 1;
-      const negated = glob[j] === "!" || glob[j] === "^";
-      if (negated) j++;
-      const end = glob.indexOf("]", glob[j] === "]" ? j + 1 : j);
-      if (end < 0) {
-        body += "\\[";
-        continue;
-      }
-      const set = glob.slice(j, end).replace(/[\\[\]^]/g, "\\$&");
-      body += negated ? `[^/${set}]` : `[${set}]`;
+      if (parts.at(-1) !== "*") parts.push("*");
+    } else if (c === "?") parts.push((x) => x !== "/");
+    else if (end >= 0) {
+      const set = glob.slice(from, end).replace(/[\\[\]^]/g, "\\$&");
+      const re = new RegExp(negated ? `[^/${set}]` : `[${set}]`);
+      parts.push((x) => re.test(x));
       i = end;
-    } else body += /[.+^${}()|\\\]]/.test(c) ? `\\${c}` : c;
+    } else parts.push((x) => x === c);
   }
-  return new RegExp(`^${body}$`);
+  return {
+    test: (text) => {
+      let at = new Set([0]);
+      for (let i = 0; i < text.length && at.size; i++) {
+        const c = text[i]!;
+        const next = new Set<number>();
+        for (const n of at) {
+          const star = parts[n] === "*";
+          if (star && c !== "/") next.add(n);
+          const after = star ? n + 1 : n;
+          const takes = parts[after];
+          if (typeof takes === "function" && takes(c)) next.add(after + 1);
+        }
+        at = next;
+      }
+      const last = parts.length;
+      return at.has(last) || (parts.at(-1) === "*" && at.has(last - 1));
+    },
+  };
 }
 
 /**
@@ -402,16 +432,15 @@ function globRegex(glob: string): RegExp {
 const globReaches = (segments: string[], target: string) => {
   const k = target.split("/").length;
   return (
-    k <= segments.length &&
-    globRegex(segments.slice(0, k).join("/")).test(target)
+    k <= segments.length && globOf(segments.slice(0, k).join("/")).test(target)
   );
 };
 
 const GLOB = /[*?[]/;
-/** Whether a path segment, which may be a pattern, is `name` (lowercase). Can throw: globRegex(). */
+/** Whether a path segment, which may be a pattern, is `name` (lowercase). Can throw: globOf(). */
 const segmentIs = (segment: string, name: string) =>
   GLOB.test(segment)
-    ? globRegex(segment.toLowerCase()).test(name)
+    ? globOf(segment.toLowerCase()).test(name)
     : segment.toLowerCase() === name;
 
 /** The folders these segments name, patterns looked up on disk; undefined past MAX_LOOKUPS. */
@@ -422,7 +451,7 @@ function foldersAt(segments: string[]): string[] | undefined {
       found = found.map((folder) => `${folder}/${segment}`);
       continue;
     }
-    const pattern = globRegex(segment.toLowerCase());
+    const pattern = globOf(segment.toLowerCase());
     const next: string[] = [];
     for (const folder of found) {
       let names: string[] = [];
@@ -473,6 +502,14 @@ function isCliFile(absolute: string, names: PackageNames): boolean | null {
 /** `a.sh` -> `.sh`, but `.bashrc` has none. */
 const withoutExt = (name: string) =>
   extname(name) ? name.slice(0, -extname(name).length) : name;
+
+/** Text with no meaning to a shell, outside quotes and inside double ones: read in one step. */
+const PLAIN = /[^\s;&|()'"`\\$]+/y;
+const PLAIN_QUOTED = /[^"`\\$]+/y;
+const runAt = (run: RegExp, text: string, at: number) => {
+  run.lastIndex = at;
+  return run.exec(text)?.[0] ?? text[at]!;
+};
 
 /**
  * A small shell reader: the words of each command segment, quotes removed. Splits at unquoted
@@ -527,7 +564,11 @@ export function shellSegments(text: string): string[][] {
         i++;
         open(")");
       } else if (c === "`") open("`");
-      else f.word += c;
+      else {
+        const run = runAt(PLAIN_QUOTED, text, i);
+        f.word += run;
+        i += run.length - 1;
+      }
       continue;
     }
     if (c === "'") {
@@ -551,7 +592,9 @@ export function shellSegments(text: string): string[][] {
     else if (c === "\n" || ";&|()".includes(c)) endSegment();
     else if (/\s/.test(c)) endWord();
     else {
-      f.word += c;
+      const run = runAt(PLAIN, text, i);
+      f.word += run;
+      i += run.length - 1;
       f.inWord = true;
     }
   }
@@ -643,7 +686,7 @@ function scriptsOf(words: string[]): string[] {
     if (SHELLS.has(name) || name === "script" || name === "su") {
       for (let j = i + 1; j < words.length && words[j]!.startsWith("-"); j++) {
         const opt = words[j]!;
-        if (opt === "--command" || /^-[a-z]*c[a-z]*$/i.test(opt)) {
+        if (opt === "--command" || (/^-[a-z]+$/i.test(opt) && /c/i.test(opt))) {
           if (words[j + 1] !== undefined) out.push(words[j + 1]!);
           i = j + 1;
           break;
@@ -898,16 +941,17 @@ const UNREAD_PACKAGE =
   "has a file whose package.json Consent Layer couldn't read";
 
 /**
- * Judges one string of a command-running call: a DENY (returned), or notes for review (added).
- * Checked per command segment (`;`, `&`, `|`, `(`, backticks), as written and normalised, with
- * relative paths resolved from where the command has `cd`'d to.
+ * Judges one string of a command-running call, or (`joined`) a line walk() made of several: a DENY
+ * (returned), or notes for review (added). Checked per command segment (`;`, `&`, `|`, `(`,
+ * backticks), as written and normalised, with relative paths resolved from where the command has
+ * `cd`'d to.
  */
 function judgeCommand(
   text: string,
   name: string,
   ctx: Context,
   notes: Set<string>,
-  expand = expandAll,
+  joined = false,
 ): string | undefined {
   const note = (what: string) =>
     notes.add(`${name} ${what}, needs your review`);
@@ -916,9 +960,9 @@ function judgeCommand(
     return undefined;
   }
   const { spec } = ctx;
-  const kept = joinLines(clean(text));
+  const kept = joined ? text : asRead(text);
   const plain = decoded(kept, spec);
-  const expanded = expand(plain);
+  const expanded = joined ? expandWords(plain) : expandAll(plain);
   if (expanded.capped) note("couldn't expand every {…}");
   const forms = [kept, ...expanded.variants];
   ctx.scanned += forms.reduce((n, f) => n + f.length, 0);
@@ -1027,6 +1071,8 @@ function judgeCommand(
       }
       for (const token of segment.split(/[\s=,<>]+/)) {
         if (!isPathLike(token)) continue;
+        // quoted() put it before a backtick. One that is an argument was judged on its own.
+        if (joined && /^\\+$/.test(token)) continue;
         if (Buffer.byteLength(token) > MAX_PATH_BYTES) {
           note(LONG_PATH);
           continue;
@@ -1266,7 +1312,7 @@ export function checkProtectedCommand(
       const name = `${named(param)} with its arguments`;
       const more = new Set<string>();
       ctx.pathTokens = 0;
-      const what = judgeCommand(line, name, ctx, more, expandWords);
+      const what = judgeCommand(line, name, ctx, more, true);
       if (what) return { hit: { param, what } };
       // Only what no string of it was asked about on its own.
       for (const note of more)

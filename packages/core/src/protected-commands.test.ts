@@ -69,6 +69,25 @@ const shell = (command: string, s: ProtectedPaths | undefined = spec) =>
 const run = (params: Record<string, unknown>, s: ProtectedPaths = spec) =>
   checkProtectedCommand("shell.exec", params, s);
 
+const exec = (risk: Risk): Manifest => ({
+  action: "shell.exec",
+  risk,
+  reversible: false,
+  external: false,
+  affects: ["data"],
+  description: "Run a shell command.",
+});
+const call = (
+  params: Record<string, unknown>,
+  risk: Risk = 3,
+  extra: Partial<ProposedAction> = {},
+): ProposedAction => ({
+  manifest: exec(risk),
+  params,
+  provenance: "user",
+  ...extra,
+});
+
 beforeAll(warmChecks);
 
 describe("checkProtectedCommand: command-running calls that reach Consent Layer itself", () => {
@@ -303,24 +322,6 @@ describe("checkProtectedCommand: command-running calls that reach Consent Layer 
 });
 
 describe("decide: protected commands come right after protected paths", () => {
-  const exec = (risk: Risk): Manifest => ({
-    action: "shell.exec",
-    risk,
-    reversible: false,
-    external: false,
-    affects: ["data"],
-    description: "Run a shell command.",
-  });
-  const call = (
-    params: Record<string, unknown>,
-    risk: Risk = 3,
-    extra: Partial<ProposedAction> = {},
-  ): ProposedAction => ({
-    manifest: exec(risk),
-    params,
-    provenance: "user",
-    ...extra,
-  });
   const approve = {
     command: "pnpm consent:approve 01JABCDEFGHJKMNPQRSTVWXYZ0",
   };
@@ -1069,6 +1070,161 @@ describe("rule 1c: a cwd or args never weaken an answer (PR 3c review)", () => {
     expect(
       run({ command: "echo", args: ["{a,b}".repeat(7)] }).review,
     ).toContain('"args" couldn\'t expand every {…}, needs your review');
+  });
+});
+
+describe("rule 1c: long words and quoted arguments (PR 3c, third round)", () => {
+  const code = "import('./packages/core/dist/index.js')";
+  const long = (n: number) => "x".repeat(n);
+  const decided = (params: Record<string, unknown>) =>
+    decide(call(params), { protected_paths: spec });
+
+  // Quadratic: a split word of 16,000 characters took 100 ms, one of 60,000 took 1.5 s.
+  it.each([16_000, 60_000])(
+    "reads a word of %i characters well inside the 50 ms, as one string and split",
+    async (n) => {
+      for (const word of [long(n), `{${long(n)}`, `${long(n - 6)}{a,b}`])
+        for (const params of [
+          { command: `echo ${word}` },
+          { command: "echo", args: [word] },
+        ]) {
+          const start = performance.now();
+          run(params);
+          expect(performance.now() - start).toBeLessThan(50);
+          expect(JSON.stringify(await decided(params))).not.toContain(
+            "too long,",
+          );
+        }
+    },
+  );
+
+  it.each<string[][]>([
+    [["-e", code, long(24_000)]],
+    [[long(24_000), "-e", code]],
+    [[`--title=${long(24_000)}`, "-e", code]],
+  ])(
+    "denies our own code behind 24,000 characters of padding",
+    async (args) => {
+      for (const params of [
+        { command: "node", args },
+        { command: `node ${args.map((a) => `"${a}"`).join(" ")}` },
+      ])
+        expect(await decided(params)).toMatchObject({
+          decision: "DENY",
+          rule_id: "protected_command",
+        });
+    },
+  );
+
+  // One string of 64 KB for each pattern that was quadratic; each took 1 to 3 s.
+  it.each([
+    ["braces that never close", `{${",".repeat(65_000)}`],
+    ["braces that never close, short", `{${",".repeat(8_000)}`],
+    ["options with a c", `sh -${"c".repeat(65_000)}1`],
+    ["a word without braces", long(65_000)],
+    // 21 s for these 45 characters: every way to match, one after the other.
+    ["a pattern", "/*/*?*?*?*?/*/*?*?*?*?*?*?/*?*?*?*?*?*?z"],
+  ])("stays linear: %s", (_, text) => {
+    for (const params of [{ command: text }, { command: "x", args: [text] }]) {
+      const start = performance.now();
+      run(params);
+      expect(performance.now() - start).toBeLessThan(500);
+    }
+  });
+
+  it.each([
+    ["*.key", "approver.key", true],
+    ["a*r.k?y", "approver.key", true],
+    ["*p*p*r.key", "approver.key", true],
+    ["*p*p*p*.key", "approver.key", false],
+    ["[a-c]ppr[!x]ver.key", "approver.key", true],
+    ["[!a]pprover.key", "approver.key", false],
+    ["[]a]*.key", "approver.key", true],
+    ["*r.ke", "approver.key", false],
+    ["*r.key*", "approver.key", true],
+  ])("a pattern matches as before: %s", (glob, name, matches) => {
+    const s = { ...spec, paths: [{ path: `/k/${name}`, label: "the key" }] };
+    expect(!!run({ command: `cat /k/${glob}` }, s).hit).toBe(matches);
+  });
+
+  it.each([
+    "fix: use `foo` here",
+    "fix: don't use `foo` here",
+    'fix: don\'t "quote" `foo`',
+    "use $(date) and `date`",
+    "it's `a\\` and `b`",
+    "it's a\\\\\n`b`",
+    "\uff07 and \uff40x\uff40", // NFKC makes a quote and a backtick of these
+  ])("an argument is plain text: git commit -m %j", (message) => {
+    expect(run({ command: "git", args: ["commit", "-m", message] })).toEqual(
+      {},
+    );
+    expect(run({ command: ["git", "commit", "-m", message] })).toEqual({});
+  });
+
+  it("reads each argument as the one word it is, whatever stands beside it", () => {
+    for (const text of [
+      "it's",
+      '"',
+      "\\\\",
+      "\uff07",
+      "\uff02",
+      "a\\\\\n",
+      "'\\\n",
+    ])
+      for (const code of [
+        "`foo`",
+        "not `$x`",
+        "$(rev x)",
+        "`rev x`",
+        "a'$(rev x)",
+        'a"`rev x`',
+      ])
+        // An argument alone is read as a command line of its own, as before.
+        expect(
+          JSON.stringify(run({ command: "echo", args: [text, code] })),
+          `${text} ${code}`,
+        ).not.toContain("with its arguments");
+  });
+
+  it("still denies every one of our commands given to bash -c", () => {
+    for (const command of KEY_CLIS.flatMap(spellings))
+      for (const params of [
+        { command: "bash", args: ["-c", command] },
+        { command: "bash", args: ["-lc", `echo 'it is' \`date\`; ${command}`] },
+        { argv: ["sh", "-c", command] },
+      ])
+        expect(run(params).hit?.what, JSON.stringify(params)).toBe(
+          "runs a Consent Layer command",
+        );
+    for (const script of [
+      `node -e "${code}"`,
+      `node -e 'import("./packages/core/dist/index.js")'`,
+      `echo \`date\` && node -e "${code}"`,
+    ])
+      expect(
+        run({ command: "bash", args: ["-c", script] }).hit?.what,
+        script,
+      ).toBe("loads Consent Layer's own code");
+  });
+
+  it("still finds a quoted path with a space in code with any mix of quotes", () => {
+    const spaced = makeCheckout(join(work, "Consent Layer"));
+    const file = `${spaced}/packages/core/dist/index.js`;
+    for (const q of ["'", '"', "`"])
+      for (const before of [
+        "",
+        "const a = 'b'; ",
+        'const a = "b"; ',
+        "`${c}`; ",
+      ])
+        expect(
+          run({
+            command: "node",
+            args: ["-e", `${before}import(${q}${file}${q})`],
+          }).hit?.what,
+          before + q,
+        ).toBe("loads Consent Layer's own code");
   });
 });
 
