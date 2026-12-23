@@ -841,6 +841,23 @@ describe.skipIf(!compose)(
       );
     });
 
+    it("names the variable that moves a file, never its value", () => {
+      const t = sandbox();
+      const key = "0123456789abcdef".repeat(4);
+      const moved = [
+        "CONSENT_POSTGRES_PASSWORD_FILE",
+        "CONSENT_POSTGRES_APP_PASSWORD_FILE",
+        "CONSENT_REDIS_PASSWORD_FILE",
+      ];
+      const r = check(t, Object.fromEntries(moved.map((name) => [name, key])));
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).not.toContain(key);
+      for (const name of moved)
+        expect(r.stderr).toContain(
+          `pnpm consent:setup writes the file that ${name} names instead`,
+        );
+    });
+
     it("refuses when compose cannot read its config", () => {
       const r = check(sandbox(), { XDG_CONFIG_HOME: "not-a-path" });
       expect(r.status).toBe(1);

@@ -251,7 +251,12 @@ function checkRedis(input: DoctorInput, dotenvUrl: string | undefined) {
       text: "REDIS_URL has a password in it, where an agent may read it: put it in redis.password and leave it out of REDIS_URL",
     });
   // Its mode and owner are checked with the other credential files; here, that it is set.
-  const file = credentialFile("redis_password", input.env, input.home);
+  let file: string;
+  try {
+    file = credentialFile("redis_password", input.env, input.home);
+  } catch {
+    return findings; // said with the other credential files
+  }
   const s = stat(file);
   if (!s || !s.isFile() || s.size === 0)
     findings.push({
@@ -392,9 +397,10 @@ function checkApproverPair(
   home: string,
   uid: number,
 ): Finding[] {
-  const pub = approverPublicKeyFile(env, home);
+  let pub: string;
   let texts: [string, string];
   try {
+    pub = approverPublicKeyFile(env, home);
     texts = [
       readSecretFile("approver.key", approverSecretFile(env, home), uid),
       readSecretFile("approver.pub", pub, uid),
@@ -437,35 +443,45 @@ export function doctor(input: DoctorInput): Finding[] {
     checkPrivate("home directory", home, { uid, dir: true }),
     checkPrivate("key directory", keyDir, { uid, dir: true, ifMissing: SETUP }),
   ];
-  const files: [string, string, boolean][] = [
-    ["approver key", approverSecretFile(env, home), false],
-    ["approver public key", approverPublicKeyFile(env, home), false],
-    ["gateway key", serviceSecretFile(env, home), false],
-    ["audit key", auditKeyFile(env, home), false],
-    ["session key", sessionSecretFile(env, home), false],
-    ["forwarder key", forwarderSecretFile(env, home), false],
-    ["vapid key", vapidKeyFile(env, home), false],
-    ["audit checkpoint log", auditAnchorFile(env, home), true],
+  type Locate = (env: NodeJS.ProcessEnv, home: string) => string;
+  const files: [string, Locate, boolean][] = [
+    ["approver key", approverSecretFile, false],
+    ["approver public key", approverPublicKeyFile, false],
+    ["gateway key", serviceSecretFile, false],
+    ["audit key", auditKeyFile, false],
+    ["session key", sessionSecretFile, false],
+    ["forwarder key", forwarderSecretFile, false],
+    ["vapid key", vapidKeyFile, false],
+    ["audit checkpoint log", auditAnchorFile, true],
     ...Object.entries(CREDENTIAL_FILES).map(
-      ([kind, [, , label]]): [string, string, boolean] => [
+      ([kind, [, , label]]): [string, Locate, boolean] => [
         label.replace(/^the /, ""),
-        credentialFile(kind as CredentialKind, env, home),
+        (e, h) => credentialFile(kind as CredentialKind, e, h),
         OPTIONAL.has(kind as CredentialKind),
       ],
     ),
   ];
-  for (const [label, path, optional] of files) {
+  for (const [label, locate, optional] of files) {
+    let path: string;
+    try {
+      path = locate(env, home);
+    } catch (err) {
+      findings.push({
+        level: "warn",
+        text: `${label}: ${(err as Error).message}`,
+      });
+      continue;
+    }
     const found = checkPrivate(label, path, {
       uid,
       dir: false,
       optional,
       ifMissing: SETUP,
-      mayBeEmpty: path === auditAnchorFile(env, home),
+      mayBeEmpty: locate === auditAnchorFile,
       readBlank: label.startsWith("approver "),
     });
     // A missing Redis password is said once, below, with why it matters.
-    if (path === credentialFile("redis_password", env, home) && !stat(path))
-      continue;
+    if (label === "Redis password file" && !stat(path)) continue;
     findings.push(found);
   }
   findings.push(...checkApproverPair(env, home, uid));

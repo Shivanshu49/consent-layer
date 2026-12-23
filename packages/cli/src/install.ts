@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import {
   ABORTED_EXIT,
   PromptAborted,
+  auditAnchorFile,
   forTerminal,
   GatewayConfigSchema,
   keyDirectory,
@@ -217,8 +218,12 @@ function discover(io: Terminal, removing: boolean) {
       args: [gateway, "--config", config, "--cwd", work],
       env: {
         XDG_CONFIG_HOME: dirname(keys),
-        ...(removing ? {} : movedFiles(env)),
-        CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
+        ...(removing
+          ? {}
+          : {
+              ...movedFiles(env),
+              CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
+            }),
       },
     };
     const after = removing
@@ -257,17 +262,16 @@ function approvalsUrl(env: NodeJS.ProcessEnv) {
 }
 
 export async function preflight({ env, home }: Terminal) {
-  const key = serviceSecretFile(env, home);
+  // First, so that what is wrong with a key file's variable is said by its name.
+  movedFiles(env);
   const url = LocalApi.safeParse(
     env.CONSENT_API_URL ?? `http://127.0.0.1:${env.API_PORT ?? "3001"}`,
   );
-  if (!url.success || !isAbsolute(key))
-    throw new InstallerError(
-      "Use http://127.0.0.1:<port> for the API and an absolute service key path.",
-    );
+  if (!url.success)
+    throw new InstallerError("Use http://127.0.0.1:<port> for the API.");
   const origin = approvalsUrl(env);
   try {
-    const secret = readKeyFile("service.key", key);
+    const secret = readKeyFile("service.key", serviceSecretFile(env, home));
     const { policies, limits } = await httpConsentApi({
       url: url.data,
       secret,
@@ -300,12 +304,16 @@ export function movedFiles(env: NodeJS.ProcessEnv) {
     /^CONSENT_[A-Z_]+_FILE$/.test(name),
   ) as [string, string][];
   for (const [name, path] of set) {
-    const found = statSync(path, { throwIfNoEntry: false });
-    const later =
-      name === "CONSENT_AUDIT_ANCHOR_FILE" &&
-      !found &&
-      !looksLikeCredential(path);
-    if (!isAbsolute(path) || !(found?.isFile() || later))
+    let usable = false;
+    try {
+      const found = statSync(path, { throwIfNoEntry: false });
+      usable = found
+        ? isAbsolute(path) && found.isFile()
+        : name === "CONSENT_AUDIT_ANCHOR_FILE" && auditAnchorFile(env) === path;
+    } catch {
+      // Too long for a file name, or refused as a path: said below by the variable's name.
+    }
+    if (!usable)
       throw new InstallerError(
         `Check ${name}. Set it to the absolute path of an existing file, or unset it.`,
       );

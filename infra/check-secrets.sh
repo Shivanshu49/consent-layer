@@ -29,12 +29,12 @@ case "${XDG_CONFIG_HOME:-}" in
   /*) keydir="$XDG_CONFIG_HOME/consent-layer" ;;
   *) keydir="$HOME/.config/consent-layer" ;;
 esac
-setup_path() {
+# The variable that moves one. Its value is never printed: it may be a key pasted there by mistake.
+moved_by() {
   case "$1" in
-    postgres.password) printf '%s' "${CONSENT_POSTGRES_PASSWORD_FILE:-$keydir/$1}" ;;
-    postgres-app.password) printf '%s' "${CONSENT_POSTGRES_APP_PASSWORD_FILE:-$keydir/$1}" ;;
-    redis.password) printf '%s' "${CONSENT_REDIS_PASSWORD_FILE:-$keydir/$1}" ;;
-    *) printf '%s' "$keydir/$1" ;;
+    postgres.password) echo CONSENT_POSTGRES_PASSWORD_FILE ;;
+    postgres-app.password) echo CONSENT_POSTGRES_APP_PASSWORD_FILE ;;
+    redis.password) echo CONSENT_REDIS_PASSWORD_FILE ;;
   esac
 }
 
@@ -49,12 +49,18 @@ while IFS="$tab" read -r name file; do
     continue
   fi
   status=1
-  want="$(setup_path "$name")"
+  want="$keydir/$name"
+  shown="$want"
+  variable="$(moved_by "$name")"
+  if [ -n "$variable" ] && [ -n "$(printenv "$variable")" ]; then
+    want="$(printenv "$variable")"
+    shown="the file that $variable names"
+  fi
   echo "infra:up: checked $file (what compose mounts as /run/secrets/$name): it $what." >&2
   if [ "$want" = "$file" ]; then
-    echo "  run pnpm consent:setup first: it writes $want" >&2
+    echo "  run pnpm consent:setup first: it writes $file" >&2
   else
-    echo "  pnpm consent:setup writes $want instead: run it, and make the two agree (CONSENT_CONFIG_DIR in the environment or .env; docs/api.md)" >&2
+    echo "  pnpm consent:setup writes $shown instead: run it, and make the two agree (CONSENT_CONFIG_DIR in the environment or .env; docs/api.md)" >&2
   fi
 done <<EOF
 $mounts

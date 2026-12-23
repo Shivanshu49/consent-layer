@@ -57,6 +57,14 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig(env({ CONSENT_FORWARDER_SECRET_FILE: join(dir, "none") })),
     ).toThrowError(/^forwarder\.key is missing\. Run pnpm consent:setup\.$/);
+    // A key pasted into the variable is never shown: these messages reach the app's log.
+    const key = randomBytes(32).toString("base64");
+    for (const value of [key, `/${key.slice(1)}`, `/${key.slice(1, 30)}`])
+      expect(() =>
+        loadConfig(env({ CONSENT_FORWARDER_SECRET_FILE: value })),
+      ).toThrowError(
+        /^CONSENT_FORWARDER_SECRET_FILE must be the full path of a file, in a folder that exists\. Its value is not shown: it may be a key\.$/,
+      );
     chmodSync(keyFile, 0o644);
     expect(() => loadConfig(env())).toThrow("chmod 600");
     chmodSync(keyFile, 0o600);

@@ -81,6 +81,8 @@ node apps/api/dist/main.js    # applies migrations, listens on 127.0.0.1:3001
 
 Coming from an older `.env` with `DATABASE_URL`, `MIGRATION_DATABASE_URL`, `CONSENT_DATA_KEY`, `POSTGRES_PASSWORD` and `CONSENT_DB_APP_PASSWORD` in it: write the two URLs to `database.url` and `migration-database.url` and the data key to `data.key`, delete those lines, then run `pnpm consent:setup`. It takes each missing Postgres password from its URL (only at the password file's default path; if you moved it, create it yourself), so the files match what the volume was created with, and adds a Redis password (`pnpm infra:down && pnpm infra:up` applies it; Redis keeps its data).
 
+A `CONSENT_*_FILE` variable takes the full path of a file, in a folder that exists. Anything else is refused by the variable's name, and its value is never shown: it may be a key pasted there by mistake.
+
 | Variable                              | Default                                          | Meaning                                                                                                                                            |
 | ------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `REDIS_URL`                           | required                                         | Where Redis is (BullMQ timers), without its password                                                                                               |

@@ -8,9 +8,9 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
 import { tokenize } from "./manifest.js";
@@ -51,8 +51,31 @@ export const keyDirectory = (
   );
 };
 
-const keyFile = (env: NodeJS.ProcessEnv, home: string, name: string) =>
-  join(keyDirectory(env, home), name);
+/**
+ * The path in a CONSENT_*_FILE variable, or by default the file `name` in the key directory. A key
+ * or password pasted there by mistake is refused by the variable's name, before anything can print
+ * it or use it as a file name: it is no full path, or, if it starts with "/", no folder of it exists.
+ */
+function keyFile(
+  variable: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+  name: string,
+): string {
+  const value = env[variable];
+  if (value === undefined) return join(keyDirectory(env, home), name);
+  let found = resolve(value);
+  while (!existsSync(found) && found !== dirname(found)) found = dirname(found);
+  if (
+    !isAbsolute(value) ||
+    found === dirname(found) ||
+    looksLikeCredential(value)
+  )
+    throw new Error(
+      `${variable} must be the full path of a file, in a folder that exists. Its value is not shown: it may be a key.`,
+    );
+  return value;
+}
 
 /**
  * Where the approver secret lives by default: outside any workspace an agent works in.
@@ -62,7 +85,7 @@ export function approverSecretFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return env.CONSENT_APPROVER_SECRET_FILE ?? keyFile(env, home, "approver.key");
+  return keyFile("CONSENT_APPROVER_SECRET_FILE", env, home, "approver.key");
 }
 
 /**
@@ -73,9 +96,7 @@ export function approverPublicKeyFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return (
-    env.CONSENT_APPROVER_PUBLIC_KEY_FILE ?? keyFile(env, home, "approver.pub")
-  );
+  return keyFile("CONSENT_APPROVER_PUBLIC_KEY_FILE", env, home, "approver.pub");
 }
 
 /** Where the gateway-scope secret lives by default. `CONSENT_SERVICE_SECRET_FILE` overrides it. */
@@ -83,7 +104,7 @@ export function serviceSecretFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return env.CONSENT_SERVICE_SECRET_FILE ?? keyFile(env, home, "service.key");
+  return keyFile("CONSENT_SERVICE_SECRET_FILE", env, home, "service.key");
 }
 
 /**
@@ -94,7 +115,7 @@ export function auditKeyFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return env.CONSENT_AUDIT_KEY_FILE ?? keyFile(env, home, "audit.key");
+  return keyFile("CONSENT_AUDIT_KEY_FILE", env, home, "audit.key");
 }
 
 /**
@@ -106,8 +127,11 @@ export function auditAnchorFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return (
-    env.CONSENT_AUDIT_ANCHOR_FILE ?? keyFile(env, home, "audit-checkpoints.log")
+  return keyFile(
+    "CONSENT_AUDIT_ANCHOR_FILE",
+    env,
+    home,
+    "audit-checkpoints.log",
   );
 }
 
@@ -119,7 +143,7 @@ export function sessionSecretFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return env.CONSENT_SESSION_SECRET_FILE ?? keyFile(env, home, "session.key");
+  return keyFile("CONSENT_SESSION_SECRET_FILE", env, home, "session.key");
 }
 
 /**
@@ -131,9 +155,7 @@ export function forwarderSecretFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return (
-    env.CONSENT_FORWARDER_SECRET_FILE ?? keyFile(env, home, "forwarder.key")
-  );
+  return keyFile("CONSENT_FORWARDER_SECRET_FILE", env, home, "forwarder.key");
 }
 
 /**
@@ -144,7 +166,7 @@ export function vapidKeyFile(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  return env.CONSENT_VAPID_KEY_FILE ?? keyFile(env, home, "vapid.key");
+  return keyFile("CONSENT_VAPID_KEY_FILE", env, home, "vapid.key");
 }
 
 /**
@@ -169,7 +191,7 @@ export function credentialFile(
   home: string = homedir(),
 ): string {
   const [variable, name] = CREDENTIAL_FILES[kind];
-  return env[variable] ?? keyFile(env, home, name);
+  return keyFile(variable, env, home, name);
 }
 
 /**
