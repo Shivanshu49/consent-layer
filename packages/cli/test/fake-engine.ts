@@ -28,6 +28,7 @@ interface FakeContainer {
 
 /** An engine that answers questions, and writes down every command that changes something. */
 export class Fake implements Engine {
+  host = "";
   version = "9.9.9";
   selinux = false;
   calls: string[][] = [];
@@ -123,6 +124,12 @@ export class Machine implements Engine {
   /** Every command that changes something, with what went in on stdin. */
   calls: { args: string[]; input: string }[] = [];
   volumes = new Map<string, Volume>();
+  /** Files on the disk of volumes that Podman forgot: a new one with that name has them again. */
+  left = new Map<string, Volume>();
+  /** Where the volumes are. */
+  root = "";
+  /** Which of several engines of this kind. */
+  host = "unix:///run/fake.sock";
   containers: Container[] = [];
   networks = new Set<string>();
   /** Answers instead, or does something first. */
@@ -140,7 +147,15 @@ export class Machine implements Engine {
       ...{ control: 0, ours: false },
     };
     this.volumes.set(name, made);
+    const old = this.left.get(name);
+    if (old) Object.assign(made, { ...old, labels, created: made.created });
+    this.left.delete(name);
     return made;
+  }
+  /** `volume rm` that was killed in the middle: Podman forgets a volume first. */
+  forget(name: string) {
+    this.left.set(name, this.volumes.get(name)!);
+    this.volumes.delete(name);
   }
   find = (name: string) => this.containers.find((c) => c.name === name);
   runs = (name: string) => this.find(name)?.status === "running";
@@ -230,7 +245,7 @@ export class Machine implements Engine {
         text(
           found.map(([name, { labels, created }]) => ({
             ...{ name, labels, created },
-            path: `/${this.kind}/volumes/${name}/_data`,
+            path: `${this.root}/${this.kind}/volumes/${name}/_data`,
           })),
         ),
       );
@@ -293,9 +308,11 @@ export class Machine implements Engine {
       return good("Database migrated\n");
     }
     if (call.includes("cp -a /from/.")) {
-      const from = this.volumes.get(`${NAME}_pgdata`)!;
-      volume!.files = new Set(from.files);
-      volume!.roles = new Map(from.roles);
+      const [from, to] = mounts
+        .filter(({ type }) => type === "volume")
+        .map(({ src }) => this.volumes.get(src!));
+      to!.files = new Set(from!.files);
+      to!.roles = new Map(from!.roles);
       return good();
     }
     if (this.find(name)) return bad(`the name ${name} is already in use`);

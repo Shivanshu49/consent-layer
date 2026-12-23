@@ -208,9 +208,9 @@ Three passwords are only for the servers that `up` runs: `postgres.password` (th
 
 It shows the role and the database, and asks you to type `rotate`. Then it stops the API, gives Postgres or Redis the new password, puts it in your files, ends every session that used the old one, and starts everything again. Until then only reads run. Your data and the actions that wait stay. You never see or type the password, and it is on no command line and in no log.
 
-**If it stops halfway,** run `up`, or the same command again. For Postgres, the new password waits in `postgres.password.next` or `postgres-app.password.next` in the key directory. While that file is there, `up` finishes the change first, and `status` and `doctor` tell you about it. Do not remove it: Postgres may have that password already.
+**If it stops halfway,** run `up`, or the same command again. For Postgres, the new password waits in `postgres.password.next` or `postgres-app.password.next` in the key directory. While that file is there, `up` finishes the change first, and `status` and `doctor` tell you about it. Do not remove it, unless a command says that it did not write it: Postgres may have that password already.
 
-**If Postgres does not accept the password in your files,** `up` changes nothing and names the files. If you have the old password, put it back. If not, `setup --rotate` with that name repairs it. If two passwords are wrong, do one after the other. But if the database is not from this installation, stop and find yours first.
+**If Postgres does not accept the password in your files,** `up` changes nothing and names the files. If you have the old password, put it back. If not, `setup --rotate` with that name repairs it. If two passwords are wrong, do one after the other. If you lost the password files, `setup` makes them again, and then the same repair works. But if the database is not from this installation, stop and find yours first.
 
 With data of v0.1.0 that `up` has not taken over yet, the command first does [the same as `up`](#upgrade-from-v010): it asks for the volumes and makes a checked backup. Only then does your database get the new password.
 
@@ -226,7 +226,7 @@ It runs only in a terminal. It shows the engine, the exact names of the volumes,
 
 It refuses if:
 
-- another container has one of these volumes, also a stopped one, in Docker or in Podman;
+- another container has one of these volumes, also a stopped one, in Docker or in Podman. A container that has a whole folder above them, such as `/`, does not count;
 - Docker or Podman is on this machine and is stopped, or does not let your user in. Nobody can see then whether a container there uses your data. This is also so if you have only the `docker` command and no Docker: start Docker, or uninstall that command;
 - the data is not in the engine that `settings.json` names, or both engines have such volumes and there is no `settings.json`.
 
@@ -238,7 +238,7 @@ These stay:
 
 To start again, run `up` and `enroll`, restart your MCP clients, and confirm your rules and gateways again.
 
-**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again: nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. If the database is gone already, they delete the rest without a question, and `up` makes an empty one.
+**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again (so does `setup --rotate`): nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. If the database is gone already, they delete the rest without a question, and `up` makes an empty one. The rest can be files that Podman left on the disk when it was killed: they look for those too.
 
 ## If it stops halfway
 

@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import { request } from "node:http";
@@ -392,7 +393,15 @@ export async function checkUnused(
     Promise.all(engines.map((e) => volumes(e, stack))),
   ]);
   const names = DATA.map((data) => `${stack.name}_${data}`);
-  const paths = existing.flat().map(({ path }) => path);
+  // As written, and without links. Docker's own directory is closed to you: then only as written.
+  const both = (path: string) => {
+    try {
+      return [path, realpathSync(path)];
+    } catch {
+      return [path];
+    }
+  };
+  const paths = existing.flat().flatMap(({ path }) => both(path));
   engines.forEach((e, i) => {
     for (const other of all[i]!) {
       const own =
@@ -406,7 +415,9 @@ export async function checkUnused(
         ({ Name, Source }) =>
           (Name && names.includes(Name)) ||
           (Source &&
-            paths.some((p) => Source === p || Source.startsWith(`${p}/`))),
+            both(Source).some((source) =>
+              paths.some((p) => source === p || source.startsWith(`${p}/`)),
+            )),
       );
       if (used)
         throw new StackError(
@@ -659,6 +670,30 @@ export const running = (stack: Stack, all: Container[]) =>
   );
 export const list = (names: readonly Service[]) =>
   names.map((name) => NAMES[name]).join(", ");
+/** What of the stack runs now, and the lines that say it. Without `now`: the engine does not say. */
+export async function stillRuns(
+  engine: Engine,
+  stack: Stack,
+): Promise<{ now?: Service[]; says: string[] }> {
+  try {
+    const now = running(stack, await containers(engine));
+    return {
+      now,
+      says: [
+        now.length
+          ? `Still running: ${list(now)}.`
+          : "Nothing of Consent Layer runs.",
+        ...(now.includes("api")
+          ? []
+          : ["The API does not run: until it does, only reads run."]),
+      ],
+    };
+  } catch {
+    return {
+      says: [`Unknown what still runs: ${TITLE[engine.kind]} does not answer.`],
+    };
+  }
+}
 export const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 
 /** The first Ctrl-C calls `first`, a second one ends the program. Returns how to undo this. */

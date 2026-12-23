@@ -58,7 +58,7 @@ Type `uninstall` when prompted, then restart your MCP clients.
 
 ## The other commands
 
-`down`, `status`, `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`, where `up` puts it. Through `npx`, or from a copy or a link to the file or its folder, they stop and print that path. They do not work on Windows yet.
+`down`, `status`, `delete-data`, `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`, where `up` puts it. Through `npx`, or from a copy or a link to the file or its folder, they stop and print that path. They do not work on Windows yet.
 
 They read no `.env` file. They use what `up` saved in `settings.json` in that directory, or the variables below if you set them.
 

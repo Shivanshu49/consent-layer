@@ -8,7 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { ok, propose } from "./api.ts";
 import { cut, shard, sql, withoutStoppedDocker } from "./cut.ts";
 import {
@@ -73,6 +73,8 @@ async function emptyAndWorks(what: string) {
 }
 
 let files: ReturnType<typeof kept>;
+/** What `delete-data` changes, in order. */
+let steps: string[];
 void step("up, and a backup", async () => {
   const up = await firstUp();
   assert.equal(up.code, 0, up.out);
@@ -134,6 +136,7 @@ void alone(
     const old = readFileSync(join(keys(), LOG), "utf8");
     const it = await cut(WORDS, 0, "delete-data");
     assert.equal(it.code, 0, it.out);
+    steps = it.did;
     const [before, after] = it.out.split('Type "');
     assert.match(before!, new RegExp(`in ${KIND === "docker" ? "Docker" : "Podman"}, for ever`)); // prettier-ignore
     for (const name of DATA) assert.ok(before!.includes(`${name}, made by up`), it.out); // prettier-ignore
@@ -155,6 +158,42 @@ void alone(
     assert.equal(up.code, 0, up.out);
     await emptyAndWorks("after delete-data");
     assert.deepEqual(kept(), files);
+  },
+);
+
+// Docker's daemon does this alone. A Podman that is killed forgets the volume, and leaves its files.
+void alone(
+  "Podman itself is killed while it deletes: its files go too",
+  async () => {
+    if (KIND !== "podman") return;
+    const at = steps.findIndex((it) => it === `volume rm ${DATA[0]}`) + 1;
+    assert.ok(at, steps.join("\n"));
+    const unshare = (...args: string[]) => engine("unshare", ...args);
+    for (const by of ["up", "delete-data"]) {
+      assert.equal((await cl("up")).code, 0);
+      await use();
+      const dir = dirname(engine("volume", "inspect", "--format={{.Mountpoint}}", DATA[0]!)); // prettier-ignore
+      assert.equal(basename(dir), DATA[0]);
+      const saved = `${dir}-saved`;
+      unshare("cp", "-a", dir, saved);
+      try {
+        await cut(WORDS, at, "delete-data");
+        assert.deepEqual(volumes(), [DATA[1]]);
+        assert.ok(!existsSync(dir));
+        unshare("mv", saved, dir);
+        const it = await cut("not asked", 0, by);
+        assert.equal(it.code, 0, it.out);
+        assert.doesNotMatch(it.out, /Type "/);
+        assert.match(it.out, /Deleted what was left of/);
+        if (by === "delete-data") {
+          assert.ok(!existsSync(dir));
+          assert.equal((await cl("up")).code, 0);
+        }
+        await emptyAndWorks(`Podman was killed, then ${by}`);
+      } finally {
+        if (existsSync(saved)) unshare("rm", "-rf", saved);
+      }
+    }
   },
 );
 

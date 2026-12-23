@@ -86,7 +86,6 @@ import {
   lastOnes,
   reservedNames,
   running,
-  list,
   capital,
   checkSource,
   container,
@@ -94,6 +93,7 @@ import {
   type Plan,
   type Program,
   type Stack,
+  stillRuns,
 } from "./stack.js";
 import {
   backUp,
@@ -106,11 +106,12 @@ import {
   READY,
 } from "./backup.js";
 
-import { finishDeletion } from "./delete-data.js";
+import { finishDeletion, type Work } from "./delete-data.js";
 import {
   begin,
   begun,
   newPassword,
+  isPassword,
   PASSWORDS,
   replaceFiles,
   setPassword,
@@ -330,8 +331,17 @@ export async function up(
         "rotate",
         `This makes a new password for the role ${role} of the database ${names.name}: in Postgres, in ${rotate} and in ${PASSWORDS[rotate]} (${keys}).${id ? " Consent Layer stops for a moment and starts again. Your data and the actions that wait stay." : ""}`,
       );
-      begin(keys, rotate);
       agreed = true;
+    };
+    /** Only just before the change: if something fails until then, nothing has begun. */
+    const beginRotation = () => {
+      if (
+        rotate &&
+        rotate !== "redis.password" &&
+        !begun(keys).includes(rotate)
+      )
+        // prettier-ignore
+        begin(keys, rotate);
     };
 
     await step(
@@ -341,10 +351,11 @@ export async function up(
         makeKeyDirectory(keys, uid);
         unlock = await lock(stack, ids.locks);
         saved = readSettings(env, home);
-        await finishDeletion({
-          ...{ found, stack, keys, print, confirm },
-          log: auditAnchorFile(env, home),
-        });
+        const deletion: Work = {
+          ...{ found, stack, keys, print, confirm, saved: saved?.engine },
+          ...{ log: auditAnchorFile(env, home), did: done },
+        };
+        await finishDeletion(deletion).finally(() => (engine = deletion.engine)); // prettier-ignore
         agreed = unfinished(keys).some(({ name }) => name === rotate);
         if (rotate && !agreed && !io.interactive)
           throw new StackError(
@@ -410,7 +421,11 @@ export async function up(
           );
           if (missing.length)
             throw new StackError(
-              `Your data is there, but these key files are missing in ${keys}: ${missing.map(([name, path]) => (dirname(path) === keys ? name : path)).join(", ")}. New ones would not open it. Put them back from a backup, then try again.`,
+              `Your data is there, but these key files are missing in ${keys}: ${missing.map(([name, path]) => (dirname(path) === keys ? name : path)).join(", ")}. ${
+                missing.every(([name]) => isPassword(name) || Object.values<unknown>(PASSWORDS).includes(name)) // prettier-ignore
+                  ? `Put them back from a backup. If you have none, make them again: ${command("setup")}. If Postgres does not accept a new password then, up says how to set it`
+                  : "New ones would not open it. Put them back from a backup, then try again"
+              }.`,
             );
         }
         await refresh();
@@ -546,6 +561,7 @@ export async function up(
     if (rotate && !volume(PG_DATA)) {
       await step("Replace the password", async () => {
         await agree();
+        beginRotation();
         for (const it of unfinished(keys)) replaceFiles(env, home, keys, it);
         return `Changed ${rotate} in your files. There is no database yet`;
       });
@@ -593,7 +609,7 @@ export async function up(
     let core = false;
     let app = false;
     const rotating = () =>
-      (rotate && rotate !== "redis.password" && !agreed) || !!begun(keys).length; // prettier-ignore
+      (!!rotate && rotate !== "redis.password") || !!begun(keys).length;
     await step("Ask what runs already", async () => {
       core =
         !rotating() &&
@@ -840,7 +856,9 @@ export async function up(
             check: async (copy) => {
               await agree(copy);
               // The copy takes what the files have now: your database gets the new one after the backup.
-              for (const { name } of unfinished(keys)) {
+              const names = new Set(unfinished(keys).map(({ name }) => name));
+              if (rotate && rotate !== "redis.password") names.add(rotate);
+              for (const name of names) {
                 const { password } = new URL(readSecretFile(PASSWORDS[name], plan.files[PASSWORDS[name]]!)); // prettier-ignore
                 await setPassword(engine!, copy, roleOf(name), decodeURIComponent(password), "commit"); // prettier-ignore
               }
@@ -880,6 +898,7 @@ export async function up(
       if (rotating())
         await step("Change the password", async () => {
           await agree(postgresId);
+          beginRotation();
           const all = unfinished(keys);
           for (const it of all) {
             print(`      Finishing the rotation of ${it.name}`);
@@ -996,6 +1015,7 @@ export async function up(
         migrated,
         paused,
         saved,
+        rotating: begun(keys).length > 0,
       }))
         print(line);
     for (const name of begun(keys))
@@ -1004,18 +1024,8 @@ export async function up(
       );
     if (kept) print(`The backup from before the change: ${kept}`);
     // Without an engine nothing is known about what runs.
-    const now = engine && (await stillRuns(engine, stack));
-    if (engine && !now)
-      print(`Unknown what still runs: ${TITLE[engine.kind]} does not answer.`);
-    if (now) {
-      print(
-        now.length
-          ? `Still running: ${list(now)}.`
-          : "Nothing of Consent Layer runs.",
-      );
-      if (!now.includes("api"))
-        print("The API does not run: until it does, only reads run.");
-    }
+    const { now, says = [] } = engine ? await stillRuns(engine, stack) : {};
+    for (const line of says) print(line);
     if (unsaved && saved)
       print(
         "The ports and origins of before are still saved. If you gave new ones, give them again.",
@@ -1027,18 +1037,6 @@ export async function up(
   } finally {
     ignore();
     unlock?.();
-  }
-}
-
-/** What of the stack runs now. Undefined: the engine does not say. */
-async function stillRuns(
-  engine: Engine,
-  stack: Stack,
-): Promise<Service[] | undefined> {
-  try {
-    return running(stack, await containers(engine));
-  } catch {
-    return undefined;
   }
 }
 
@@ -1055,11 +1053,14 @@ async function goBack(
     migrated,
     paused,
     saved,
+    rotating,
   }: {
     fromOld: boolean;
     migrated: boolean | undefined;
     paused: Container[];
     saved: Settings | undefined;
+    /** Postgres can have another password than the files. */
+    rotating: boolean;
   },
 ): Promise<string[]> {
   try {
@@ -1075,6 +1076,7 @@ async function goBack(
       const order = lastOnes(stack);
       mine.sort((a, b) => order(a) - order(b));
       for (const it of mine) await remove(engine, it);
+      if (rotating) return [];
       return [
         "Your data is as it was, and v0.1.0 can use it again: run pnpm infra:up in its checkout, then start its API and app.",
       ];

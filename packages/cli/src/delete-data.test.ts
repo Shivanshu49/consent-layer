@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -244,6 +245,196 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
       }
   });
 
+  it("deletes the files that a killed engine left behind", async () => {
+    // Podman forgets a volume, then removes its files. A new volume with that name has them again.
+    for (const by of [up, deleteData])
+      for (const name of [PG, REDIS])
+        for (const again of [false, true]) {
+          writeFileSync(join(its.keys, LOG), '{"seq":100}\n', { mode: 0o600 });
+          its.machine.volumes.get(name)!.files.add("your data");
+          let killed = false;
+          its.machine.before = (call) => {
+            if (killed || call !== `volume rm ${name}`) return undefined;
+            killed = true;
+            its.machine.forget(name);
+            return { status: null, stdout: "", stderr: "" };
+          };
+          expect(await remove(WORDS)).toBe(1);
+          expect(its.machine.left.size).toBe(1);
+          if (again) {
+            // Also between the two commands that delete what was left, and in the second one.
+            killed = false;
+            expect(await its.run(by, ["not asked"]), its.out()).toBe(1);
+            expect(its.asked).toEqual([]);
+            its.machine.before = (call) =>
+              call === `volume rm ${name}`
+                ? { status: null, stdout: "", stderr: "" }
+                : undefined;
+            expect(await its.run(by, ["not asked"]), its.out()).toBe(1);
+            expect(its.asked).toEqual([]);
+          }
+          its.machine.before = () => undefined;
+          expect(await its.run(by, ["not asked"]), its.out()).toBe(0);
+          expect(its.asked).toEqual([]);
+          expect(its.machine.left.size).toBe(0);
+          if (by === deleteData) expect(volumes()).toEqual([]);
+          await startsEmpty();
+          expect(its.machine.volumes.get(name)!.files.has("your data")).toBe(false); // prettier-ignore
+        }
+  });
+
+  it("never says that data is deleted while its files are there", async () => {
+    let fails = true;
+    its.machine.before = (call) => {
+      if (!fails || call !== `volume rm ${PG}`) return undefined;
+      its.machine.forget(PG);
+      return { status: 1, stdout: "", stderr: "Error: unlinkat base: permission denied" }; // prettier-ignore
+    };
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toContain("permission denied");
+    expect(its.out()).toContain(`/docker/volumes/${PG}/_data`);
+    expect(its.out()).not.toMatch(/is deleted|unchanged|Nothing was deleted/);
+    expect(existsSync(join(its.keys, MARKER))).toBe(true);
+    fails = false;
+    expect(await remove("not asked"), its.out()).toBe(0);
+    expect(its.machine.left.size).toBe(0);
+    await startsEmpty();
+  });
+
+  it("does not say that the data is unchanged if the engine failed in the middle", async () => {
+    // Docker removes the files first, and lists the volume until that is done.
+    its.machine.before = (call) =>
+      call === `volume rm ${PG}`
+        ? { status: 1, stdout: "", stderr: "Error response from daemon: unlinkat _data/base: input/output error" } // prettier-ignore
+        : undefined;
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toContain("input/output error");
+    expect(its.out()).not.toMatch(/unchanged|Nothing was deleted/);
+    expect(its.out()).toContain("A deletion has begun");
+    its.machine.before = () => undefined;
+    expect(await remove(WORDS), its.out()).toBe(0);
+    await startsEmpty();
+  });
+
+  it("says what it did and what still runs if it fails", async () => {
+    // up deletes the database, then something fails.
+    cutOff(new RegExp(`^volume rm ${PG}$`));
+    expect(await remove(WORDS)).toBe(1);
+    its.machine.before = (call) =>
+      call === `volume rm ${REDIS}`
+        ? { status: 1, stdout: "", stderr: "busy" }
+        : undefined;
+    expect(await its.run(up, [WORDS])).toBe(1);
+    expect(its.out()).not.toContain("Nothing was started or changed");
+    expect(its.out()).toMatch(new RegExp(`Done before that:\n +Deleted ${PG}`)); // prettier-ignore
+    expect(its.out()).toContain("Nothing of Consent Layer runs.");
+    expect(await remove("not asked")).toBe(1);
+    expect(its.out()).not.toMatch(/unchanged|Nothing was deleted/);
+    its.machine.before = () => undefined;
+    expect(await remove("not asked"), its.out()).toBe(0);
+
+    // One container does not stop.
+    await startsEmpty();
+    its.machine.before = (call) =>
+      /^rm .*redis-1$/.test(call)
+        ? { status: 1, stdout: "", stderr: "cannot remove" }
+        : undefined;
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toContain("Nothing was deleted. Your data is unchanged.");
+    expect(its.out()).toContain("Nothing of Consent Layer runs.");
+    its.machine.before = () => undefined;
+    expect(await its.run(up), its.out()).toBe(0);
+    its.machine.before = (call) =>
+      /^(?:rm|stop|kill) .*redis-1$/.test(call)
+        ? { status: 1, stdout: "", stderr: "cannot stop" }
+        : undefined;
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toMatch(/Still running: Redis\./);
+  });
+
+  it("ends well if it cannot read the backups", async () => {
+    const backups = join(its.keys, "backups");
+    chmodSync(backups, 0);
+    try {
+      expect(await remove(WORDS), its.out()).toBe(0);
+      expect(its.out()).toContain(`Your backups stay too, in ${backups}`);
+      expect(its.out()).toContain("They still hold private data");
+    } finally {
+      chmodSync(backups, 0o700);
+    }
+  });
+
+  it("sees a container that has the data by a path through a link", async () => {
+    const [engine, link] = [join(its.home, "engine"), join(its.home, "link")];
+    const inside = join("docker", "volumes", PG, "_data");
+    mkdirSync(join(engine, inside), { recursive: true });
+    symlinkSync(engine, link);
+    for (const [root, from] of [
+      [engine, link],
+      [link, engine],
+    ] as const) {
+      its.machine.root = root;
+      its.machine.containers.push({ name: "someone-else", status: "running", labels: {}, mounts: [{ Source: join(from, inside) }], files: {} }); // prettier-ignore
+      for (const command of [up, deleteData]) {
+        expect(await its.run(command, [WORDS])).toBe(1);
+        expect(its.out()).toContain("The container someone-else in");
+        expect(its.asked).toEqual([]);
+      }
+      its.machine.containers.pop();
+    }
+    untouched();
+  });
+
+  it("refuses if only the other engine has the database", async () => {
+    const other = new Machine("podman");
+    other.volumes.set(PG, its.machine.volumes.get(PG)!);
+    its.machine.volumes.delete(PG);
+    its.machine.containers = [];
+    its.other = { state: "ready", engine: other };
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toMatch(/database is in Podman/);
+    expect(its.asked).toEqual([]);
+    expect(volumes()).toEqual([REDIS]);
+    expect(other.volumes.size).toBe(1);
+    expect(logs()).toEqual([]);
+  });
+
+  it("does not take the log or the data of the installation that you use", async () => {
+    // An old copy of the key directory brought back a file of a deletion in the other engine.
+    const marker = { version: 1, engine: "podman", host: "", created: { pgdata: "x", redisdata: "y" } }; // prettier-ignore
+    its.other = { state: "ready", engine: new Machine("podman") };
+    for (const command of [up, deleteData]) {
+      writeFileSync(join(its.keys, MARKER), JSON.stringify(marker), { mode: 0o600 }); // prettier-ignore
+      expect(await its.run(command, ["no"])).toBe(command === up ? 0 : 1);
+      expect(its.asked).toHaveLength(command === up ? 0 : 1);
+      expect(its.out()).toContain("belongs to a deletion in Podman");
+      expect(existsSync(join(its.keys, MARKER))).toBe(false);
+      expect(volumes()).toEqual([PG, REDIS]);
+      expect(logs()).toEqual([]);
+    }
+  });
+
+  it("does not finish in another Docker than the one it began in", async () => {
+    cutOff(new RegExp(`^volume rm ${PG}$`));
+    expect(await remove(WORDS)).toBe(1);
+    its.machine.before = () => undefined;
+    const there = its.machine.volumes;
+    its.machine.volumes = new Map();
+    const { host } = its.machine;
+    its.machine.host = "unix:///home/me/.docker/desktop/docker.sock";
+    for (const command of [up, deleteData]) {
+      expect(await its.run(command, [WORDS])).toBe(1);
+      expect(its.out()).toContain(host);
+      expect(its.asked).toEqual([]);
+      expect(logs()).toEqual([]);
+      expect(existsSync(join(its.keys, MARKER))).toBe(true);
+    }
+    its.machine.host = host;
+    its.machine.volumes = there;
+    expect(await remove(WORDS), its.out()).toBe(0);
+    await startsEmpty();
+  });
+
   it("does not take new data for what it began to delete", async () => {
     cutOff(new RegExp(`^volume rm ${PG}$`));
     expect(await remove(WORDS)).toBe(1);
@@ -301,6 +492,7 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
         expect(its.asked).toEqual([]);
         expect(volumes()).toEqual([PG, REDIS]);
         expect(its.machine.text()).toEqual([]);
+        if (mode === 0o600) expect(its.out()).toMatch(/Then remove that file/);
       }
     }
   });

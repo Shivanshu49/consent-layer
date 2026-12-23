@@ -111,6 +111,10 @@ The package also has the terminal commands of the checkout. They have the same n
 | `uninstall`                                                                  | `npx`, or anywhere | none                                                                                        |
 | `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`          | the installed path | `approver.key`                                                                              |
 | `audit` (checks the audit log: exit 0 if it is intact), `enroll`, `passkeys` | the installed path | `approver.key`                                                                              |
+| [`up`](./up.md)                                                              | `npx`, or anywhere | makes the missing ones, checks all of them, and gives each container its own                |
+| `down`, `status`                                                             | the installed path | none                                                                                        |
+| `setup --rotate` with a password of Postgres or Redis                        | the installed path | [as `up`](./up.md#change-a-password)                                                        |
+| [`delete-data`](./up.md#delete-your-data)                                    | the installed path | none                                                                                        |
 | `setup`                                                                      | the installed path | creates and checks all of them                                                              |
 | `doctor`                                                                     | the installed path | `approver.key` and `approver.pub`; of the others only the owner, the mode and the size      |
 | `phone check`                                                                | the installed path | none                                                                                        |

@@ -14,6 +14,8 @@ export interface Result {
 }
 export interface Engine {
   kind: Kind;
+  /** The address of its socket, to know it again. Empty: Podman without one. */
+  host: string;
   version: string;
   /** Mounted files need a label first. Podman's mount option sets it, Docker's cannot. */
   selinux: boolean;
@@ -231,6 +233,7 @@ async function findDocker(env: NodeJS.ProcessEnv): Promise<Found> {
     state: "ready",
     engine: {
       kind: "docker",
+      host,
       version: server.Version,
       selinux: has("selinux"),
       run,
@@ -274,6 +277,7 @@ async function findPodman(env: NodeJS.ProcessEnv): Promise<Found> {
     state: "ready",
     engine: {
       kind: "podman",
+      host: env.CONTAINER_HOST ?? "",
       version,
       selinux: security.selinuxEnabled,
       run,

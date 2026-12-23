@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createKeys } from "@consent-layer/api/cli";
 import { NAME, verifier } from "../test/fake-engine.js";
 import { Install } from "../test/fake-install.js";
 import { status } from "./down.js";
@@ -289,6 +290,25 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
     expect(await rotate("redis.password", ...words), its.out()).toBe(0);
   });
 
+  it("says how to go on if the password files are lost", async () => {
+    const files = POSTGRES.flatMap(([name, url]) => [name, url]);
+    for (const lost of [POSTGRES.map(([name]) => name), files]) {
+      for (const name of lost) rmSync(join(its.keys, name));
+      expect(await its.run(up)).toBe(1);
+      expect(its.out()).toMatch(/missing in .*make them again: \S+ setup\./);
+      const { home, env } = its;
+      expect(await createKeys({ home, env, cwd: undefined, print: () => {} })).toBe(0); // prettier-ignore
+      for (const [name] of POSTGRES) {
+        if (lost.length === 2) break;
+        expect(await its.run(up)).toBe(1);
+        expect(its.out()).toContain(`setup --rotate ${name}`);
+        await rotate(name, "rotate");
+      }
+      expect(await its.run(up), its.out()).toBe(0);
+      agrees();
+    }
+  });
+
   it("changes v0.1.0's data only after the checked backup", async () => {
     // A v0.1.0 whose files got a new password that its Postgres did not get.
     its.machine.containers = [];
@@ -316,11 +336,36 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
     expect(its.out()).toContain("a bad backup");
     expect([...volume.roles]).toEqual(roles);
     expect(its.files("postgres.password", "migration-database.url")).toEqual(files); // prettier-ignore
+    // Nothing has begun, so v0.1.0 can go on.
+    expect(next()).toEqual([]);
+    expect(its.out()).toContain("v0.1.0 can use it again");
+    expect(its.out()).not.toContain("has begun");
+
+    // Cut off after Postgres has it: from now on the files of v0.1.0 are wrong.
+    its.machine.before = (call, input) => {
+      if (!/^exec .*-postgres-1 /.test(call) || !input.includes("commit;"))
+        return undefined;
+      its.machine.before = () => undefined;
+      void its.machine.run(call.split(" "), { input });
+      return { status: null, stdout: "", stderr: "" };
+    };
+    expect(await rotate("postgres.password", takeOver, "rotate")).toBe(1);
+    const calls = its.machine.calls.map(({ args, input }) => `${args.join(" ")}\n${input}`); // prettier-ignore
     expect(next()).toEqual(["postgres.password.next"]);
+    expect(its.out()).not.toContain("v0.1.0 can use it again");
+    its.machine.before = (call) =>
+      call.includes("pg_restore")
+        ? { status: 1, stdout: "", stderr: "a bad backup" }
+        : undefined;
+    expect(await its.run(up, [takeOver])).toBe(1);
+    expect(its.out()).toContain("a bad backup");
+    expect(its.out()).not.toContain("v0.1.0 can use it again");
+    expect(its.out()).toContain("Do not change that password or start v0.1.0");
 
     its.machine.before = () => undefined;
+    // Backups have the second in their name, and this engine is faster than that.
+    rmSync(join(its.keys, "backups"), { recursive: true });
     expect(await its.run(up, [takeOver]), its.out()).toBe(0);
-    const calls = its.machine.calls.map(({ args, input }) => `${args.join(" ")}\n${input}`); // prettier-ignore
     const real = calls.findIndex((call) => /^exec .*-postgres-1 [^]*commit;/.test(call)); // prettier-ignore
     const checked = calls.findIndex((call) => call.includes("pg_restore"));
     expect(checked).toBeGreaterThan(-1);

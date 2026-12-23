@@ -21,10 +21,18 @@ import {
 import { z } from "zod";
 import { BACKUPS, backups, fsync, megabytes } from "./backup.js";
 import { stopAll } from "./down.js";
-import { findEngines, StackError, TITLE, type Engine } from "./engine.js";
+import {
+  findEngines,
+  StackError,
+  TITLE,
+  type Engine,
+  type Found,
+  type Kind,
+} from "./engine.js";
 import type { Terminal } from "./install.js";
 import { readSettings } from "./settings.js";
 import {
+  ask,
   checkUnused,
   DATA,
   DELETION,
@@ -34,6 +42,7 @@ import {
   lines,
   lock,
   MADE_BY,
+  MARK,
   makeKeyDirectory,
   onInterrupt,
   PG_DATA,
@@ -41,11 +50,14 @@ import {
   ready,
   REDIS_DATA,
   type Stack,
+  stillRuns,
   type Volume,
   volumes,
 } from "./stack.js";
 
 const WORDS = "delete data";
+/** Who made a volume that is there only to delete what is left under its name. */
+const LEFT = "delete-data";
 /**
  * The file DELETION: which volumes you confirmed. A volume that was made later has another time, so
  * it is never taken for one of these.
@@ -53,6 +65,8 @@ const WORDS = "delete data";
 const Marker = z.strictObject({
   version: z.literal(1),
   engine: z.enum(["docker", "podman"]),
+  /** Its address: another Docker on this machine does not have these volumes. */
+  host: z.string(),
   /** When each was made, as the engine says it. Null: there was none. */
   created: z.strictObject({
     [PG_DATA]: z.string().min(1).nullable(),
@@ -70,7 +84,7 @@ function readMarker(keys: string): Marker | undefined {
     return Marker.parse(JSON.parse(text));
   } catch {
     throw new StackError(
-      `${DELETION} (${path}) has a value that delete-data did not write. Find out who changed it. Nothing was deleted.`,
+      `${DELETION} (${path}) has a value that delete-data did not write. Find out who changed it. Then remove that file. Nothing was deleted.`,
     );
   }
 }
@@ -80,14 +94,20 @@ const forget = (keys: string) => {
 };
 
 /** What both `delete-data` and an `up` that finishes it need. */
-interface Work {
+export interface Work {
   found: Engines;
+  /** The engine in settings.json. */
+  saved: Kind | undefined;
   stack: Stack;
   keys: string;
   /** The audit checkpoint log. */
   log: string;
   print: (line: string) => void;
   confirm: (word: string, why: string) => Promise<void>;
+  /** What was done, for the list if something fails. */
+  did: string[];
+  /** The engine that it changes something in. */
+  engine?: Engine;
 }
 
 const find = (all: Volume[], stack: Stack, data: string) =>
@@ -107,9 +127,11 @@ function checkEngines(found: Engines) {
 const origin = ({ labels }: Volume, stack: Stack) =>
   labels[MADE_BY] === "up"
     ? "made by up"
-    : labels["com.docker.compose.project"] === stack.name
-      ? "from v0.1.0 (pnpm infra:up)"
-      : "it is not known who made it: it has no label of Consent Layer";
+    : labels[MADE_BY] === LEFT
+      ? "left by a delete-data that did not finish"
+      : labels["com.docker.compose.project"] === stack.name
+        ? "from v0.1.0 (pnpm infra:up)"
+        : "it is not known who made it: it has no label of Consent Layer";
 
 /** Shows what is deleted, and asks for the words. */
 async function agree(
@@ -148,22 +170,21 @@ async function agree(
  * aside. The marker is there from before the first volume goes until all of this is done.
  */
 async function finish(work: Work, engine: Engine, marker: Marker) {
-  const { stack, keys, log, print } = work;
+  const { stack, keys, log, print, did } = work;
+  work.engine = engine;
   const ran = await stopAll(
     engine,
     stack,
     print,
     "They may still run, or be done. Check that in the tool itself: the record of them goes with the data.",
   );
+  if (ran.any)
+    did.push(`Stopped ${ran.problems ? "a part of " : ""}Consent Layer`);
   if (ran.problems) throw new StackError("Not everything was stopped.");
   // The questions and the stop took time.
   await checkUnused(work.found, engine, stack, { stopped: true });
-  const same = async (data: (typeof DATA)[number]) => {
-    const it = find(await volumes(engine, stack), stack, data);
-    return it && it.created === marker.created[data] ? it : undefined;
-  };
   const database = find(await volumes(engine, stack), stack, PG_DATA);
-  if (database && database.created !== marker.created[PG_DATA])
+  if (database && !confirmed(database, marker, PG_DATA))
     throw new StackError(
       `The volume ${database.name} is not the one that you confirmed: another program made it since.`,
     );
@@ -171,36 +192,70 @@ async function finish(work: Work, engine: Engine, marker: Marker) {
     writeSecret(markerFile(keys), JSON.stringify(marker), true);
     fsync(keys);
   }
+  const tell = (text: string) => {
+    did.push(text);
+    print(`  ok  ${text}`);
+  };
   // The database first: while it is there, you can still keep your data.
-  for (const data of DATA) {
-    const it = await same(data);
-    if (!it) continue;
-    // Never by force: the engine refuses it too while a container has the volume.
-    const { status, stderr } = await engine.run(["volume", "rm", it.name], {
-      ms: 10 * 60_000,
-    });
-    if (status === 0) {
-      print(`  ok  Deleted ${it.name}`);
-      continue;
-    }
-    if (status === null)
-      throw new StackError(
-        `${TITLE[engine.kind]} did not answer in time, so it is not known whether ${it.name} is deleted.`,
-      );
-    if (!(await same(data))) continue;
-    if (data === PG_DATA) forget(keys);
-    throw new StackError(
-      `Cannot delete ${it.name}: ${lines(stderr).slice(-3).join(" ") || "no reason was given"}`,
-    );
-  }
+  for (const data of DATA)
+    if (marker.created[data] !== null) await drop(work, engine, marker, data, tell); // prettier-ignore
   let aside: Stats | undefined;
   if ((aside = statSync(log, { throwIfNoEntry: false })) && aside.size > 0) {
     const kept = `${log}.deleted-${new Date().toISOString().replaceAll(":", "-")}`;
     renameSync(log, kept);
     fsync(dirname(log));
-    print(`  ok  Archived the audit checkpoint log: ${kept}`);
+    tell(`Archived the audit checkpoint log: ${kept}`);
   }
   forget(keys);
+}
+
+const confirmed = (it: Volume, marker: Marker, data: (typeof DATA)[number]) =>
+  it.created === marker.created[data] || it.labels[MADE_BY] === LEFT;
+
+/** Deletes one of the volumes that you confirmed, with the files that a killed engine left of it. */
+async function drop(
+  { stack, keys }: Work,
+  engine: Engine,
+  marker: Marker,
+  data: (typeof DATA)[number],
+  tell: (text: string) => void,
+) {
+  const name = `${stack.name}_${data}`;
+  const look = async () => find(await volumes(engine, stack), stack, data);
+  for (let again = false; ; again = true) {
+    let it = await look();
+    if (it && !confirmed(it, marker, data)) return;
+    const whole = it?.created === marker.created[data];
+    if (!it) {
+      // Podman forgets a volume, then removes its files. If it was killed in between, they are still
+      // there, and a new volume with that name has them. So: make it, then delete it.
+      await ask(engine, `Cannot look for files that are left of ${name}`, [
+        ...["volume", "create", `--label=${MARK}=${stack.name}`],
+        ...[`--label=${MADE_BY}=${LEFT}`, name],
+      ]);
+      it = await look();
+    }
+    // Never by force: the engine refuses it too while a container has the volume.
+    const { status, stderr } = await engine.run(["volume", "rm", name], {
+      ms: 10 * 60_000,
+    });
+    if (status === 0)
+      return tell(
+        whole ? `Deleted ${name}` : `Deleted what was left of ${name}`,
+      );
+    if (status === null)
+      throw new StackError(
+        `${TITLE[engine.kind]} did not answer in time, so it is not known whether ${name} is deleted.`,
+      );
+    const there = await look();
+    if (!there && !again) continue;
+    // Only then nothing of it is deleted: Docker removes the files first, and can fail in the middle.
+    if (whole && data === PG_DATA && /\bin use\b|being used/.test(stderr))
+      forget(keys);
+    throw new StackError(
+      `Cannot delete ${name}: ${lines(stderr).slice(-3).join(" ") || "no reason was given"}${there || !it ? "" : `. Its files can still be in ${it.path}`}`,
+    );
+  }
 }
 
 /**
@@ -208,18 +263,36 @@ async function finish(work: Work, engine: Engine, marker: Marker) {
  * still there. Returns whether it deleted something.
  */
 export async function finishDeletion(work: Work): Promise<boolean> {
-  const { found, stack, keys, print, confirm } = work;
+  const { found, stack, keys, print, confirm, saved } = work;
   const marker = readMarker(keys);
   if (!marker) return false;
   checkEngines(found);
   const at = found[marker.engine];
+  const all = at.state === "ready" ? await volumes(at.engine, stack) : [];
+  const other = marker.engine === "docker" ? "podman" : "docker";
+  // It asked you about the engine in settings.json, or the only one with data. So this file is from
+  // another installation, for example in an old copy of the key directory.
+  if (
+    !all.length &&
+    saved !== marker.engine &&
+    (await hasDatabase(found[other], stack))
+  ) {
+    forget(keys);
+    print(
+      `${DELETION} belongs to a deletion in ${TITLE[marker.engine]}, and your data is in ${TITLE[other]}. That file was removed. Your data is unchanged.`,
+    );
+    return false;
+  }
   if (at.state !== "ready")
     throw new StackError(
       `delete-data did not finish in ${TITLE[marker.engine]}, which is not installed any more. If its data is gone, remove ${markerFile(keys)}, then try again.`,
     );
-  const all = await volumes(at.engine, stack);
-  const database = find(all, stack, PG_DATA)?.created;
-  if (database !== undefined && database !== marker.created[PG_DATA]) {
+  if (at.engine.host !== marker.host)
+    throw new StackError(
+      `delete-data did not finish in the ${TITLE[marker.engine]} at ${marker.host || "its usual address"}, and now ${TITLE[marker.engine]} is at ${at.engine.host || "its usual address"}. Your old data can still be in the first one. Use that one again, then run delete-data.`,
+    );
+  const database = find(all, stack, PG_DATA);
+  if (database && !confirmed(database, marker, PG_DATA)) {
     print(
       `The database volume is not the one that delete-data began to delete. It stays.`,
     );
@@ -228,7 +301,7 @@ export async function finishDeletion(work: Work): Promise<boolean> {
   }
   await checkUnused(found, at.engine, stack, { stopped: true });
   print("Finishing the delete-data that was cut off.");
-  if (database !== undefined)
+  if (database && database.labels[MADE_BY] !== LEFT)
     await agree(
       {
         ...work,
@@ -245,6 +318,10 @@ export async function finishDeletion(work: Work): Promise<boolean> {
   return true;
 }
 
+const hasDatabase = async (it: Found, stack: Stack) =>
+  it.state === "ready" &&
+  !!find(await volumes(it.engine, stack), stack, PG_DATA);
+
 /** Which engine has the data that `up` uses. It never guesses. */
 async function choose(found: Engines, stack: Stack, saved?: string) {
   const all = await Promise.all(
@@ -258,8 +335,13 @@ async function choose(found: Engines, stack: Stack, saved?: string) {
     throw new StackError(
       `There is no data of Consent Layer here: ${all.map(({ engine }) => TITLE[engine.kind]).join(" and ") || "no engine"} has no volume ${DATA.map((data) => `${stack.name}_${data}`).join(" or ")}.`,
     );
+  const holds = there.filter((it) => find(it.volumes, stack, PG_DATA));
   const one = there.find(({ engine }) => engine.kind === saved);
-  if (one) return one;
+  if (one && (holds.includes(one) || !holds.length)) return one;
+  if (one)
+    throw new StackError(
+      `Your database is in ${TITLE[holds[0]!.engine.kind]}, not in ${TITLE[one.engine.kind]}, which settings.json names. So delete-data cannot know what is yours to delete.`,
+    );
   if (saved)
     throw new StackError(
       `settings.json says ${TITLE[saved as keyof typeof TITLE]}, but the data is in ${there.map(({ engine }) => TITLE[engine.kind]).join(" and ")}. So delete-data cannot know whether it is yours to delete.`,
@@ -302,6 +384,8 @@ export async function deleteData(
     return 1;
   }
   const keys = keyDirectory(env, home);
+  const did: string[] = [];
+  let work: Work | undefined;
   let unlock: (() => void) | undefined;
   let ignore: (() => void) | undefined;
   try {
@@ -318,8 +402,8 @@ export async function deleteData(
         () => print(`Stopped at once. Finish it: ${command("delete-data")}`),
       );
     };
-    const work: Work = {
-      ...{ found, stack, keys, print },
+    work = {
+      ...{ found, stack, keys, print, did, saved: saved?.engine },
       log: auditAnchorFile(env, home),
       confirm: async (word, why) => {
         print(why);
@@ -334,7 +418,7 @@ export async function deleteData(
       await checkUnused(found, engine, stack, { stopped: true });
       await agree(work, engine, all);
       const marker: Marker = {
-        ...{ version: 1, engine: engine.kind },
+        ...{ version: 1, engine: engine.kind, host: engine.host },
         created: {
           [PG_DATA]: find(all, stack, PG_DATA)?.created ?? null,
           [REDIS_DATA]: find(all, stack, REDIS_DATA)?.created ?? null,
@@ -343,7 +427,12 @@ export async function deleteData(
       await finish(work, engine, marker);
     }
     const kept = join(keys, BACKUPS);
-    const saves = backups(keys);
+    let saves: ReturnType<typeof backups>;
+    try {
+      saves = backups(keys);
+    } catch {
+      // Only their number and size are not known.
+    }
     print("Your data is deleted. Your keys and settings stay.");
     if (existsSync(kept))
       print(
@@ -369,10 +458,17 @@ export async function deleteData(
         ? "Stopped."
         : `Not finished: ${error instanceof Error ? error.message : "unknown error"}`,
     );
+    if (did.length) print("Done before that:");
+    for (const text of did) print(`  ${text}`);
+    if (work?.engine)
+      for (const line of (await stillRuns(work.engine, stack)).says)
+        print(line);
     print(
       deletionBegan(keys)
         ? `A deletion has begun and did not end. To finish it, run ${command("delete-data")}`
-        : `Nothing was deleted. Your data is unchanged.${ignore ? ` Start Consent Layer again: ${command("up")}` : ""}`,
+        : did.some((text) => text.startsWith("Deleted "))
+          ? "Your data is deleted."
+          : `Nothing was deleted. Your data is unchanged.${did.length ? ` Start Consent Layer again: ${command("up")}` : ""}`,
     );
     return stopped ? ABORTED_EXIT : 1;
   } finally {

@@ -6,7 +6,7 @@ import {
   scramVerifier,
   writeSecret,
 } from "@consent-layer/api/cli";
-import { readSecretFile } from "@consent-layer/core";
+import { consentCommand, readSecretFile } from "@consent-layer/core";
 import { fsync, PSQL } from "./backup.js";
 import { StackError, type Engine } from "./engine.js";
 import { keyFiles } from "./settings.js";
@@ -44,7 +44,7 @@ export const unfinished = (keys: string) =>
     const password = readSecretFile(`${name}.next`, path);
     if (!VALUE.test(password))
       throw new StackError(
-        `${name}.next (${path}) has a value that setup --rotate did not write. Find out who changed it. Nothing was changed.`,
+        `${name}.next (${path}) has a value that setup --rotate did not write. Find out who changed it. Then remove that file, and set a new password: ${consentCommand(`setup --rotate ${name}`, { packaged: true })}. Nothing was changed.`,
       );
     return { name, password };
   });
