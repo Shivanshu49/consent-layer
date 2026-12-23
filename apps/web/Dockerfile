@@ -20,6 +20,8 @@ LABEL org.opencontainers.image.title="Consent Layer approvals app" \
       org.opencontainers.image.description="The page where you see what AI agents ask to do, and approve it on your paired phone." \
       org.opencontainers.image.source="https://github.com/Shivanshu49/consent-layer" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
+# The base's user is not root, and Docker would give it /app, where it could then swap our files.
+USER 0:0
 WORKDIR /app
 COPY --from=build /image ./
 # The forwarder key is mounted in /etc/consent-layer (core keyDirectory). HOSTNAME is the address

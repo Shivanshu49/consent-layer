@@ -20,6 +20,8 @@ LABEL org.opencontainers.image.title="Consent Layer API" \
       org.opencontainers.image.description="Decides, holds and records what AI agents ask to do. Also has the database migration step." \
       org.opencontainers.image.source="https://github.com/Shivanshu49/consent-layer" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
+# The base's user is not root, and Docker would give it /app, where it could then swap our files.
+USER 0:0
 WORKDIR /app
 COPY --from=build /image ./
 # Keys and passwords are mounted one by one in /etc/consent-layer (core keyDirectory). HOME is
