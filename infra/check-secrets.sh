@@ -65,4 +65,38 @@ while IFS="$tab" read -r name file; do
 done <<EOF
 $mounts
 EOF
-exit "$status"
+[ "$status" -eq 0 ] || exit "$status"
+
+# Two database servers on one volume destroy it, and `consent-layer up` uses the same volumes (it
+# checks this too). So no container of another project may run on them. `ps` lists paused ones too.
+used="$(printf '%s' "$json" | node -e '
+  const { spawnSync } = require("node:child_process");
+  let text = "";
+  process.stdin.on("data", (d) => (text += d)).on("end", () => {
+    const { name: project, volumes } = JSON.parse(text);
+    for (const { name } of Object.values(volumes ?? {})) {
+      const format = "{{.Names}}\t{{.Label \"com.docker.compose.project\"}}";
+      const { status, stdout, stderr } = spawnSync(
+        "docker",
+        ["ps", "--filter", `volume=${name}`, "--format", format],
+        { encoding: "utf8" },
+      );
+      if (status !== 0) {
+        console.error(stderr);
+        process.exit(1);
+      }
+      for (const line of stdout.split("\n").filter(Boolean)) {
+        const [container, owner] = line.split("\t");
+        if (owner !== project) console.log(`${container} (${name})`);
+      }
+    }
+  });
+')" || {
+  echo "infra:up: cannot check which containers use the volumes: nothing was started" >&2
+  exit 1
+}
+if [ -n "$used" ]; then
+  echo "infra:up: these containers use the database volumes: $used" >&2
+  echo "  Two servers on the same data destroy it: nothing was started. If they are from consent-layer up, run ~/.config/consent-layer/bin/consent-layer down first." >&2
+  exit 1
+fi

@@ -107,12 +107,13 @@ export const exec = (
     },
   );
 
-const PTY = `
+export const PTY = `
 import os, pty, re, sys
 answer, argv = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
-    os.execv(argv[0], argv)
+    os.execvp(argv[0], argv)
+os.write(2, f"PID {pid}\\n".encode())
 shown = b""
 while True:
     try:
@@ -123,7 +124,7 @@ while True:
         break
     os.write(1, data)
     shown += data
-    if answer and re.search(rb'Type "?[a-z]+"? to ', shown):
+    if answer and re.search(rb'Type (?:"[^"\\r\\n]+"|[a-z]+) to ', shown):
         os.write(fd, answer.encode() + b"\\n")
         answer = ""
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))

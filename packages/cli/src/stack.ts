@@ -36,6 +36,14 @@ export interface Stack {
   images: Record<Service, string | null>;
 }
 
+/**
+ * Postgres and Redis are called what the compose file of v0.1.0 calls them. An engine allows a name
+ * only once, so while ours exist, `pnpm infra:up` in an old checkout fails and cannot start a second
+ * server on the same volume. Never change these two names.
+ */
+export const containerName = (stack: Pick<Stack, "name">, name: string) =>
+  `${stack.name}-${name}${name === "postgres" || name === "redis" ? "-1" : ""}`;
+
 export const MARK = "consent-layer.stack";
 export const CONFIG = "consent-layer.config";
 export const PORT = "consent-layer.port";
@@ -92,7 +100,7 @@ export const bind = (plan: Plan, src: string, dst: string, writable = false) =>
   }`;
 
 /** Engines copy your proxy settings into containers, and those can hold a password. */
-const withoutProxy = (kind: Kind) =>
+export const withoutProxy = (kind: Kind) =>
   kind === "podman"
     ? ["--http-proxy=false"]
     : ["http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy"]
@@ -159,7 +167,7 @@ export function container(
   }[name as string];
   return {
     args: [
-      `--name=${stack.name}-${name}`,
+      `--name=${containerName(stack, name)}`,
       `--label=${MARK}=${stack.name}`,
       `--network=${stack.name}`,
       // The fixed names in our images, whatever the stack is called.
@@ -289,7 +297,9 @@ export async function volumes(engine: Engine, stack: Stack): Promise<Volume[]> {
   const wanted = DATA.map((data) => `${stack.name}_${data}`);
   const names = lines(
     await ask(engine, what, ["volume", "ls", "--format={{.Name}}"]),
-  ).filter((name) => wanted.includes(name));
+  )
+    .filter((name) => wanted.includes(name))
+    .sort();
   if (!names.length) return [];
   return parsed(
     Volume,
@@ -353,7 +363,10 @@ export async function checkUnused(
       const own =
         e === engine &&
         isOurs(stack)(other) &&
-        [`${stack.name}-postgres`, `${stack.name}-redis`].includes(other.name);
+        [
+          containerName(stack, "postgres"),
+          containerName(stack, "redis"),
+        ].includes(other.name);
       if (!runs(other) || own) continue;
       const used = other.mounts.find(
         ({ Name, Source }) =>
@@ -525,10 +538,10 @@ export const answers = async (
         ),
   );
 
-/** Stops a container with a time limit (the engine then kills it) and removes it. Never its data. */
-export async function remove(
+/** Stops a container with a time limit: the engine then kills it. */
+export async function halt(
   engine: Engine,
-  { id, name, status }: Container,
+  { id, status }: Container,
   seconds = 10,
 ) {
   // Podman does not stop a paused container.
@@ -537,11 +550,20 @@ export async function remove(
     ms: (seconds + 15) * 1000,
   });
   if (stopped.status !== 0) await engine.run(["kill", id], { ms: 15_000 });
+}
+/** Stops a container and removes it. Never its data. */
+export async function remove(
+  engine: Engine,
+  it: Container,
+  seconds = grace(it.name),
+) {
+  const { id, name } = it;
+  await halt(engine, it, seconds);
   await ask(engine, `Cannot remove ${name}`, ["rm", "--force", id], {
     ms: 30_000,
   });
 }
-export const grace = (name: string) => (name.endsWith("-postgres") ? 30 : 10);
+const grace = (name: string) => (name.endsWith("-postgres-1") ? 30 : 10);
 
 /** What works now: not one that is paused, or that stops and starts again and again. */
 export const running = (stack: Stack, all: Container[]) =>
@@ -550,7 +572,7 @@ export const running = (stack: Stack, all: Container[]) =>
       (c) =>
         isOurs(stack)(c) &&
         c.status === "running" &&
-        c.name === `${stack.name}-${name}`,
+        c.name === containerName(stack, name),
     ),
   );
 export const list = (names: readonly Service[]) =>

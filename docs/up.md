@@ -10,7 +10,7 @@
 | Linux, Podman      | 4.9 or newer, as your own user, not as root.                                                                                  |
 | macOS              | Not tested.                                                                                                                   |
 | Windows            | Not supported yet.                                                                                                            |
-| Data from v0.1.0   | Not yet: `up` stops and changes nothing. Go on with that version.                                                             |
+| Data from v0.1.0   | Yes, after a checked backup. See [Upgrade from v0.1.0](#upgrade-from-v010).                                                   |
 | SELinux and Docker | `up` labels the key files for containers. Tested with Podman only.                                                            |
 
 ## Start
@@ -54,7 +54,106 @@ Only two ports are open, both on `127.0.0.1`: 3001 (the API) and 3000 (the app).
 
 Two database servers on the same files destroy them. So `up` stops if any other container uses the volumes, in Docker or in Podman, also one of ours that was renamed. It also stops if your data is in the other engine, or if the audit checkpoint log has entries but there is no database.
 
-**Do not run `pnpm infra:up` in a checkout while `up` runs.** It uses the same volume and does not check this yet.
+**Do not run `pnpm infra:up` in a checkout while `up` runs.** It would use the same volumes. The engine refuses it, because Postgres and Redis have the same container names there. In a new checkout, the command also checks this first.
+
+If both engines are on this machine and one of them does not let your user in, `up` cannot see whether your data is there, and stops. If you know that it is not, name the other engine (`up --engine docker` or `up --engine podman`) and type the words that `up` shows.
+
+## Upgrade from v0.1.0
+
+Your passkeys, paired phone, rules, waiting actions and audit log stay.
+
+1. Stop the API and the approvals app of v0.1.0.
+2. In that checkout, run `pnpm infra:down`. It removes the containers, not your data.
+3. Look into its `.env`. If `API_PORT` or `CONSENT_WEB_ORIGINS` is not the default, or if you moved a key file with a `CONSENT_…_FILE` variable, set the same variables for the next command. `up` does not read `.env`. Your passkeys work only at the same address.
+4. In a terminal, run `cd ~ && npx consent-layer up`. It names the two volumes and asks you to type `take over` and their names.
+
+From then on, use `consent-layer up` and `consent-layer down`, not the old checkout. MCP clients stay connected: you do not have to run `init` again.
+
+What `up` does with the data of v0.1.0, in this order:
+
+1. It checks that the disk has space: four times the size of the database, and 200 MB.
+2. It copies the database volume, which it can only read until step 5, and starts Postgres on the copy.
+3. It logs in to the copy with your two passwords. If Postgres does not take one, `up` stops and says which files to correct.
+4. It makes [a backup](#backups) from the copy, restores that into a second, empty Postgres, and compares all tables. Then it removes both.
+5. Only now does it start Postgres on your volume, and prepares the database.
+
+If anything fails up to there, `up` removes its containers, and v0.1.0 works as before: run `pnpm infra:up` in its checkout, then start its API and app. If `up` was killed, run it again. To go back to v0.1.0 instead, run `down` first. If `up` says that the database is prepared for this version already, do not go back: run `up` again.
+
+## Backups
+
+`up` makes a backup before each change of the database: when it takes over v0.1.0's data, and when a new version has a migration. Without a checked backup it changes nothing. If the migration then fails, the version of before starts again.
+
+A backup is a directory in `~/.config/consent-layer/backups`, with the database, the audit checkpoint log of that moment, and the number of rows in each table. **It holds private data**, so only you can open it (`chmod 600`). Tools cannot use it through the gateway. `up` keeps the last three. To keep one longer, copy its directory to another place that only you can open. `status` says how many there are, their size and where they are.
+
+The keys are not in it. Without `data.key` and `audit.key` of that time, you cannot open held actions or check the audit log.
+
+## Restore a backup
+
+This puts the database back to the time of the backup. Everything after that is gone from the database: decisions, rules, new passkeys and audit events. Actions that waited then wait again. The gateway does not run one that it has run before.
+
+First choose the engine and the backup:
+
+```sh
+engine=docker
+backup=~/.config/consent-layer/backups/2026-12-23T10-00-00Z
+```
+
+Then paste all of this. It stops at the first problem.
+
+<!-- The test packages/cli/test/up/upgrade.ts runs this block as it is. -->
+
+```sh
+(
+  set -eu
+  keys=~/.config/consent-layer
+  stack=consent-layer
+  postgres=$stack-postgres-1
+  about() { sed -n "s/^$1 //p" "$backup/about.txt"; }
+  owner=$(about owner)
+  database=$(about database)
+  now=$(date +%s)
+
+  "$keys/bin/consent-layer" down
+  $engine volume inspect "${stack}_pgdata" >/dev/null
+  $engine run --detach --name "$postgres" --network none \
+    --mount "type=volume,src=${stack}_pgdata,dst=/var/lib/postgresql/data" \
+    "$(about image)"
+  tries=0
+  until $engine exec "$postgres" pg_isready --quiet --host 127.0.0.1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ]
+    sleep 1
+  done
+
+  # Into a new database. The one of now stays as it is.
+  $engine exec "$postgres" createdb --username "$owner" "restored-$now"
+  $engine exec --interactive "$postgres" pg_restore --username "$owner" \
+    --dbname "restored-$now" --exit-on-error --no-owner --no-privileges \
+    <"$backup/database.dump"
+
+  # Change the two names, both or none. Then the same with the log.
+  $engine exec --interactive "$postgres" psql --username "$owner" --dbname postgres \
+    --set ON_ERROR_STOP=1 --single-transaction --file - \
+    --set "name=$database" --set "old=before-$now" --set "new=restored-$now" <<'SQL'
+ALTER DATABASE :"name" RENAME TO :"old";
+ALTER DATABASE :"new" RENAME TO :"name";
+SQL
+  mv "$keys/audit-checkpoints.log" "$keys/audit-checkpoints.log.before-$now"
+  cp -p "$backup/audit-checkpoints.log" "$keys/audit-checkpoints.log"
+
+  $engine stop "$postgres"
+  $engine rm "$postgres"
+  "$keys/bin/consent-layer" up
+)
+```
+
+`up` makes a new backup of the restored data, because it gives the API its rights again. Check the result with `consent-layer audit`. It must say that the log is valid: always restore the database and the log together. The database of before is still in the volume as `before-…`, and its log is next to the new one.
+
+- **It stopped before the names changed:** your data is as it was. Remove the container (`docker rm --force consent-layer-postgres-1`), then run `up`.
+- **It stopped after the names changed:** the database is restored, but the log may be the one of now. Do the last commands yourself, from `mv` on. If only `up` failed, run `up` again.
+- **You go back to v0.1.0:** leave out the last command. Run `pnpm infra:up` in its checkout, then start its API and app.
+- **The volume is gone:** rename `audit-checkpoints.log` in the key directory, and run `up` once. It makes an empty database. Then do the steps above.
+- **You moved the log** with `CONSENT_AUDIT_ANCHOR_FILE`: use that path in place of `$keys/audit-checkpoints.log`.
 
 ## See and stop it
 
@@ -89,7 +188,6 @@ The containers get your key files, so `up` refuses an engine on another machine.
 
 ## Not there yet
 
-- Upgrades from v0.1.0, with a backup before each migration.
 - New Postgres passwords. `setup --rotate` refuses `postgres.password` and `postgres-app.password`, because Postgres would keep the old one. After you rotate any other key file, run `up`: it starts the containers that use the file again.
 - A command that deletes your data.
 

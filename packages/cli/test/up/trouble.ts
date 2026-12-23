@@ -11,12 +11,13 @@ import {
   ids,
   keys,
   later,
+  named,
   stack,
   step,
   until,
 } from "./harness.ts";
 
-const postgres = `${stack.name}-postgres`;
+const postgres = named("postgres");
 
 void step("up", async () => {
   const up = await firstUp();
@@ -86,7 +87,7 @@ void step("a paused Postgres", async () => {
 });
 
 void step("down ends while Redis cannot be reached", async () => {
-  engine("rm", "-f", `${stack.name}-redis`);
+  engine("rm", "-f", named("redis"));
   await sleep(2000);
   const start = Date.now();
   const down = await cl("down");

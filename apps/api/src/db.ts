@@ -595,6 +595,40 @@ export async function migrateDb(
 }
 
 /**
+ * Asks what the migration step would do, and changes nothing. It logs in as both roles, so a
+ * password that Postgres does not accept shows here. `pending` is what the runtime role sees: all of
+ * them for a database that v0.1.0 migrated, because only the step lets that role look.
+ */
+export async function checkDb(
+  url: string,
+  migrationUrl: string,
+  folder = MIGRATIONS,
+): Promise<{ pending: number; empty: boolean }> {
+  const { role } = loginOf(url);
+  const owner = connect(migrationUrl, 1);
+  try {
+    let pending = await pendingMigrations(owner.db, folder);
+    const { rows } = await owner.db.execute<{ role: boolean; empty: boolean }>(
+      sql`select exists (select 1 from pg_roles where rolname = ${role}) as role,
+        not exists (select 1 from pg_tables
+          where schemaname not in ('pg_catalog', 'information_schema')) as empty`,
+    );
+    const { role: exists, empty } = rows[0]!;
+    if (exists) {
+      const runtime = connect(url, 1);
+      try {
+        pending = await pendingMigrations(runtime.db, folder);
+      } finally {
+        await runtime.close();
+      }
+    }
+    return { pending, empty };
+  } finally {
+    await owner.close();
+  }
+}
+
+/**
  * The API's connection when it runs in a container: never migrates, and refuses any role but the
  * plain runtime one, and a database that is not at exactly this version.
  */

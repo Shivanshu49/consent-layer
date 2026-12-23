@@ -27,6 +27,7 @@ import {
   ids,
   keys,
   later,
+  named,
   names,
   npx,
   rows,
@@ -139,10 +140,9 @@ void step("the containers are closed off and hold no secret", () => {
     NetworkSettings: { Networks: Record<string, unknown> };
   }[];
   for (const container of inspected) {
-    const name = container.Name.replace(/^\//, "").replace(
-      `${stack.name}-`,
-      "",
-    );
+    const name = SERVICES.find(
+      (service) => container.Name.replace(/^\//, "") === named(service),
+    )!;
     const { HostConfig, Mounts, Config, NetworkSettings } = container;
     assert.deepEqual(Object.keys(NetworkSettings.Networks), [stack.name]);
     assert.equal(HostConfig.Privileged, false);
@@ -184,7 +184,7 @@ void step("the containers are closed off and hold no secret", () => {
       ...(service === "postgres" || service === "redis"
         ? [`--user=${service}`]
         : []),
-      `${stack.name}-${service}`,
+      named(service),
       ...(service === "api" || service === "web"
         ? [
             "/nodejs/bin/node",
@@ -389,7 +389,7 @@ void step("up again: the data is still there", async () => {
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);
   // This mark keeps a used database from being started over.
-  engine("exec", `${stack.name}-postgres`, "test", "-e", READY);
+  engine("exec", named("postgres"), "test", "-e", READY);
   const list = await cl("approve");
   assert.ok(list.out.includes(waiting), list.out);
   const audit = await cl("audit");

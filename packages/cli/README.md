@@ -40,6 +40,12 @@ The installer shows every file it plans to change, backs up your original config
 
 `down` keeps your data, keys and held actions. After a restart of the computer, Docker starts Consent Layer again; with Podman, run `up`.
 
+## Updates and backups
+
+Before a new version changes the database, and before it takes over the data of v0.1.0, `up` makes a backup, restores it into a throwaway database and compares every table. Without a checked backup it changes nothing. The last three stay in `~/.config/consent-layer/backups`. They hold private data, so only you can open them. `status` shows their size.
+
+If you used v0.1.0, stop it first (`pnpm infra:down` in its checkout, and its API and app). `up` then names the two volumes and asks you to type their names.
+
 ## Restore your original configs
 
 To remove the Consent Layer wrapper and restore your backed-up MCP client settings:

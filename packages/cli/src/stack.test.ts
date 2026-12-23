@@ -25,6 +25,7 @@ import {
   checkSource,
   configuration,
   container,
+  containerName,
   containers,
   SERVICES,
   webPort,
@@ -298,9 +299,20 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
 
   it("refuse data that up did not make, and data in the other engine", async () => {
     const compose = { "com.docker.compose.project": "consent-layer" };
+    // Only timers, and no database.
     expect(
-      await refused(ready(new Fake("docker", { [pgdata]: compose })), absent),
-    ).toContain("up did not make the volume");
+      await refused(
+        ready(new Fake("docker", { [`${NAME}_redisdata`]: compose })),
+        absent,
+      ),
+    ).toContain("no database of v0.1.0 next to it");
+    await makeKeys();
+    const old = () => ready(new Fake("docker", { [pgdata]: compose }));
+    const both = ready(new Fake("podman", { [pgdata]: compose }));
+    expect(await refused(old(), both)).toContain(
+      `Docker and Podman both have a volume ${pgdata}`,
+    );
+    rmSync(home, { recursive: true });
     expect(
       await refused(
         ready(new Fake("docker")),
@@ -313,7 +325,291 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         ready(new Fake("podman")),
         ["--engine", "podman"],
       ),
-    ).toContain("must know that nothing there uses your data");
+    ).toContain("asks you to confirm this, so run it in a terminal");
+  });
+
+  /** What a look into the database volume says. */
+  const looked = (
+    names: string[],
+    { version = "16", used = 1, free = 9e9 } = {},
+  ) =>
+    // prettier-ignore
+    [
+      ...names.map((name) => `name ${name}`),
+      ...(version ? [`version ${version}`] : []),
+      ...["control abc", "wants 16", `used ${used}`, `free ${free}`, "end", ""],
+    ].join("\n");
+  const typing = (...words: string[]): Terminal => ({
+    ...io(),
+    interactive: true,
+    ask: (question) => {
+      said.push(question);
+      return Promise.resolve(words.shift() ?? "");
+    },
+  });
+
+  it("go on next to an engine that refuses you only after --engine and the typed words", async () => {
+    const podman = () => ready(new Fake("podman"));
+    const other: Found = { state: "refused", why: "Docker does not answer you." }; // prettier-ignore
+    expect(await refused(other, podman())).toMatch(
+      /must know that nothing there uses your data\..*If you know that Docker has no data of Consent Layer, run: .*up --engine podman/,
+    );
+    const args = ["--engine", "podman"];
+    for (const word of ["", "yes", "no data in docker"]) {
+      said = [];
+      expect(await up(args, typing(word), program(other, podman()))).toBe(1);
+      expect(said.join("\n")).toContain("You did not confirm it");
+    }
+    said = [];
+    const words = typing("no data in Docker");
+    expect(await up(args, words, program(other, podman()))).toBe(1);
+    expect(said.join("\n")).toContain("ok  Checked Podman");
+  });
+
+  it("down passes over an engine that refuses you, if settings.json names the other one", async () => {
+    await makeKeys();
+    const other: Found = { state: "refused", why: "Docker does not answer you." }; // prettier-ignore
+    const saved = {
+      ...{ version: 1, api_port: 47101, files: {} },
+      web_origins: ["http://localhost:47100"],
+    };
+    for (const [engine, code] of [
+      ["podman", 0],
+      ["docker", 1],
+    ] as const) {
+      writeFileSync(join(keys, "settings.json"), JSON.stringify({ ...saved, engine }), { mode: 0o600 }); // prettier-ignore
+      said = [];
+      const podman = ready(new Fake("podman"));
+      expect(await down([], io(), program(other, podman))).toBe(code);
+      expect(said.join("\n")).toContain("What runs there was not stopped");
+    }
+  });
+
+  describe("v0.1.0's volumes", () => {
+    const redisdata = `${NAME}_redisdata`;
+    const compose = { "com.docker.compose.project": NAME };
+    const words = `take over ${pgdata} ${redisdata}`;
+    const old = (reply: (args: string[]) => string | null | undefined) => {
+      const docker = new Fake("docker", {
+        [pgdata]: compose,
+        [redisdata]: compose,
+      });
+      docker.reply = (args) => reply(args) ?? passes(args);
+      return docker;
+    };
+    /** Every command that could write to them. */
+    const touched = (docker: Fake) =>
+      docker.calls
+        .map((args) => args.join(" "))
+        .filter((call) => call.includes(pgdata) || call.includes(redisdata))
+        .filter((call) => !/src=\S+,readonly/.test(call));
+    beforeEach(makeKeys);
+
+    it("are taken over only after the typed words, which name both", async () => {
+      const look = (args: string[]) =>
+        args.includes("--entrypoint=sh") ? looked(["PG_VERSION"]) : undefined;
+      for (const word of ["", "yes", "take over", `take over ${pgdata}`]) {
+        const docker = old(look);
+        said = [];
+        expect(await up([], typing(word), program(ready(docker), absent))).toBe(1); // prettier-ignore
+        const text = said.join("\n");
+        expect(text).toContain(`${pgdata} and ${redisdata} in Docker`);
+        expect(text).toContain("port 47101");
+        expect(text).toContain("You did not confirm it");
+        expect(text).toContain("Nothing was started or changed");
+        expect(touched(docker)).toEqual([]);
+      }
+      const docker = old(look);
+      expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+      expect(said.join("\n")).toContain("so run it in a terminal");
+      expect(touched(docker)).toEqual([]);
+    });
+
+    it("need no words once they were taken over", async () => {
+      const docker = old((args) =>
+        args.includes("--entrypoint=sh")
+          ? looked(["PG_VERSION", "consent-layer.ready"])
+          : undefined,
+      );
+      await up([], io(), program(ready(docker), absent));
+      expect(said.join("\n")).toContain("ok  Checked Docker");
+      expect(said.join("\n")).not.toContain("take over");
+    });
+
+    it("must have a database that this Postgres can read", async () => {
+      for (const [version, text] of [
+        [
+          "15",
+          "is from Postgres 15, and this version needs one of Postgres 16",
+        ],
+        ["", "has no database"],
+      ] as const) {
+        const docker = old(
+          (args) =>
+          args.includes("--entrypoint=sh") ? looked([], { version }) : undefined, // prettier-ignore
+        );
+        said = [];
+        await up([], typing(words), program(ready(docker), absent));
+        expect(said.join("\n")).toContain(text);
+        expect(touched(docker)).toEqual([]);
+      }
+    });
+
+    it("stay as they are if there is no space, or the copy or the check fails", async () => {
+      const network = (args: string[]) => (args[0] === "network" ? "" : undefined); // prettier-ignore
+      for (const [text, reply] of [
+        [
+          "not enough free disk space for a backup: up needs about 600 MB where Docker keeps its volumes, and 98 MB are free",
+          () => looked([], { used: 100 * 1024, free: 98 * 1024 - 50 }),
+        ],
+        // More than any disk of a developer has free.
+        [
+          `in ${"<keys>"}, and `,
+          () => looked([], { used: 2 ** 40, free: 2 ** 43 }),
+        ],
+        [
+          "Cannot copy the data: the fake ends here",
+          (args: string[]) =>
+            args.join().includes("cp -a") ? undefined : looked([]),
+        ],
+      ] as const) {
+        const docker = old((args) => {
+          if (args[0] === "volume" && args[1] === "create") return "";
+          if (args[2]?.startsWith("--format={{index")) return NAME;
+          if (args.includes("--entrypoint=sh")) return reply(args);
+          return network(args);
+        });
+        const usual = docker.reply;
+        // The copy fails; every other question gets its answer.
+        docker.reply = (args) =>
+          args.join().includes("cp -a") ? undefined : usual(args);
+        said = [];
+        await up([], typing(words), program(ready(docker), absent));
+        const all = said.join("\n");
+        expect(all).toContain(text.replace("<keys>", keys));
+        expect(all).toContain("v0.1.0 can use it again: run pnpm infra:up");
+        expect(touched(docker)).toEqual([]);
+        expect(existsSync(join(keys, "backups"))).toBe(false);
+      }
+    });
+  });
+
+  describe("a take-over that goes on", () => {
+    const redisdata = `${NAME}_redisdata`;
+    const words = `take over ${pgdata} ${redisdata}`;
+    const ours = { "consent-layer.stack": NAME };
+    /** An engine on which every step works. `more` answers first. */
+    const works = (more: (call: string) => string | null | undefined) => {
+      const docker = new Fake("docker", { [pgdata]: {}, [redisdata]: {} });
+      docker.reply = (args) => {
+        const call = args.join(" ");
+        const own = more(call);
+        if (own !== undefined) return own;
+        if (call.includes("name ") || args.includes("--entrypoint=sh"))
+          return looked(["PG_VERSION"]);
+        if (call.startsWith("volume inspect --format={{index")) return NAME;
+        if (call.includes("--check")) return '{"pending":15,"empty":false}';
+        if (call.includes("select 1")) return "1";
+        if (call.includes("redis-cli")) return "PONG";
+        if (["ps", "inspect", "volume"].includes(args[0]!))
+          return args[1] === "create" ? "" : undefined;
+        return passes(args) ?? "";
+      };
+      return docker;
+    };
+    const go = async (docker: Fake) => {
+      expect(await up([], typing(words), program(ready(docker), absent))).toBe(
+        1,
+      );
+      return said.join("\n");
+    };
+    const calls = (docker: Fake) => docker.calls.map((args) => args.join(" "));
+    beforeEach(makeKeys);
+
+    it("never writes to a volume of yours that has the name of its copy", async () => {
+      // `docker volume create` says that all is well for a volume that exists.
+      const docker = works((call) =>
+        call.startsWith("volume inspect --format={{index") ? "\n" : undefined,
+      );
+      expect(await go(docker)).toContain(
+        `${NAME}_backup exists already, and up did not make it`,
+      );
+      expect(calls(docker).join("\n")).not.toMatch(/cp -a|volume rm/);
+    });
+
+    it("does not take an empty database next to a checkpoint log with entries", async () => {
+      writeFileSync(join(keys, "audit-checkpoints.log"), "{}\n", {
+        mode: 0o600,
+      });
+      const docker = works((call) =>
+        call.includes("--check") ? '{"pending":15,"empty":true}' : undefined,
+      );
+      expect(await go(docker)).toContain("The database consent is empty, but");
+      expect(calls(docker).join("\n")).not.toContain("pg_dump");
+    });
+
+    it("sends you back to v0.1.0 only if the database is not prepared", async () => {
+      for (const [after, back] of [
+        [15, true],
+        [0, false],
+      ] as const) {
+        let tried = false;
+        const docker = works((call) => {
+          if (!call.includes("consent-migrate.mjs")) return undefined;
+          if (call.includes("--check"))
+            return `{"pending":${tried ? after : 15},"empty":false}`;
+          tried = true;
+          return null; // The engine gave no answer.
+        });
+        said = [];
+        // Else the second one gets the name of the first: both in one second.
+        rmSync(join(keys, "backups"), { recursive: true, force: true });
+        const text = await go(docker);
+        expect(tried, text).toBe(true);
+        expect(text).toContain("did not answer in time");
+        expect(text.includes("v0.1.0 can use it again")).toBe(back);
+        expect(text.includes("Do not start v0.1.0 again")).toBe(!back);
+      }
+    });
+
+    it("ends a migration step that still runs before the version of before starts again", async () => {
+      const labels = { ...ours, "consent-layer.config": "old" };
+      const all = (["postgres", "redis", "api", "web"] as const).map(
+        (name) => ({
+          name: containerName(stack, name),
+          labels,
+          status: "running",
+        }),
+      );
+      const docker = new Fake(
+        "docker",
+        { [pgdata]: ours, [redisdata]: ours },
+        all,
+      );
+      const like = works(() => undefined);
+      docker.reply = (args) => {
+        const call = args.join(" ");
+        const it = docker.containers.find(({ name }) => args.at(-1) === name);
+        if (args[0] === "stop" && it) it.status = "exited";
+        if (args[0] === "start") return null; // Enough to see when.
+        if (args[0] === "rm" && it)
+          docker.containers.splice(docker.containers.indexOf(it), 1);
+        const made = /--name=(\S+-(?:1|migrate))(?= )/.exec(call)?.[1];
+        if (args[0] === "run" && made && !call.includes("--check")) {
+          docker.containers.push({ name: made, labels, status: "running" });
+          // It goes on after the engine gave up.
+          if (made.endsWith("-migrate")) return null;
+        }
+        return like.reply(args);
+      };
+      writeFileSync(join(keys, "settings.json"), JSON.stringify({ version: 1, engine: "docker", api_port: 47101, web_origins: ["http://localhost:47100"], files: {} }), { mode: 0o600 }); // prettier-ignore
+      await go(docker);
+      const done = calls(docker);
+      const ended = done.lastIndexOf(`rm --force ${NAME}-migrate`);
+      const started = done.indexOf(`start ${NAME}-api`);
+      expect(ended).toBeGreaterThan(-1);
+      expect(started).toBeGreaterThan(ended);
+    });
   });
 
   it("refuse an empty database next to a checkpoint log with entries", async () => {
@@ -417,16 +713,16 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   it("start over a database that was never ready, and no other", async () => {
     await makeKeys();
     for (const { madeBy = "up", says, log = "", over } of [
-      { says: "PG_VERSION\nthat is all\n", over: true },
-      { says: "consent-layer.ready\nthat is all\n", over: false },
+      { says: looked(["PG_VERSION"]), over: true },
+      { says: looked(["consent-layer.ready"]), over: false },
       // No clear answer.
       { says: "", over: false },
-      { says: "PG_VERSION\n", over: false },
+      { says: "name PG_VERSION\n", over: false },
       { says: null, over: false },
       // A volume that you labelled by hand, for example from a backup.
-      { madeBy: "", says: "that is all\n", over: false },
+      { madeBy: "", says: looked([]), over: false },
       // Checkpoints: this database was used.
-      { says: "that is all\n", log: "1 checkpoint\n", over: false },
+      { says: looked([]), log: "1 checkpoint\n", over: false },
     ]) {
       said = [];
       writeFileSync(join(keys, "audit-checkpoints.log"), log, { mode: 0o600 });
@@ -460,13 +756,12 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       const docker = new Fake(
         "docker",
         { [pgdata]: { ...OURS, "consent-layer.made-by": "up" } },
-        [{ name: `${NAME}-postgres`, labels: OURS }],
+        [{ name: `${NAME}-postgres-1`, labels: OURS }],
       );
       const next = (list: string[]) =>
         list.length > 1 ? list.shift()! : list[0]!;
       docker.reply = (args) => {
-        if (args.includes("--entrypoint=sh"))
-          return "PG_VERSION\nthat is all\n";
+        if (args.includes("--entrypoint=sh")) return looked(["PG_VERSION"]);
         if (args[0] === "exec") return next(said);
         if (args[0] === "inspect" && args.join().includes("RestartCount"))
           return next(state);
@@ -511,7 +806,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         "docker",
         { [pgdata]: OURS, [`${NAME}_redisdata`]: OURS },
         SERVICES.map((name) => ({
-          name: `${NAME}-${name}`,
+          name: containerName(stack, name),
           labels: {
             ...OURS,
             "consent-layer.config": configuration(name, now),
@@ -567,7 +862,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       return passes(args);
     };
     expect(await up([], io(), program(ready(docker), absent))).toBe(1);
-    expect(said.join("\n")).toContain("up did not make the volume");
+    expect(said.join("\n")).toContain("was made while up ran, and not by it");
     const starts = docker.calls.filter((args) => args.includes("--detach"));
     expect(starts).toEqual([]);
   });
@@ -587,8 +882,9 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const docker = new Fake("docker", { [pgdata]: OURS }, [
       { name: `${NAME}-api`, labels: OURS },
     ]);
-    // Later: the old API cannot be removed, so it still runs on the old port.
-    const stuck = (args: string[]) => (args[0] === "rm" ? null : passes(args));
+    // Later: the old API cannot be stopped, so it still runs on the old port.
+    const stuck = (args: string[]) =>
+      ["stop", "kill"].includes(args[0]!) ? null : passes(args);
     // CONSENT_API_URL is for the other commands: it does not change the port here.
     env = { CONSENT_API_URL: "http://127.0.0.1:47199" };
     for (const port of [undefined, "47101"]) {
@@ -603,7 +899,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     docker.reply = stuck;
     said = [];
     expect(await up([], io(), program(ready(docker), absent))).toBe(1);
-    expect(said.join("\n")).toContain(`Cannot remove ${NAME}-api`);
+    expect(said.join("\n")).toContain(`Cannot stop ${NAME}-api`);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(saved);
     docker.reply = () => undefined;
     // Nothing runs: they are saved at once, and the port of before stays without API_PORT.
@@ -680,7 +976,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   it("down kills what does not stop, goes on after a problem, and keeps the data", async () => {
     const docker = new Fake("docker", { [pgdata]: OURS }, [
       ...["web", "api", "redis", "postgres"].map((name) => ({
-        name: `${NAME}-${name}`,
+        name: containerName(stack, name),
         labels: OURS,
       })),
       { name: "someone-else" },
@@ -697,16 +993,37 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     expect(await down([], io(), program(ready(docker), absent))).toBe(0);
     const calls = docker.calls.map((args) => args.join(" "));
     expect(calls).toContain(`kill ${NAME}-api`);
-    expect(calls).toContain(`stop -t 30 ${NAME}-postgres`);
+    expect(calls).toContain(`stop -t 30 ${NAME}-postgres-1`);
     // The question about calls comes after the API and before Postgres stops.
     const at = (text: string) =>
       calls.findIndex((call) => call.startsWith(text));
     expect(at(`rm --force ${NAME}-api`)).toBeLessThan(at("exec"));
-    expect(at("exec")).toBeLessThan(at(`stop -t 30 ${NAME}-postgres`));
+    expect(at("exec")).toBeLessThan(at(`stop -t 30 ${NAME}-postgres-1`));
     expect(calls.join("\n")).not.toMatch(/volume|someone-else/);
     const text = said.join("\n");
     expect(text).toContain("1 call(s) had not reported a result: gmail.send.");
     expect(text).toContain("only reads run");
+  });
+
+  it("status shows the backups: how many, how large and where", async () => {
+    await makeKeys();
+    const all = join(keys, "backups");
+    for (const name of [
+      "2026-12-22T10-00-00Z",
+      "2026-12-23T10-00-00Z",
+      ".unfinished",
+    ]) {
+      // prettier-ignore
+      mkdirSync(join(all, name), { recursive: true });
+      writeFileSync(join(all, name, "database.dump"), "x".repeat(1024 * 1024));
+    }
+    const docker = new Fake("docker", {}, [
+      { name: `${NAME}-api`, labels: OURS, status: "exited" },
+    ]);
+    await status([], io(), program(ready(docker), absent));
+    expect(said.join("\n")).toContain(
+      `Backups            2, 3.0 MB together, in ${all}. The newest: 2026-12-23T10-00-00Z`,
+    );
   });
 
   it("down does not say that all is stopped if it cannot know", async () => {
@@ -748,7 +1065,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   it("down names a running call also if the API had stopped, and leaves another's network", async () => {
     const docker = new Fake("docker", { [pgdata]: OURS }, [
       { name: `${NAME}-api`, labels: OURS, status: "exited" },
-      { name: `${NAME}-postgres`, labels: OURS },
+      { name: `${NAME}-postgres-1`, labels: OURS },
     ]);
     docker.reply = (args) => {
       if (args[0] === "exec") return "gmail.send\n";
@@ -769,7 +1086,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       "docker",
       {},
       ["postgres", "redis", "api", "web"].map((name) => ({
-        name: `${NAME}-${name}`,
+        name: containerName(stack, name),
         labels: OURS,
         status: name === "postgres" ? "paused" : "running",
       })),
@@ -781,7 +1098,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   it("status says that Podman is stopped and names the command", async () => {
     await makeKeys();
     const stopped = ["postgres", "redis", "api", "web"].map((name) => ({
-      name: `${NAME}-${name}`,
+      name: containerName(stack, name),
       labels: OURS,
       status: "exited",
     }));

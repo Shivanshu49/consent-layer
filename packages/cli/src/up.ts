@@ -54,6 +54,7 @@ import {
   PORT,
   MADE_BY,
   AUDIT_LOG,
+  containerName,
   PG_DATA,
   DATA,
   MOUNTS,
@@ -80,7 +81,7 @@ import {
   ownNetwork,
   appAddress,
   remove,
-  grace,
+  halt,
   running,
   list,
   capital,
@@ -91,6 +92,16 @@ import {
   type Program,
   type Stack,
 } from "./stack.js";
+import {
+  backUp,
+  BACKUPS,
+  cleanUp,
+  DATABASE_READY,
+  LISTENS,
+  look,
+  QUERY,
+  READY,
+} from "./backup.js";
 
 const Options = z.union([
   z.tuple([]).transform(() => undefined),
@@ -110,7 +121,12 @@ function installCommand(io: Terminal, keys: string) {
       `Type the installed command's own path, not a link to it: ${consentCommand("up", { env: io.env, home: io.home })}`,
     );
   const temp = join(keys, `.bin-${randomBytes(4).toString("hex")}`);
-  cpSync(io.assets, temp, { recursive: true, dereference: true });
+  try {
+    cpSync(io.assets, temp, { recursive: true, dereference: true });
+  } catch (error) {
+    rmSync(temp, { recursive: true, force: true });
+    throw error;
+  }
   chmodSync(temp, 0o700);
   renameSync(join(temp, "consent-layer.mjs"), join(temp, "consent-layer"));
   chmodSync(join(temp, "consent-layer"), 0o755);
@@ -119,11 +135,11 @@ function installCommand(io: Terminal, keys: string) {
   rmSync(`${temp}-old`, { recursive: true, force: true });
 }
 
-/** Asks Postgres for the database itself: after a first start that was cut off it has none. */
-const LISTENS = "pg_isready -q -h 127.0.0.1";
-const QUERY =
-  'psql -X -q -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select 1"';
-const DATABASE_READY = `${LISTENS} && ${QUERY}`;
+/** What `consent-migrate.mjs --check` says (apps/api). */
+const Check = z.object({
+  pending: z.int().nonnegative(),
+  empty: z.boolean(),
+});
 /** "1", "none", or nothing while it does not listen. */
 const FIRST_START = `${LISTENS} && { ${QUERY} || echo none; }`;
 
@@ -191,6 +207,12 @@ export async function up(
   let commandIsThere = installed;
   let unsaved = false;
   let saved: Settings | undefined;
+  /** Our API and app of before, stopped by this run. They start again if it fails. */
+  let paused: Container[] = [];
+  /** You confirmed that this version takes over v0.1.0's data, and it has not migrated it yet. */
+  let fromOld = false;
+  /** The backup that this run made and checked. */
+  let kept: string | undefined;
   const keys = keyDirectory(env, home);
 
   try {
@@ -200,32 +222,67 @@ export async function up(
     let existing!: Volume[];
     let mine!: Container[];
     const own = (name: Service | "migrate" | "check") =>
-      mine.find((c) => c.name === `${stack.name}-${name}`);
+      mine.find((c) => c.name === containerName(stack, name));
     const refresh = async () => {
       const all = await containers(engine!);
       mine = all.filter(isOurs(stack));
-      const names = [...SERVICES, "migrate", "check"].map(
-        (n) => `${stack.name}-${n}`,
+      const names = [...SERVICES, "migrate", "check", "backup", "restore"].map(
+        (n) => containerName(stack, n),
       );
       const taken = all.find(
         (c) => names.includes(c.name) && !isOurs(stack)(c),
       );
       if (taken)
         throw new StackError(
-          `Another container already has the name ${taken.name}. Rename or remove it first.`,
+          taken.labels["com.docker.compose.project"]
+            ? `The container ${taken.name} is from pnpm infra:up (v0.1.0). Remove those containers first, your data stays: run pnpm infra:down in that checkout.`
+            : `Another container already has the name ${taken.name}. Rename or remove it first.`,
         );
     };
     const volume = (data: string) =>
       existing.find(({ name }) => name === `${stack.name}_${data}`);
+    /** Volumes that `up` did not make: v0.1.0's. */
+    const foreign = () =>
+      existing.filter(({ labels }) => labels[MARK] !== stack.name);
     const lookAtVolumes = async () => {
+      const before = existing && foreign().map(({ name }) => name);
       existing = await volumes(engine!, stack);
-      const foreign = existing.find(
-        ({ labels }) => labels[MARK] !== stack.name,
-      );
-      if (foreign)
+      const other = foreign().find(({ name }) => !before?.includes(name));
+      if (!other) return;
+      // Later in this run: you have not confirmed that one.
+      if (before)
         throw new StackError(
-          `up did not make the volume ${foreign.name}. If it is from pnpm infra:up (v0.1.0), this version cannot take it over yet: go on with that version. Your data is unchanged.`,
+          `The volume ${other.name} was made while up ran, and not by it. Try again.`,
         );
+      if (!foreign().some(({ name }) => name === `${stack.name}_${PG_DATA}`))
+        throw new StackError(
+          `up did not make the volume ${other.name}, and there is no database of v0.1.0 next to it. It holds only timers. Remove it if you do not need it: ${engine!.kind} volume rm ${other.name}`,
+        );
+    };
+    /** Downloads what is missing. The images are fixed in the package. */
+    const download = async (images: string[]) => {
+      const missing: string[] = [];
+      for (const image of new Set(images))
+        if ((await engine!.run(["image", "inspect", image])).status !== 0)
+          missing.push(image);
+      for (const image of missing) {
+        print(`      Downloading ${image}`);
+        await ask(engine!, `Cannot download ${image}`, ["pull", image], {
+          ms: 30 * 60_000,
+          signal,
+        });
+      }
+      return missing.length;
+    };
+    const confirm = async (word: string, why: string) => {
+      if (!io.interactive)
+        throw new StackError(
+          `${why} up asks you to confirm this, so run it in a terminal.`,
+        );
+      print(why);
+      const typed = await io.ask(`Type "${word}" to go on. `);
+      if (typed !== word)
+        throw new StackError("You did not confirm it. Your data is unchanged.");
     };
     const save = () => {
       writeSettings(env, home, settings);
@@ -241,10 +298,20 @@ export async function up(
         saved = readSettings(env, home);
         engine = pick(found, options.data ?? saved?.engine);
         const other = found[engine.kind === "docker" ? "podman" : "docker"];
-        if (other.state === "refused")
-          throw new StackError(
-            `${other.why} up must know that nothing there uses your data. Stop that engine, or let your user use it, then try again.`,
+        if (other.state === "refused") {
+          const [here, there] =
+            engine.kind === "docker"
+              ? (["docker", "podman"] as const)
+              : (["podman", "docker"] as const);
+          if (!options.data)
+            throw new StackError(
+              `${other.why} up must know that nothing there uses your data. Stop that engine, or let your user use it, then try again. If you know that ${TITLE[there]} has no data of Consent Layer, run: ${commandIsThere ? command("up") : "npx consent-layer up"} --engine ${here}`,
+            );
+          await confirm(
+            `no data in ${TITLE[there]}`,
+            `${other.why} So up cannot see whether Consent Layer's data is there. If it is, up would start an empty database next to it, or a second server on the same files, which destroys them.`,
           );
+        }
         await checkUnused(found, engine, stack);
         await lookAtVolumes();
         const elsewhere =
@@ -259,6 +326,15 @@ export async function up(
             `Your data is in ${TITLE[kind]} (the volume ${database}), not in ${TITLE[engine.kind]}. Use it: ${command(`up --engine ${kind}`)}`,
           );
         }
+        if (
+          foreign().length &&
+          !options.data &&
+          !saved &&
+          elsewhere.some(({ name }) => name === database)
+        )
+          throw new StackError(
+            `Docker and Podman both have a volume ${database}. Choose the one with your data: add --engine docker or --engine podman.`,
+          );
         const log = auditAnchorFile(env, home);
         if (
           !volume(PG_DATA) &&
@@ -282,6 +358,7 @@ export async function up(
             );
         }
         await refresh();
+        if (own("check")) await remove(engine, own("check")!);
         const apiPort = Port.safeParse(env.API_PORT || saved?.api_port || 3001);
         if (!apiPort.success)
           throw new StackError("API_PORT must be a port number (1-65535).");
@@ -318,6 +395,27 @@ export async function up(
           web_origins: webOrigins,
           files: {},
         };
+        if (foreign().length) {
+          await download([postgres]);
+          const { names, version, wants } = await look(engine, stack, postgres);
+          if (version !== wants)
+            throw new StackError(
+              `The volume ${database} ${version ? `is from Postgres ${version}` : "has no database"}, and this version needs one of Postgres ${wants}. Nothing was changed.`,
+            );
+          // Else an earlier `up` has taken it over.
+          if (!names.includes(basename(READY))) {
+            const theirs = foreign().map(({ name }) => name);
+            await confirm(
+              `take over ${theirs.join(" ")}`,
+              [
+                `Your data is from v0.1.0 (pnpm infra:up): ${theirs.join(" and ")} in ${TITLE[engine.kind]}.`,
+                `up first copies the database, makes a backup from the copy in ${join(keys, BACKUPS)}, and checks it. Only then does it use these volumes. After that, do not start v0.1.0 again.`,
+                `The API will use port ${ports.api}, and the app ${webOrigins.join(" and ")}. If API_PORT or CONSENT_WEB_ORIGINS is different in the .env of v0.1.0, press Ctrl-C and set them for this command: your passkeys work only at the same address.`,
+              ].join("\n"),
+            );
+            fromOld = true;
+          }
+        }
         return `Checked ${TITLE[engine.kind]} ${engine.version}, your data, keys and ports`;
       },
     );
@@ -378,19 +476,9 @@ export async function up(
     });
 
     await step("Download the images", async () => {
-      const missing: string[] = [];
-      for (const image of new Set(Object.values(stack.images)))
-        if ((await engine!.run(["image", "inspect", image])).status !== 0)
-          missing.push(image);
-      for (const image of missing) {
-        print(`      Downloading ${image}`);
-        await ask(engine!, `Cannot download ${image}`, ["pull", image], {
-          ms: 30 * 60_000,
-          signal,
-        });
-      }
-      return missing.length
-        ? `Downloaded ${missing.length} image(s)`
+      const count = await download(Object.values(stack.images));
+      return count
+        ? `Downloaded ${count} image(s)`
         : "All images are on this machine";
     });
 
@@ -426,7 +514,7 @@ export async function up(
     };
     const start = async (name: Service) => {
       const old = own(name);
-      if (old) await remove(engine!, old, grace(old.name));
+      if (old) await remove(engine!, old);
       recheck(name);
       const { args: options, image, command: inside } = container(name, plan);
       const id = await ask(engine!, `Cannot start ${NAMES[name]}`, [
@@ -470,9 +558,7 @@ export async function up(
           // It would start again and again. Its messages stay. A database that is slow may be at
           // work on your data: never cut that off.
           if (ended || name === "api" || name === "web")
-            await engine!.run(["stop", "-t", String(grace(name)), id], {
-              ms: 45_000,
-            });
+            await engine!.run(["stop", "-t", "30", id], { ms: 45_000 });
           const said = new Set(lines(stdout + stderr));
           throw new StackError(
             `${capital(NAMES[name])} ${ended ? "stopped again" : `did not answer in ${seconds} seconds`}. Its last messages:\n${[...said].join("\n")}`,
@@ -485,6 +571,19 @@ export async function up(
       (await engine!.run(["exec", id, "sh", "-c", script], { ms: 10_000 }))
         .stdout;
 
+    /** Puts the file READY on the volume. */
+    const markReady = (id: string) =>
+      ask(engine!, "Cannot mark the database as ready", [
+        ...["exec", "--user=postgres", id, "sh", "-c"],
+        `test -e ${READY} || echo 1 | dd of=${READY} conv=fsync 2>/dev/null`,
+      ]);
+    /**
+     * Whether Postgres's first start on our volume was cut off, which leaves files without a
+     * database. Never for a database that has checkpoints.
+     */
+    const neverReady = async () =>
+      statSync(plan.files[AUDIT_LOG]!).size === 0 &&
+      !(await look(engine!, stack, postgres)).names.includes(basename(READY));
     /**
      * For a volume that was never ready: whether our Postgres is at work on it, or done by now. Only
      * `up` was cut off then. The image listens on 127.0.0.1 only after its first start is complete.
@@ -529,17 +628,26 @@ export async function up(
 
     if (!core) {
       await step("Make the network and the volumes", async () => {
-        // The API and the app stay stopped until the database is ready: only reads run.
-        for (const name of ["web", "api"] as const)
-          if (own(name)) await remove(engine!, own(name)!);
-        // Nothing uses the old ports any more.
-        if (unsaved) save();
+        // The API and the app stay stopped until the database is ready: only reads run. Their
+        // containers stay until then too: if this fails, they start again.
+        const old = (["web", "api"] as const).flatMap(
+          (name) => own(name) ?? [],
+        );
+        paused = old.filter(runs);
+        for (const it of paused) await halt(engine!, it);
         // The download can take long: look again.
         await lookAtVolumes();
         await refresh();
+        const still = mine.find((c) => paused.some(({ id }) => id === c.id) && runs(c)); // prettier-ignore
+        if (still) throw new StackError(`Cannot stop ${still.name}.`);
+        await cleanUp(engine!, stack);
+        // Left by an `up` that was killed. The backup needs files that no server writes to.
+        if (fromOld)
+          for (const name of ["migrate", "redis", "postgres"] as const)
+            if (own(name)) await remove(engine!, own(name)!);
         if (
           volume(PG_DATA)?.labels[MADE_BY] === "up" &&
-          (await neverReady(engine!, plan)) &&
+          (await neverReady()) &&
           !(await firstStartGoesOn())
         ) {
           print(
@@ -575,18 +683,66 @@ export async function up(
         return `The network ${stack.name} and the volumes ${DATA.map((d) => `${stack.name}_${d}`).join(" and ")} are there`;
       });
 
+      /** The migration step, or only its check, which changes nothing. */
+      const migration = async (what: string, ms: number, ...more: string[]) => {
+        await refresh();
+        const old = own("migrate");
+        if (old) await remove(engine!, old);
+        recheck("migrate");
+        const { args: options, image, command } = container("migrate", plan);
+        // Not cut off by Ctrl-C: it ends by itself, and the API starts only after a full run.
+        return ask(
+          engine!,
+          what,
+          ["run", ...options, image, ...command, ...more],
+          { ms },
+        );
+      };
+      const check = async () => {
+        const said = await migration("Cannot check the database", 60_000, "--check"); // prettier-ignore
+        const now = Check.parse(JSON.parse(lines(said).at(-1) ?? ""));
+        const log = plan.files[AUDIT_LOG]!;
+        if (now.empty && statSync(log).size > 0)
+          throw new StackError(
+            `The database ${plan.database.name} is empty, but the audit checkpoint log (${log}) has entries. So this is not the database that belongs to it. Check the name of the database in migration-database.url and database.url.`,
+          );
+        return now;
+      };
+      const backedUp = (path: string) =>
+        `Made a backup and checked it: ${(kept = path)}`;
+
+      let control: string | undefined;
+      if (fromOld)
+        await step("Back up the data of v0.1.0", async () => {
+          await checkUnused(found, engine!, stack);
+          const backup = await backUp(engine!, plan, keys, {
+            signal,
+            print,
+            // Both passwords, before the first change.
+            check: async () => void (await check()),
+          });
+          control = backup.control;
+          return backedUp(backup.path);
+        });
+
+      let postgresId = "";
       await step("Start Postgres", async () => {
+        if (
+          control !== undefined &&
+          (await look(engine!, stack, postgres)).control !== control
+        )
+          throw new StackError(
+            "Something used the database after the backup was made. Stop v0.1.0 (pnpm infra:down), then try again.",
+          );
         await checkUnused(found, engine!, stack);
-        const id = same("postgres")
+        const id = (postgresId = same("postgres")
           ? own("postgres")!.id
-          : await start("postgres");
+          : await start("postgres"));
         await until("postgres", id, 180, async () =>
           (await inside(id, DATABASE_READY)).startsWith("1"),
         );
         // Before the first table: from now on this volume is never started over.
-        await ask(engine!, "Cannot mark the database as ready", [
-          ...["exec", "--user=postgres", id, "sh", "-c", MARK_READY],
-        ]);
+        if (!fromOld) await markReady(id);
         return "Postgres runs";
       });
 
@@ -599,18 +755,42 @@ export async function up(
         return "Redis runs";
       });
 
+      if (!fromOld)
+        await step("Back up the database", async () => {
+          const { pending, empty } = await check();
+          if (!pending || empty) return;
+          print(
+            "      This version changes the database. Making a backup first",
+          );
+          const source = postgresId;
+          const backup = await backUp(engine!, plan, keys, { signal, print, source }); // prettier-ignore
+          return backedUp(backup.path);
+        });
+
       await step("Prepare the database", async () => {
-        const old = own("migrate");
-        if (old) await remove(engine!, old);
-        recheck("migrate");
-        const { args: options, image, command } = container("migrate", plan);
-        // Not cut off by Ctrl-C: it ends by itself, and the API starts only after a full run.
-        await ask(
-          engine!,
-          "Cannot prepare the database",
-          ["run", ...options, image, ...command],
-          { ms: 10 * 60_000 },
-        );
+        try {
+          await migration("Cannot prepare the database", 10 * 60_000);
+        } catch (error) {
+          // The engine can lose the answer of a step that is done. The API of a later version refuses
+          // a newer database. v0.1.0 does not, so ask. This also ends a step that still runs.
+          if (
+            fromOld &&
+            (await check().catch(() => undefined))?.pending === 0
+          ) {
+            fromOld = false;
+            print(
+              "The database is prepared for this version already. Do not start v0.1.0 again.",
+            );
+          }
+          throw error;
+        }
+        // From here on the version of before is not started again.
+        paused = [];
+        if (unsaved) save();
+        if (fromOld) {
+          fromOld = false;
+          await markReady(postgresId);
+        }
         return "The database is prepared";
       });
 
@@ -665,6 +845,14 @@ export async function up(
       done.length ? "Done before that:" : "Nothing was started or changed.",
     );
     for (const text of done) print(`  ${text}`);
+    if (engine)
+      for (const line of await goBack(engine, stack, {
+        fromOld,
+        paused,
+        saved,
+      }))
+        print(line);
+    if (kept) print(`The backup from before the change: ${kept}`);
     // Without an engine nothing is known about what runs.
     const now = engine && (await stillRuns(engine, stack));
     if (engine && !now)
@@ -705,38 +893,55 @@ async function stillRuns(
 }
 
 /**
- * A file that `up` puts next to Postgres's own when the database answers for the first time. It is
- * in the volume, so it goes where the data goes, also through a backup.
+ * After a failure before the migration was done, so the version of before still fits the data. It
+ * gets the data back: v0.1.0 by removing our containers, else its API and app start again. Returns
+ * what to say.
  */
-const READY = "/var/lib/postgresql/data/consent-layer.ready";
-const MARK_READY = `test -e ${READY} || echo 1 | dd of=${READY} conv=fsync 2>/dev/null`;
-
-/**
- * Whether Postgres's first start on this volume was cut off, which leaves files without a database.
- * Only a clear "never" counts, and never for a database that has checkpoints.
- */
-async function neverReady(engine: Engine, plan: Plan): Promise<boolean> {
-  if (statSync(plan.files[AUDIT_LOG]!).size > 0) return false;
-  const { name, images } = plan.stack;
-  const { status, stdout } = await engine.run([
-    "run",
-    "--rm",
-    "--pull=never",
-    "--network=none",
-    `--name=${name}-check`,
-    `--label=${MARK}=${name}`,
-    `--mount=type=volume,src=${name}_${PG_DATA},dst=${dirname(READY)},readonly`,
-    "--entrypoint=sh",
-    images.postgres,
-    "-c",
-    `ls -A ${dirname(READY)} && echo "that is all"`,
-  ]);
-  const names = lines(stdout);
-  return (
-    status === 0 &&
-    names.at(-1) === "that is all" &&
-    !names.includes(basename(READY))
-  );
+async function goBack(
+  engine: Engine,
+  stack: Stack,
+  {
+    fromOld,
+    paused,
+    saved,
+  }: { fromOld: boolean; paused: Container[]; saved: Settings | undefined },
+): Promise<string[]> {
+  try {
+    if (fromOld) {
+      await cleanUp(engine, stack);
+      const mine = (await containers(engine)).filter(isOurs(stack));
+      // Postgres last: the others use it.
+      mine.sort((a, b) => Number(a.name === containerName(stack, "postgres")) - Number(b.name === containerName(stack, "postgres"))); // prettier-ignore
+      for (const it of mine) await remove(engine, it);
+      return [
+        "Your data is as it was, and v0.1.0 can use it again: run pnpm infra:up in its checkout, then start its API and app.",
+      ];
+    }
+    if (!paused.length) return [];
+    // The engine may have given up on a migration step that still runs.
+    const step = (await containers(engine)).find(
+      (c) => isOurs(stack)(c) && c.name === containerName(stack, "migrate"),
+    );
+    if (step) await remove(engine, step);
+    const now = running(stack, await containers(engine));
+    if (!now.includes("postgres") || !now.includes("redis")) return [];
+    // The API first: the app asks it.
+    for (const { id } of paused.toReversed())
+      await ask(engine, "Cannot start it again", ["start", id]);
+    const end = Date.now() + 30_000;
+    while (saved && !(await answers("api", saved))) {
+      if (Date.now() > end) {
+        for (const it of paused) await halt(engine, it);
+        return ["The API of before did not start again, so it was stopped."];
+      }
+      await sleep(300);
+    }
+    return ["The database was not changed. The version of before runs again."];
+  } catch (error) {
+    return [
+      `Cannot go back to the version of before: ${error instanceof Error ? error.message : "unknown error"}`,
+    ];
+  }
 }
 
 /** Docker has no mount option for the SELinux label that lets a container read a file. */

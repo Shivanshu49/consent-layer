@@ -95,6 +95,8 @@ jobs:
           ${{ matrix.engine == 'podman' && '--multi-image-archive' || '' }}
           localhost/consent-layer-test/api:${{ matrix.arch }}
           localhost/consent-layer-test/web:${{ matrix.arch }}
+          localhost/consent-layer-test/api-next:${{ matrix.arch }}
+          localhost/consent-layer-test/api-broken:${{ matrix.arch }}
       - uses: actions/upload-artifact@v7
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
@@ -124,6 +126,51 @@ jobs:
         env:
           RESTART_DOCKER: ${{ matrix.engine == 'docker' && '1' || '' }}
       - run: node --test --test-reporter=spec interrupt.mjs kill.mjs trouble.mjs
+
+  # From the real v0.1.0: its tag, its compose file, its API and app, and Chromium as its paired phone.
+  upgrade:
+    name: Upgrade from v0.1.0 (${{ matrix.engine }}, ${{ matrix.arch }})
+    needs: up-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy: *up
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      ENGINE: ${{ matrix.engine }}
+      V010: ${{ github.workspace }}/v0.1.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v0.1.0
+          path: v0.1.0
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: v0.1.0/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: v0.1.0
+      - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
+        working-directory: v0.1.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: up-${{ matrix.engine }}-${{ matrix.arch }}
+          path: up
+      - run: ${{ matrix.engine }} load --input up/images.tar
+      - if: matrix.engine == 'podman'
+        run: systemctl --user start podman.socket
+      - run: node --test --test-reporter=spec upgrade.mjs upgrade-fails.mjs
+        working-directory: up
+      - run: node --test --test-reporter=spec upgrade-kill1.mjs upgrade-kill2.mjs upgrade-kill3.mjs
+        working-directory: up
+      # A disk that is really full.
+      - run: |
+          sudo mkdir /mnt/small
+          sudo mount -t tmpfs -o size=200m,mode=1777 tmpfs /mnt/small
+          TMPDIR=/mnt/small node --test --test-reporter=spec upgrade-full.mjs
+        working-directory: up
 
   installer:
     name: Installer (${{ matrix.os }})
