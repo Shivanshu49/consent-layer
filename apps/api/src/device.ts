@@ -2,6 +2,7 @@ import {
   DEVICE_WINDOW_MS,
   deviceRequestMessage,
   parseDeviceProof,
+  consentCommand,
 } from "@consent-layer/core";
 import { ForbiddenException } from "@nestjs/common";
 import { and, eq, isNotNull, lt } from "drizzle-orm";
@@ -9,8 +10,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { type Db, authPasskey, deviceRequestsSeen } from "./db.js";
 
 /** A missing, unknown, removed, replayed or wrong device proof: the app says "Re-pair this phone". */
-export const DEVICE_KEY_REFUSED =
-  "This phone isn't paired anymore. Re-pair it: run pnpm consent:enroll --phone in your terminal.";
+export const DEVICE_KEY_REFUSED = `This phone isn't paired anymore. Re-pair it: run ${consentCommand("enroll --phone")} in your terminal.`;
 /** A good proof made more than two minutes from the API's clock. */
 export const DEVICE_CLOCK_REFUSED =
   "Your phone's clock is more than 2 minutes off. Set date and time to automatic, then try again.";

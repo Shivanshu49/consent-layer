@@ -101,6 +101,30 @@ It also restores any inline credentials from the original files.
 The command leaves private archives and credential files in the key directory.
 It does not change API revisions, cancel held actions or revoke gateway IDs. Review those separately.
 
+## The commands in the npm package
+
+The package also has the terminal commands of the checkout. They have the same names: `pnpm consent:approve` is `consent-layer approve`.
+
+| Command                                                                      | Runs from          | Key files it reads                                                                          |
+| ---------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- |
+| `init`                                                                       | `npx`, or anywhere | `service.key`                                                                               |
+| `uninstall`                                                                  | `npx`, or anywhere | none                                                                                        |
+| `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`          | the installed path | `approver.key`                                                                              |
+| `audit` (checks the audit log: exit 0 if it is intact), `enroll`, `passkeys` | the installed path | `approver.key`                                                                              |
+| `setup`                                                                      | the installed path | creates and checks all of them                                                              |
+| `doctor`                                                                     | the installed path | `approver.key` and `approver.pub`; of the others only the owner, the mode and the size      |
+| `phone check`                                                                | the installed path | none                                                                                        |
+| `hook install`                                                               | the installed path | `service.key`, which the [hook](./claude-code.md#2-install-the-hook) reads on each call too |
+| `hook uninstall`                                                             | the installed path | none                                                                                        |
+
+The installed path is `~/.config/consent-layer/bin/consent-layer` (`bin/consent-layer` in your key directory). Tool calls that name it are [denied](./policies.md#protected-commands). A tool call that names `npx consent-layer` is only asked about, and some other ways to run the package are not recognised at all. So from anywhere else these commands stop, change nothing and print the installed path. The check uses the path you type and the file's real path: a copy, a link to the file or to its folder, and a file that has a second name (a hard link) are refused. (Bun does not tell the command that it was started through a link.) It guides you. It cannot stop a changed copy, which would not check.
+
+- `consent-layer up` will put the file there. It comes later in v0.2.0. Until then, use the `pnpm consent:*` commands of the checkout.
+- Do not add the folder to your `PATH`. Tool calls that name only `consent-layer` are asked about, not denied. Do not make a shell alias or a script for the command either: an agent's shell can have them too, and the rule does not know their names.
+- The installed commands never read a project's `.env`. Export the variables you need.
+- `compile` is not in the package, because its Anthropic key must be an environment variable of the API.
+- On Windows only `init` and `uninstall` work. The others say that they are not supported yet.
+
 ## Recovery
 
 - If the settings changed, keep a private copy of your edits. Compare them with the backup before you restore anything.

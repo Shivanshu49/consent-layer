@@ -17,6 +17,7 @@ import {
   readSecretFile,
   sessionSecretFile,
   vapidKeyFile,
+  consentCommand,
 } from "@consent-layer/core";
 import { existsSync } from "node:fs";
 import { z } from "zod";
@@ -287,20 +288,20 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   // New in v0.2.0, like forwarder.key in P2.1b.
   const approverFile = approverPublicKeyFile(env);
   if (!existsSync(approverFile))
-    throw new Error("approver.pub is missing. Run pnpm consent:setup.");
+    throw new Error(`approver.pub is missing. Run ${consentCommand("setup")}.`);
   const secretFile = approverSecretFile(env);
   const id = fileId(approverFile);
   // Before either is opened: a link would hand the API the private key.
   if (id !== undefined && id === fileId(secretFile))
     throw new Error(
-      `approver.pub (${approverFile}) is the same file as approver.key (${secretFile}). Keep approver.key, give approver.pub its own path or remove that link, then run pnpm consent:setup.`,
+      `approver.pub (${approverFile}) is the same file as approver.key (${secretFile}). Keep approver.key, give approver.pub its own path or remove that link, then run ${consentCommand("setup")}.`,
     );
   let approverText: string;
   try {
     approverText = readSecretFile("approver.pub", approverFile);
   } catch (err) {
     throw new Error(
-      `${(err as Error).message} (or replace it: pnpm consent:setup --rotate approver.pub)`,
+      `${(err as Error).message} (or replace it: ${consentCommand("setup --rotate approver.pub")})`,
       { cause: err },
     );
   }
@@ -309,7 +310,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     approverPublic = parseKey("approver.pub", approverText);
   } catch {
     throw new Error(
-      "approver.pub is not a valid key. Run pnpm consent:setup --rotate approver.pub.",
+      `approver.pub is not a valid key. Run ${consentCommand("setup --rotate approver.pub")}.`,
     );
   }
   if (env.CONSENT_AUDIT_KEY !== undefined)
@@ -332,7 +333,9 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   // New in P2.1b: an install from before it has no such file yet, so say how to make one.
   const forwarderFile = forwarderSecretFile(env);
   if (!existsSync(forwarderFile))
-    throw new Error("forwarder.key is missing. Run pnpm consent:setup.");
+    throw new Error(
+      `forwarder.key is missing. Run ${consentCommand("setup")}.`,
+    );
   const forwarderSecret = readKeyFile(
     "CONSENT_FORWARDER_SECRET_FILE",
     forwarderFile,
@@ -344,7 +347,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   // New in P2.1b2b, like forwarder.key in P2.1b.
   const vapidFile = vapidKeyFile(env);
   if (!existsSync(vapidFile))
-    throw new Error("vapid.key is missing. Run pnpm consent:setup.");
+    throw new Error(`vapid.key is missing. Run ${consentCommand("setup")}.`);
   const vapidKey = parseVapidKey(
     readSecretFile("CONSENT_VAPID_KEY_FILE", vapidFile),
   );

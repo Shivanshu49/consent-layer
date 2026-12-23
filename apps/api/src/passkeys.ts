@@ -3,10 +3,12 @@
  * with the approver key. Removing (`revoke` is the same) deletes that passkey, with a phone's
  * device key and its notifications, and ends every session.
  */
-import { pathToFileURL } from "node:url";
 import {
   approverSecretFile,
+  consentCommand,
   forTerminal,
+  isEntry,
+  projectDirectory,
   readKeyFile,
 } from "@consent-layer/core";
 import { z } from "zod";
@@ -81,19 +83,17 @@ export const removedMessage = (
 ) =>
   `Removed passkey ${forTerminal(id, 64)} (${channel})${channel === "phone" ? ", its device key and its notifications," : ""} and ended ${sessions} session(s): sign in again with a passkey you still trust.`;
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const connection = {
-    apiUrl: cliEnv(process.env, process.cwd()).apiUrl,
-    approverSecret: readKeyFile(
-      "CONSENT_APPROVER_SECRET_FILE",
-      approverSecretFile(),
-    ),
-  };
-  const parsed = passkeyCommand(process.argv.slice(2));
-  const run = async () => {
+/** The terminal command, with its arguments. */
+export async function main(argv: string[]): Promise<void> {
+  const parsed = passkeyCommand(argv);
+  try {
+    const connection = {
+      apiUrl: cliEnv(process.env, projectDirectory()).apiUrl,
+      approverSecret: readKeyFile(
+        "CONSENT_APPROVER_SECRET_FILE",
+        approverSecretFile(),
+      ),
+    };
     if (parsed?.command === "list") {
       for (const line of formatPasskeys(await listPasskeys(connection)))
         console.log(line);
@@ -101,14 +101,15 @@ if (
       const { passkey, sessions } = await revokePasskey(connection, parsed.id);
       console.log(removedMessage(parsed.id, passkey.channel, sessions));
     } else {
-      console.error("Usage: pnpm consent:passkeys list | remove <id>");
+      console.error(`Usage: ${consentCommand("passkeys")} list | remove <id>`);
       process.exitCode = 2;
     }
-  };
-  run().catch((err: unknown) => {
+  } catch (err) {
     console.error(
       forTerminal(err instanceof Error ? err.message : "Failed", 500),
     );
     process.exitCode = 1;
-  });
+  }
 }
+
+if (isEntry(import.meta.url)) await main(process.argv.slice(2));

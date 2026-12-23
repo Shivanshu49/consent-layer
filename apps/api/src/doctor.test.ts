@@ -47,7 +47,7 @@ function setup({
   env?: string;
   servers?: unknown[];
   redis?: string | null;
-} = {}): DoctorInput {
+} = {}): DoctorInput & { cwd: string } {
   const home = mkdtempSync(join(tmpdir(), "consent-doctor-"));
   chmodSync(home, 0o700);
   const keyDir = join(home, ".config", "consent-layer");
@@ -410,6 +410,27 @@ describe("consent:doctor", () => {
     mkdirSync(join(input.cwd, ".consent-layer"));
     writeFileSync(join(input.cwd, ".consent-layer", "gateway-id"), "x\n");
     expect(config(doctor(input))[0]?.level).toBe("warn");
+  });
+
+  it("reads no project's files when there is none (the npm package), only a config you name", () => {
+    const { cwd, ...input } = setup({
+      env: "REDIS_URL=redis://:hunter2hunter2@127.0.0.1\n",
+      servers: [{ name: "files", command: "mcp-files" }],
+    });
+    const found = doctor({ ...input, cwd: undefined });
+    const said = found.map((f) => f.text).join("\n");
+    expect(said).not.toContain(".env");
+    expect(said).not.toContain("REDIS_URL");
+    expect(said).not.toContain("consent.config.json");
+    expect(said).toContain("Redis password");
+    const named = doctor({
+      ...input,
+      cwd: undefined,
+      config: join(cwd, "consent.config.json"),
+    });
+    expect(warnings(named)).toContainEqual(
+      expect.stringContaining('server "files" (mcp-files) runs as you'),
+    );
   });
 
   it("prints every line through forTerminal", () => {

@@ -7,14 +7,14 @@ const Port = z.coerce.number().int().min(1).max(65_535);
 
 /**
  * What the consent:* commands that call the API read: CONSENT_WEB_ORIGINS from the environment,
- * else `.env` in `cwd` (as consent:setup reads it; an empty value counts as unset), else the
- * default (it only narrows which links they accept). The API's address comes from the environment
+ * else `.env` in `cwd` (as consent:setup reads it; an empty value counts as unset; none in the npm
+ * package), else the default (it only narrows which links they accept). The API's address comes from the environment
  * only, as the API reads it: CONSENT_API_URL, else `http://127.0.0.1:<API_PORT>`, else port 3001.
  * Never from `.env`: a file in the project must not choose where approver tokens are sent.
  */
 export function cliEnv(
   env: NodeJS.ProcessEnv,
-  cwd: string,
+  cwd: string | undefined,
 ): {
   webOrigins: string | undefined;
   originsFrom: "environment" | ".env" | "default";
@@ -22,7 +22,8 @@ export function cliEnv(
 } {
   let file = new Map<string, string>();
   try {
-    file = dotenv(readFileSync(join(cwd, ".env"), "utf8"));
+    if (cwd !== undefined)
+      file = dotenv(readFileSync(join(cwd, ".env"), "utf8"));
   } catch {
     // no .env: the environment and the defaults
   }

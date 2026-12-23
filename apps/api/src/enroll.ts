@@ -9,7 +9,6 @@
  */
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import {
   ABORTED_EXIT,
   PromptAborted,
@@ -17,8 +16,12 @@ import {
   stopOnCtrlC,
   Ulid,
   approverSecretFile,
+  consentCommand,
+  inPackage,
   forTerminal,
+  isEntry,
   parseWebOrigins,
+  projectDirectory,
   readKeyFile,
 } from "@consent-layer/core";
 import { renderUnicodeCompact } from "uqr";
@@ -121,7 +124,7 @@ export function enrollmentLink(
     !origins.includes(parsed.origin)
   )
     throw new Error(
-      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (in .env, or exported in both), restart the API, then run pnpm consent:enroll${path === "/pair" ? " --phone" : ""} again.`,
+      `The API sent a link for ${forTerminal(parsed.origin, 100)}, but this terminal expects ${origins.join(" or ")} (CONSENT_WEB_ORIGINS ${originsFrom === "default" ? "is not set here, so the default" : `from ${originsFrom === ".env" ? ".env" : "the environment"}`}), so the link is not shown. Set CONSENT_WEB_ORIGINS to the same value for the API and here (${inPackage ? "" : "in .env, or "}exported in both), restart the API, then run ${consentCommand("enroll")}${path === "/pair" ? " --phone" : ""} again.`,
     );
   if (
     !parsed ||
@@ -180,11 +183,11 @@ export function linkInstructions({
       ...(showLink ? [`  ${forTerminal(link)}`, ""] : []),
       `Scan this with your phone's camera. Don't open it on this computer. On an iPhone, the page tells you to add Consent Layer to your Home Screen first. It works once, ${lifetime}.`,
       "Your phone saves the passkey in its passkey manager (Google Password Manager on Android, iCloud Keychain on iPhone): make sure it is turned on.",
-      "If the camera can't read it and your terminal has a light background, press Ctrl-C and run pnpm consent:enroll --phone --light.",
+      `If the camera can't read it and your terminal has a light background, press Ctrl-C and run ${consentCommand("enroll --phone --light")}.`,
       ...(showLink
         ? []
         : [
-            "No camera? Press Ctrl-C and run pnpm consent:enroll --phone --show-link, then type the link on your phone.",
+            `No camera? Press Ctrl-C and run ${consentCommand("enroll --phone --show-link")}, then type the link on your phone.`,
           ]),
       "",
       `Waiting for the phone ${waiting}`,
@@ -399,23 +402,12 @@ const SAID: Record<Outcome, string> = {
   cancelled: "Nothing was paired.",
   removed:
     "That passkey is gone (discarded, expired or reset). Nothing was added.",
-  expired:
-    "The link or the ten minutes to activate expired. Nothing was added. Run pnpm consent:enroll again.",
-  void: "This link was cancelled by a reset. Run pnpm consent:enroll again.",
+  expired: `The link or the ten minutes to activate expired. Nothing was added. Run ${consentCommand("enroll")} again.`,
+  void: `This link was cancelled by a reset. Run ${consentCommand("enroll")} again.`,
 };
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const settings = cliEnv(process.env, process.cwd());
-  const connection = {
-    apiUrl: settings.apiUrl,
-    approverSecret: readKeyFile(
-      "CONSENT_APPROVER_SECRET_FILE",
-      approverSecretFile(),
-    ),
-  };
+/** The terminal command, with its options. */
+export async function main(argv: string[]): Promise<void> {
   // A link was issued: a passkey added with it meanwhile stays inactive until the sweep.
   let issued = false;
   const stopped = () =>
@@ -423,6 +415,14 @@ if (
       ? "Stopped: nothing was sent. A passkey added meanwhile stays inactive and is deleted within ten minutes."
       : "Stopped: nothing was sent.";
   const run = async () => {
+    const settings = cliEnv(process.env, projectDirectory());
+    const connection = {
+      apiUrl: settings.apiUrl,
+      approverSecret: readKeyFile(
+        "CONSENT_APPROVER_SECRET_FILE",
+        approverSecretFile(),
+      ),
+    };
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -434,8 +434,8 @@ if (
       exit: (code) => process.exit(code),
     });
     try {
-      const reset = process.argv.includes("--reset");
-      const phone = process.argv.includes("--phone");
+      const reset = argv.includes("--reset");
+      const phone = argv.includes("--phone");
       if (
         reset &&
         !(await confirmReset({
@@ -469,8 +469,8 @@ if (
           link,
           expiresAt: expires_at,
           now: Date.now(),
-          light: process.argv.includes("--light"),
-          showLink: process.argv.includes("--show-link"),
+          light: argv.includes("--light"),
+          showLink: argv.includes("--show-link"),
         }),
       );
       const outcome = await confirmPasskey({
@@ -487,7 +487,7 @@ if (
       rl.close();
     }
   };
-  run().catch((err: unknown) => {
+  await run().catch((err: unknown) => {
     if (err instanceof PromptAborted) {
       console.log(stopped());
       process.exitCode = ABORTED_EXIT;
@@ -499,3 +499,5 @@ if (
     process.exitCode = 1;
   });
 }
+
+if (isEntry(import.meta.url)) await main(process.argv.slice(2));

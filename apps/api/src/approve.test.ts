@@ -1092,6 +1092,71 @@ describe("consent:revisions works out what confirming changes itself (fifth revi
   });
 });
 
+describe("consent:audit", () => {
+  const report = (over: Record<string, unknown> = {}) => ({
+    valid: true,
+    events: 1,
+    head: { seq: 1, hash: "x" },
+    checkpoints: 2,
+    first_broken: null,
+    problems: [],
+    warnings: [],
+    ...over,
+  });
+  const audit = async (reply: unknown, argv = ["audit"]) => {
+    const { io, lines, calls } = fake({ "GET /audit/verify": reply });
+    return { code: await run(argv, io), lines, calls };
+  };
+
+  it("says the log is intact, with what is worth knowing", async () => {
+    expect(await audit(report({ warnings: ["not signed yet"] }))).toEqual({
+      code: 0,
+      lines: [
+        "Audit log intact: 1 event, 2 signed checkpoints.",
+        "Worth knowing:",
+        "  not signed yet",
+      ],
+      calls: [["GET", "/audit/verify", undefined]],
+    });
+  });
+
+  it("exits 1 and shows every problem, made safe to print, when the check fails", async () => {
+    const { code, lines } = await audit(
+      report({
+        valid: false,
+        first_broken: { seq: 7, id: null, problem: `${ESC}[2Kgone` },
+        problems: ["truncated"],
+      }),
+    );
+    expect(code).toBe(1);
+    expect(lines).toEqual([
+      "The audit log FAILED its check: 1 event, 2 signed checkpoints.",
+      "  First broken link: event 7: gone",
+      "  truncated",
+      expect.stringContaining("Leave the database and the checkpoint log"),
+    ]);
+  });
+
+  it("never calls a report intact that lists problems, or one it cannot read", async () => {
+    expect((await audit(report({ problems: ["truncated"] }))).code).toBe(1);
+    expect(
+      (
+        await audit(
+          report({ first_broken: { seq: 1, id: null, problem: "x" } }),
+        )
+      ).code,
+    ).toBe(1);
+    expect((await audit({ valid: true })).code).toBe(1);
+  });
+
+  it("takes no arguments", async () => {
+    expect(await audit(report(), ["audit", "verify"])).toMatchObject({
+      code: 2,
+      calls: [],
+    });
+  });
+});
+
 describe("consent:compile", () => {
   const sentence = "Never send email outside @mycompany.com";
   const policy = {

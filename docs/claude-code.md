@@ -17,6 +17,20 @@ Use Claude Code 2.1.295 or later. Check with `claude --version`. The [Claude Cod
 
 Use the same trusted `consent.config.json` as the gateway. For the hook alone, a file containing `{}` uses the defaults. The API address must be `http://127.0.0.1:<port>`. The default port is 3001. Keep the config and its `state_dir` in a location you control.
 
+### With the installed command
+
+`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [The command comes with `consent-layer up`](./installer.md#the-commands-in-the-npm-package), later in v0.2.0. The API must run.
+
+1. It shows each line it adds to `~/.claude/settings.json` (or to the file in `CLAUDE_CONFIG_DIR`). It hides credentials it recognises.
+2. Type `install`. Any other answer changes nothing.
+3. Start a new Claude Code session and check the entries in `/hooks`.
+
+It keeps your other settings and hooks, and saves the original file in `~/.config/consent-layer/clients/<path hash>/original`. The hook gets its own copy of the program and its own `consent.config.json` in that folder, with the active rules. The entry names your key directory, `service.key` and every key file you moved, so a project that sets `XDG_CONFIG_HOME` or a `CONSENT_*_FILE` does not move them. It cannot protect the hook from a project whose settings can run code or change how Node.js starts (`NODE_OPTIONS`, a proxy): trust a project in Claude Code only if you trust its settings. If you move a key, run `hook uninstall` and `hook install` again. It stops if the file already has an entry that names `claude-code.js`, such as a Consent Layer hook that you added by hand: remove that one first, or every call is checked twice. If a part of the hook is missing, `hook install` says that it is incomplete: run `hook uninstall`, then `hook install`.
+
+`hook uninstall` removes only the entries that `hook install` wrote, and works while the API is offline. If you changed one by hand, it stays, and the command names it. Claude Code's own tools then run without Consent Layer. If the installed command is gone, remove the entries that name `claude-code.mjs` from the file yourself.
+
+### By hand, from a checkout
+
 From the repository root, run this command with the path to your config. It prints settings and leaves your files unchanged.
 
 ```bash

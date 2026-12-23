@@ -62,6 +62,16 @@ describe("cliEnv (what the consent:* commands read)", () => {
     });
   });
 
+  it("reads no .env without a project (the npm package)", () => {
+    const cwd = process.cwd();
+    process.chdir(folder(DOTENV));
+    try {
+      expect(cliEnv({}, undefined).originsFrom).toBe("default");
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it("refuses an API_PORT in the environment that is not a port", () => {
     expect(() => cliEnv({ API_PORT: "70000" }, folder())).toThrow(
       "API_PORT in the environment must be a port number (1-65535)",

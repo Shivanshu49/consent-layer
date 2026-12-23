@@ -4,6 +4,7 @@ import {
   normalizePairingCode,
   pairingCode,
   pairingInput,
+  consentCommand,
 } from "@consent-layer/core";
 import {
   BadRequestException,
@@ -49,20 +50,16 @@ const ENROLLMENT_RETENTION_MS = 24 * 60 * 60_000;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const secret = () => randomBytes(32).toString("base64url");
 
-export const ENROLLMENT_REFUSED =
-  "This enrolment link is invalid, used or expired. Run pnpm consent:enroll for a new one.";
+export const ENROLLMENT_REFUSED = `This enrolment link is invalid, used or expired. Run ${consentCommand("enroll")} for a new one.`;
 /** Wrong pairing codes allowed: the third cancels the pairing and deletes the new passkey. */
 export const PAIRING_ATTEMPTS = 3;
 const PHONE_LINK =
   "This is a phone pairing link. Scan the QR code in your terminal with your phone.";
-const DESKTOP_LINK =
-  "This link adds a passkey on a computer. Open it in your computer's browser, or run pnpm consent:enroll --phone to pair a phone.";
+const DESKTOP_LINK = `This link adds a passkey on a computer. Open it in your computer's browser, or run ${consentCommand("enroll --phone")} to pair a phone.`;
 const PAIRING_MISMATCH =
   "That code doesn't match. Check your phone and type it again.";
-const PAIRING_CANCELLED =
-  "Three wrong codes: the pairing was cancelled and the new passkey deleted. Run pnpm consent:enroll --phone again.";
-const PAIRING_EXPIRED =
-  "The pairing code expired, so the new passkey was deleted. Run pnpm consent:enroll --phone again.";
+const PAIRING_CANCELLED = `Three wrong codes: the pairing was cancelled and the new passkey deleted. Run ${consentCommand("enroll --phone")} again.`;
+const PAIRING_EXPIRED = `The pairing code expired, so the new passkey was deleted. Run ${consentCommand("enroll --phone")} again.`;
 
 export type Channel = "desktop" | "phone";
 
@@ -720,7 +717,7 @@ export class Enrollments {
       throw new ConflictError("No passkey has been added with this link yet");
     if (!row.activateBy || row.activateBy <= new Date(this.now()))
       throw new ConflictError(
-        "Too late: a new passkey must be activated within ten minutes. Run pnpm consent:enroll again.",
+        `Too late: a new passkey must be activated within ten minutes. Run ${consentCommand("enroll")} again.`,
       );
     const [passkey] = await tx
       .select()

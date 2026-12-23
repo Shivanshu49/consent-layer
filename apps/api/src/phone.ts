@@ -4,9 +4,13 @@
  * `tailscale serve status --json` and changes nothing.
  */
 import { execFile } from "node:child_process";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { forTerminal } from "@consent-layer/core";
+import {
+  consentCommand,
+  forTerminal,
+  isEntry,
+  projectDirectory,
+} from "@consent-layer/core";
 import { z } from "zod";
 import { cliEnv } from "./cli-env.js";
 
@@ -311,17 +315,14 @@ export function phoneReport(findings: Finding[]): {
   };
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const args = process.argv.slice(2);
+/** The terminal command: `phone check`. */
+export async function main(args: string[]): Promise<void> {
   if (args.length !== 1 || args[0] !== "check") {
-    console.error("Usage: pnpm consent:phone check");
+    console.error(`Usage: ${consentCommand("phone check")}`);
     process.exitCode = 2;
   } else {
     try {
-      const settings = cliEnv(process.env, process.cwd());
+      const settings = cliEnv(process.env, projectDirectory());
       // As the API reads it (core parseWebOrigins), without refusing what it would refuse.
       const webOrigins = (settings.webOrigins ?? "http://localhost:3000")
         .split(",")
@@ -341,3 +342,5 @@ if (
     }
   }
 }
+
+if (isEntry(import.meta.url)) await main(process.argv.slice(2));

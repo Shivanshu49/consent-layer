@@ -6,8 +6,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   CREDENTIAL_FILES,
   CredentialFileName,
@@ -17,13 +16,16 @@ import {
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
+  consentCommand,
   credentialFile,
   forwarderSecretFile,
   vapidKeyFile,
   forTerminal,
+  isEntry,
   keyDirectory,
   looksSecret,
   parseKey,
+  projectDirectory,
   readSecretFile,
   secretsInConfig,
   serviceSecretFile,
@@ -39,8 +41,8 @@ export interface Finding {
 export interface DoctorInput {
   env: NodeJS.ProcessEnv;
   home: string;
-  /** Where `.env` and (by default) `consent.config.json` are looked for. */
-  cwd: string;
+  /** The project: where `.env` and (by default) `consent.config.json` are. None: neither is read. */
+  cwd: string | undefined;
   /** `--config <path>`. */
   config?: string;
   /** Who you are (process.getuid()). */
@@ -225,12 +227,15 @@ function checkDotenv(path: string): Finding[] {
   return findings;
 }
 
-const SETUP = "Run pnpm consent:setup.";
+const SETUP = `Run ${consentCommand("setup")}.`;
 
 /** Names `.env` (or the environment) must set, and who reads them. */
 const NEEDED = [
   ["REDIS_URL", "the API"],
-  ["CONSENT_DB_APP_USER", "pnpm infra:up and pnpm consent:setup"],
+  [
+    "CONSENT_DB_APP_USER",
+    `${consentCommand("up")} and ${consentCommand("setup")}`,
+  ],
   [
     "CONSENT_WEB_ORIGINS",
     "the API, the approvals app and the consent:* commands",
@@ -284,14 +289,16 @@ function runsAs(
 }
 
 function checkServers(input: DoctorInput, keyDir: string): Finding[] {
-  const path = resolve(input.cwd, input.config ?? "consent.config.json");
+  if (input.cwd === undefined && !input.config) return [];
+  const path = resolve(input.cwd ?? "", input.config ?? "consent.config.json");
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch {
     // Not asked for by --config, and no gateway has kept its state here: nothing to check yet.
     const none =
-      !input.config && !stat(join(input.cwd, ".consent-layer", "gateway-id"));
+      !input.config &&
+      !stat(join(dirname(path), ".consent-layer", "gateway-id"));
     return [
       none
         ? {
@@ -403,7 +410,7 @@ function checkApproverPair(
       return [
         {
           level: "warn",
-          text: `${name} is not a valid key. Replace it: pnpm consent:setup --rotate ${name}`,
+          text: `${name} is not a valid key. Replace it: ${consentCommand("setup --rotate")} ${name}`,
         },
       ];
     }
@@ -417,7 +424,7 @@ function checkApproverPair(
     : [
         {
           level: "warn",
-          text: `approver public key ${pub} does not match approver.key: the API would refuse your approvals and take another key's. If you did not change either file, find out who did. To rebuild it from approver.key: pnpm consent:setup --rotate approver.pub`,
+          text: `approver public key ${pub} does not match approver.key: the API would refuse your approvals and take another key's. If you did not change either file, find out who did. To rebuild it from approver.key: ${consentCommand("setup --rotate approver.pub")}`,
         },
       ];
 }
@@ -462,20 +469,22 @@ export function doctor(input: DoctorInput): Finding[] {
     findings.push(found);
   }
   findings.push(...checkApproverPair(env, home, uid));
-  const dotenvPath = join(input.cwd, ".env");
-  findings.push(...checkDotenv(dotenvPath));
   let vars = new Map<string, string>();
-  try {
-    vars = dotenv(readFileSync(dotenvPath, "utf8"));
-  } catch {
-    // no .env
+  if (input.cwd !== undefined) {
+    const dotenvPath = join(input.cwd, ".env");
+    findings.push(...checkDotenv(dotenvPath));
+    try {
+      vars = dotenv(readFileSync(dotenvPath, "utf8"));
+    } catch {
+      // no .env
+    }
+    for (const [name, readers] of NEEDED)
+      if (!env[name] && !vars.get(name))
+        findings.push({
+          level: "warn",
+          text: `.env ${dotenvPath}: no ${name}; ${readers} read it. Copy its line from .env.example.`,
+        });
   }
-  for (const [name, readers] of NEEDED)
-    if (!env[name] && !vars.get(name))
-      findings.push({
-        level: "warn",
-        text: `.env ${dotenvPath}: no ${name}; ${readers} read it. Copy its line from .env.example.`,
-      });
   findings.push(...checkRedis(input, vars.get("REDIS_URL")));
   findings.push(...checkServers(input, keyDir));
   return findings;
@@ -501,16 +510,13 @@ export function report(findings: Finding[]): {
   };
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  const args = process.argv.slice(2);
+/** The terminal command, with its arguments. */
+export function main(args: string[]): void {
   const at = args.indexOf("--config");
   const config = at >= 0 ? args[at + 1] : undefined;
   if (args.length > 0 && !(at === 0 && config && args.length === 2)) {
     console.error(
-      "Usage: pnpm consent:doctor [--config <path to consent.config.json>]",
+      `Usage: ${consentCommand("doctor")} [--config <path to consent.config.json>]`,
     );
     process.exitCode = 2;
   } else {
@@ -518,7 +524,7 @@ if (
       doctor({
         env: process.env,
         home: homedir(),
-        cwd: process.cwd(),
+        cwd: projectDirectory(),
         ...(config ? { config } : {}),
         uid: process.getuid?.() ?? -1,
         user: userInfo().username,
@@ -528,3 +534,5 @@ if (
     process.exitCode = warnings ? 1 : 0;
   }
 }
+
+if (isEntry(import.meta.url)) main(process.argv.slice(2));

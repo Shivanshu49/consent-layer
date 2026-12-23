@@ -13,7 +13,9 @@ import { pairPhone } from "../test/enrol.js";
 let t: TestApi;
 let mark = 0;
 beforeAll(async () => {
-  t = await startTestApi();
+  // Of its own: every test API signs its audit checkpoints with its own key, so consent:audit
+  // rightly reports the ones that other files left in the shared database.
+  t = await startTestApi({ freshDatabase: true });
 });
 afterAll(() => t.close());
 beforeEach(async () => {
@@ -210,5 +212,23 @@ describe("pnpm consent:kill-switch, consent:revisions, consent:gateways against 
       confirmed: boolean;
     }[];
     expect(gateways.find((g) => g.id === GATEWAY)?.confirmed).toBe(false);
+  });
+});
+
+describe("pnpm consent:audit against the API", () => {
+  it("says whether the log is intact", async () => {
+    await pending();
+    const intact = await cli(["audit"]);
+    expect(intact.code).toBe(0);
+    expect(intact.lines[0]).toMatch(/^Audit log intact: [1-9]/);
+    // As the owner can: nothing in this file reads the log after this.
+    await t.sql.query("alter table audit_events disable trigger user");
+    await t.sql.query("update audit_events set payload = '{}' where seq = $1", [
+      mark + 1,
+    ]);
+    await t.sql.query("alter table audit_events enable trigger user");
+    const changed = await cli(["audit"]);
+    expect(changed.code).toBe(1);
+    expect(changed.lines[0]).toMatch(/^The audit log FAILED its check/);
   });
 });
