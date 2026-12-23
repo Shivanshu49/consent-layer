@@ -88,7 +88,7 @@ The containers get your key files, so `up` refuses an engine on another machine.
 ## Not there yet
 
 - Upgrades from v0.1.0, with a backup before each migration.
-- New database and Redis passwords. Do not use `setup --rotate` on `postgres.password`, `postgres-app.password`, `redis.password` or the two database URLs with `up`: the containers would keep the old one.
+- New Postgres passwords. `setup --rotate` refuses `postgres.password` and `postgres-app.password`, because Postgres would keep the old one. After you rotate any other key file, run `up`: it starts the containers that use the file again.
 - A command that deletes your data.
 
 What a program running as you can still do is in the [threat model](./THREAT_MODEL.md#consent-layer-in-containers).

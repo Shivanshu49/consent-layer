@@ -32,13 +32,31 @@ const INSTALLED_ONLY = new Map<string, Command>([
   ]),
   ["enroll", enroll],
   ["passkeys", passkeys],
-  ["setup", setup],
+  ["setup", rotateOrSetup],
   ["doctor", doctor],
   ["phone", phone],
   ["hook", runHook],
   ["down", (args, io, stack) => down(args, io, { stack, installed: true })],
   ["status", (args, io, stack) => status(args, io, { stack, installed: true })],
 ]);
+/**
+ * Postgres keeps its own copy of these two passwords, so a new file alone locks the API out. The
+ * containers take any other new file at the next `up`.
+ */
+async function rotateOrSetup(args: string[], io: Terminal) {
+  if (args[0] === "--rotate" && /^postgres.*\.password$/.test(args[1] ?? "")) {
+    io.print(
+      "This version cannot change a Postgres password yet. Nothing was changed.",
+    );
+    return 1;
+  }
+  await setup(args);
+  if (args[0] === "--rotate" && !process.exitCode)
+    io.print(
+      `For the containers to use it, run ${forTerminal(consentCommand("up"), 500)}`,
+    );
+  return undefined;
+}
 /** These must work with a settings.json that is not valid: they stop, restore or report. */
 const WITHOUT_SETTINGS = ["down", "uninstall", "doctor"];
 
