@@ -261,6 +261,29 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
     expect(logs()).toEqual([]);
   });
 
+  it("deletes only the volumes that you confirmed, not newer ones", async () => {
+    cutOff(new RegExp(`^volume rm ${REDIS}$`));
+    expect(await remove(WORDS)).toBe(1);
+    its.machine.before = () => undefined;
+    const old = its.machine.volumes.get(REDIS)!;
+    const now = { ...old, created: "2026-12-24T00:00:00.000Z" };
+    its.machine.volumes.set(REDIS, now);
+    expect(await remove("not asked"), its.out()).toBe(0);
+    expect(its.machine.volumes.get(REDIS)).toBe(now);
+    // Between the question and the deletion.
+    await startsEmpty();
+    its.machine.before = (call) => {
+      if (/^network rm/.test(call)) its.machine.volumes.get(PG)!.created = "x";
+      return undefined;
+    };
+    const before = logs().length;
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toContain("is not the one that you confirmed");
+    expect(volumes()).toEqual([PG, REDIS]);
+    expect(logs()).toHaveLength(before);
+    expect(existsSync(join(its.keys, MARKER))).toBe(false);
+  });
+
   it("refuses a delete-data.json that it did not write", async () => {
     for (const [text, mode] of [
       [

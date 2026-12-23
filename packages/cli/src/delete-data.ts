@@ -162,6 +162,11 @@ async function finish(work: Work, engine: Engine, marker: Marker) {
     const it = find(await volumes(engine, stack), stack, data);
     return it && it.created === marker.created[data] ? it : undefined;
   };
+  const database = find(await volumes(engine, stack), stack, PG_DATA);
+  if (database && database.created !== marker.created[PG_DATA])
+    throw new StackError(
+      `The volume ${database.name} is not the one that you confirmed: another program made it since.`,
+    );
   if (!deletionBegan(keys)) {
     writeSecret(markerFile(keys), JSON.stringify(marker), true);
     fsync(keys);
