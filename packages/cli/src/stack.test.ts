@@ -331,12 +331,13 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   /** What a look into the database volume says. */
   const looked = (
     names: string[],
-    { version = "16", used = 1, free = 9e9 } = {},
+    { version = "16", used = 1, free = 9e9, ours = false } = {},
   ) =>
     // prettier-ignore
     [
       ...names.map((name) => `name ${name}`),
       ...(version ? [`version ${version}`] : []),
+      ...(ours ? ["ours yes"] : []),
       ...["control abc", "wants 16", `used ${used}`, `free ${free}`, "end", ""],
     ].join("\n");
   const typing = (...words: string[]): Terminal => ({
@@ -425,15 +426,20 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       expect(touched(docker)).toEqual([]);
     });
 
-    it("need no words once they were taken over", async () => {
-      const docker = old((args) =>
-        args.includes("--entrypoint=sh")
-          ? looked(["PG_VERSION", "consent-layer.ready"])
-          : undefined,
-      );
-      await up([], io(), program(ready(docker), absent));
-      expect(said.join("\n")).toContain("ok  Checked Docker");
-      expect(said.join("\n")).not.toContain("take over");
+    it("need no words once they were taken over, until v0.1.0 used them again", async () => {
+      for (const ours of [true, false]) {
+        const docker = old((args) =>
+          args.includes("--entrypoint=sh")
+            ? looked(["PG_VERSION", "consent-layer.ready"], { ours })
+            : undefined,
+        );
+        said = [];
+        await up([], io(), program(ready(docker), absent));
+        const text = said.join("\n");
+        expect(text.includes("ok  Checked Docker")).toBe(ours);
+        expect(text.includes("Your data is from v0.1.0")).toBe(!ours);
+        if (!ours) expect(touched(docker)).toEqual([]);
+      }
     });
 
     it("must have a database that this Postgres can read", async () => {
@@ -477,7 +483,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
           if (args[0] === "volume" && args[1] === "create") return "";
           if (args[2]?.startsWith("--format={{index")) return NAME;
           if (args.includes("--entrypoint=sh")) return reply(args);
-          return network(args);
+          return args[0] === "create" ? "" : network(args);
         });
         const usual = docker.reply;
         // The copy fails; every other question gets its answer.
@@ -498,7 +504,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const redisdata = `${NAME}_redisdata`;
     const words = `take over ${pgdata} ${redisdata}`;
     const ours = { "consent-layer.stack": NAME };
-    /** An engine on which every step works. `more` answers first. */
+    /** An engine on which every step works, up to the API. `more` answers first. */
     const works = (more: (call: string) => string | null | undefined) => {
       const docker = new Fake("docker", { [pgdata]: {}, [redisdata]: {} });
       docker.reply = (args) => {
@@ -508,7 +514,9 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         if (call.includes("name ") || args.includes("--entrypoint=sh"))
           return looked(["PG_VERSION"]);
         if (call.startsWith("volume inspect --format={{index")) return NAME;
-        if (call.includes("--check")) return '{"pending":15,"empty":false}';
+        if (call.includes("--check")) return checked({});
+        // No test here goes further than this.
+        if (call.includes(`--name=${NAME}-api `)) return null;
         if (call.includes("select 1")) return "1";
         if (call.includes("redis-cli")) return "PONG";
         if (["ps", "inspect", "volume"].includes(args[0]!))
@@ -517,10 +525,15 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       };
       return docker;
     };
-    const go = async (docker: Fake) => {
-      expect(await up([], typing(words), program(ready(docker), absent))).toBe(
-        1,
-      );
+    const checked = (more: object) =>
+      JSON.stringify({
+        pending: 15,
+        empty: false,
+        checkpoints: false,
+        ...more,
+      });
+    const go = async (docker: Fake, ...more: string[]) => {
+      expect(await up([], typing(words, ...more), program(ready(docker), absent))).toBe(1); // prettier-ignore
       return said.join("\n");
     };
     const calls = (docker: Fake) => docker.calls.map((args) => args.join(" "));
@@ -542,33 +555,69 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         mode: 0o600,
       });
       const docker = works((call) =>
-        call.includes("--check") ? '{"pending":15,"empty":true}' : undefined,
+        call.includes("--check") ? checked({ empty: true }) : undefined,
       );
       expect(await go(docker)).toContain("The database consent is empty, but");
       expect(calls(docker).join("\n")).not.toContain("pg_dump");
     });
 
+    it("does not go on with an empty checkpoint log for a database with checkpoints", async () => {
+      const docker = () =>
+        works((call) =>
+          call.includes("--check") ? checked({ checkpoints: true }) : undefined,
+        );
+      const first = docker();
+      expect(await go(first, "")).toContain("CONSENT_AUDIT_ANCHOR_FILE");
+      expect(said.join("\n")).toContain("You did not confirm it");
+      expect(said.join("\n")).toContain("v0.1.0 can use it again");
+      expect(calls(first).join("\n")).not.toContain("pg_dump");
+      // It is lost, and you said so.
+      const second = docker();
+      await go(second, "no checkpoint log");
+      expect(calls(second).join("\n")).toContain("pg_dump");
+    });
+
+    it("keeps v0.1.0 away from the data under each name that compose gives", async () => {
+      const docker = works(() => undefined);
+      await go(docker);
+      const all = calls(docker);
+      const at = (text: string) => all.findIndex((call) => call.includes(text));
+      for (const name of ["postgres", "redis"]) {
+        const held = at(`create --pull=never --network=none --name=${NAME}_${name}_1 `); // prettier-ignore
+        expect(held).toBeGreaterThan(-1);
+        expect(at(`--name=${NAME}-postgres-1`)).toBeGreaterThan(held);
+      }
+    });
+
     it("sends you back to v0.1.0 only if the database is not prepared", async () => {
-      for (const [after, back] of [
-        [15, true],
-        [0, false],
+      for (const [after, back, text] of [
+        [15, true, "Your data is as it was"],
+        [0, false, "Do not start v0.1.0 again."],
+        // The engine does not answer that question either.
+        [
+          undefined,
+          false,
+          "Do not start v0.1.0 again before an up has finished",
+        ],
       ] as const) {
         let tried = false;
         const docker = works((call) => {
           if (!call.includes("consent-migrate.mjs")) return undefined;
           if (call.includes("--check"))
-            return `{"pending":${tried ? after : 15},"empty":false}`;
+            return tried && after === undefined
+              ? null
+              : checked({ pending: tried ? after : 15 });
           tried = true;
           return null; // The engine gave no answer.
         });
         said = [];
         // Else the second one gets the name of the first: both in one second.
         rmSync(join(keys, "backups"), { recursive: true, force: true });
-        const text = await go(docker);
-        expect(tried, text).toBe(true);
-        expect(text).toContain("did not answer in time");
-        expect(text.includes("v0.1.0 can use it again")).toBe(back);
-        expect(text.includes("Do not start v0.1.0 again")).toBe(!back);
+        const all = await go(docker);
+        expect(tried, all).toBe(true);
+        expect(all).toContain("did not answer in time");
+        expect(all.includes("v0.1.0 can use it again")).toBe(back);
+        expect(all).toContain(text);
       }
     });
 
@@ -704,7 +753,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
 
   /** Lets `up` pass the images, the mount check and the network. */
   const passes = (args: string[]) => {
-    if (args[0] === "image" || args[0] === "network") return "";
+    if (["image", "network", "create"].includes(args[0]!)) return "";
     if (args[0] === "run" && args.join().includes(".mount-check"))
       return `${process.getuid!()} 600 ${readFileSync(join(keys, ".mount-check"), "utf8")}`;
     return undefined;
@@ -979,6 +1028,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         name: containerName(stack, name),
         labels: OURS,
       })),
+      { name: `${NAME}_postgres_1`, labels: OURS, status: "created" },
       { name: "someone-else" },
     ]);
     docker.reply = (args) => {
@@ -999,10 +1049,28 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       calls.findIndex((call) => call.startsWith(text));
     expect(at(`rm --force ${NAME}-api`)).toBeLessThan(at("exec"));
     expect(at("exec")).toBeLessThan(at(`stop -t 30 ${NAME}-postgres-1`));
+    // It keeps v0.1.0 away for as long as our Postgres is there.
+    expect(at(`rm --force ${NAME}-postgres-1`)).toBeLessThan(
+      at(`rm --force ${NAME}_postgres_1`),
+    );
     expect(calls.join("\n")).not.toMatch(/volume|someone-else/);
     const text = said.join("\n");
     expect(text).toContain("1 call(s) had not reported a result: gmail.send.");
     expect(text).toContain("only reads run");
+  });
+
+  it("down removes the copies that a killed up left, also if nothing else is there", async () => {
+    const docker = new Fake("docker");
+    docker.reply = (args) =>
+      args[0] === "volume" && args[1] === "rm"
+        ? ""
+        : args.includes(`--filter=label=consent-layer.stack=${NAME}`)
+          ? `${NAME}_backup\n${NAME}_restore\n${NAME}_pgdata\n`
+          : undefined;
+    expect(await down([], io(), program(ready(docker), absent))).toBe(0);
+    expect(docker.calls.map((args) => args.join(" "))).toContain(
+      `volume rm ${NAME}_backup ${NAME}_restore`,
+    );
   });
 
   it("status shows the backups: how many, how large and where", async () => {

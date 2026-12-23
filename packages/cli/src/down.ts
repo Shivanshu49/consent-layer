@@ -25,6 +25,7 @@ import {
   ownNetwork,
   appAddress,
   remove,
+  reservedNames,
   running,
   capital,
   type Program,
@@ -88,7 +89,11 @@ export async function down(
     let any = false;
     for (const engine of ready(found)) {
       const mine = (await containers(engine)).filter(isOurs(stack));
-      if (!mine.length) continue;
+      if (!mine.length) {
+        // An `up` that was killed can leave a copy of the database, and nothing else.
+        await cleanUp(engine, stack);
+        continue;
+      }
       any = true;
       const byName = (name: string) =>
         mine.filter((c) => c.name === containerName(stack, name));
@@ -108,7 +113,8 @@ export async function down(
       };
       print(`Stopping Consent Layer in ${TITLE[engine.kind]}.`);
       const [database] = byName("postgres").filter(runs);
-      const last = [...byName("redis"), ...byName("postgres")];
+      const names = mine.filter((c) => reservedNames(stack).includes(c.name));
+      const last = [...byName("redis"), ...byName("postgres"), ...names];
       const apiRan = byName("api").some(runs);
       const ourNetwork = await ownNetwork(engine, stack).catch(() => false);
       await end(mine.filter((c) => !last.includes(c)));
@@ -117,6 +123,7 @@ export async function down(
         await reportCalls(engine, database, print, apiRan);
       await end(byName("redis"));
       await end(byName("postgres"));
+      await end(names);
       await cleanUp(engine, stack);
       if (ourNetwork) await engine.run(["network", "rm", stack.name]);
     }

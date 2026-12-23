@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  renameSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -88,6 +89,23 @@ void step("a password that Postgres does not have", async () => {
     assert.deepEqual(backups(), []);
   }
 });
+
+void step(
+  "a checkpoint log that you moved, without the variable that says where",
+  async () => {
+    const log = join(keys(), "audit-checkpoints.log");
+    const moved = join(home, "moved.log");
+    renameSync(log, moved);
+    const up = await takeOver();
+    assert.equal(up.code, 1, up.out);
+    assert.match(up.out, /The database has audit checkpoints, but .* is empty/);
+    assert.match(up.out, /CONSENT_AUDIT_ANCHOR_FILE/);
+    assert.match(up.out, /v0\.1\.0 can use it again/);
+    assert.deepEqual(volumes(), files);
+    assert.deepEqual(backups(), []);
+    renameSync(moved, log);
+  },
+);
 
 /** An engine that does something else at one command. `"$real" "$@"` is that command. */
 function shim(when: string, then: string): NodeJS.ProcessEnv {

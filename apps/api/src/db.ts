@@ -597,23 +597,32 @@ export async function migrateDb(
 /**
  * Asks what the migration step would do, and changes nothing. It logs in as both roles, so a
  * password that Postgres does not accept shows here. `pending` is what the runtime role sees: all of
- * them for a database that v0.1.0 migrated, because only the step lets that role look.
+ * them for a database that v0.1.0 migrated, because only the step lets that role look. With
+ * `checkpoints` the audit checkpoint log must have entries too.
  */
 export async function checkDb(
   url: string,
   migrationUrl: string,
   folder = MIGRATIONS,
-): Promise<{ pending: number; empty: boolean }> {
+): Promise<{ pending: number; empty: boolean; checkpoints: boolean }> {
   const { role } = loginOf(url);
   const owner = connect(migrationUrl, 1);
   try {
     let pending = await pendingMigrations(owner.db, folder);
-    const { rows } = await owner.db.execute<{ role: boolean; empty: boolean }>(
+    const { rows } = await owner.db.execute<{
+      role: boolean;
+      empty: boolean;
+      log: boolean;
+    }>(
       sql`select exists (select 1 from pg_roles where rolname = ${role}) as role,
         not exists (select 1 from pg_tables
-          where schemaname not in ('pg_catalog', 'information_schema')) as empty`,
+          where schemaname not in ('pg_catalog', 'information_schema')) as empty,
+        to_regclass('public.audit_checkpoints') is not null as log`,
     );
-    const { role: exists, empty } = rows[0]!;
+    const { role: exists, empty, log } = rows[0]!;
+    const checkpoints =
+      log &&
+      (await owner.db.select().from(auditCheckpoints).limit(1)).length > 0;
     if (exists) {
       const runtime = connect(url, 1);
       try {
@@ -622,7 +631,7 @@ export async function checkDb(
         await runtime.close();
       }
     }
-    return { pending, empty };
+    return { pending, empty, checkpoints };
   } finally {
     await owner.close();
   }

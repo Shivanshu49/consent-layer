@@ -135,6 +135,9 @@ POINTS.forEach(({ line, container, crash = [] }, i) => {
     // To go on.
     const up = await typed(TAKE_OVER, process.execPath, [unpacked(), "up", "--engine", KIND]); // prettier-ignore
     assert.equal(up.code, 0, up.out);
+    // Also if it was taken over already: v0.1.0 has used it since.
+    assert.match(up.out, /Your data is from v0\.1\.0/);
+    assert.match(up.out, /ok {2}Made a backup and checked it/);
     await newWorks(before);
   });
 });

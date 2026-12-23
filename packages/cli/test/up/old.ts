@@ -82,9 +82,9 @@ export async function prepareOld() {
   };
 }
 
-const sh = (script: string) =>
-  run("sh", ["-c", `cd "$V010" && ${script}`], undefined, { ...oldEnv, V010 });
-export const infraUp = async () => {
+const sh = (script: string, more: NodeJS.ProcessEnv = {}) =>
+  run("sh", ["-c", `cd "$V010" && ${script}`], undefined, { ...oldEnv, ...more, V010 }); // prettier-ignore
+export const infraUp = async (more: NodeJS.ProcessEnv = {}) => {
   // Never the real volumes, whatever the environment does to compose.
   const { code, out } = await sh(
     "docker compose --env-file .env -f infra/docker-compose.yml config --volumes --format json; docker compose --env-file .env -f infra/docker-compose.yml config --format json",
@@ -99,7 +99,7 @@ export const infraUp = async () => {
       .sort(),
     [PGDATA, REDISDATA],
   );
-  return sh(manifest.scripts["infra:up"]!);
+  return sh(manifest.scripts["infra:up"]!, more);
 };
 export const infraDown = () => sh(manifest.scripts["infra:down"]!);
 /** One of v0.1.0's commands, as `pnpm consent:<name>`, in a terminal if it asks for `word`. */
@@ -269,9 +269,10 @@ export async function manyEvents(count: number) {
 }
 
 export type Tables = Map<string, string[]>;
-/** What only time changes is left out: an action's status, and when a gateway was last seen. */
+/** What only time changes is left out: how an action ends, and when a gateway was last seen. */
 const STAYS: Record<string, string> = {
-  "public.actions": "id",
+  "public.actions":
+    "to_jsonb(_row) - array['status', 'status_reason', 'error', 'params_ciphertext', 'params_nonce', 'key_version', 'dedupe_key', 'gateway_id', 'updated_at', 'approved_at', 'finished_at', 'expires_at', 'lease_expires_at']",
   "public.gateways": "to_jsonb(_row) - 'last_seen_at'",
 };
 /** A hash of every row in every table, read in a Postgres container that runs. */
@@ -287,14 +288,17 @@ export function snapshot(database = DATABASE.POSTGRES_DB): Tables {
     "select format('%I.%I', schemaname, tablename) from pg_tables where schemaname not in ('pg_catalog', 'information_schema') order by 1",
   );
   assert.ok(names.length > 10, String(names));
-  return new Map(
-    names.map((name) => [
-      name,
-      psql(
-        `select md5((${STAYS[name] ?? "_row"})::text) from ${name} _row order by 1`,
-      ),
-    ]),
+  const all = names.map((name): [string, string[]] => [
+    name,
+    psql(
+      `select md5((${STAYS[name] ?? "_row"})::text) from ${name} _row order by 1`,
+    ),
+  ]);
+  // These wait for an hour, longer than any test: with everything that they need to run.
+  const waiting = psql(
+    "select md5(_row::text) from public.actions _row where status = 'pending_approval' order by 1",
   );
+  return new Map([...all, ["waiting actions", waiting]]);
 }
 /** With our name, and without a volume of its own: tests that run now look for strange ones. */
 export const HELPER = [

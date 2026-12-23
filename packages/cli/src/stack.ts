@@ -44,6 +44,18 @@ export interface Stack {
 export const containerName = (stack: Pick<Stack, "name">, name: string) =>
   `${stack.name}-${name}${name === "postgres" || name === "redis" ? "-1" : ""}`;
 
+/**
+ * What compose calls them with COMPOSE_COMPATIBILITY=true, and podman-compose always. `up` makes
+ * containers with these names too, which never start, for the same reason.
+ */
+export const reservedNames = (stack: Pick<Stack, "name">) =>
+  ["postgres", "redis"].map((name) => `${stack.name}_${name}_1`);
+/**
+ * Our Postgres is started with this, and v0.1.0's is not. Postgres writes its options into the
+ * volume at each start, so the volume says whether the last server on it was ours.
+ */
+export const OUR_POSTGRES = "cluster_name=consent-layer";
+
 export const MARK = "consent-layer.stack";
 export const CONFIG = "consent-layer.config";
 export const PORT = "consent-layer.port";
@@ -145,7 +157,7 @@ export function container(
   }[name];
   if (ours && plan.hostCommand) env.CONSENT_HOST_COMMAND = plan.hostCommand;
   const command = {
-    postgres: [],
+    postgres: ["-c", OUR_POSTGRES],
     // The password goes in on stdin, not on the command line. `exec` makes Redis process 1, which
     // gets the signal to stop; a shell there would ignore it.
     redis: [
@@ -551,6 +563,16 @@ export async function halt(
   });
   if (stopped.status !== 0) await engine.run(["kill", id], { ms: 15_000 });
 }
+/**
+ * The order to remove them in: Postgres after what uses it, and the names that keep another server
+ * away from the data only after Postgres.
+ */
+export const lastOnes = (stack: Pick<Stack, "name">) => (c: Container) =>
+  reservedNames(stack).includes(c.name)
+    ? 2
+    : c.name === containerName(stack, "postgres")
+      ? 1
+      : 0;
 /** Stops a container and removes it. Never its data. */
 export async function remove(
   engine: Engine,
@@ -558,7 +580,8 @@ export async function remove(
   seconds = grace(it.name),
 ) {
   const { id, name } = it;
-  await halt(engine, it, seconds);
+  // One that never started has nothing to stop.
+  if (!/^(?:created|configured)$/.test(it.status)) await halt(engine, it, seconds); // prettier-ignore
   await ask(engine, `Cannot remove ${name}`, ["rm", "--force", id], {
     ms: 30_000,
   });

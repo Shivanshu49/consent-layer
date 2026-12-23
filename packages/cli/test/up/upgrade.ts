@@ -128,6 +128,7 @@ interface Action {
   id: string;
   status: string;
   execute_at: string | null;
+  status_reason: string | null;
 }
 const action = async (id: string) =>
   (await ok("approver", "GET", `/actions/${id}`)) as Action;
@@ -347,9 +348,12 @@ void step("the delayed action runs once, after its whole time", async () => {
 });
 
 void step("v0.1.0 cannot start on it now", async () => {
-  const { code, out } = await infraUp();
-  assert.notEqual(code, 0, out);
-  assert.match(out, /already in use/);
+  // The second one writes the names with `_`, as podman-compose does too.
+  for (const more of [{}, { COMPOSE_COMPATIBILITY: "true" }]) {
+    const { code, out } = await infraUp(more);
+    assert.notEqual(code, 0, out);
+    assert.match(out, /already in use/);
+  }
   assert.equal((await cl("status")).code, 0);
   assert.equal(engine("inspect", "--format={{.State.Status}}", named("postgres")), "running"); // prettier-ignore
 });
@@ -360,6 +364,8 @@ function steps(backup: string, change: (block: string) => string = (b) => b) {
   const [block, ...more] = [...text.matchAll(/^```sh\n(\([^]*?\n\))\n```$/gm)];
   assert.equal(more.length, 0);
   const script = block![1]!;
+  // zsh does not take a comment that you paste.
+  assert.doesNotMatch(script, /^\s*#/m);
   assert.ok(script.includes("\n  stack=consent-layer\n"));
   const ours = script.replace("\n  stack=consent-layer\n", `\n  stack=${stack.name}\n`); // prettier-ignore
   // Nothing in it may name the real volumes or containers.
@@ -367,18 +373,59 @@ function steps(backup: string, change: (block: string) => string = (b) => b) {
   return run("sh", ["-c", `engine=${KIND}\nbackup=${backup}\n${change(ours)}`]);
 }
 
+/** What a restore changes on purpose. All else must be there again. */
+const ON_PURPOSE =
+  /^(?:public\.settings|public\.auth_session|waiting actions): /;
+/** The restore ends every session and turns the kill switch on. */
+async function allow() {
+  assert.deepEqual(await ok("approver", "GET", "/kill-switch"), {
+    kill_switch: true,
+  });
+  await phone.goto("/sign-in");
+  await phone.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await phone.waitForURL(/:\d+\/$/);
+  await phone.getByRole("button", { name: "Turn off kill switch" }).click();
+  await until(
+    "the kill switch to be off",
+    async () =>
+      ((await ok("approver", "GET", "/kill-switch")) as { kill_switch: boolean })
+        .kill_switch === false, // prettier-ignore
+  );
+}
+
 void step("the restore steps bring it back, as the docs say", async () => {
   const backup = join(keys(), "backups", backups()[0]!);
+  // First it stops at the worst point: the names are changed, and the log is gone.
+  const cut = await steps(backup, (block) =>
+    block.replace(/^ {2}cp -p .*$/m, "  false"),
+  );
+  assert.notEqual(cut.code, 0, cut.out);
+  assert.ok(!existsSync(join(keys(), "audit-checkpoints.log")));
+  assert.equal(engine("inspect", "--format={{.State.Status}}", named("postgres")), "running"); // prettier-ignore
+  // An `up` now would hide that. It says so instead.
+  const early = await cl("up");
+  assert.equal(early.code, 1, early.out);
+  assert.match(early.out, /The database has audit checkpoints, but/);
+
   const restore = await steps(backup);
   assert.equal(restore.code, 0, restore.out);
-  assert.deepEqual(lost(before, snapshot()), []);
+  const gone = lost(before, snapshot());
+  assert.deepEqual(
+    gone.filter((it) => !ON_PURPOSE.test(it)),
+    [],
+  );
   assert.ok((await audit()).valid);
-  // It waits again. The one that ran does not run again.
-  assert.equal((await action(held.id)).status, "pending_approval");
-  await sleep(5000);
-  await until("the old delayed action to end", async () => (await action(delayed.id)).status !== "staged", 90); // prettier-ignore
+  // The backup has all three as waiting. One ran since, one was approved, and one was cancelled.
+  for (const { id } of [held, delayed, recalled]) {
+    const now = await action(id);
+    assert.equal(now.status, "cancelled");
+    assert.equal(now.status_reason, "restored from a backup");
+  }
+  await allow();
+  await sleep(10_000);
   assert.equal(sent(`runs${LATER}`).length, 1);
   assert.equal(sent("held@example.com").length, 1);
+  assert.deepEqual(sent(`recalled${LATER}`), []);
   // The database of before is still there.
   const databases = engine("exec", "--user=postgres", named("postgres"), "psql", "-XqAt", "-U", DATABASE.POSTGRES_USER, "-d", "postgres", "-c", "select datname from pg_database"); // prettier-ignore
   assert.match(databases, /^before-\d+$/m);
@@ -387,14 +434,15 @@ void step("the restore steps bring it back, as the docs say", async () => {
   const [first] = backups();
   await manyEvents(120);
   const bad = await steps(join(keys(), "backups", first!), (block) => {
-    const kept = block.replace(/^ {2}(?:mv|cp -p) .*\n/gm, "");
-    assert.notEqual(kept, block);
+    const kept = block.replace(/^ {2}(?:\[ ! -e|cp -p) .*\n/gm, "");
+    assert.equal(block.split("\n").length - kept.split("\n").length, 2);
     return kept;
   });
   assert.equal(bad.code, 0, bad.out);
   const report = await audit();
   assert.equal(report.valid, false);
   assert.match(report.problems.join("\n"), /truncated|missing/);
+  await allow();
 });
 
 void step("a restore that fails leaves the data of now", async () => {
@@ -406,7 +454,6 @@ void step("a restore that fails leaves the data of now", async () => {
   writeFileSync(join(bad, "database.dump"), dump.subarray(0, dump.length / 2));
   const { code, out } = await steps(bad);
   assert.notEqual(code, 0, out);
-  engine("rm", "--force", named("postgres"));
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);
   assert.deepEqual(lost(now, snapshot()), []);
@@ -421,7 +468,6 @@ void step("the actions are safe without Redis's data too", async () => {
   const up = await cl("up");
   assert.equal(up.code, 0, up.out);
   assert.equal((await action(waiting.id)).status, "staged");
-  assert.equal((await action(held.id)).status, "pending_approval");
   await waitFor(`again${LATER}`, 240);
   assert.equal(sent(`again${LATER}`).length, 1);
 });

@@ -23,6 +23,7 @@ import {
   isOurs,
   lines,
   MARK,
+  OUR_POSTGRES,
   PG_DATA,
   type Plan,
   type Stack,
@@ -69,6 +70,8 @@ export interface Look {
   wants: string;
   /** Changes whenever a Postgres server has started or stopped on it. */
   control: string;
+  /** Whether the last server that started on it was ours. */
+  ours: boolean;
   /** Bytes: how large it is, and what is free where the engine keeps its volumes. */
   used: number;
   free: number;
@@ -78,6 +81,7 @@ const LOOK = [
   "ls -A | sed 's/^/name /'",
   'test ! -e PG_VERSION || echo "version $(cat PG_VERSION)"',
   'test ! -e global/pg_control || echo "control $(sha256sum < global/pg_control)"',
+  `{ ! grep -q '${OUR_POSTGRES}' postmaster.opts 2>/dev/null || echo "ours yes"; }`,
   'echo "wants $PG_MAJOR"',
   'echo "used $(du -sk . | cut -f1)"',
   "echo \"free $(df -Pk . | awk 'NR==2 {print $4}')\"",
@@ -119,6 +123,7 @@ export async function look(
     version: all("version")[0] ?? "",
     wants: all("wants")[0] ?? "",
     control: all("control")[0] ?? "",
+    ours: all("ours").length > 0,
     used: used! * 1024,
     free: free! * 1024,
   };

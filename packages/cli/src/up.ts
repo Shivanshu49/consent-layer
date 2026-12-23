@@ -82,6 +82,8 @@ import {
   appAddress,
   remove,
   halt,
+  lastOnes,
+  reservedNames,
   running,
   list,
   capital,
@@ -139,6 +141,7 @@ function installCommand(io: Terminal, keys: string) {
 const Check = z.object({
   pending: z.int().nonnegative(),
   empty: z.boolean(),
+  checkpoints: z.boolean(),
 });
 /** "1", "none", or nothing while it does not listen. */
 const FIRST_START = `${LISTENS} && { ${QUERY} || echo none; }`;
@@ -211,6 +214,8 @@ export async function up(
   let paused: Container[] = [];
   /** You confirmed that this version takes over v0.1.0's data, and it has not migrated it yet. */
   let fromOld = false;
+  /** Then: whether the database is migrated anyway. Undefined if nobody can tell. */
+  let migrated: boolean | undefined = false;
   /** The backup that this run made and checked. */
   let kept: string | undefined;
   const keys = keyDirectory(env, home);
@@ -230,7 +235,9 @@ export async function up(
         (n) => containerName(stack, n),
       );
       const taken = all.find(
-        (c) => names.includes(c.name) && !isOurs(stack)(c),
+        (c) =>
+          [...names, ...reservedNames(stack)].includes(c.name) &&
+          !isOurs(stack)(c),
       );
       if (taken)
         throw new StackError(
@@ -397,20 +404,20 @@ export async function up(
         };
         if (foreign().length) {
           await download([postgres]);
-          const { names, version, wants } = await look(engine, stack, postgres);
+          const { names, version, wants, ours } = await look(engine, stack, postgres); // prettier-ignore
           if (version !== wants)
             throw new StackError(
               `The volume ${database} ${version ? `is from Postgres ${version}` : "has no database"}, and this version needs one of Postgres ${wants}. Nothing was changed.`,
             );
-          // Else an earlier `up` has taken it over.
-          if (!names.includes(basename(READY))) {
+          // Else an earlier `up` has taken it over, and nothing else used it after that.
+          if (!names.includes(basename(READY)) || !ours) {
             const theirs = foreign().map(({ name }) => name);
             await confirm(
               `take over ${theirs.join(" ")}`,
               [
                 `Your data is from v0.1.0 (pnpm infra:up): ${theirs.join(" and ")} in ${TITLE[engine.kind]}.`,
                 `up first copies the database, makes a backup from the copy in ${join(keys, BACKUPS)}, and checks it. Only then does it use these volumes. After that, do not start v0.1.0 again.`,
-                `The API will use port ${ports.api}, and the app ${webOrigins.join(" and ")}. If API_PORT or CONSENT_WEB_ORIGINS is different in the .env of v0.1.0, press Ctrl-C and set them for this command: your passkeys work only at the same address.`,
+                `The API will use port ${ports.api}, and the app ${webOrigins.join(" and ")}. If API_PORT or CONSENT_WEB_ORIGINS is different in the .env of v0.1.0, or if it has a CONSENT_..._FILE variable, press Ctrl-C and set the same for this command: your passkeys work only at the same address.`,
               ].join("\n"),
             );
             fromOld = true;
@@ -680,6 +687,14 @@ export async function up(
             `${stack.name}_${data}`,
           ]);
         }
+        await refresh();
+        for (const name of reservedNames(stack))
+          if (!mine.some((c) => c.name === name))
+            await ask(engine!, `Cannot reserve the name ${name}`, [
+              ...["create", "--pull=never", "--network=none"],
+              ...[`--name=${name}`, `--label=${MARK}=${stack.name}`],
+              api,
+            ]);
         return `The network ${stack.name} and the volumes ${DATA.map((d) => `${stack.name}_${d}`).join(" and ")} are there`;
       });
 
@@ -700,11 +715,21 @@ export async function up(
       };
       const check = async () => {
         const said = await migration("Cannot check the database", 60_000, "--check"); // prettier-ignore
-        const now = Check.parse(JSON.parse(lines(said).at(-1) ?? ""));
+        return Check.parse(JSON.parse(lines(said).at(-1) ?? ""));
+      };
+      /** The database and the audit checkpoint log must belong together. */
+      const checkBoth = async () => {
+        const now = await check();
         const log = plan.files[AUDIT_LOG]!;
-        if (now.empty && statSync(log).size > 0)
+        const entries = statSync(log).size > 0;
+        if (now.empty && entries)
           throw new StackError(
             `The database ${plan.database.name} is empty, but the audit checkpoint log (${log}) has entries. So this is not the database that belongs to it. Check the name of the database in migration-database.url and database.url.`,
+          );
+        if (now.checkpoints && !entries)
+          await confirm(
+            "no checkpoint log",
+            `The database has audit checkpoints, but the audit checkpoint log (${log}) is empty. If you moved the log with CONSENT_AUDIT_ANCHOR_FILE, press Ctrl-C and set that variable for this command. If it is lost, up can go on without it. Then nobody can see whether the newest audit events were removed before today.`,
           );
         return now;
       };
@@ -719,7 +744,9 @@ export async function up(
             signal,
             print,
             // Both passwords, before the first change.
-            check: async () => void (await check()),
+            check: async () => {
+              migrated = (await checkBoth()).pending === 0;
+            },
           });
           control = backup.control;
           return backedUp(backup.path);
@@ -757,7 +784,7 @@ export async function up(
 
       if (!fromOld)
         await step("Back up the database", async () => {
-          const { pending, empty } = await check();
+          const { pending, empty } = await checkBoth();
           if (!pending || empty) return;
           print(
             "      This version changes the database. Making a backup first",
@@ -773,24 +800,19 @@ export async function up(
         } catch (error) {
           // The engine can lose the answer of a step that is done. The API of a later version refuses
           // a newer database. v0.1.0 does not, so ask. This also ends a step that still runs.
-          if (
-            fromOld &&
-            (await check().catch(() => undefined))?.pending === 0
-          ) {
-            fromOld = false;
-            print(
-              "The database is prepared for this version already. Do not start v0.1.0 again.",
+          if (fromOld)
+            migrated = await check().then(
+              ({ pending }) => pending === 0,
+              () => undefined,
             );
-          }
           throw error;
         }
         // From here on the version of before is not started again.
         paused = [];
+        const taken = fromOld;
+        fromOld = false;
         if (unsaved) save();
-        if (fromOld) {
-          fromOld = false;
-          await markReady(postgresId);
-        }
+        if (taken) await markReady(postgresId);
         return "The database is prepared";
       });
 
@@ -848,6 +870,7 @@ export async function up(
     if (engine)
       for (const line of await goBack(engine, stack, {
         fromOld,
+        migrated,
         paused,
         saved,
       }))
@@ -902,16 +925,28 @@ async function goBack(
   stack: Stack,
   {
     fromOld,
+    migrated,
     paused,
     saved,
-  }: { fromOld: boolean; paused: Container[]; saved: Settings | undefined },
+  }: {
+    fromOld: boolean;
+    migrated: boolean | undefined;
+    paused: Container[];
+    saved: Settings | undefined;
+  },
 ): Promise<string[]> {
   try {
+    if (fromOld && migrated !== false)
+      return [
+        migrated
+          ? "The database is prepared for this version already. Do not start v0.1.0 again."
+          : "up cannot see whether the database was prepared for this version. Do not start v0.1.0 again before an up has finished.",
+      ];
     if (fromOld) {
       await cleanUp(engine, stack);
       const mine = (await containers(engine)).filter(isOurs(stack));
-      // Postgres last: the others use it.
-      mine.sort((a, b) => Number(a.name === containerName(stack, "postgres")) - Number(b.name === containerName(stack, "postgres"))); // prettier-ignore
+      const order = lastOnes(stack);
+      mine.sort((a, b) => order(a) - order(b));
       for (const it of mine) await remove(engine, it);
       return [
         "Your data is as it was, and v0.1.0 can use it again: run pnpm infra:up in its checkout, then start its API and app.",
