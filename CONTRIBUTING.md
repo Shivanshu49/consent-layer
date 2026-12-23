@@ -70,8 +70,8 @@ git worktree add ../v0.1.0 v0.1.0
 (cd ../v0.1.0 && pnpm install --frozen-lockfile && pnpm build)
 (cd ../v0.1.0 && pnpm --filter @consent-layer/web exec playwright install chromium)
 cd packages/cli/test/up/dist
-V010=$(realpath ../../../../../../v0.1.0) node --test upgrade.mjs upgrade-fails.mjs
-V010=$(realpath ../../../../../../v0.1.0) node --test upgrade-kill*.mjs
+V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade.mjs upgrade-fails.mjs
+V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade-kill*.mjs
 ```
 
 They take about 15 minutes. `upgrade-full.mjs` needs `TMPDIR` on a disk of about 200 MB, because it fills it. CI mounts one.

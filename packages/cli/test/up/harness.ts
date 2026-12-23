@@ -17,8 +17,9 @@ import { after, before, test, type TestContext } from "node:test";
 import { PTY } from "../pack.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// The packed package, on a real engine: `node --test dist/*.mjs`. ENGINE=podman uses Podman. Each
-// file has a package of its own with its own stack name, so they can run at the same time.
+// The packed package, on a real engine: `node --test --test-force-exit dist/*.mjs`. ENGINE=podman
+// uses Podman. Each file has a package of its own with its own stack name, so they can run at the
+// same time. Without --test-force-exit, a failure can leave a browser open, and Node waits for it.
 export const HERE = import.meta.dirname;
 export const KIND = process.env.ENGINE === "podman" ? "podman" : "docker";
 const PART = basename(process.argv[1]!, ".mjs");

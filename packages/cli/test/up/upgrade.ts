@@ -409,7 +409,8 @@ void step("the restore steps bring it back, as the docs say", async () => {
   assert.equal(used.code, 1, used.out);
   assert.ok(used.out.includes(`Stop this first, it uses the data: ${user}`), used.out); // prettier-ignore
   assert.ok(!(named("postgres") in ids()));
-  engine("rm", "--force", "--time=0", user);
+  engine("kill", user);
+  engine("rm", "--force", user);
 
   // Then it stops at the worst point: the names are changed, and the log is gone.
   const cut = await steps(backup, (block) =>
