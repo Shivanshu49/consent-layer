@@ -106,6 +106,7 @@ import {
   READY,
 } from "./backup.js";
 
+import { finishDeletion } from "./delete-data.js";
 import {
   begin,
   begun,
@@ -340,6 +341,10 @@ export async function up(
         makeKeyDirectory(keys, uid);
         unlock = await lock(stack, ids.locks);
         saved = readSettings(env, home);
+        await finishDeletion({
+          ...{ found, stack, keys, print, confirm },
+          log: auditAnchorFile(env, home),
+        });
         agreed = unfinished(keys).some(({ name }) => name === rotate);
         if (rotate && !agreed && !io.interactive)
           throw new StackError(
@@ -993,6 +998,10 @@ export async function up(
         saved,
       }))
         print(line);
+    for (const name of begun(keys))
+      print(
+        `The rotation of ${name} has begun: Postgres can have the new password already. Only ${command("up")} or ${command(`setup --rotate ${name}`)} finishes it. Do not change that password or start v0.1.0 before that.`,
+      );
     if (kept) print(`The backup from before the change: ${kept}`);
     // Without an engine nothing is known about what runs.
     const now = engine && (await stillRuns(engine, stack));

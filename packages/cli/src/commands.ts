@@ -12,6 +12,7 @@ import { runInstaller, type Terminal } from "./install.js";
 import { isInstalled } from "./installed.js";
 import { isPassword } from "./rotate.js";
 import { applySettings } from "./settings.js";
+import { deleteData } from "./delete-data.js";
 import { down, status } from "./down.js";
 import type { Stack } from "./stack.js";
 import { up } from "./up.js";
@@ -38,6 +39,10 @@ const INSTALLED_ONLY = new Map<string, Command>([
   ["phone", phone],
   ["hook", runHook],
   ["down", (args, io, stack) => down(args, io, { stack, installed: true })],
+  [
+    "delete-data",
+    (args, io, stack) => deleteData(args, io, { stack, installed: true }),
+  ],
   ["status", (args, io, stack) => status(args, io, { stack, installed: true })],
 ]);
 /**

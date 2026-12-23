@@ -36,7 +36,7 @@ const node = process.execPath;
 
 const COMMANDS = [
   "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "audit",
-  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "status",
+  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "delete-data", "status",
 ]; // prettier-ignore
 
 let home: string;

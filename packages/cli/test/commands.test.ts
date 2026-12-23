@@ -349,6 +349,20 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     for (const [tool, input] of [
       ["Bash", { command: `${installedCommand({}, "~")} approve ${ID}` }],
       ["Read", { file_path: join(home, ".config/consent-layer/service.key") }],
+      ...[
+        "delete-data",
+        "setup --rotate postgres.password",
+        "setup --rotate postgres-app.password",
+        "setup --rotate redis.password",
+      ].flatMap((rest) => [
+        // prettier-ignore
+        ["Bash", { command: `${installedCommand({}, "~")} ${rest}` }] as const,
+        ["Bash", { command: `script -qec "${installedCommand({}, home)} ${rest}" /dev/null` }] as const, // prettier-ignore
+      ]),
+      ...["postgres.password.next", "delete-data.json"].map((name) => [
+        "Write",
+        { file_path: join(home, ".config/consent-layer", name), content: "x" },
+      ] as const), // prettier-ignore
     ] as const)
       expect(await check(tool, input)).toContain('"permissionDecision":"deny"');
 

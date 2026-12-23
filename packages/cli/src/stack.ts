@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  statSync,
+} from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { userInfo } from "node:os";
@@ -70,6 +77,9 @@ export const AUDIT_LOG = "audit-checkpoints.log";
 export const PG_DATA = "pgdata";
 export const REDIS_DATA = "redisdata";
 export const DATA = [PG_DATA, REDIS_DATA] as const;
+/** In the key directory while `delete-data` deletes: it has begun, and did not end. */
+export const DELETION = "delete-data.json";
+export const deletionBegan = (keys: string) => existsSync(join(keys, DELETION));
 
 /** The key files each container gets, one mount each. Never approver.key. */
 export const MOUNTS: Record<Service | "migrate", readonly string[]> = {
@@ -276,7 +286,12 @@ const Container = z.object({
     .transform((mounts) => mounts ?? []),
 });
 export type Container = z.infer<typeof Container>;
-const Volume = z.object({ name: z.string(), labels: Labels, path: z.string() });
+const Volume = z.object({
+  name: z.string(),
+  labels: Labels,
+  path: z.string(),
+  created: z.string(),
+});
 export type Volume = z.infer<typeof Volume>;
 
 export const lines = (text: string) => text.split("\n").filter(Boolean);
@@ -324,7 +339,7 @@ export async function volumes(engine: Engine, stack: Stack): Promise<Volume[]> {
     await ask(engine, what, [
       "volume",
       "inspect",
-      '--format={"name":{{json .Name}},"labels":{{json .Labels}},"path":{{json .Mountpoint}}}',
+      '--format={"name":{{json .Name}},"labels":{{json .Labels}},"path":{{json .Mountpoint}},"created":{{json .CreatedAt}}}',
       ...names,
     ]),
   );
@@ -362,12 +377,14 @@ export async function ownNetwork(engine: Engine, stack: Stack) {
 /**
  * Two Postgres servers on one volume destroy it. So no other container may run on the data, in
  * either engine, by the volume's name or by its path on disk. Ours is known by its label and its
- * name: a renamed one is another one, because `up` would start a second one next to it.
+ * name: a renamed one is another one, because `up` would start a second one next to it. With
+ * `stopped`, before the data is deleted, one that does not run counts too.
  */
 export async function checkUnused(
   found: Engines,
   engine: Engine,
   stack: Stack,
+  { stopped = false } = {},
 ) {
   const engines = ready(found);
   const [all, existing] = await Promise.all([
@@ -381,11 +398,10 @@ export async function checkUnused(
       const own =
         e === engine &&
         isOurs(stack)(other) &&
-        [
-          containerName(stack, "postgres"),
-          containerName(stack, "redis"),
-        ].includes(other.name);
-      if (!runs(other) || own) continue;
+        ["postgres", "redis", ...(stopped ? ["check", "backup"] : [])]
+          .map((name) => containerName(stack, name))
+          .includes(other.name);
+      if (own || (!stopped && !runs(other))) continue;
       const used = other.mounts.find(
         ({ Name, Source }) =>
           (Name && names.includes(Name)) ||
@@ -394,7 +410,11 @@ export async function checkUnused(
       );
       if (used)
         throw new StackError(
-          `The container ${other.name} in ${TITLE[e.kind]} uses Consent Layer's data (${used.Name || used.Source}). Two database servers on the same data destroy it. Stop that container first: ${e.kind} stop ${other.name}${
+          `The container ${other.name} in ${TITLE[e.kind]} uses Consent Layer's data (${used.Name || used.Source}). ${
+            stopped
+              ? `delete-data never deletes the data of another container. If you do not need that container, stop it and remove it first`
+              : `Two database servers on the same data destroy it. Stop that container first: ${e.kind} stop ${other.name}`
+          }${
             other.labels["com.docker.compose.project"]
               ? " (or pnpm infra:down in its checkout)"
               : ""

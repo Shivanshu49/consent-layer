@@ -74,7 +74,15 @@ V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade.
 V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit upgrade-kill*.mjs
 ```
 
-They take about 15 minutes. `upgrade-full.mjs` needs `TMPDIR` on a disk of about 200 MB, because it fills it. CI mounts one.
+The tests of [new passwords](./docs/up.md#change-a-password) and [`delete-data`](./docs/up.md#delete-your-data) kill the command after every single thing that it changes, then finish it in both ways. `rotate-old.mjs` needs `V010` too.
+
+```bash
+node --test --test-force-exit rotate.mjs delete-data*.mjs
+node --test --test-force-exit rotate-kill*.mjs
+V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit rotate-old.mjs
+```
+
+The upgrade tests take about 15 minutes. `upgrade-full.mjs` needs `TMPDIR` on a disk of about 200 MB, because it fills it. CI mounts one.
 
 If you add a command to a text in the approvals app, use `command("...")` from `apps/web/lib/command.ts`, never `pnpm consent:...`. In the API use core's `consentCommand("...")`.
 

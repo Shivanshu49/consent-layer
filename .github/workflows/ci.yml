@@ -127,6 +127,27 @@ jobs:
           RESTART_DOCKER: ${{ matrix.engine == 'docker' && '1' || '' }}
       - run: node --test --test-force-exit --test-reporter=spec interrupt.mjs kill.mjs trouble.mjs
 
+  # New passwords and delete-data, killed after everything that they change.
+  rotate:
+    name: Rotate and delete (${{ matrix.engine }}, ${{ matrix.arch }})
+    needs: up-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy: *up
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v8
+        with:
+          name: up-${{ matrix.engine }}-${{ matrix.arch }}
+      - run: ${{ matrix.engine }} load --input images.tar
+      - run: node --test --test-force-exit --test-reporter=spec rotate.mjs delete-data1.mjs delete-data2.mjs
+      - if: ${{ !cancelled() }}
+        run: node --test --test-force-exit --test-reporter=spec rotate-kill1.mjs rotate-kill2.mjs rotate-kill3.mjs rotate-kill4.mjs
+
   # From the real v0.1.0: its tag, its compose file, its API and app, and Chromium as its paired phone.
   upgrade:
     name: Upgrade from v0.1.0 (${{ matrix.engine }}, ${{ matrix.arch }})
@@ -161,7 +182,7 @@ jobs:
       - run: ${{ matrix.engine }} load --input up/images.tar
       - if: matrix.engine == 'podman'
         run: systemctl --user start podman.socket
-      - run: node --test --test-force-exit --test-reporter=spec upgrade.mjs upgrade-fails.mjs
+      - run: node --test --test-force-exit --test-reporter=spec upgrade.mjs upgrade-fails.mjs rotate-old.mjs
         working-directory: up
       # Also after a failure: one run then shows all of them.
       - if: ${{ !cancelled() }}

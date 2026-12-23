@@ -89,7 +89,7 @@ After the upgrade, v0.1.0 must not use this database any more. To go back to it 
 
 A backup is a directory in `~/.config/consent-layer/backups`, with the database, the audit checkpoint log of that moment, and the number of rows in each table. **It holds private data**, so only you can open it (`chmod 600`). Tools cannot use it through the gateway. `up` keeps the last three. To keep one longer, copy its directory to another place that only you can open. `status` says how many there are, their size and where they are.
 
-The keys are not in it. Without `data.key` and `audit.key` of that time, you cannot open held actions or check the audit log.
+The keys are not in it. Without `data.key` and `audit.key` of that time, you cannot open held actions or check the audit log. The database passwords are not in it either: a restored database takes the ones of now.
 
 ## Restore a backup
 
@@ -180,7 +180,7 @@ The database of before is still in the volume as `before-…`, and its log is ne
 
 - **It stopped:** correct the problem and paste the block again. That is safe at every point. If it stopped before `ALTER DATABASE`, your data is as it was, and you can also run `up` to go on with it. If it now says that `about.txt` is not there, the restore was complete, and only its `up` was not: that made a new backup and removed the oldest, the one you restored. Run `up`.
 - **You go back to v0.1.0:** leave out the line with `up`. Run `pnpm infra:up` in its checkout, then start its API and app. If you run `consent-layer up` later, it asks again and makes a new backup.
-- **The volume is gone:** rename `audit-checkpoints.log` in the key directory, and run `up` once. It makes an empty database. If it stops because of the volume `consent-layer_redisdata`, remove that one as it says: it holds only timers. Then do the steps above.
+- **The volume is gone,** for example after [`delete-data`](#delete-your-data): if there is still an `audit-checkpoints.log` in the key directory, rename it. Run `up` once. It makes an empty database. If it stops because of the volume `consent-layer_redisdata`, remove that one as it says: it holds only timers. Then do the steps above.
 - **You moved the log** with `CONSENT_AUDIT_ANCHOR_FILE`: change the line `log=…` to that path.
 
 ## See and stop it
@@ -192,15 +192,59 @@ The database of before is still in the volume as `before-…`, and its log is ne
 
 `status` exits with 0 only if everything runs and answers.
 
-`down` stops and removes the containers. Your data, keys, rules and held actions stay. Each container has a time limit to stop, then it is killed, so `down` also ends if Redis hangs. `down` does not stop a tool call that is running. It names the calls that had not reported a result: check those in the tool itself.
+`down` stops and removes the containers. To delete your data, see [below](#delete-your-data). Your data, keys, rules and held actions stay. Each container has a time limit to stop, then it is killed, so `down` also ends if Redis hangs. `down` does not stop a tool call that is running. It names the calls that had not reported a result: check those in the tool itself.
 
 While Consent Layer is stopped, only reads run.
 
 **After a restart of the computer:** Docker starts everything again. Podman does not: run `up`. `status` says which of the two you have. Podman can also stop your containers when you log out. `loginctl enable-linger` prevents that.
 
+## Change a password
+
+Three passwords are only for the servers that `up` runs: `postgres.password` (the owner of the database), `postgres-app.password` (the API) and `redis.password`. Change one in a terminal:
+
+```sh
+~/.config/consent-layer/bin/consent-layer setup --rotate postgres-app.password
+```
+
+It shows the role and the database, and asks you to type `rotate`. Then it stops the API, gives Postgres or Redis the new password, puts it in your files, ends every session that used the old one, and starts everything again. Until then only reads run. Your data and the actions that wait stay. You never see or type the password, and it is on no command line and in no log.
+
+**If it stops halfway,** run `up`, or the same command again. For Postgres, the new password waits in `postgres.password.next` or `postgres-app.password.next` in the key directory. While that file is there, `up` finishes the change first, and `status` and `doctor` tell you about it. Do not remove it: Postgres may have that password already.
+
+**If Postgres does not accept the password in your files,** `up` changes nothing and names the files. If you have the old password, put it back. If not, `setup --rotate` with that name repairs it. If two passwords are wrong, do one after the other. But if the database is not from this installation, stop and find yours first.
+
+With data of v0.1.0 that `up` has not taken over yet, the command first does [the same as `up`](#upgrade-from-v010): it asks for the volumes and makes a checked backup. Only then does your database get the new password.
+
+After you rotate any other key file, run `up`: it starts the containers that use the file again.
+
+## Delete your data
+
+```sh
+~/.config/consent-layer/bin/consent-layer delete-data
+```
+
+It runs only in a terminal. It shows the engine, the exact names of the volumes, and whether `up` or v0.1.0 made them. Then it asks you to type `delete data`. **You cannot undo this.** It deletes the audit log, your passkeys and paired phones, the confirmed rules and gateways, and every action, also those that wait.
+
+It refuses if:
+
+- another container has one of these volumes, also a stopped one, in Docker or in Podman;
+- Docker or Podman is on this machine and is stopped, or does not let your user in. Nobody can see then whether a container there uses your data. This is also so if you have only the `docker` command and no Docker: start Docker, or uninstall that command;
+- the data is not in the engine that `settings.json` names, or both engines have such volumes and there is no `settings.json`.
+
+These stay:
+
+- your keys and `settings.json`;
+- **your backups**, in `~/.config/consent-layer/backups`. They still hold private data: the audit log, and actions with their contents. If you do not need them, delete them by hand: `rm -r ~/.config/consent-layer/backups`;
+- the audit checkpoint log, under a new name (`audit-checkpoints.log.deleted-<time>`). The next database starts a new one.
+
+To start again, run `up` and `enroll`, restart your MCP clients, and confirm your rules and gateways again.
+
+**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again: nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. If the database is gone already, they delete the rest without a question, and `up` makes an empty one.
+
 ## If it stops halfway
 
 `up` says what it did, what still runs and what to do next. Correct the problem and run it again: it goes on from there. The same is true after Ctrl-C or a power cut. Press Ctrl-C twice to stop at once.
+
+Only one of `up`, `down`, `setup --rotate` and `delete-data` runs at a time. Another one stops and says so, also if it has another key directory. The lock is `~/.local/state/consent-layer/consent-layer.lock`. It holds nothing, and it is free as soon as the program ends.
 
 If the very first start of Postgres was cut off, for example by a power cut, `up` says so and starts it over. If only `up` was stopped and Postgres is still at work, `up` waits for it. As soon as the database answers, and before the first table is made, `up` puts a file next to the database's own files. It never starts over a volume that has this file, that `up` did not make, or that has audit checkpoints.
 
@@ -213,10 +257,5 @@ It is read like a key file: it must be yours and `chmod 600`. A field or value t
 ## Only on this machine
 
 The containers get your key files, so `up` refuses an engine on another machine. `DOCKER_HOST`, `CONTAINER_HOST` and the active Docker context must name a local unix socket (`unix:///…`). `tcp://` and `ssh://` are refused, also if `up` would use the other engine.
-
-## Not there yet
-
-- New Postgres passwords. `setup --rotate` refuses `postgres.password` and `postgres-app.password`, because Postgres would keep the old one. After you rotate any other key file, run `up`: it starts the containers that use the file again.
-- A command that deletes your data.
 
 What a program running as you can still do is in the [threat model](./THREAT_MODEL.md#consent-layer-in-containers).

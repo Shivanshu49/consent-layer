@@ -11,7 +11,7 @@ import {
   rmSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { PTY } from "../pack.ts";
@@ -41,6 +41,15 @@ export function engine(...args: string[]): string {
   const run = spawnSync(KIND, args, { encoding: "utf8" });
   if (run.status !== 0) throw new Error(`${args[0]}: ${run.stderr}`);
   return run.stdout.trim();
+}
+/** What a container wrote, on both streams. Postgres writes its log to stderr. */
+export function logs(id: string): string {
+  const { status, stdout, stderr } = spawnSync(KIND, ["logs", id], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (status !== 0) throw new Error(`logs: ${stderr}`);
+  return stdout + stderr;
 }
 export const rows = (text: string) => text.split("\n").filter(Boolean);
 /** Every container and volume that is not a test's: the same before and after. */
@@ -88,6 +97,7 @@ export const freePort = async (): Promise<number> => {
 export let home: string;
 export let env: NodeJS.ProcessEnv;
 export let command: string;
+export let apiPort: number;
 export const keys = () => join(home, ".config", "consent-layer");
 
 export async function newHome() {
@@ -102,7 +112,7 @@ export async function newHome() {
       process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
     npm_config_cache: join(home, "cache", "npm"),
     npm_config_update_notifier: "false",
-    API_PORT: String(await freePort()),
+    API_PORT: String((apiPort = await freePort())),
     CONSENT_WEB_ORIGINS: `http://localhost:${await freePort()}`,
   };
 }
@@ -247,6 +257,8 @@ before(newHome);
 after(() => {
   clean();
   rmSync(home, { recursive: true, force: true });
+  // The one file outside its own home, which has this stack's name.
+  rmSync(join(userInfo().homedir, ".local", "state", "consent-layer", `${stack.name}.lock`), { force: true }); // prettier-ignore
   assert.deepEqual(others(), untouched, "something else was changed");
 });
 

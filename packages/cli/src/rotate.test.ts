@@ -272,6 +272,7 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
         : undefined;
     expect(await rotate("postgres-app.password", "rotate")).toBe(1);
     expect(its.out()).toContain("read-only transaction");
+    expect(its.out()).toContain("The rotation of postgres-app.password has begun: Postgres can have the new password already."); // prettier-ignore
     expect(its.out()).toContain("The API does not run");
     expect(its.out()).not.toContain("SCRAM");
     expect(its.machine.text().join("\n")).not.toMatch(/^start /m);
