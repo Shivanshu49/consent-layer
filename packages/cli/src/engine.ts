@@ -51,8 +51,9 @@ export interface RunOptions {
   ms?: number;
   /** Ends it early. Only for commands that can be cut off anywhere (a download, a question). */
   signal?: AbortSignal;
-  /** Open files to read its input from, or to write its output to. Then stdout stays empty. */
-  input?: number;
+  /** Its input: a text, or an open file. */
+  input?: number | string;
+  /** An open file to write its output to. Then stdout stays empty. */
   output?: number;
 }
 
@@ -70,8 +71,14 @@ export function execute(
     const child = spawn(file, args, {
       env,
       detached: true,
-      stdio: [input ?? "ignore", output ?? "pipe", "pipe"],
+      stdio: [
+        typeof input === "string" ? "pipe" : (input ?? "ignore"),
+        output ?? "pipe",
+        "pipe",
+      ],
     });
+    // It may end before it has read everything. Its status says enough.
+    child.stdin?.on("error", () => {}).end(input);
     let stdout = "";
     let stderr = "";
     child.stdout?.setEncoding("utf8").on("data", (text: string) => {

@@ -4,6 +4,7 @@ import { consentCommand, forTerminal, keyDirectory } from "@consent-layer/core";
 import { backups, cleanUp, megabytes } from "./backup.js";
 import { findEngines, TITLE, type Engine } from "./engine.js";
 import { type Terminal } from "./install.js";
+import { begun } from "./rotate.js";
 import { readSettings, settingsFile } from "./settings.js";
 
 import {
@@ -244,6 +245,10 @@ export async function status(
   if (saved)
     print(
       `  ${"Backups".padEnd(18)} ${saved.count}, ${megabytes(saved.size)} together, in ${saved.path}. The newest: ${saved.newest}`,
+    );
+  for (const name of begun(keyDirectory(env, home)))
+    print(
+      `  The rotation of ${name} did not finish. Finish it: ${command("up")}`,
     );
   let good = settings ? 0 : -1;
   for (const name of SERVICES) {

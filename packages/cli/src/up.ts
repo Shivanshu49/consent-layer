@@ -15,7 +15,7 @@ import {
 
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createKeys } from "@consent-layer/api/cli";
+import { createKeys, writeSecret } from "@consent-layer/api/cli";
 import {
   ABORTED_EXIT,
   PromptAborted,
@@ -106,6 +106,16 @@ import {
   READY,
 } from "./backup.js";
 
+import {
+  begin,
+  begun,
+  newPassword,
+  PASSWORDS,
+  replaceFiles,
+  setPassword,
+  unfinished,
+} from "./rotate.js";
+
 const Options = z.union([
   z.tuple([]).transform(() => undefined),
   z
@@ -150,7 +160,7 @@ const FIRST_START = `${LISTENS} && { ${QUERY} || echo none; }`;
 export async function up(
   args: string[],
   io: Terminal,
-  { stack: built, installed, find = findEngines, ...ids }: Program,
+  { stack: built, installed, find = findEngines, rotate, ...ids }: Program,
 ): Promise<number> {
   const { env, home } = io;
   const print = (text: string) => {
@@ -220,6 +230,12 @@ export async function up(
   /** The backup that this run made and checked. */
   let kept: string | undefined;
   const keys = keyDirectory(env, home);
+  /** You have typed "rotate", now or before that rotation was cut off. */
+  let agreed = false;
+  const again = () =>
+    !commandIsThere
+      ? "npx consent-layer up"
+      : command(rotate ? `setup --rotate ${rotate}` : "up");
 
   try {
     let found!: Engines;
@@ -285,7 +301,7 @@ export async function up(
     const confirm = async (word: string, why: string) => {
       if (!io.interactive)
         throw new StackError(
-          `${why} up asks you to confirm this, so run it in a terminal.`,
+          `${why} ${rotate ? "setup --rotate" : "up"} asks you to confirm this, so run it in a terminal.`,
         );
       print(why);
       const typed = await io.ask(`Type "${word}" to go on. `);
@@ -296,6 +312,26 @@ export async function up(
       writeSettings(env, home, settings);
       unsaved = false;
     };
+    let names!: ReturnType<typeof database>;
+    const roleOf = (name: string) =>
+      name === "postgres.password" ? names.owner : names.app;
+    /**
+     * Asks for the word of `setup --rotate` for a Postgres password. First it sees whether that server
+     * lets it change one: once the rotation has begun, no `up` can go on without that.
+     */
+    const agree = async (id?: string) => {
+      if (!rotate || rotate === "redis.password" || agreed) return;
+      const role = roleOf(rotate);
+      for (const file of [rotate, PASSWORDS[rotate]])
+        checkSource(file, plan.files[file]!, uid);
+      if (id) await setPassword(engine!, id, role, newPassword(), "rollback");
+      await confirm(
+        "rotate",
+        `This makes a new password for the role ${role} of the database ${names.name}: in Postgres, in ${rotate} and in ${PASSWORDS[rotate]} (${keys}).${id ? " Consent Layer stops for a moment and starts again. Your data and the actions that wait stay." : ""}`,
+      );
+      begin(keys, rotate);
+      agreed = true;
+    };
 
     await step(
       "Check Docker or Podman, your data, keys and ports",
@@ -304,6 +340,11 @@ export async function up(
         makeKeyDirectory(keys, uid);
         unlock = await lock(stack, ids.locks);
         saved = readSettings(env, home);
+        agreed = unfinished(keys).some(({ name }) => name === rotate);
+        if (rotate && !agreed && !io.interactive)
+          throw new StackError(
+            "setup --rotate asks you to confirm, so run it in a terminal. No password was changed.",
+          );
         engine = pick(found, options.data ?? saved?.engine);
         const other = found[engine.kind === "docker" ? "podman" : "docker"];
         if (other.state === "refused") {
@@ -311,7 +352,8 @@ export async function up(
             engine.kind === "docker"
               ? (["docker", "podman"] as const)
               : (["podman", "docker"] as const);
-          if (!options.data)
+          // `setup --rotate` has no --engine: `up` has saved it.
+          if (!options.data && !(rotate && saved))
             throw new StackError(
               `${other.why} up must know that nothing there uses your data. Stop that engine, or let your user use it, then try again. If you know that ${TITLE[there]} has no data of Consent Layer, run: ${commandIsThere ? command("up") : "npx consent-layer up"} --engine ${here}`,
             );
@@ -358,7 +400,8 @@ export async function up(
         if (volume(PG_DATA)) {
           // approver.pub is made from approver.key, so setup may do that again.
           const missing = Object.entries(keyFiles(env, home)).filter(
-            ([name, path]) => name !== "approver.pub" && !existsSync(path),
+            ([name, path]) =>
+              name !== "approver.pub" && name !== rotate && !existsSync(path),
           );
           if (missing.length)
             throw new StackError(
@@ -445,6 +488,7 @@ export async function up(
         home,
         cwd: undefined,
         uid,
+        replaced: [...begun(keys), ...(rotate ? [rotate] : [])],
         ...(io.interactive ? { ask: (question) => io.ask(question) } : {}),
         print: (line) => {
           if (!/^ {2}kept |^Consent Layer setup: /.test(line)) print(line);
@@ -457,12 +501,21 @@ export async function up(
       settings.files = movedFiles(env);
       // It becomes a line of Redis's configuration. Redis prints a line that it cannot read.
       const redisFile = keyFiles(env, home)["redis.password"]!;
+      if (rotate === "redis.password") {
+        await confirm(
+          "rotate",
+          `This makes a new password for Redis, in ${redisFile}. If Consent Layer runs, it stops for a moment and starts again. Your data and the actions that wait stay.`,
+        );
+        writeSecret(redisFile, newPassword(), true);
+        print("      Changed redis.password");
+      }
       readSecretFile("redis.password", redisFile);
       if (/[\s"'\\]/.test(readBounded(redisFile).replace(/\n$/, "")))
         throw new StackError(
           `redis.password has a space, a line break, a quote or a backslash, which Redis cannot take. Make a new one: ${command("setup --rotate redis.password")}`,
         );
-      const names = database(env, home);
+      // Two passwords can be wrong, and you rotate one after the other: compare them after that.
+      names = database(env, home, { rotating: !!rotate || !!begun(keys).length }); // prettier-ignore
       owner = names.owner;
       const log = auditAnchorFile(env, home);
       if (!existsSync(log)) writeFileSync(log, "", { mode: 0o600, flag: "wx" });
@@ -474,7 +527,7 @@ export async function up(
         apiPort: settings.api_port,
         webOrigins: settings.web_origins,
         files: { ...keyFiles(env, home), [AUDIT_LOG]: log },
-        database: names,
+        database: { owner: names.owner, name: names.name },
         ...(env.XDG_CONFIG_HOME ? { hostCommand: command("").trim() } : {}),
       };
       for (const name of new Set(Object.values(MOUNTS).flat()))
@@ -485,6 +538,15 @@ export async function up(
       return `The key files and settings are in ${keys}`;
     });
 
+    if (rotate && !volume(PG_DATA)) {
+      await step("Replace the password", async () => {
+        await agree();
+        for (const it of unfinished(keys)) replaceFiles(env, home, keys, it);
+        return `Changed ${rotate} in your files. There is no database yet`;
+      });
+      return 0;
+    }
+
     await step("Download the images", async () => {
       const count = await download(Object.values(stack.images));
       return count
@@ -492,9 +554,11 @@ export async function up(
         : "All images are on this machine";
     });
 
-    const wanted = Object.fromEntries(
-      SERVICES.map((name) => [name, configuration(name, plan)]),
-    ) as Record<Service, string>;
+    const configurations = () =>
+      Object.fromEntries(
+        SERVICES.map((name) => [name, configuration(name, plan)]),
+      ) as Record<Service, string>;
+    let wanted = configurations();
     const same = (name: Service) => {
       const it = own(name);
       return it?.status === "running" && it.labels[CONFIG] === wanted[name];
@@ -523,13 +587,24 @@ export async function up(
     // The API needs the other two, and nothing may use the database while it is prepared.
     let core = false;
     let app = false;
+    const rotating = () =>
+      (rotate && rotate !== "redis.password" && !agreed) || !!begun(keys).length; // prettier-ignore
     await step("Ask what runs already", async () => {
-      core = same("postgres") && same("redis") && (await works("api"));
+      core =
+        !rotating() &&
+        same("postgres") &&
+        same("redis") &&
+        (await works("api"));
       app = core && (await works("web"));
       if (!core) return;
       await reserve();
       return `The API answers on ${apiAddress(settings)}`;
     });
+
+    // Before anything stops, if Postgres runs. Else as soon as it does.
+    const server = own("postgres");
+    if (!fromOld && server?.status === "running")
+      await step("Ask you", () => agree(server.id));
 
     const recheck = (name: Service | "migrate") => {
       for (const file of MOUNTS[name])
@@ -757,7 +832,13 @@ export async function up(
             signal,
             print,
             // Both passwords, before the first change.
-            check: async () => {
+            check: async (copy) => {
+              await agree(copy);
+              // The copy takes what the files have now: your database gets the new one after the backup.
+              for (const { name } of unfinished(keys)) {
+                const { password } = new URL(readSecretFile(PASSWORDS[name], plan.files[PASSWORDS[name]]!)); // prettier-ignore
+                await setPassword(engine!, copy, roleOf(name), decodeURIComponent(password), "commit"); // prettier-ignore
+              }
               const { pending } = await checkBoth();
               if (migrated === undefined) migrated = pending === 0;
             },
@@ -767,6 +848,16 @@ export async function up(
         });
 
       let postgresId = "";
+      const startPostgres = async () => {
+        await checkUnused(found, engine!, stack);
+        const id = same("postgres")
+          ? own("postgres")!.id
+          : await start("postgres");
+        postgresId = id;
+        await until("postgres", id, 180, async () =>
+          (await inside(id, DATABASE_READY)).startsWith("1"),
+        );
+      };
       await step("Start Postgres", async () => {
         if (
           control !== undefined &&
@@ -775,17 +866,30 @@ export async function up(
           throw new StackError(
             "Something used the database after the backup was made. Stop v0.1.0 (pnpm infra:down), then try again.",
           );
-        await checkUnused(found, engine!, stack);
-        const id = (postgresId = same("postgres")
-          ? own("postgres")!.id
-          : await start("postgres"));
-        await until("postgres", id, 180, async () =>
-          (await inside(id, DATABASE_READY)).startsWith("1"),
-        );
+        await startPostgres();
         // Before the first table: from now on this volume is never started over.
-        if (!fromOld) await markReady(id);
+        if (!fromOld) await markReady(postgresId);
         return "Postgres runs";
       });
+
+      if (rotating())
+        await step("Change the password", async () => {
+          await agree(postgresId);
+          const all = unfinished(keys);
+          for (const it of all) {
+            print(`      Finishing the rotation of ${it.name}`);
+            // The API of before has the old password: it must not start again.
+            paused = [];
+            await setPassword(engine!, postgresId, roleOf(it.name), it.password, "commit"); // prettier-ignore
+            replaceFiles(env, home, keys, it);
+          }
+          // Its container keeps the old file until it is made again.
+          wanted = configurations();
+          await refresh();
+          if (!same("postgres")) await startPostgres();
+          print(`  ok  Changed ${all.map(({ name }) => name).join(" and ")}, in Postgres and in your files`); // prettier-ignore
+          database(env, home);
+        });
 
       await step("Start Redis", async () => {
         const id = same("redis") ? own("redis")!.id : await start("redis");
@@ -874,7 +978,7 @@ export async function up(
           ? "postgres.password and migration-database.url"
           : "postgres-app.password and database.url";
       print(
-        `Postgres does not accept the password that your files have for ${role}. No password was changed. If you have the old one, put it back in ${files} (${keys}).`,
+        `Postgres does not accept the password that your files have for ${role}. That password was not changed. If you have the old one, put it back in ${files} (${keys}). If not, set a new one: ${command(`setup --rotate ${files.split(" ")[0]}`)}. If this database is not from this installation, stop here.`,
       );
     }
     print(
@@ -908,7 +1012,7 @@ export async function up(
         "The ports and origins of before are still saved. If you gave new ones, give them again.",
       );
     print(
-      `Next: ${stopped ? "to go on" : "correct that, then"} run ${commandIsThere ? command("up") : "npx consent-layer up"}${now?.length ? `, or stop everything: ${command("down")}` : ""}`,
+      `Next: ${stopped ? "to go on" : "correct that, then"} run ${again()}${now?.length ? `, or stop everything: ${command("down")}` : ""}`,
     );
     return stopped ? ABORTED_EXIT : 1;
   } finally {

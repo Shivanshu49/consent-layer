@@ -16,6 +16,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createKeys } from "@consent-layer/api/cli";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Fake, images, NAME, OURS, stack } from "../test/fake-engine.js";
 import type { Engine, Found, Kind } from "./engine.js";
 import type { Terminal } from "./install.js";
 import { down, status } from "./down.js";
@@ -32,19 +33,8 @@ import {
   SERVICES,
   webPort,
   type Plan,
-  type Stack,
 } from "./stack.js";
 import { up } from "./up.js";
-
-const NAME = "consent-layer-test-unit";
-const sha = (c: string) => `x/y@sha256:${c.repeat(64)}`;
-const images = {
-  postgres: sha("a"),
-  redis: sha("b"),
-  api: sha("c"),
-  web: sha("d"),
-};
-const stack: Stack = { name: NAME, images };
 
 const FILES = [
   "approver.key", "approver.pub", "service.key", "audit.key", "session.key", "forwarder.key",
@@ -137,74 +127,6 @@ it("the development stack publishes on 127.0.0.1 only", () => {
   expect(ports).toHaveLength(2);
   for (const port of ports) expect(port.trim()).toMatch(/^- "127\.0\.0\.1:/);
 });
-
-interface FakeContainer {
-  name: string;
-  status?: string;
-  labels?: Record<string, string>;
-  mounts?: { Name?: string; Source?: string }[];
-}
-const OURS = { "consent-layer.stack": NAME };
-
-/** An engine that answers questions, and writes down every command that changes something. */
-class Fake implements Engine {
-  version = "9.9.9";
-  selinux = false;
-  calls: string[][] = [];
-  /** Answers instead: undefined goes on as usual. */
-  reply: (args: string[]) => string | null | undefined | Promise<undefined> =
-    () => undefined;
-  constructor(
-    readonly kind: Kind,
-    readonly volumes: Record<string, Record<string, string>> = {},
-    readonly containers: FakeContainer[] = [],
-  ) {}
-  async run(args: string[]) {
-    const lines = (all: unknown[]) =>
-      all
-        .map((o) => `${typeof o === "string" ? o : JSON.stringify(o)}\n`)
-        .join("");
-    const answer = (stdout: string) => ({ status: 0, stdout, stderr: "" });
-    const own = await this.reply(args);
-    if (own !== undefined) {
-      this.calls.push(args);
-      return own === null
-        ? { status: null, stdout: "", stderr: "" }
-        : answer(own);
-    }
-    const [first, second] = args;
-    if (first === "ps")
-      return answer(lines(this.containers.map((c) => c.name)));
-    if (first === "inspect" && args[2]?.includes(".ID"))
-      return answer(
-        lines(
-          this.containers.map((c) => ({
-            id: c.name,
-            name: `/${c.name}`,
-            status: c.status ?? "running",
-            labels: c.labels ?? null,
-            mounts: c.mounts ?? null,
-          })),
-        ),
-      );
-    if (first === "volume" && second === "ls")
-      return answer(lines(Object.keys(this.volumes)));
-    if (first === "volume" && second === "inspect")
-      return answer(
-        lines(
-          Object.entries(this.volumes)
-            .filter(([name]) => args.includes(name))
-            .map(([name, labels]) => ({
-              name,
-              labels,
-              path: `/${this.kind}/volumes/${name}/_data`,
-            })),
-        ),
-      );
-    this.calls.push(args);
-    return { status: 1, stdout: "", stderr: "the fake ends here" };
-  }
-}
 
 describe.skipIf(process.platform === "win32")("up, down and status", () => {
   let home: string;

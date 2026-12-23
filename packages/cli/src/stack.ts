@@ -6,7 +6,11 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { ABORTED_EXIT, readSecretFile } from "@consent-layer/core";
+import {
+  ABORTED_EXIT,
+  consentCommand,
+  readSecretFile,
+} from "@consent-layer/core";
 import { z } from "zod";
 import {
   findEngines,
@@ -17,6 +21,7 @@ import {
   type Kind,
 } from "./engine.js";
 
+import type { Password } from "./rotate.js";
 import { keyFiles, type Settings } from "./settings.js";
 
 export const SERVICES = ["postgres", "redis", "api", "web"] as const;
@@ -433,8 +438,15 @@ export function checkSource(name: string, path: string, uid: number) {
   if (wrong) throw new StackError(`${name} (${path}) ${wrong}.`);
 }
 
-/** The owner's name and the database's, from the URL files. No password is ever shown. */
-export function database(env: NodeJS.ProcessEnv, home: string) {
+/**
+ * The names of both roles and of the database, from the URL files. Each password must be the one in
+ * its own file too, unless a rotation is about to give them a new one. No password is ever shown.
+ */
+export function database(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  { rotating = false } = {},
+) {
   const files = keyFiles(env, home);
   const read = (file: string, passwordFile: string) => {
     let url;
@@ -457,9 +469,12 @@ export function database(env: NodeJS.ProcessEnv, home: string) {
       throw new StackError(
         `${file} (${files[file]}) must name this machine (127.0.0.1): up runs its own Postgres.`,
       );
-    if (url.password !== readSecretFile(passwordFile, files[passwordFile]!))
+    if (
+      !rotating &&
+      url.password !== readSecretFile(passwordFile, files[passwordFile]!)
+    )
       throw new StackError(
-        `The password in ${file} is not the one in ${passwordFile}. No password was changed. Put the right one in both files (${dirname(files[file]!)}).`,
+        `The password in ${file} is not the one in ${passwordFile}. Neither was changed. Put the right one in both files (${dirname(files[file]!)}), or set a new one: ${consentCommand(`setup --rotate ${passwordFile}`, { packaged: true, env, home })}`,
       );
     return url;
   };
@@ -469,7 +484,7 @@ export function database(env: NodeJS.ProcessEnv, home: string) {
     throw new StackError(
       "database.url and migration-database.url must name the same database and two different users.",
     );
-  return { owner: owner.user, name: owner.name };
+  return { owner: owner.user, app: app.user, name: owner.name };
 }
 
 /**
@@ -652,6 +667,8 @@ export interface Program {
   find?: typeof findEngines;
   uid?: number;
   gid?: number;
+  /** `setup --rotate <name>`: one of the three passwords gets a new value on the way. */
+  rotate?: Password;
   /** Only for the unit tests: where the lock is. */
   locks?: string;
 }

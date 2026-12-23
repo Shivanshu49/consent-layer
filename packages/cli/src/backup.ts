@@ -264,7 +264,7 @@ async function startServer(
 
 /** Asks Postgres for the database itself: after a first start that was cut off it has none. */
 export const LISTENS = "pg_isready -q -h 127.0.0.1";
-const PSQL =
+export const PSQL =
   'psql -X -q -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"';
 export const QUERY = `${PSQL} -c "select 1"`;
 export const DATABASE_READY = `${LISTENS} && ${QUERY}`;
@@ -298,7 +298,8 @@ async function pipe(
     );
 }
 
-const fsync = (path: string) => {
+/** So that what comes next cannot be on the disk without it, also after a power cut. */
+export const fsync = (path: string) => {
   const fd = openSync(path, "r");
   try {
     fsyncSync(fd);
@@ -309,7 +310,7 @@ const fsync = (path: string) => {
 
 /**
  * Makes a backup and checks it: from the server `source`, which only `up` may use now, else from a
- * copy of the volume, which no server may use. `check` then runs against the copy. Returns where the
+ * copy of the volume, which no server may use. `check` then runs against that server. Returns where the
  * backup is, and the volume's `control` from before it.
  */
 export async function backUp(
@@ -323,7 +324,7 @@ export async function backUp(
     print,
   }: {
     source?: string;
-    check?: () => Promise<void>;
+    check?: (id: string) => Promise<void>;
     signal: AbortSignal;
     print: (line: string) => void;
   },
@@ -334,7 +335,7 @@ export async function backUp(
   let path;
   try {
     const from = source ?? (await startCopy(engine, plan, signal));
-    await check?.();
+    await check?.(from);
     signal.throwIfAborted();
     path = await dump(engine, plan, from, keys, signal, print);
   } catch (error) {

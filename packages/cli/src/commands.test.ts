@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -112,12 +113,17 @@ it("runs from the installed path", async () => {
   copyFileSync(import.meta.filename, fixed);
   expect(await run(["hook", "install"], fixed)).toBe(1);
   expect(output).toEqual(["Run this command in an interactive terminal."]);
-  // Postgres would keep the old one.
-  for (const name of ["postgres.password", "postgres-app.password"]) {
+  // The servers have these too, so it needs them: never only a new file.
+  for (const name of [
+    "postgres.password",
+    "postgres-app.password",
+    "redis.password",
+  ]) {
+    // prettier-ignore
     output = [];
     expect(await run(["setup", "--rotate", name], fixed)).toBe(1);
-    expect(output).toEqual([
-      "This version cannot change a Postgres password yet. Nothing was changed.",
-    ]);
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain("no container images");
+    expect(existsSync(join(dirname(dirname(fixed)), name))).toBe(false);
   }
 });
