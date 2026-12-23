@@ -1,5 +1,6 @@
 # What the two images are built from (apps/api/Dockerfile, apps/web/Dockerfile), and nothing else:
-# no key, .env file, git history, test or build of yours is ever sent to the engine.
+# no .env file, git history, test or build of yours is sent to the engine, and no file named like a
+# key. The two folders below are copied into an image, so their files are listed.
 *
 !LICENSE
 !package.json
@@ -10,6 +11,15 @@
 !apps/web/
 !packages/core/
 !packages/cli/notices.ts
+
+apps/web/public/*
+!apps/web/public/icon-*.png
+!apps/web/public/sw.js
+apps/api/drizzle/*
+!apps/api/drizzle/*.sql
+!apps/api/drizzle/meta/
+apps/api/drizzle/meta/*
+!apps/api/drizzle/meta/_journal.json
 
 **/node_modules
 **/dist

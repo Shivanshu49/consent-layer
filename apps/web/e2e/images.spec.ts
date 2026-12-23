@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -18,6 +18,7 @@ import { raw, test } from "./helpers";
 import {
   API_FILES,
   ARCH,
+  ENGINE,
   INSIDE,
   containerArgs,
   engine,
@@ -31,10 +32,28 @@ const IMAGES = process.env.E2E_IMAGES === "1";
 const NAMES = ["api", "web"] as const;
 const ARCHES = ["amd64", "arm64"] as const;
 const NODE = "nodejs/bin/node";
+const MIGRATIONS = join(import.meta.dirname, "..", "..", "api", "drizzle");
+
+/** The API's /health, over a connection of its own: a kept one can have ended while an engine command ran. */
+const health = (host?: string) =>
+  new Promise<{ status: number; body: string }>((resolve, reject) =>
+    get(
+      `${process.env.E2E_API_URL}/health`,
+      { agent: false, headers: host ? { host } : {} },
+      (res) => {
+        let body = "";
+        res.on("data", (chunk) => (body += String(chunk)));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    ).on("error", reject),
+  );
 
 test.describe("our images", () => {
   test.skip(!IMAGES, "needs pnpm test:images");
-  const work = mkdtempSync(join(tmpdir(), "consent-image-files-"));
+  let work: string;
+  test.beforeAll(() => {
+    work = mkdtempSync(join(tmpdir(), "consent-image-files-"));
+  });
   test.afterAll(() => rmSync(work, { recursive: true, force: true }));
 
   /** Every layer of an image as a tar file, and its configuration. */
@@ -154,14 +173,28 @@ test.describe("our images", () => {
         );
         if (name === "api") {
           expect(packages.size).toBe(0);
-          expect(ours.filter((file) => file.includes("/dist/")).sort()).toEqual(
+          const { entries } = JSON.parse(
+            readFileSync(join(MIGRATIONS, "meta", "_journal.json"), "utf8"),
+          ) as { entries: { tag: string }[] };
+          expect(ours.sort()).toEqual(
             [
+              "app/LICENSE",
+              "app/THIRD-PARTY-NOTICES.txt",
               "app/dist/consent-migrate.mjs",
               "app/dist/main.mjs",
               "app/dist/protected-checks.mjs",
-            ],
+              "app/drizzle/meta/_journal.json",
+              ...entries.map(({ tag }) => `app/drizzle/${tag}.sql`),
+            ].sort(),
           );
         } else {
+          expect(
+            ours.filter((file) => file.includes("/public/")).sort(),
+          ).toEqual(
+            ["icon-192.png", "icon-512.png", "sw.js"].map(
+              (file) => `app/apps/web/public/${file}`,
+            ),
+          );
           expect([...packages].sort()).toEqual([
             "@next/env",
             "@opentelemetry/api",
@@ -238,8 +271,7 @@ test.describe("our images", () => {
       expect(command.join(" ")).not.toMatch(/env|key|token|authorization/i);
       expect(engine("exec", `${network}-${name}`, ...command)).toBe("");
     }
-    const health = await fetch(`${process.env.E2E_API_URL}/health`);
-    expect(await health.json()).toEqual({ status: "ok" });
+    expect(JSON.parse((await health()).body)).toEqual({ status: "ok" });
   });
 
   test("both run without root, capabilities or anywhere to write", () => {
@@ -263,18 +295,7 @@ test.describe("our images", () => {
   });
 
   test("the API takes the app's container name as a host, and no other", async () => {
-    const status = (host: string) =>
-      new Promise<number>((resolve, reject) =>
-        get(
-          `${process.env.E2E_API_URL}/health`,
-          { headers: { host } },
-          (res) => {
-            res.resume();
-            resolve(res.statusCode ?? 0);
-          },
-        ).on("error", reject),
-      );
-    expect(await status("consent-layer-api:3001")).toBe(200);
+    expect((await health("consent-layer-api:3001")).status).toBe(200);
     for (const host of [
       "consent-layer-api",
       "consent-layer-api:3000",
@@ -282,13 +303,20 @@ test.describe("our images", () => {
       "consent-layer-web:3000",
       "evil.com",
     ])
-      expect(await status(host), host).toBe(421);
+      expect((await health(host)).status, host).toBe(421);
   });
 
   test("no request gets past the proxy with a key that Next puts in every build", async () => {
     // Next compares these with the key in its files. One that matches skips proxy.ts, so there
     // is no Host check and no CSP, and with the second header the server runs out of memory.
-    const keys = ["", "0", "0".repeat(32), "false", "null", "undefined"];
+    const inImage = engine(
+      "exec",
+      `${process.env.E2E_NETWORK}-web`,
+      "/nodejs/bin/node",
+      "-p",
+      'require("/app/apps/web/.next/prerender-manifest.json").preview.previewModeId',
+    );
+    const keys = [inImage, "", "0", "0".repeat(32), "null", "undefined"];
     for (const key of keys)
       for (const headers of [
         { "x-prerender-revalidate": key },
@@ -309,6 +337,51 @@ test.describe("our images", () => {
         const foreign = await raw("/sign-in", { ...headers, host: "evil.com" });
         expect(foreign.status, what).toBe(421);
       }
+  });
+
+  test("/_next/image, which skips the proxy, answers 404", async () => {
+    // It must not log an error with a path in the image either: global-setup.ts reads the logs.
+    for (const path of [
+      "/_next/image",
+      "/_next/image?url=%2Ficon-192.png&w=64&q=75",
+    ])
+      // prettier-ignore
+      expect((await raw(path)).status, path).toBe(404);
+  });
+
+  test("the app without its key: 503, unhealthy, and what to run on your machine", async () => {
+    const name = `${process.env.E2E_NETWORK}-web-no-key`;
+    const none = mkdtempSync(join(work, "keys-"));
+    engine("run", "-d", `--name=${name}`, ...containerArgs(none, []), imageName("web")); // prettier-ignore
+    try {
+      const inside = (code: string) =>
+        engine("exec", name, "/nodejs/bin/node", "-e", code);
+      await expect(() =>
+        inside('fetch("http://127.0.0.1:3000/sw.js").then(() => {})'),
+      ).toPass({ timeout: 20_000 });
+      for (const path of ["/", "/api/actions"]) {
+        const reply = inside(
+          `fetch("http://127.0.0.1:3000${path}").then(async (r) => console.log(r.status, await r.text()))`,
+        );
+        expect(reply).toContain("503 ");
+        expect(reply).toContain(
+          "Run ~/.config/consent-layer/bin/consent-layer doctor.",
+        );
+        expect(reply).not.toMatch(INSIDE);
+      }
+      const { config } = JSON.parse(unpack(imageName("web")).config) as Config;
+      const [, ...command] = config.Healthcheck.Test;
+      expect(() => engine("exec", name, ...command)).toThrow();
+      const { stdout, stderr } = spawnSync(ENGINE, ["logs", name], {
+        encoding: "utf8",
+      });
+      expect(stdout + stderr).toContain(
+        "forwarder.key is missing. Run ~/.config/consent-layer/bin/consent-layer setup.",
+      );
+      expect(stdout + stderr).not.toMatch(INSIDE);
+    } finally {
+      engine("rm", "-f", name);
+    }
   });
 
   test("when they cannot start, they say why in words for your machine", () => {
@@ -363,6 +436,7 @@ test.describe("our images", () => {
       ),
       ["a readable key", start("api", (keys) => chmodSync(join(keys, "audit.key"), 0o644)), "readable by other users; run chmod 600 audit.key"], // prettier-ignore
       ["a weak key", start("api", write("data.key", "AAAA")), "must be 32 bytes"], // prettier-ignore
+      ["a push key that is no P-256 key", start("api", write("vapid.key", Buffer.alloc(32, 255).toString("base64"))), "consent-layer setup --rotate vapid.key"], // prettier-ignore
       ["a pasted key", start("api", nothing, { CONSENT_AUDIT_KEY_FILE: pasted }), "CONSENT_AUDIT_KEY_FILE must be the full path"], // prettier-ignore
       ["the approver's key", start("api", nothing, { CONSENT_APPROVER_SECRET: pasted }), "CONSENT_APPROVER_SECRET"], // prettier-ignore
       ["the owner's URL", start("api", nothing, {}, [...API_FILES, "migration-database.url"]), "migration"], // prettier-ignore

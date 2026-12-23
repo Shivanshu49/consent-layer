@@ -17,7 +17,7 @@ const DEFAULT_COMMAND = "~/.config/consent-layer/bin/consent-layer";
 /** A path as core's shellPath writes it, plain or in single quotes: people paste it into a shell. */
 const PLAIN = /^~?\/(?:[\w@%+=:,.-]+\/)*consent-layer\/bin\/consent-layer$/;
 const QUOTED =
-  /^'\/(?:[^'\p{Cc}]|'\\'')*\/consent-layer\/bin\/consent-layer'$/u;
+  /^'\/(?:[^'\p{Cc}\p{Cf}]|'\\'')*\/consent-layer\/bin\/consent-layer'$/u;
 
 /**
  * The installed command on your machine, as a message in a container names it: the container cannot

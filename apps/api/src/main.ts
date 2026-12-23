@@ -4,15 +4,16 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { createApi } from "./app.module.js";
 import { loadEnv } from "./env.js";
 
-/** Why the API cannot start, on one line: no stack, which names files you cannot open in a container. */
+/** Why the API cannot start. In our image on one line, without the stack: it names files in there. */
 const stop = (err: unknown): never => {
+  if (process.env.CONSENT_CONTAINER === undefined) throw err;
   const reason = (
     err instanceof DrizzleQueryError ? err.cause : err
   ) as NodeJS.ErrnoException;
   // Node gives a refused connection a code and no message.
-  console.error(
-    `The API did not start: ${forTerminal(reason.message || (reason.code ?? "unknown error"), 600)}`,
-  );
+  const text = reason.message || (reason.code ?? "unknown error");
+  const line = text.split("\n").map((part) => part.trim());
+  console.error(`The API did not start: ${forTerminal(line.join(" "), 600)}`);
   process.exit(1);
 };
 

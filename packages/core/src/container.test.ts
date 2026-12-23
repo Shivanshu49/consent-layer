@@ -72,6 +72,8 @@ describe("messages in our container images", () => {
       "/a b/consent-layer/bin/consent-layer",
       "'/a'; x '/consent-layer/bin/consent-layer'",
       "'/a\nb/consent-layer/bin/consent-layer'",
+      "'/a \u202eb/consent-layer/bin/consent-layer'",
+      "'/a \u200bb/consent-layer/bin/consent-layer'",
       "/x/consent-layer/bin/consent-layer\n",
       "/x/consent-layer/bin/consent-layer x",
     ])

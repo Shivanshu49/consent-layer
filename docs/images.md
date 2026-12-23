@@ -14,11 +14,13 @@ With Podman, add `--format docker`. Without it, the image has no health check.
 
 `pnpm test:images` runs the whole browser suite against the images: sign-in, pairing, approvals, the content security policy, the service worker and push messages. It also checks what is inside them. It needs the same setup as the [end-to-end tests](../CONTRIBUTING.md#end-to-end-tests), and uses its own containers, network, ports and keys.
 
-|                                | API    | Approvals app |
-| ------------------------------ | ------ | ------------- |
-| Size (amd64, not compressed)   | 166 MB | 177 MB        |
-| Of that, the base with Node.js | 156 MB | 156 MB        |
-| Of that, our files             | 10 MB  | 21 MB         |
+| Not compressed | API    | Approvals app |
+| -------------- | ------ | ------------- |
+| amd64          | 166 MB | 177 MB        |
+| arm64          | 173 MB | 184 MB        |
+| Of that, ours  | 10 MB  | 20 MB         |
+
+The rest is the base, mostly Node.js itself.
 
 ## What is inside
 
@@ -29,7 +31,7 @@ Both use a [distroless](https://github.com/GoogleContainerTools/distroless) Node
 
 There is no source code, source map, test, `.env` file, git history, development package or compiled add-on. Our files are the same for amd64 and arm64. Only the base differs.
 
-**No secret is in an image.** [`.dockerignore`](../.dockerignore) lists what a build may read, so your keys and `.env` files are never sent to the engine. There are no build arguments. The test puts fake secrets into the build folder and the build's environment, then looks for them in every layer, label and variable.
+**No secret is in an image.** [`.dockerignore`](../.dockerignore) lists what a build may read: no `.env` file, and no file named like a key. If you save a key in the repo folder under another name, it can reach the build stage on your machine, but not the image: an image holds only the built code and the files that a list names. There are no build arguments. The test puts fake secrets into the build folder and the build's environment, then looks for them in every layer, label and variable.
 
 **Next's own build keys are removed.** `next build` puts a random "preview" key into its output. A request that carries this key skips the app's proxy (no Host check, no content security policy), and one such request can use up the server's memory. In a public image everyone can read that key, so [`apps/web/image.ts`](../apps/web/image.ts) replaces it with `false`, which no request can match.
 

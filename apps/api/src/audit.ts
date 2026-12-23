@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Logger } from "@nestjs/common";
-import { canonicalJson, fileReason } from "@consent-layer/core";
+import { canonicalJson, fileReason, shownPath } from "@consent-layer/core";
 import { and, asc, desc, eq, gt, gte, lte, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import { type Db, auditCheckpoints, auditEvents } from "./db.js";
@@ -247,7 +247,7 @@ export class AuditLog {
       await appendFile(this.anchorFile, line, { mode: 0o600, flag: "a" });
     } catch (err) {
       this.logger.error(
-        `Checkpoint at seq ${c.seq} not written to the anchor file: ${fileReason(err)}`,
+        `Checkpoint at seq ${c.seq} not written to the anchor file ${shownPath(this.anchorFile)}: ${fileReason(err)}`,
       );
     }
   }

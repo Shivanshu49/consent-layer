@@ -41,7 +41,10 @@ export const ProposeRequestSchema = z.strictObject({
   kill_switch: z.boolean(),
   // No policies or limits: the API decides with its own revision (P1.4b). A proposal that still
   // carries them is rejected (strict object).
-  /** Checked where the files are: the API runs on the gateway's machine (loopback). */
+  /**
+   * The gateway's protected paths. The API checks them too, but in its container it cannot see your
+   * links: there only the gateway's own check on your machine finds one (gateway localRefusal).
+   */
   protected_paths: ProtectedPathsSchema,
   /**
    * The gateway's own rules want the user to look (a value its file deny policies cannot read):

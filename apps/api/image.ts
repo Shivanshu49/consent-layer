@@ -1,4 +1,4 @@
-import { cpSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { notices, packageFolders } from "../../packages/cli/notices.ts";
@@ -39,11 +39,13 @@ const { metafile } = await build({
     js: 'import { createRequire as nodeRequire } from "node:module"; const require = nodeRequire(import.meta.url), __filename = import.meta.filename, __dirname = import.meta.dirname;',
   },
 });
-// The migrations, without drizzle-kit's snapshots.
-cpSync("drizzle", join(out, "drizzle"), {
-  recursive: true,
-  filter: (path) => !path.endsWith("_snapshot.json"),
-});
+// The migrations that the journal names, and nothing else that is in that folder.
+const JOURNAL = "drizzle/meta/_journal.json";
+const { entries } = JSON.parse(readFileSync(JOURNAL, "utf8")) as {
+  entries: { tag: string }[];
+};
+for (const file of [JOURNAL, ...entries.map(({ tag }) => `drizzle/${tag}.sql`)])
+  cpSync(file, join(out, file));
 cpSync("../../LICENSE", join(out, "LICENSE"));
 writeFileSync(
   join(out, "THIRD-PARTY-NOTICES.txt"),

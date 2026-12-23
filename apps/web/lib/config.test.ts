@@ -76,7 +76,7 @@ describe("loadConfig", () => {
       expect(
         () => loadConfig(env({ ...container, CONSENT_API_URL: url })),
         url,
-      ).toThrow("CONSENT_API_URL");
+      ).toThrow("CONSENT_API_URL must be http://consent-layer-api:3001: unset");
     for (const value of ["", "0", "true"])
       expect(() => loadConfig(env({ CONSENT_CONTAINER: value }))).toThrow(
         "CONSENT_CONTAINER",

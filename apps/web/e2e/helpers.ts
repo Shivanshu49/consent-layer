@@ -127,9 +127,11 @@ export function raw(
         let body = "";
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => (body += chunk));
-        res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, headers: res.headers, body }),
-        );
+        res.on("end", () => {
+          const inside = process.env.E2E_IMAGES === "1" && INSIDE.exec(body);
+          if (inside) reject(new Error(`${path} answers with ${inside[0]}`));
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
+        });
       },
     );
     req.on("error", reject);

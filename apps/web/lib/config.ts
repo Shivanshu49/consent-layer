@@ -49,7 +49,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       : ApiUrl.safeParse(url);
   if (!apiUrl.success)
     throw new Error(
-      apiUrl.error.issues[0]?.message ?? "CONSENT_API_URL is invalid",
+      container
+        ? `CONSENT_API_URL must be ${CONTAINER_API}: unset it`
+        : (apiUrl.error.issues[0]?.message ?? "CONSENT_API_URL is invalid"),
     );
   if (env.CONSENT_FORWARDER_SECRET !== undefined)
     throw new Error(
