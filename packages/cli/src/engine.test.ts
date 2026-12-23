@@ -169,6 +169,8 @@ esac`,
     rmSync(join(dir, "bin", "podman"));
     const none = await findEngines({ ...env, PATH: join(dir, "bin") });
     expect(() => pick(none)).toThrow("Install Docker or Podman");
+    // Never this machine's own.
+    program("podman", "exit 127");
     docker(`unix://${dir}/none`);
     const stopped = await findEngines(env);
     expect(() => pick(stopped, "docker")).toThrow("Docker is not running");

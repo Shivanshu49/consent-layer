@@ -73,6 +73,8 @@ it("up runs from anywhere, but not on Windows or from a build without images", a
   expect(output).toEqual([
     "up is not supported on Windows yet. No files changed.",
   ]);
+  // It asks for your user id first, which Windows does not have.
+  if (process.platform === "win32") return;
   expect(await run(["up"])).toBe(1);
   expect(output.at(-1)).toContain("no container images");
 });
