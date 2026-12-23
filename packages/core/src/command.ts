@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { hostCommand } from "./container.js";
 import { keyDirectory } from "./secrets.js";
 
 /** Defined only in the npm package (packages/cli/build.ts). */
@@ -27,7 +28,7 @@ function shellPath(path: string, home: string): string {
 /**
  * How you run a Consent Layer command here, for every message that names one:
  * `pnpm consent:approve <id>` in a checkout (`up` and `down` are `pnpm infra:up` and `infra:down`),
- * `~/.config/consent-layer/bin/consent-layer approve <id>` from the npm package.
+ * `~/.config/consent-layer/bin/consent-layer approve <id>` from the npm package and our images.
  */
 export function consentCommand(
   command: string,
@@ -37,6 +38,7 @@ export function consentCommand(
     home = homedir(),
   }: { packaged?: boolean; env?: NodeJS.ProcessEnv; home?: string } = {},
 ): string {
+  if (env.CONSENT_CONTAINER === "1") return `${hostCommand(env)} ${command}`;
   if (packaged)
     return `${shellPath(installedCommand(env, home), home)} ${command}`;
   return `pnpm ${/^(?:up|down)\b/.test(command) ? "infra" : "consent"}:${command}`;

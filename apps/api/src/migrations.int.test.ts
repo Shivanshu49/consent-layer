@@ -537,11 +537,22 @@ describe("the API in a container", () => {
       expect((await t.approve(held.id)).status).toBe(200);
       expect(await t.claimAll()).toEqual([held.id]);
       expect(await t.audit.verify()).toMatchObject({ valid: true });
-      // The same API on a database nobody migrated.
-      const empty = runtime(await freshDatabase());
-      await expect(createApi({ ...t.env, databaseUrl: empty })).rejects.toThrow(
-        /needs a migration/,
+      // The same API on a database nobody migrated: it changes nothing there.
+      const owner = await freshDatabase();
+      const tables = () =>
+        admin("select 1 from pg_tables where tablename = 'actions'", owner);
+      const empty = { ...t.env, databaseUrl: runtime(owner) };
+      await expect(createApi(empty)).rejects.toThrow(/needs a migration/);
+      expect(await tables()).toHaveLength(0);
+      // Without the setting the API migrates by itself, as in a checkout.
+      const { container, ...outside } = empty;
+      expect(container).toBe(true);
+      const api = await createApi(
+        { ...outside, migrationDatabaseUrl: owner.toString() },
+        { logLevels: [] },
       );
+      await api.close();
+      expect(await tables()).toHaveLength(1);
     } finally {
       await t.close();
     }

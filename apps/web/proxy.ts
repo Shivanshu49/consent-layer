@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { signServiceToken } from "@consent-layer/core/secrets";
 import { matchWebOrigin } from "@consent-layer/core/web-origins";
 import { type NextRequest, NextResponse } from "next/server";
+import { command } from "./lib/command";
 import { type Config, loadConfig } from "./lib/config";
 import {
   MAX_BODY,
@@ -10,8 +11,7 @@ import {
   securityHeaders,
 } from "./lib/security";
 
-const NOT_CONFIGURED =
-  "The approvals app is not configured. Run pnpm consent:doctor.";
+const NOT_CONFIGURED = `The approvals app is not configured. Run ${command("doctor")}.`;
 
 const reply = (status: number, message: string, https = false) =>
   withHeaders(NextResponse.json({ message }, { status }), https);

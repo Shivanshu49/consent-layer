@@ -10,12 +10,14 @@ import {
   credentialFile,
   fileId,
   forwarderSecretFile,
+  inContainer,
   loadServiceSecret,
   parseKey,
   parseWebOrigins,
   readKeyFile,
   readSecretFile,
   sessionSecretFile,
+  shownPath,
   vapidKeyFile,
   consentCommand,
 } from "@consent-layer/core";
@@ -38,8 +40,8 @@ const EnvSchema = z.object({
   /** Where Redis is, without its password (that is in its own file). */
   REDIS_URL: Url(/^rediss?$/),
   API_PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
-  /** Loopback by default: approval endpoints must not be reachable from the network. */
-  API_HOST: z.string().min(1).default("127.0.0.1"),
+  /** Loopback by default (loadEnv): approval endpoints must not be reachable from the network. */
+  API_HOST: z.string().min(1).optional(),
   /** Agreed default: an unanswered ASK expires after an hour. */
   ASK_EXPIRY_SEC: Seconds(60, 7 * 86_400, 3600),
   /** How long a gateway has to run an action and report back before it is marked failed. */
@@ -81,7 +83,7 @@ export interface ApiEnv {
   /** The passkey relying party: the web origins' shared hostname. */
   rpId: string;
   migrationDatabaseUrl?: string;
-  /** Runs in our container (CONSENT_CONTAINER=1): the migration step migrates, never the API. */
+  /** Runs in our container (CONSENT_CONTAINER): the migration step migrates, never the API. */
   container?: true;
   askExpiryMs: number;
   leaseMs: number;
@@ -111,7 +113,7 @@ function credential(
   if (env[envName] !== undefined) {
     if (env[DEV_SECRETS_FLAG] !== "1")
       throw new Error(
-        `${envName} is set in the environment, where an agent may read it. Put it in a chmod 600 file (${variable}, default ${file}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+        `${envName} is set in the environment, where an agent may read it. Put it in a chmod 600 file (${variable}, default ${shownPath(file, env)}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
       );
     warnings.push(
       `${envName} is read from the environment (${DEV_SECRETS_FLAG}=1): for development only, an agent that can read the environment can read it too.`,
@@ -127,19 +129,6 @@ function postgresUrl(name: string, value: string): string {
   if (!Url(/^postgres(ql)?$/).safeParse(value).success)
     throw new Error(`${name} must be a postgres:// URL`);
   return value;
-}
-
-/**
- * CONSENT_CONTAINER=1: set by the Dockerfiles of our own images and nothing else (no host command,
- * `.env.example` or instruction). Without it the API uses both database URLs as they are written.
- */
-function inContainer(env: NodeJS.ProcessEnv): boolean {
-  const value = env.CONSENT_CONTAINER;
-  if (value !== undefined && value !== "1")
-    throw new Error(
-      "CONSENT_CONTAINER is only for Consent Layer's own container images: unset it",
-    );
-  return value === "1";
 }
 
 /** Postgres on the containers' own network. */
@@ -219,7 +208,7 @@ function redisUrl(
   if (redis.username || redis.password) {
     if (env[DEV_SECRETS_FLAG] !== "1")
       throw new Error(
-        `REDIS_URL has credentials in it, where an agent may read them. Put the password in a chmod 600 file (${variable}, default ${file}) and leave it out of REDIS_URL, or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+        `REDIS_URL has credentials in it, where an agent may read them. Put the password in a chmod 600 file (${variable}, default ${shownPath(file, env)}) and leave it out of REDIS_URL, or set ${DEV_SECRETS_FLAG}=1 for development only.`,
       );
     if (!redis.password)
       throw new Error("REDIS_URL has a user but no password");
@@ -294,7 +283,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
   // Before either is opened: a link would hand the API the private key.
   if (id !== undefined && id === fileId(secretFile))
     throw new Error(
-      `approver.pub (${approverFile}) is the same file as approver.key (${secretFile}). Keep approver.key, give approver.pub its own path or remove that link, then run ${consentCommand("setup")}.`,
+      `approver.pub (${shownPath(approverFile, env)}) is the same file as approver.key (${shownPath(secretFile, env)}). Keep approver.key, give approver.pub its own path or remove that link, then run ${consentCommand("setup")}.`,
     );
   let approverText: string;
   try {
@@ -383,7 +372,8 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     databaseUrl,
     redisUrl: redis,
     port: API_PORT,
-    host: API_HOST,
+    // In our container only its published port is reachable, and that is bound to 127.0.0.1.
+    host: API_HOST ?? (container ? "0.0.0.0" : "127.0.0.1"),
     dataKey,
     serviceSecret,
     approverPublicKey: approverPublic,

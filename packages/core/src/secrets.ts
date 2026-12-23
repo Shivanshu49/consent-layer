@@ -10,7 +10,7 @@ import {
 } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
 import { tokenize } from "./manifest.js";
@@ -345,7 +345,7 @@ export function loadServiceSecret(
     };
   if (env[DEV_SECRETS_FLAG] !== "1")
     throw new Error(
-      `CONSENT_SERVICE_SECRET is set in the environment, where an agent may read it. Put it in a chmod 600 file (CONSENT_SERVICE_SECRET_FILE, default ${serviceSecretFile(env, home)}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
+      `CONSENT_SERVICE_SECRET is set in the environment, where an agent may read it. Put it in a chmod 600 file (CONSENT_SERVICE_SECRET_FILE, default ${shownPath(serviceSecretFile(env, home), env)}), or set ${DEV_SECRETS_FLAG}=1 for development only.`,
     );
   return {
     secret: parseKey("CONSENT_SERVICE_SECRET", env.CONSENT_SERVICE_SECRET),
@@ -359,6 +359,22 @@ export function loadServiceSecret(
  */
 export function readKeyFile(name: string, path: string): Buffer {
   return parseKey(name, readSecretFile(name, path));
+}
+
+/**
+ * How a message names a file: its path. In a container just its name, because the path there is
+ * not where it is on your machine (each file is mounted by itself).
+ */
+export const shownPath = (
+  path: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string => (env.CONSENT_CONTAINER === "1" ? basename(path) : path);
+
+/** A file error's reason without the path that Node adds: `ENOENT: no such file or directory`. */
+export function fileReason(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const { syscall } = err as NodeJS.ErrnoException;
+  return syscall ? err.message.split(`, ${syscall}`, 1)[0]! : err.message;
 }
 
 /** Device and inode: the same file under any name, link or letter case. Never opens it. */
@@ -381,11 +397,11 @@ export function readSecretFile(
   path: string,
   uid: number | undefined = process.getuid?.(),
 ): string {
+  const shown = shownPath(path);
   const cannotRead = (err: unknown) =>
-    new Error(
-      `${name}: cannot read ${path} (${err instanceof Error ? err.message : String(err)})`,
-      { cause: err },
-    );
+    new Error(`${name}: cannot read ${shown} (${fileReason(err)})`, {
+      cause: err,
+    });
   let mode: number;
   let owner: number;
   try {
@@ -397,11 +413,11 @@ export function readSecretFile(
   }
   if (uid !== undefined && owner !== uid)
     throw new Error(
-      `${name}: ${path} is owned by uid ${owner}, not you (uid ${uid}); chown it to yourself`,
+      `${name}: ${shown} is owned by uid ${owner}, not you (uid ${uid}); chown it to yourself`,
     );
   if (process.platform !== "win32" && (mode & 0o077) !== 0)
     throw new Error(
-      `${name}: ${path} is readable by other users; run chmod 600 ${path}`,
+      `${name}: ${shown} is readable by other users; run chmod 600 ${shown}`,
     );
   let value: string;
   try {
@@ -409,7 +425,7 @@ export function readSecretFile(
   } catch (err) {
     throw cannotRead(err);
   }
-  if (!value) throw new Error(`${name}: ${path} is empty`);
+  if (!value) throw new Error(`${name}: ${shown} is empty`);
   return value;
 }
 

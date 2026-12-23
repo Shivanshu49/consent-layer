@@ -1,5 +1,6 @@
 "use client";
 
+import { command } from "../../../../lib/command";
 import {
   describeAction,
   describeHeader,
@@ -402,7 +403,7 @@ function RePair() {
       <h2 id="repair-heading">Re-pair this phone</h2>
       <p>
         Open the action on your paired phone. To pair this phone again, run{" "}
-        <code>pnpm consent:enroll --phone</code> in your terminal and scan the
+        <code>{command("enroll --phone")}</code> in your terminal and scan the
         code.
       </p>
     </section>

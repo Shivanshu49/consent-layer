@@ -239,7 +239,14 @@ export async function createApi(
   const authHandler = toNodeHandler(auth);
   // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
   app.use(requestLog());
-  app.use(authMiddleware(authHandler, env.webOrigins, env.forwarderSecret));
+  app.use(
+    authMiddleware(
+      authHandler,
+      env.webOrigins,
+      env.forwarderSecret,
+      env.container,
+    ),
+  );
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
   app.useBodyParser("json", { limit: "5mb" });
   app.use(bodyErrorHandler);
