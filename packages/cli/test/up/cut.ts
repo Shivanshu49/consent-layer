@@ -110,16 +110,18 @@ export const shard = () =>
 
 /**
  * This machine can have Docker's command and no Docker that runs. `delete-data` rightly refuses that.
- * Then the tests get a `docker` that says it is Podman, as podman-docker does.
+ * Then the tests get a `docker` that says it is Podman, as podman-docker does. Returns how to undo it.
  */
-export function withoutStoppedDocker() {
+export function withoutStoppedDocker(): () => void {
   // With the command's environment: yours can point `docker` to Podman.
   const server = spawnSync("docker", ["version"], { env });
-  if (KIND !== "podman" || server.status === 0) return;
+  if (KIND !== "podman" || server.status === 0) return () => {};
   const dir = join(home, "no-docker");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "docker"), "#!/bin/sh\necho podman\n", { mode: 0o755 }); // prettier-ignore
-  env.PATH = `${dir}:${env.PATH}`;
+  const path = env.PATH;
+  env.PATH = `${dir}:${path}`;
+  return () => (env.PATH = path);
 }
 
 export const PASSWORDS = {

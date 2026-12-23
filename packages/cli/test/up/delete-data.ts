@@ -117,7 +117,7 @@ void alone(
         engine(how, ...(how === "run" ? ["--detach"] : []), `--name=${other}`, "--network=none", `--mount=${mount}`, "--entrypoint=sleep", image, "600"); // prettier-ignore
         const before = ids();
         const it = await cut(WORDS, 0, "delete-data");
-        engine("rm", "-f", other);
+        engine("rm", "-f", "-v", other);
         assert.equal(it.code, 1, it.out);
         assert.ok(it.out.includes(`The container ${other} in `), it.out);
         assert.doesNotMatch(it.out, /Type "/);

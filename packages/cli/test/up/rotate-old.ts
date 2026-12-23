@@ -97,20 +97,23 @@ void step("each password on the database that was taken over", async () => {
 void step(
   "delete-data: not while v0.1.0 has the data, and only this data",
   async () => {
-    withoutStoppedDocker();
     assert.equal((await cl("down")).code, 0);
     const old = await infraUp();
     assert.equal(old.code, 0, old.out);
+    const undo = withoutStoppedDocker();
     const refused = await cut("delete data", 0, "delete-data");
     assert.equal(refused.code, 1, refused.out);
     assert.match(refused.out, /uses Consent Layer's data .*\(or pnpm infra:down in its checkout\)/); // prettier-ignore
     assert.deepEqual(refused.did, []);
+    undo();
     const gone = await infraDown();
     assert.equal(gone.code, 0, gone.out);
 
     const pristine = [`${PGDATA}-pristine`, `${REDISDATA}-pristine`];
     const others = pristine.map(contents);
+    const again = withoutStoppedDocker();
     const it = await cut("delete data", 0, "delete-data");
+    again();
     assert.equal(it.code, 0, it.out);
     for (const name of [PGDATA, REDISDATA])
       assert.ok(
@@ -137,7 +140,7 @@ void step(
 
 /** Where a kill leaves different things behind, and how the one that finishes finds them. */
 const POINTS: [string, RegExp][] = [
-  ["it has begun", /linkSync .*\.next/],
+  ["it has begun", /renameSync .*\.next$/],
   ["Postgres has it", /exec --interactive .*/],
   ["the URL has it", /renameSync .*database\.url$/],
   ["both files have it", /renameSync .*\.password$/],
