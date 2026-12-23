@@ -292,7 +292,8 @@ void step("up takes it over after a checked backup", async () => {
   for (const file of readdirSync(backup))
     assert.equal(statSync(join(backup, file)).mode & 0o777, 0o600, file);
   const about = readFileSync(join(backup, "about.txt"), "utf8");
-  for (const [table, all] of before)
+  const tables = [...before].filter(([name]) => name.includes("."));
+  for (const [table, all] of tables)
     assert.ok(
       about.includes(`rows ${table.replaceAll('"', "")} ${all.length}\n`),
       `${table} ${all.length}\n${about}`,

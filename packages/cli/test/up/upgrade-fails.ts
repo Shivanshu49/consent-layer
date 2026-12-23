@@ -96,7 +96,7 @@ void step(
     const log = join(keys(), "audit-checkpoints.log");
     const moved = join(home, "moved.log");
     renameSync(log, moved);
-    const up = await takeOver();
+    const up = await typed(`${TAKE_OVER}\nno`, process.execPath, [unpacked(), "up", "--engine", KIND]); // prettier-ignore
     assert.equal(up.code, 1, up.out);
     assert.match(up.out, /The database has audit checkpoints, but .* is empty/);
     assert.match(up.out, /CONSENT_AUDIT_ANCHOR_FILE/);

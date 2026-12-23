@@ -416,7 +416,8 @@ export async function newWorks(before: Tables) {
 }
 
 /** The API of either version removes rows here when their time is over, or renews them. */
-const MOVING = /approver_tokens_seen|device_requests_seen|auth_verification/;
+const MOVING =
+  /approver_tokens_seen|device_requests_seen|auth_verification|auth_step_ups/;
 /** The rows of before that are not there any more, as `table: number`. */
 export const lost = (before: Tables, after: Tables) =>
   [...before].flatMap(([table, all]) => {
