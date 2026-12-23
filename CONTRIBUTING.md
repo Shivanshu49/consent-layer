@@ -53,6 +53,12 @@ To review a UI change, take screenshots of every state of every screen (light an
 SCREENSHOT_DIR=/tmp/consent-shots pnpm test:e2e -- screenshots
 ```
 
+## Container images
+
+`pnpm test:images` builds both [images](./docs/images.md) for amd64 and arm64, and runs the end-to-end tests against the ones for your machine. The setup is the same as above. The images stay on your machine as `localhost/consent-layer-test/...`; remove them with `podman rmi` or `docker rmi`.
+
+If you add a command to a text in the approvals app, use `command("...")` from `apps/web/lib/command.ts`, never `pnpm consent:...`. In the API use core's `consentCommand("...")`.
+
 ## Database migrations
 
 The schema lives in `apps/api/src/db.ts` (Drizzle). After changing it:
