@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { beforeAll, describe, expect, it } from "vitest";
+import { warmChecks } from "../test/warm-checks.js";
 import { type ProposedAction, decide } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
 import {
@@ -46,24 +47,9 @@ const call = (
   params,
   provenance: "agent",
 });
-/**
- * Until all three workers answer for real, not "checks are busy" while they reload after an
- * overrun (loading TypeScript through tsx is slow, more so on a busy machine).
- */
-const warm = async () => {
-  const read = () =>
-    decide(call("fs.read", 0, { path: "notes.txt" }), {
-      protected_paths: spec,
-    });
-  while (
-    (await Promise.all([read(), read(), read()])).some(
-      (d) => d.decision !== "ALLOW",
-    )
-  );
-};
 const timed = async (action: ProposedAction) => {
   // Loading a worker (after one was stopped) is not part of any call's budget.
-  await warm();
+  await warmChecks();
   const start = performance.now();
   const decision = await decide(action, { protected_paths: spec });
   return { ...decision, ms: performance.now() - start };
@@ -79,7 +65,7 @@ const lotsOfLongPaths = Array.from(
   (_, i) => `/${i}/${"ab/".repeat(1330)}`,
 );
 
-beforeAll(warm);
+beforeAll(warmChecks);
 
 describe("decide(): rules 1b and 1c under a time budget, off the main thread", () => {
   it('answers "eval "×13000 within the budget (it was quadratic)', async () => {
@@ -176,7 +162,7 @@ describe("decide(): rules 1b and 1c under a time budget, off the main thread", (
 
   it("still answers properly after a worker was stopped for running out of time", async () => {
     await timed(call("fs.read_many", 0, { paths: lotsOfLongPaths }));
-    await warm();
+    await warmChecks();
     expect(
       await decide(call("fs.read", 0, { path: ".env" }), {
         protected_paths: spec,
@@ -190,7 +176,7 @@ describe("decide(): rules 1b and 1c under a time budget, off the main thread", (
   });
 
   it("answers calls made at the same time, each on its own", async () => {
-    await warm();
+    await warmChecks();
     const [denied, allowed] = await Promise.all([
       decide(call("fs.read", 0, { path: "state/proposals.json" }), {
         protected_paths: spec,
@@ -204,7 +190,7 @@ describe("decide(): rules 1b and 1c under a time budget, off the main thread", (
   });
 
   it("denies a read, and asks about a write, whose params cannot be handed to the worker", async () => {
-    await warm();
+    await warmChecks();
     const params = { path: () => "not data" };
     expect(
       await decide(call("fs.read", 0, params), { protected_paths: spec }),
@@ -346,7 +332,7 @@ describe("the pool is bounded: 3 workers, 32 waiting, 100 ms of waiting", () => 
   });
 
   it("holds up a normal call no more than the budget plus 100 ms during a flood, and the event loop keeps running", async () => {
-    await warm();
+    await warmChecks();
     let last = performance.now();
     let worst = 0;
     let ticks = 0;

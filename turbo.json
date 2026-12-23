@@ -7,7 +7,7 @@
     },
     "lint": { "dependsOn": ["^build"], "cache": false },
     "typecheck": { "dependsOn": ["^build"] },
-    "test": { "dependsOn": ["^build"] },
+    "test": { "dependsOn": ["^build", "^test"] },
     "test:integration": {
       "dependsOn": ["^build", "build"],
       "cache": false,

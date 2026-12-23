@@ -10,9 +10,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { files, makeCheckout } from "../test/checkout.js";
 import { KEY_CLIS, cliFile, spellings } from "../test/cli-spellings.js";
+import { warmChecks } from "../test/warm-checks.js";
 import { type ProposedAction, decide } from "./decide.js";
 import type { Manifest, Risk } from "./manifest.js";
 import { PolicySchema } from "./policy.js";
@@ -58,6 +59,8 @@ const shell = (command: string, s: ProtectedPaths | undefined = spec) =>
     { command: command.replaceAll("/work", work) },
     s,
   );
+
+beforeAll(warmChecks);
 
 describe("checkProtectedCommand: command-running calls that reach Consent Layer itself", () => {
   it.each([
