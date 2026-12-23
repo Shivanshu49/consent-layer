@@ -16,7 +16,10 @@ import {
   approverSecretFile,
   auditAnchorFile,
   auditKeyFile,
+  CREDENTIAL_FILES,
   CredentialFileName,
+  type CredentialKind,
+  credentialFile,
   forwarderSecretFile,
   isOldApproverToken,
   vapidKeyFile,
@@ -26,6 +29,7 @@ import {
   parseKey,
   readKeyFile,
   readSecretFile,
+  serviceSecretFile,
   sessionSecretFile,
   signServiceToken,
   requestBinding,
@@ -268,10 +272,10 @@ describe("approver key pair", () => {
     );
     expect(
       approverPublicKeyFile(
-        { CONSENT_APPROVER_PUBLIC_KEY_FILE: "/p" },
+        { CONSENT_APPROVER_PUBLIC_KEY_FILE: "/usr/p" },
         "/home/u",
       ),
-    ).toBe("/p");
+    ).toBe("/usr/p");
   });
 });
 
@@ -377,13 +381,13 @@ describe("approver secret file", () => {
         "/home/u/.config/consent-layer",
       );
     expect(
-      approverSecretFile({ CONSENT_APPROVER_SECRET_FILE: "/k" }, "/home/u"),
-    ).toBe("/k");
+      approverSecretFile({ CONSENT_APPROVER_SECRET_FILE: "/usr/k" }, "/home/u"),
+    ).toBe("/usr/k");
     expect(auditKeyFile({}, "/home/u")).toBe(
       "/home/u/.config/consent-layer/audit.key",
     );
-    expect(auditKeyFile({ CONSENT_AUDIT_KEY_FILE: "/a" }, "/home/u")).toBe(
-      "/a",
+    expect(auditKeyFile({ CONSENT_AUDIT_KEY_FILE: "/usr/a" }, "/home/u")).toBe(
+      "/usr/a",
     );
     expect(auditAnchorFile({}, "/home/u")).toBe(
       "/home/u/.config/consent-layer/audit-checkpoints.log",
@@ -392,19 +396,22 @@ describe("approver secret file", () => {
       "/home/u/.config/consent-layer/session.key",
     );
     expect(
-      sessionSecretFile({ CONSENT_SESSION_SECRET_FILE: "/s" }, "/home/u"),
-    ).toBe("/s");
+      sessionSecretFile({ CONSENT_SESSION_SECRET_FILE: "/usr/s" }, "/home/u"),
+    ).toBe("/usr/s");
     expect(forwarderSecretFile({}, "/home/u")).toBe(
       "/home/u/.config/consent-layer/forwarder.key",
     );
     expect(
-      forwarderSecretFile({ CONSENT_FORWARDER_SECRET_FILE: "/f" }, "/home/u"),
-    ).toBe("/f");
+      forwarderSecretFile(
+        { CONSENT_FORWARDER_SECRET_FILE: "/usr/f" },
+        "/home/u",
+      ),
+    ).toBe("/usr/f");
     expect(vapidKeyFile({}, "/home/u")).toBe(
       "/home/u/.config/consent-layer/vapid.key",
     );
-    expect(vapidKeyFile({ CONSENT_VAPID_KEY_FILE: "/v" }, "/home/u")).toBe(
-      "/v",
+    expect(vapidKeyFile({ CONSENT_VAPID_KEY_FILE: "/usr/v" }, "/home/u")).toBe(
+      "/usr/v",
     );
   });
 
@@ -436,6 +443,70 @@ describe("approver secret file", () => {
       `K: ${file} is owned by uid ${uid}, not you (uid ${uid + 1}); chown it`,
     );
   });
+});
+
+describe("a CONSENT_*_FILE variable", () => {
+  type Locate = (env: NodeJS.ProcessEnv, home?: string) => string;
+  const files: [string, Locate][] = [
+    ["CONSENT_APPROVER_SECRET_FILE", approverSecretFile],
+    ["CONSENT_APPROVER_PUBLIC_KEY_FILE", approverPublicKeyFile],
+    ["CONSENT_SERVICE_SECRET_FILE", serviceSecretFile],
+    ["CONSENT_AUDIT_KEY_FILE", auditKeyFile],
+    ["CONSENT_AUDIT_ANCHOR_FILE", auditAnchorFile],
+    ["CONSENT_SESSION_SECRET_FILE", sessionSecretFile],
+    ["CONSENT_FORWARDER_SECRET_FILE", forwarderSecretFile],
+    ["CONSENT_VAPID_KEY_FILE", vapidKeyFile],
+    ...Object.entries(CREDENTIAL_FILES).map(
+      ([kind, [name]]): [string, Locate] => [
+        name,
+        (env) => credentialFile(kind as CredentialKind, env),
+      ],
+    ),
+  ];
+  const key = randomBytes(32).toString("base64");
+  const pasted = [
+    ["a key", key],
+    ["a key that starts with /", `/${key.slice(1)}`],
+    ["part of such a key", `/${key.slice(1, 30)}`],
+    [
+      "such a key with a folder's shape",
+      `/${key.slice(1, 9)}/${key.slice(10)}`,
+    ],
+    ["a key with a line break", `${key}\n`],
+    ["a password", randomBytes(32).toString("hex")],
+    [
+      "a URL",
+      `postgres://consent:${randomBytes(8).toString("hex")}@127.0.0.1/c`,
+    ],
+    ["a long key", randomBytes(3000).toString("base64")],
+    ["an empty value", ""],
+    ["a relative path", "keys/service.key"],
+    ["a path the shell did not expand", "~/service.key"],
+    ["the root", "/"],
+  ] as const;
+
+  it.each(files)(
+    "%s: a pasted key is refused by its name only",
+    (name, locate) => {
+      for (const [what, value] of pasted)
+        expect(() => locate({ [name]: value }), what).toThrow(
+          new Error(
+            `${name} must be the full path of a file, in a folder that exists. Its value is not shown: it may be a key.`,
+          ),
+        );
+    },
+  );
+
+  it.each(files)(
+    "%s: a full path stays as it is, also before the file exists",
+    (name, locate) => {
+      for (const path of [
+        join(tmpdir(), "x.key"),
+        join(tmpdir(), "not yet", "there", "x.key"),
+      ])
+        expect(locate({ [name]: path })).toBe(path);
+    },
+  );
 });
 
 describe("CredentialFileName", () => {

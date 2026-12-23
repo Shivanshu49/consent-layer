@@ -234,13 +234,21 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
       expect(await call("send_email", "sample.txt")).toMatchObject({
         isError: true,
       });
-      const says = async (command: string | Record<string, unknown>) =>
-        JSON.stringify(
-          await client.callTool({
-            name: "fixture__run_command",
-            arguments: typeof command === "string" ? { command } : command,
-          }),
-        );
+      const says = async (
+        command: string | Record<string, unknown>,
+        tries = 5,
+      ): Promise<string> => {
+        const result = await client.callTool({
+          name: "fixture__run_command",
+          arguments: typeof command === "string" ? { command } : command,
+        });
+        const text = JSON.stringify(result);
+        // On a busy machine a check can go over its 50 ms: that call is blocked too, but the
+        // answer says nothing about the rule, so ask again.
+        if (tries === 1 || !text.includes("check took too long")) return text;
+        expect(result.isError, text).toBe(true);
+        return says(command, tries - 1);
+      };
       // First: every call after it is still answered.
       if (process.platform === "linux")
         expect(await says("node -r ./lib/x.js test.js")).toContain(

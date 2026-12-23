@@ -152,7 +152,12 @@ async function withWorker(page: Page) {
       await expect
         .poll(async () => {
           const shown = await notifications();
-          return shown.length === 1 && shown[0]!.timestamp !== before;
+          return (
+            shown.length === 1 &&
+            shown[0]!.timestamp !== before &&
+            // The app's own check updates it too, always silently. A push is silent only at zero.
+            (!shown[0]!.silent || shown[0]!.body === "Nothing is waiting")
+          );
         })
         .toBe(true);
       return (await notifications())[0];

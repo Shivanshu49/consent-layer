@@ -610,11 +610,11 @@ describe("approver secret and protected paths", () => {
     );
     const custom = protectedPathsFor(config, file, {
       APPDATA: "/roaming",
-      CONSENT_APPROVER_SECRET_FILE: "/k/a.key",
-      CONSENT_APPROVER_PUBLIC_KEY_FILE: "/k/a.pub",
-      CONSENT_DATABASE_URL_FILE: "/k/db.url",
+      CONSENT_APPROVER_SECRET_FILE: "/usr/k/a.key",
+      CONSENT_APPROVER_PUBLIC_KEY_FILE: "/usr/k/a.pub",
+      CONSENT_DATABASE_URL_FILE: "/usr/k/db.url",
     });
-    expect(custom.paths.map((p) => p.path)).toContain("/k/a.key");
+    expect(custom.paths.map((p) => p.path)).toContain("/usr/k/a.key");
     // Whoever swaps it can approve: no way in gets past the rule as the gateway sets it up. The
     // first two are the PR 1 reviewer's.
     const setup = spec.cli_files!.find((f) => f.endsWith("consent-setup.js"))!;
@@ -632,12 +632,12 @@ describe("approver secret and protected paths", () => {
         command,
       ).toBe("command");
     // Swapping it would let another key approve.
-    expect(custom.paths.map((p) => p.path)).toContain("/k/a.pub");
+    expect(custom.paths.map((p) => p.path)).toContain("/usr/k/a.pub");
     expect(custom.paths.map((p) => p.path)).toContain(
       "/roaming/Claude/claude_desktop_config.json",
     );
     expect(custom.paths).toContainEqual({
-      path: "/k/db.url",
+      path: "/usr/k/db.url",
       label: "the database URL file",
       secret: true,
     });

@@ -38,7 +38,10 @@ type Hooks = Record<
   string,
   {
     matcher?: string;
-    hooks: { command: string; args?: string[]; onFailure?: string }[];
+    hooks: ({ command: string; args?: string[]; onFailure?: string } & Record<
+      string,
+      unknown
+    >)[];
   }[]
 >;
 
@@ -185,6 +188,18 @@ it("adds the hook after the others, keeps every setting and its order, and saves
   expect(output).toEqual([`The hook is already in ${settings}.`]);
 });
 
+it("does not call another script installed", async () => {
+  file(settings, "{}\n");
+  expect(await run("install")).toBe(0);
+  const edited = JSON.parse(read()) as { hooks: Hooks };
+  edited.hooks.PreToolUse![0]!.hooks[0]!.args![0] = "/tmp/other.mjs";
+  writeFileSync(settings, JSON.stringify(edited));
+  output = [];
+  expect(await run("install")).toBe(1);
+  expect(output.join("\n")).toContain("is incomplete");
+  expect(output.join("\n")).not.toContain("already");
+});
+
 it("uninstall removes only our entry, later edits stay", async () => {
   const text = `${JSON.stringify(existing, null, 2)}\n`;
   file(settings, text);
@@ -256,6 +271,22 @@ it.each([
   expect(read()).toBe(text);
 });
 
+it.each(["CONSENT_SERVICE_SECRET_FILE", "CONSENT_AUDIT_ANCHOR_FILE"])(
+  "install names %s when a key is pasted into it, and never shows or saves the key",
+  async (name) => {
+    file(settings, "{}\n");
+    const key = randomBytes(32).toString("base64");
+    for (const value of [key, `/${key.slice(1)}`, `/${key.slice(1, 30)}`]) {
+      env[name] = value;
+      output = [];
+      expect(await run("install")).toBe(1);
+      expect(output).toEqual([expect.stringContaining(`Check ${name}.`)]);
+      expect(output.join("\n")).not.toContain(value);
+      expect(read()).toBe("{}\n");
+    }
+  },
+);
+
 it("refuses links, a change during review, a missing API and a stopped prompt", async () => {
   file(join(home, "real.json"), "{}\n");
   mkdirSync(dirname(settings));
@@ -314,6 +345,31 @@ it.each<[string, (hooks: Hooks) => void]>([
     (hooks) => (hooks.PreToolUse![0]!.matcher = "Read"),
   ],
   ["another event's entry is gone", (hooks) => delete hooks.UserPromptSubmit],
+  [
+    "it starts another program",
+    (hooks) => (hooks.PreToolUse![0]!.hooks[0]!.command = "/usr/bin/true"),
+  ],
+  [
+    "it starts another node, for one event",
+    (hooks) =>
+      (hooks.PostToolUse![0]!.hooks[0]!.command = "/opt/node/bin/node"),
+  ],
+  [
+    "it reads another config",
+    (hooks) => (hooks.PreToolUse![0]!.hooks[0]!.args![2] = "/tmp/other.json"),
+  ],
+  [
+    "it runs for some calls only",
+    (hooks) => (hooks.PreToolUse![0]!.hooks[0]!.if = "Bash(git *)"),
+  ],
+  [
+    "it runs without Claude Code waiting for it",
+    (hooks) => (hooks.PreToolUse![0]!.hooks[0]!.async = true),
+  ],
+  [
+    "it has no time to answer",
+    (hooks) => (hooks.PreToolUse![0]!.hooks[0]!.timeout = 0),
+  ],
 ])("does not call the hook installed when %s", async (_, change) => {
   file(settings, "{}\n");
   expect(await run("install")).toBe(0);

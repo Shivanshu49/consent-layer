@@ -46,21 +46,21 @@ const Settings = z.looseObject({
 });
 type Settings = z.infer<typeof Settings>;
 
+/** The hook's entry for one event. */
+const entry = (event: (typeof EVENTS)[number], args: string[]) => ({
+  type: "command",
+  command: process.execPath,
+  args,
+  timeout: 30,
+  // Without it, a crash or a timeout of the check would let the call through.
+  ...(event === "PreToolUse" ? { onFailure: "block" } : {}),
+});
+
 /** The settings with the hook's entry added after the ones there. */
-function added(settings: Settings, handler: object): Settings {
+function added(settings: Settings, args: string[]): Settings {
   const hooks = { ...settings.hooks };
   for (const event of EVENTS)
-    hooks[event] = [
-      ...(hooks[event] ?? []),
-      // Without onFailure, a crash or a timeout of the check would let the call through.
-      {
-        hooks: [
-          event === "PreToolUse"
-            ? { ...handler, onFailure: "block" }
-            : { ...handler },
-        ],
-      },
-    ];
+    hooks[event] = [...(hooks[event] ?? []), { hooks: [entry(event, args)] }];
   return { ...settings, hooks };
 }
 
@@ -70,17 +70,22 @@ type Handler = z.infer<typeof Handler>;
 const runs = (handler: Handler, script: string) =>
   handler.args?.[0] === script && handler.args[1] === "--config";
 
-/** Whether every event still has the hook, for every tool, and a failed check still blocks. */
-const complete = (settings: Settings, script: string) =>
+/**
+ * Whether every event still has the hook as `hook install` writes it now, for every tool: started
+ * with this node, blocking when a check fails, and with nothing added. Its `--env` values are not
+ * compared: they say where the keys were when it was installed.
+ */
+const complete = (settings: Settings, script: string, config: string) =>
   exists(script) &&
   EVENTS.every((event) =>
     settings.hooks?.[event]?.some(
       (group) =>
         !group.matcher &&
-        group.hooks.some(
-          (h) =>
-            runs(h, script) &&
-            (event !== "PreToolUse" || h.onFailure === "block"),
+        group.hooks.some((h) =>
+          util.isDeepStrictEqual(
+            { ...h, args: h.args?.slice(0, 3) },
+            entry(event, [script, "--config", config]),
+          ),
         ),
     ),
   );
@@ -158,6 +163,7 @@ async function change(
   );
   const dir = join(root, hash(path));
   const script = join(dir, "dist", "claude-code.mjs");
+  const config = join(dir, "consent.config.json");
   if (exists(dirname(path)) && lstatSync(dirname(path)).isSymbolicLink())
     throw new InstallerError(
       `Use a real directory for ${dirname(path)}. Remove the link first.`,
@@ -191,12 +197,12 @@ async function change(
       `${path} has an entry under ${other.event} that names claude-code.js. It may be a Consent Layer hook that this command did not add. Remove that entry yourself, then run this again.`,
     );
   if (word === "install" && ours) {
-    if (complete(settings, script)) {
+    if (complete(settings, script, config)) {
       print(`The hook is already in ${path}.`);
       return 0;
     }
     print(
-      `The hook in ${path} is incomplete, so some calls are not checked. Run ${consentCommand("hook uninstall")}, then ${consentCommand("hook install")}.`,
+      `The hook in ${path} is incomplete or was changed, so some calls may not be checked. Run ${consentCommand("hook uninstall")}, then ${consentCommand("hook install")}.`,
     );
     return 1;
   }
@@ -209,26 +215,21 @@ async function change(
   const render = rendering(text);
   const next = render(
     runtime
-      ? added(settings, {
-          type: "command",
-          command: process.execPath,
-          args: [
-            script,
-            "--config",
-            join(dir, "consent.config.json"),
-            // Where the keys are now: a project's environment cannot point the hook elsewhere.
-            ...Object.entries({
-              XDG_CONFIG_HOME: dirname(keys),
-              ...movedFiles(env),
-              // The hook protects the folder of the settings it is in.
-              ...(env.CLAUDE_CONFIG_DIR && {
-                CLAUDE_CONFIG_DIR: dirname(path),
-              }),
-              CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
-            }).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
-          ],
-          timeout: 30,
-        })
+      ? added(settings, [
+          script,
+          "--config",
+          config,
+          // Where the keys are now: a project's environment cannot point the hook elsewhere.
+          ...Object.entries({
+            XDG_CONFIG_HOME: dirname(keys),
+            ...movedFiles(env),
+            // The hook protects the folder of the settings it is in.
+            ...(env.CLAUDE_CONFIG_DIR && {
+              CLAUDE_CONFIG_DIR: dirname(path),
+            }),
+            CONSENT_SERVICE_SECRET_FILE: serviceSecretFile(env, home),
+          }).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+        ])
       : removed(settings, script),
   );
   const now = render(settings);
