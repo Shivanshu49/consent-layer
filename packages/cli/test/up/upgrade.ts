@@ -24,6 +24,7 @@ import {
   engine,
   env,
   home,
+  ids,
   keys,
   named,
   later,
@@ -37,6 +38,7 @@ import {
 import {
   DATABASE,
   LATER,
+  OLD_POSTGRES,
   PGDATA,
   REDISDATA,
   TAKE_OVER,
@@ -349,6 +351,10 @@ void step("the delayed action runs once, after its whole time", async () => {
 });
 
 void step("v0.1.0 cannot start on it now", async () => {
+  // What `docker system prune` does. The next `up` makes them again, also if all runs.
+  engine("rm", `${stack.name}_postgres_1`, `${stack.name}_redis_1`);
+  const up = await cl("up");
+  assert.equal(up.code, 0, up.out);
   // The second one writes the names with `_`, as podman-compose does too.
   for (const more of [{}, { COMPOSE_COMPATIBILITY: "true" }]) {
     const { code, out } = await infraUp(more);
@@ -396,7 +402,16 @@ async function allow() {
 
 void step("the restore steps bring it back, as the docs say", async () => {
   const backup = join(keys(), "backups", backups()[0]!);
-  // First it stops at the worst point: the names are changed, and the log is gone.
+  // Something else uses the volume: no second server.
+  const user = `${stack.name}-user`;
+  engine("run", "--detach", `--name=${user}`, "--network=none", "--entrypoint=sleep", `--mount=type=volume,src=${PGDATA},dst=/v,readonly`, OLD_POSTGRES, "600"); // prettier-ignore
+  const used = await steps(backup);
+  assert.equal(used.code, 1, used.out);
+  assert.ok(used.out.includes(`Stop this first, it uses the data: ${user}`), used.out); // prettier-ignore
+  assert.ok(!(named("postgres") in ids()));
+  engine("rm", "--force", "--time=0", user);
+
+  // Then it stops at the worst point: the names are changed, and the log is gone.
   const cut = await steps(backup, (block) =>
     block.replace(/^ {2}cp -p .*$/m, "  false"),
   );

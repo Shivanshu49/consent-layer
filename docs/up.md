@@ -56,7 +56,7 @@ Two database servers on the same files destroy them. So `up` stops if any other 
 
 **Do not run `pnpm infra:up` in a checkout while `up` runs.** It would use the same volumes. The engine refuses it, because Postgres and Redis have the same container names there. In a new checkout, the command also checks this first.
 
-`docker ps -a` also shows two containers that never start, `consent-layer_postgres_1` and `consent-layer_redis_1`. Some versions of compose use these names. They only keep the names taken, and `down` removes them.
+`docker ps -a` also shows two containers that never start, `consent-layer_postgres_1` and `consent-layer_redis_1`. Some versions of compose use these names. They only keep the names taken, and `down` removes them. `docker system prune` removes them too: run `up` again after it, and `up` makes them again.
 
 If both engines are on this machine and one of them does not let your user in, `up` cannot see whether your data is there, and stops. If you know that it is not, name the other engine (`up --engine docker` or `up --engine podman`) and type the words that `up` shows.
 
@@ -81,7 +81,7 @@ What `up` does with the data of v0.1.0, in this order:
 
 If anything fails up to there, `up` removes its containers, and v0.1.0 works as before: run `pnpm infra:up` in its checkout, then start its API and app. If `up` was killed, run it again. To go back to v0.1.0 instead, run `down` first. If `up` says that the database is or may be prepared for this version, do not go back: run `up` again.
 
-If you use v0.1.0 again after the upgrade, stop `consent-layer` first (`down`). The next `up` sees that another server used the volumes: it asks you again and makes a new backup.
+After the upgrade, v0.1.0 must not use this database any more. To go back to it later, [restore the backup](#restore-a-backup) from before the upgrade. If you run `consent-layer up` after that, it sees that another server used the volumes: it asks you again and makes a new backup.
 
 ## Backups
 
@@ -95,7 +95,7 @@ The keys are not in it. Without `data.key` and `audit.key` of that time, you can
 
 This puts the database back to the time of the backup. Everything after that is gone from the database: decisions, rules, new passkeys and audit events.
 
-**Nothing runs by itself afterwards.** The backup does not know what you approved, denied or cancelled since then. So the steps cancel every action that waited, end all sessions and turn the kill switch on.
+**Nothing runs by itself afterwards.** The backup does not know what you approved, denied or cancelled since then. So the steps cancel every action that waited, end all sessions and turn the kill switch on. **"Cancelled" can then be wrong:** an action that ran after the backup says so too. Before you let an agent do it again, look in the tool itself whether it was done, for example in your sent mail.
 
 First choose the engine and the backup, in `sh`, `bash` or `zsh`:
 
@@ -122,6 +122,8 @@ Then paste all of this. It stops at the first problem.
 
   "$keys/bin/consent-layer" down
   $engine volume inspect "${stack}_pgdata" >/dev/null
+  others=$($engine ps --filter "volume=${stack}_pgdata" --format '{{.Names}}')
+  [ -z "$others" ] || { echo "Stop this first, it uses the data: $others"; exit 1; }
   $engine run --detach --name "$postgres" --network none \
     --label "consent-layer.stack=$stack" \
     --mount "type=volume,src=${stack}_pgdata,dst=/var/lib/postgresql/data" \
@@ -176,7 +178,7 @@ Then look before agents may act again:
 
 The database of before is still in the volume as `before-…`, and its log is next to the new one.
 
-- **It stopped:** correct the problem and paste the block again. That is safe at every point. If it stopped before `ALTER DATABASE`, your data is as it was, and you can also run `up` to go on with it.
+- **It stopped:** correct the problem and paste the block again. That is safe at every point. If it stopped before `ALTER DATABASE`, your data is as it was, and you can also run `up` to go on with it. If it now says that `about.txt` is not there, the restore was complete, and only its `up` was not: that made a new backup and removed the oldest, the one you restored. Run `up`.
 - **You go back to v0.1.0:** leave out the line with `up`. Run `pnpm infra:up` in its checkout, then start its API and app. If you run `consent-layer up` later, it asks again and makes a new backup.
 - **The volume is gone:** rename `audit-checkpoints.log` in the key directory, and run `up` once. It makes an empty database. If it stops because of the volume `consent-layer_redisdata`, remove that one as it says: it holds only timers. Then do the steps above.
 - **You moved the log** with `CONSENT_AUDIT_ANCHOR_FILE`: change the line `log=…` to that path.

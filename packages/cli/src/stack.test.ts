@@ -529,7 +529,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       JSON.stringify({
         pending: 15,
         empty: false,
-        checkpoints: false,
+        checkpoint: 0,
         ...more,
       });
     const go = async (docker: Fake, ...more: string[]) => {
@@ -561,10 +561,10 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       expect(calls(docker).join("\n")).not.toContain("pg_dump");
     });
 
-    it("does not go on with an empty checkpoint log for a database with checkpoints", async () => {
+    it("does not go on with a checkpoint log that is not the one of the database", async () => {
       const docker = () =>
         works((call) =>
-          call.includes("--check") ? checked({ checkpoints: true }) : undefined,
+          call.includes("--check") ? checked({ checkpoint: 30 }) : undefined,
         );
       const first = docker();
       expect(await go(first, "")).toContain("CONSENT_AUDIT_ANCHOR_FILE");
@@ -575,6 +575,35 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       const second = docker();
       await go(second, "no checkpoint log");
       expect(calls(second).join("\n")).toContain("pg_dump");
+      // An old one, from before you moved it. Then the right one.
+      for (const [seqs, good] of [
+        [[3, 300], false],
+        [[3, 30], true],
+      ] as const) {
+        const log = seqs.map((seq) => JSON.stringify({ seq, head_hash: "h" }));
+        writeFileSync(join(keys, "audit-checkpoints.log"), log.join("\n"), { mode: 0o600 }); // prettier-ignore
+        said = [];
+        const third = docker();
+        const text = await go(third, "");
+        expect(text.includes("does not have the newest one")).toBe(!good);
+        expect(calls(third).join("\n").includes("pg_dump")).toBe(good);
+      }
+    });
+
+    it("does not send you back to v0.1.0 after an up that was killed, before it has looked", async () => {
+      // Its Postgres was the last one there, and it did not get as far as consent-layer.ready.
+      for (const ours of [true, false]) {
+        const docker = works((call) => {
+          if (call.includes("name ") || call.includes("--entrypoint=sh"))
+            return looked(["PG_VERSION"], { ours, free: 1 });
+          return undefined;
+        });
+        said = [];
+        const text = await go(docker);
+        expect(text).toContain("not enough free disk space");
+        expect(text.includes("up cannot see whether")).toBe(ours);
+        expect(text.includes("v0.1.0 can use it again")).toBe(!ours);
+      }
     });
 
     it("keeps v0.1.0 away from the data under each name that compose gives", async () => {
@@ -854,19 +883,31 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       const docker = new Fake(
         "docker",
         { [pgdata]: OURS, [`${NAME}_redisdata`]: OURS },
-        SERVICES.map((name) => ({
-          name: containerName(stack, name),
-          labels: {
-            ...OURS,
-            "consent-layer.config": configuration(name, now),
-            ...(name === "api" ? { "consent-layer.port": "47101" } : {}),
-            ...(name === "web" ? { "consent-layer.port": "47100" } : {}),
-          },
-        })),
+        [
+          ...SERVICES.map((name) => ({
+            name: containerName(stack, name),
+            labels: {
+              ...OURS,
+              "consent-layer.config": configuration(name, now),
+              ...(name === "api" ? { "consent-layer.port": "47101" } : {}),
+              ...(name === "web" ? { "consent-layer.port": "47100" } : {}),
+            },
+          })),
+          { name: `${NAME}_redis_1`, labels: OURS, status: "created" },
+        ],
       );
       docker.reply = passes;
       expect(await up([], io(), program(ready(docker), absent))).toBe(0);
-      expect(docker.calls.every(([first]) => first === "image")).toBe(true);
+      // A prune removed one of the two that only hold a name.
+      const changes = docker.calls.filter(([first]) => first !== "image");
+      expect(changes.map((args) => args.slice(0, 4))).toEqual([
+        [
+          "create",
+          "--pull=never",
+          "--network=none",
+          `--name=${NAME}_postgres_1`,
+        ],
+      ]);
       expect(
         JSON.parse(readFileSync(join(keys, "settings.json"), "utf8")),
       ).toEqual({

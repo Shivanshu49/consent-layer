@@ -303,7 +303,7 @@ describe("the check before the migration step", () => {
     // A new server, without the runtime role.
     expect(await check(app, owner)).toEqual({
       code: 0,
-      said: `{"pending":${TOTAL},"empty":true,"checkpoints":false}`,
+      said: `{"pending":${TOTAL},"empty":true,"checkpoint":0}`,
     });
     expect(await tables(url)).toEqual([]);
     // v0.1.0 has all the migrations, but its role may not look: the step has to run.
@@ -314,20 +314,20 @@ describe("the check before the migration step", () => {
     );
     expect(await check(runtime(url), owner)).toEqual({
       code: 0,
-      said: `{"pending":${TOTAL},"empty":false,"checkpoints":false}`,
+      said: `{"pending":${TOTAL},"empty":false,"checkpoint":0}`,
     });
     await migrateDb(runtime(url), owner);
     expect(await check(runtime(url), owner)).toEqual({
       code: 0,
-      said: '{"pending":0,"empty":false,"checkpoints":false}',
+      said: '{"pending":0,"empty":false,"checkpoint":0}',
     });
     // Then the checkpoint log must have entries too.
     await admin(
-      "insert into audit_checkpoints values (1, 'h', 'm', now())",
+      "insert into audit_checkpoints values (300, 'h', 'm', now()), (9, 'h', 'm', now())",
       url,
     );
     expect((await check(runtime(url), owner)).said).toBe(
-      '{"pending":0,"empty":false,"checkpoints":true}',
+      '{"pending":0,"empty":false,"checkpoint":300}',
     );
   });
 

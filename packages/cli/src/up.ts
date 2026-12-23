@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -141,7 +142,7 @@ function installCommand(io: Terminal, keys: string) {
 const Check = z.object({
   pending: z.int().nonnegative(),
   empty: z.boolean(),
-  checkpoints: z.boolean(),
+  checkpoint: z.int().nonnegative(),
 });
 /** "1", "none", or nothing while it does not listen. */
 const FIRST_START = `${LISTENS} && { ${QUERY} || echo none; }`;
@@ -421,6 +422,8 @@ export async function up(
               ].join("\n"),
             );
             fromOld = true;
+            // v0.1.0 used it last, so it can go on. Else an `up` was killed, maybe after the migration.
+            migrated = ours ? undefined : false;
           }
         }
         return `Checked ${TITLE[engine.kind]} ${engine.version}, your data, keys and ports`;
@@ -506,13 +509,26 @@ export async function up(
       }
       return true;
     };
+    /** Again in each `up`: `docker system prune` removes containers that do not run. */
+    const reserve = async () => {
+      await refresh();
+      for (const name of reservedNames(stack))
+        if (!mine.some((c) => c.name === name))
+          await ask(engine!, `Cannot reserve the name ${name}`, [
+            ...["create", "--pull=never", "--network=none"],
+            ...[`--name=${name}`, `--label=${MARK}=${stack.name}`],
+            api,
+          ]);
+    };
     // The API needs the other two, and nothing may use the database while it is prepared.
     let core = false;
     let app = false;
     await step("Ask what runs already", async () => {
       core = same("postgres") && same("redis") && (await works("api"));
       app = core && (await works("web"));
-      if (core) return `The API answers on ${apiAddress(settings)}`;
+      if (!core) return;
+      await reserve();
+      return `The API answers on ${apiAddress(settings)}`;
     });
 
     const recheck = (name: Service | "migrate") => {
@@ -687,14 +703,7 @@ export async function up(
             `${stack.name}_${data}`,
           ]);
         }
-        await refresh();
-        for (const name of reservedNames(stack))
-          if (!mine.some((c) => c.name === name))
-            await ask(engine!, `Cannot reserve the name ${name}`, [
-              ...["create", "--pull=never", "--network=none"],
-              ...[`--name=${name}`, `--label=${MARK}=${stack.name}`],
-              api,
-            ]);
+        await reserve();
         return `The network ${stack.name} and the volumes ${DATA.map((d) => `${stack.name}_${d}`).join(" and ")} are there`;
       });
 
@@ -726,10 +735,14 @@ export async function up(
           throw new StackError(
             `The database ${plan.database.name} is empty, but the audit checkpoint log (${log}) has entries. So this is not the database that belongs to it. Check the name of the database in migration-database.url and database.url.`,
           );
-        if (now.checkpoints && !entries)
+        // Of a database that is ours already, the log can miss the newest one after a power cut.
+        const known = fromOld
+          ? readFileSync(log, "utf8").includes(`"seq":${now.checkpoint},`)
+          : entries;
+        if (now.checkpoint && !known)
           await confirm(
             "no checkpoint log",
-            `The database has audit checkpoints, but the audit checkpoint log (${log}) is empty. If you moved the log with CONSENT_AUDIT_ANCHOR_FILE, press Ctrl-C and set that variable for this command. If it is lost, up can go on without it. Then nobody can see whether the newest audit events were removed before today.`,
+            `The database has audit checkpoints, but the audit checkpoint log (${log}) ${entries ? "does not have the newest one" : "is empty"}. If you moved the log with CONSENT_AUDIT_ANCHOR_FILE, press Ctrl-C and set that variable for this command. If it is lost, up can go on without it. Then nobody can see whether the newest audit events were removed before today.`,
           );
         return now;
       };
@@ -745,7 +758,8 @@ export async function up(
             print,
             // Both passwords, before the first change.
             check: async () => {
-              migrated = (await checkBoth()).pending === 0;
+              const { pending } = await checkBoth();
+              if (migrated === undefined) migrated = pending === 0;
             },
           });
           control = backup.control;

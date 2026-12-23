@@ -6,7 +6,7 @@ import { type MigrationEnv, loadMigrationEnv } from "./env.js";
 
 /**
  * Runs the migration step once and says what it did. With `--check` it changes nothing, and its last
- * line is for `up` (packages/cli): {"pending":15,"empty":false,"checkpoints":true}. Returns the exit code.
+ * line is for `up` (packages/cli): {"pending":15,"empty":false,"checkpoint":300}. Returns the exit code.
  */
 export async function runMigrations(
   load: () => MigrationEnv,
