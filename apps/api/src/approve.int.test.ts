@@ -13,7 +13,9 @@ import { pairPhone } from "../test/enrol.js";
 let t: TestApi;
 let mark = 0;
 beforeAll(async () => {
-  t = await startTestApi();
+  // Of its own: every test API signs its audit checkpoints with its own key, so consent:audit
+  // rightly reports the ones that other files left in the shared database.
+  t = await startTestApi({ freshDatabase: true });
 });
 afterAll(() => t.close());
 beforeEach(async () => {
