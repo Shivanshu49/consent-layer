@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomInt } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { after, before, test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+// The packed package, on a real engine: `node --test dist/*.mjs`. ENGINE=podman uses Podman. Each
+// file has a package of its own with its own stack name, so they can run at the same time.
+export const HERE = import.meta.dirname;
+export const KIND = process.env.ENGINE === "podman" ? "podman" : "docker";
+const PART = basename(process.argv[1]!, ".mjs");
+export const stack = JSON.parse(
+  readFileSync(join(HERE, `${PART}.json`), "utf8"),
+) as { name: string };
+export const TARBALL = join(HERE, `${PART}.tgz`);
+const VOLUMES = [`${stack.name}_pgdata`, `${stack.name}_redisdata`];
+const REAL = ["consent-layer_pgdata", "consent-layer_redisdata"];
+export const SERVICES = ["postgres", "redis", "api", "web"];
+
+export function engine(...args: string[]): string {
+  const run = spawnSync(KIND, args, { encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`${args[0]}: ${run.stderr}`);
+  return run.stdout.trim();
+}
+export const rows = (text: string) => text.split("\n").filter(Boolean);
+/** Every container and volume that is not a test's: the same before and after. */
+const others = () => ({
+  containers: rows(
+    engine("ps", "-a", "--format={{.ID}} {{.Names}} {{.CreatedAt}}"),
+  )
+    .filter((row) => !row.includes("consent-layer-test-"))
+    .sort(),
+  volumes: rows(engine("volume", "ls", "--format={{.Name}}"))
+    .filter((name) => !name.startsWith("consent-layer-test-"))
+    .sort(),
+});
+
+/** Nothing below runs unless the package under test has volumes of its own. */
+function guard() {
+  assert.match(stack.name, /^consent-layer-test-[0-9a-f]{6}$/);
+  for (const name of VOLUMES) assert.ok(!REAL.includes(name), name);
+  const code = spawnSync(
+    "tar",
+    ["-xzOf", TARBALL, "package/dist/consent-layer.mjs"],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  ).stdout;
+  const built = [
+    ...code.matchAll(/\bname: "(consent-layer[\w-]*)", images: \{/g),
+  ];
+  assert.deepEqual(
+    built.map((match) => match[1]),
+    [stack.name],
+  );
+}
+guard();
+const untouched = others();
+
+export const freePort = async (): Promise<number> => {
+  const port = randomInt(20_000, 32_000);
+  const free = await new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+  return free ? port : freePort();
+};
+
+export let home: string;
+export let env: NodeJS.ProcessEnv;
+export let command: string;
+export const keys = () => join(home, ".config", "consent-layer");
+
+export async function newHome() {
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), "consent-up-")));
+  command = join(keys(), "bin", "consent-layer");
+  const kept = ["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "USER"];
+  env = {
+    ...Object.fromEntries(kept.map((name) => [name, process.env[name]])),
+    HOME: home,
+    // Podman keeps its images here.
+    XDG_DATA_HOME:
+      process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
+    npm_config_cache: join(home, "cache", "npm"),
+    npm_config_update_notifier: "false",
+    API_PORT: String(await freePort()),
+    CONSENT_WEB_ORIGINS: `http://localhost:${await freePort()}`,
+  };
+}
+/** After the first `up`, settings.json has the ports. */
+export const later = () => {
+  delete env.API_PORT;
+  delete env.CONSENT_WEB_ORIGINS;
+};
+
+export interface Ended {
+  code: number | null;
+  out: string;
+}
+/** Runs a command; `watch` sees each line as it comes and can stop it. */
+export function run(
+  file: string,
+  args: string[],
+  watch?: (line: string, kill: (signal: NodeJS.Signals) => void) => void,
+  extra: NodeJS.ProcessEnv = {},
+): Promise<Ended> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, {
+      cwd: home,
+      env: { ...env, ...extra },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let seen = 0;
+    const read = (data: Buffer) => {
+      out += data.toString();
+      const all = out.split("\n");
+      for (; seen < all.length - 1; seen++)
+        watch?.(all[seen]!, (signal) => child.kill(signal));
+    };
+    child.stdout.on("data", read);
+    child.stderr.on("data", read);
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out }));
+  });
+}
+export const npx = (...args: string[]) =>
+  run("npm", [
+    "exec",
+    "--yes",
+    `--package=${TARBALL}`,
+    "--",
+    "consent-layer",
+    ...args,
+  ]);
+export const cl = (...args: string[]) => run(command, args);
+export const firstUp = () => npx("up", "--engine", KIND);
+
+export const ids = () =>
+  Object.fromEntries(
+    rows(
+      engine(
+        "ps",
+        "--no-trunc",
+        `--filter=label=consent-layer.stack=${stack.name}`,
+        "--format={{.Names}} {{.ID}}",
+      ),
+    ).map((row) => row.split(" ") as [string, string]),
+  );
+export const names = (...services: string[]) =>
+  services.map((name) => `${stack.name}-${name}`).sort();
+
+/** Removes what this test made, by its own name only. */
+export function clean() {
+  guard();
+  const mine = rows(
+    engine(
+      "ps",
+      "-aq",
+      "--no-trunc",
+      `--filter=label=consent-layer.stack=${stack.name}`,
+    ),
+  );
+  if (mine.length) engine("rm", "-f", ...mine);
+  const there = rows(engine("volume", "ls", "--format={{.Name}}"));
+  for (const name of VOLUMES)
+    if (there.includes(name)) engine("volume", "rm", name);
+  const networks = rows(engine("network", "ls", "--format={{.Name}}"));
+  if (networks.includes(stack.name)) engine("network", "rm", stack.name);
+}
+
+let failed = false;
+/**
+ * The steps build on each other: after a failure the rest says nothing new. Do not await them one by
+ * one: Node would run `after` when no step is registered for a moment.
+ */
+export const step = (
+  name: string,
+  work: (t: TestContext) => void | Promise<void>,
+) =>
+  test(name, async (t) => {
+    if (failed) return t.skip("an earlier step failed");
+    try {
+      await work(t);
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  });
+export const until = async (
+  what: string,
+  check: () => boolean | Promise<boolean>,
+  seconds = 60,
+) => {
+  const end = Date.now() + seconds * 1000;
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error(`Waited too long: ${what}`);
+    await sleep(300);
+  }
+};
+
+before(newHome);
+after(() => {
+  clean();
+  rmSync(home, { recursive: true, force: true });
+  assert.deepEqual(others(), untouched, "something else was changed");
+});
+
+export function unpacked(): string {
+  const dir = join(home, "unpacked");
+  mkdirSync(dir, { recursive: true });
+  spawnSync("tar", ["-xzf", TARBALL, "-C", dir]);
+  return join(dir, "package", "dist", "consent-layer.mjs");
+}
+
+/** The engine commands of a killed `up` go on for a moment. After a power cut they would not. */
+export const orphans = () =>
+  spawnSync("pgrep", ["-f", `${KIND} .*${stack.name}`]).status === 0;
+/** The line that ends each step of a first `up`. */
+const STEPS = [
+  "Checked ",
+  "Installed the command",
+  "The key files and settings",
+  "All images",
+  "Containers can read",
+  "The network ",
+  "Postgres runs",
+  "Redis runs",
+  "The database is prepared",
+  "The API answers",
+  "The approvals app answers",
+];
+export const interrupt = (signal: "SIGINT" | "SIGKILL") =>
+  step(`${signal} after every step: the next up goes on`, async () => {
+    for (const end of STEPS) {
+      let seen = false;
+      // It is installed after the second step. Through npm the signal would come late.
+      const installed = STEPS.indexOf(end) > 1;
+      const { code, out } = await run(
+        installed ? command : process.execPath,
+        [...(installed ? [] : [unpacked()]), "up", "--engine", KIND],
+        (line, kill) => {
+          if (seen || !line.startsWith(`  ok  ${end}`)) return;
+          seen = true;
+          kill(signal);
+        },
+      );
+      assert.ok(seen, `${end}\n${out}`);
+      if (existsSync(join(keys(), "settings.json"))) later();
+      // Too late to stop the last step: all is done, and it says so.
+      if (code === 0 && STEPS.indexOf(end) >= STEPS.length - 2) {
+        assert.match(out, /Consent Layer runs\./);
+        continue;
+      }
+      if (signal === "SIGINT") {
+        assert.equal(code, 130, out);
+        assert.match(out, new RegExp(`Done before that:[^]*\n  ${end}`));
+        assert.match(out, /Still running: |Nothing of Consent Layer runs/);
+        assert.match(out, /Next: to go on run .*consent-layer up/);
+        if (!/Still running: .*the API/.test(out))
+          assert.match(out, /only reads run/);
+      } else await until("its engine commands to end", () => !orphans(), 60);
+    }
+    const up = await cl("up");
+    assert.equal(up.code, 0, up.out);
+    assert.equal((await cl("status")).code, 0);
+    assert.deepEqual(
+      readdirSync(keys()).filter((name) => name.startsWith(".")),
+      [],
+    );
+  });

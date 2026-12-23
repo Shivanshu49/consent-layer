@@ -1,0 +1,512 @@
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createKeys } from "@consent-layer/api/cli";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Engine, Found, Kind } from "./engine.js";
+import type { Terminal } from "./install.js";
+import { down, status } from "./down.js";
+import {
+  checkSource,
+  container,
+  webPort,
+  type Plan,
+  type Stack,
+} from "./stack.js";
+import { up } from "./up.js";
+
+const NAME = "consent-layer-test-unit";
+const sha = (c: string) => `x/y@sha256:${c.repeat(64)}`;
+const images = {
+  postgres: sha("a"),
+  redis: sha("b"),
+  api: sha("c"),
+  web: sha("d"),
+};
+const stack: Stack = { name: NAME, images };
+
+const FILES = [
+  "approver.key", "approver.pub", "service.key", "audit.key", "session.key", "forwarder.key",
+  "vapid.key", "data.key", "postgres.password", "postgres-app.password", "redis.password",
+  "migration-database.url", "database.url", "audit-checkpoints.log",
+]; // prettier-ignore
+const plan = (kind: Kind, more: Partial<Plan> = {}): Plan => ({
+  stack: { name: NAME, images },
+  kind,
+  uid: 1000,
+  gid: 1000,
+  apiPort: 3001,
+  webOrigins: ["http://localhost:3000"],
+  files: Object.fromEntries(FILES.map((name) => [name, `/keys/${name}`])),
+  database: { owner: "consent", name: "consent" },
+  ...more,
+});
+const ALL = ["postgres", "redis", "migrate", "api", "web"] as const;
+const command = (name: (typeof ALL)[number], p: Plan) => {
+  const { args, image, command: inside } = container(name, p);
+  return [...args, image, ...inside];
+};
+
+describe.each(["docker", "podman"] as const)("the containers in %s", (kind) => {
+  it("publish two ports, on 127.0.0.1 only", () => {
+    const ports = (name: (typeof ALL)[number]) =>
+      command(name, plan(kind)).filter((arg) => /^(?:-p|--publish)/.test(arg));
+    expect(ALL.map(ports)).toEqual([
+      [],
+      [],
+      [],
+      ["--publish=127.0.0.1:3001:3001"],
+      ["--publish=127.0.0.1:3000:3000"],
+    ]);
+    expect(
+      ALL.flatMap((name) => command(name, plan(kind))).join(" "),
+    ).not.toMatch(/publish-all|--network=host|--privileged/);
+  });
+
+  it("mount one file each, never approver.key, and the owner's URL in the migration only", () => {
+    for (const name of ALL) {
+      const args = command(name, plan(kind));
+      const text = args.join("\n");
+      expect(text).not.toMatch(/^(?:-v|--volume)|bind-create-src/m);
+      expect(text).not.toContain("approver.key");
+      expect(text).not.toContain("postgres-app.password");
+      expect(text.includes("migration-database.url")).toBe(name === "migrate");
+      for (const mount of args.filter((arg) => /type=bind/.test(arg))) {
+        expect(mount).toMatch(/src=\/keys\/[a-z.-]+,dst=\/[a-z/-]+\/[a-z.-]+/);
+        expect(mount.includes(",readonly")).toBe(
+          !mount.includes("audit-checkpoints.log"),
+        );
+      }
+    }
+  });
+
+  it("of ours are closed off, and use the image and the names of the build", () => {
+    for (const name of ["migrate", "api", "web"] as const) {
+      const args = command(name, plan(kind));
+      expect(args).toEqual(
+        expect.arrayContaining([
+          "--user=1000:1000",
+          "--read-only",
+          "--cap-drop=ALL",
+          "--security-opt=no-new-privileges",
+          `--network=${NAME}`,
+          `--network-alias=consent-layer-${name}`,
+          "--pull=never",
+          name === "web" ? images.web : images.api,
+        ]),
+      );
+      expect(args.includes("--read-only-tmpfs=false")).toBe(kind === "podman");
+    }
+  });
+});
+
+it("publishes the app where its localhost origin says, else on 3000", () => {
+  expect(webPort(["http://localhost:3100"])).toBe(3100);
+  expect(webPort(["https://pc.tail1.ts.net"])).toBe(3000);
+});
+
+it("the development stack publishes on 127.0.0.1 only", () => {
+  const file = readFileSync(
+    join(import.meta.dirname, "../../../infra/docker-compose.yml"),
+    "utf8",
+  ).replaceAll("\r", "");
+  const ports = [...file.matchAll(/^ {4}ports:\n((?: {6}- .*\n)+)/gm)].flatMap(
+    (match) => match[1]!.trim().split("\n"),
+  );
+  expect(ports).toHaveLength(2);
+  for (const port of ports) expect(port.trim()).toMatch(/^- "127\.0\.0\.1:/);
+});
+
+interface FakeContainer {
+  name: string;
+  status?: string;
+  labels?: Record<string, string>;
+  mounts?: { Name?: string; Source?: string }[];
+}
+const OURS = { "consent-layer.stack": NAME };
+
+/** An engine that answers questions, and writes down every command that changes something. */
+class Fake implements Engine {
+  version = "9.9.9";
+  selinux = false;
+  calls: string[][] = [];
+  /** Answers instead: undefined goes on as usual. */
+  reply: (args: string[]) => string | null | undefined | Promise<undefined> =
+    () => undefined;
+  constructor(
+    readonly kind: Kind,
+    readonly volumes: Record<string, Record<string, string>> = {},
+    readonly containers: FakeContainer[] = [],
+  ) {}
+  async run(args: string[]) {
+    const lines = (all: unknown[]) =>
+      all
+        .map((o) => `${typeof o === "string" ? o : JSON.stringify(o)}\n`)
+        .join("");
+    const answer = (stdout: string) => ({ status: 0, stdout, stderr: "" });
+    const own = await this.reply(args);
+    if (own !== undefined) {
+      this.calls.push(args);
+      return own === null
+        ? { status: null, stdout: "", stderr: "" }
+        : answer(own);
+    }
+    const [first, second] = args;
+    if (first === "ps")
+      return answer(lines(this.containers.map((c) => c.name)));
+    if (first === "inspect" && args[2]?.includes(".ID"))
+      return answer(
+        lines(
+          this.containers.map((c) => ({
+            id: c.name,
+            name: `/${c.name}`,
+            status: c.status ?? "running",
+            labels: c.labels ?? null,
+            mounts: c.mounts ?? null,
+          })),
+        ),
+      );
+    if (first === "volume" && second === "ls")
+      return answer(lines(Object.keys(this.volumes)));
+    if (first === "volume" && second === "inspect")
+      return answer(
+        lines(
+          Object.entries(this.volumes)
+            .filter(([name]) => args.includes(name))
+            .map(([name, labels]) => ({
+              name,
+              labels,
+              path: `/${this.kind}/volumes/${name}/_data`,
+            })),
+        ),
+      );
+    this.calls.push(args);
+    return { status: 1, stdout: "", stderr: "the fake ends here" };
+  }
+}
+
+describe.skipIf(process.platform === "win32")("up, down and status", () => {
+  let home: string;
+  let keys: string;
+  let said: string[];
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "cl-stack-"));
+    keys = join(home, ".config", "consent-layer");
+    said = [];
+    // Ports that nothing else on a developer's machine uses.
+    env = { API_PORT: "47101", CONSENT_WEB_ORIGINS: "http://localhost:47100" };
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  const io = (): Terminal => ({
+    home,
+    cwd: home,
+    env,
+    assets: join(home, "assets"),
+    interactive: false,
+    print: (line) => said.push(line),
+    ask: () => Promise.reject(new Error("no terminal")),
+  });
+  const ready = (engine: Engine): Found => ({ state: "ready", engine });
+  const program = (docker: Found, podman: Found) => ({
+    stack,
+    installed: true,
+    uid: process.getuid!(),
+    gid: process.getgid!(),
+    find: () => Promise.resolve({ docker, podman }),
+  });
+  const absent: Found = { state: "absent" };
+  const makeKeys = () =>
+    createKeys({ env, home, cwd: undefined, print: () => {} });
+  const pgdata = `${NAME}_pgdata`;
+
+  /** `up` must stop at its first step: nothing started, no key made. */
+  async function refused(docker: Found, podman: Found, args: string[] = []) {
+    const before = existsSync(keys) ? readdirSync(keys).sort() : [];
+    said = [];
+    expect(await up(args, io(), program(docker, podman))).toBe(1);
+    for (const it of [docker, podman])
+      if (it.state === "ready") expect((it.engine as Fake).calls).toEqual([]);
+    expect(readdirSync(keys).sort()).toEqual(
+      [...new Set([...before, "up.lock"])].sort(),
+    );
+    const text = said.join("\n");
+    expect(text).toContain("Nothing was started or changed.");
+    expect(text).toMatch(/Next: .*consent-layer up/);
+    return text;
+  }
+
+  it("refuse a running container on the data, by volume or by path, in either engine", async () => {
+    const mounts = [
+      [{ Name: pgdata }],
+      [{ Name: `${NAME}_redisdata` }],
+      [{ Source: `/docker/volumes/${pgdata}/_data` }],
+      [{ Source: `/docker/volumes/${pgdata}/_data/base` }],
+    ];
+    for (const mount of mounts)
+      for (const state of ["running", "paused", "restarting"])
+        for (const where of ["docker", "podman"] as const) {
+          const other = [
+            { name: "infra-postgres-1", status: state, mounts: mount },
+          ];
+          const text = await refused(
+            ready(
+              new Fake(
+                "docker",
+                { [pgdata]: OURS },
+                where === "docker" ? other : [],
+              ),
+            ),
+            ready(new Fake("podman", {}, where === "podman" ? other : [])),
+          );
+          expect(text).toContain("infra-postgres-1");
+          expect(text).toContain(`${where} stop infra-postgres-1`);
+        }
+  });
+
+  it("refuse data that up did not make, and data in the other engine", async () => {
+    const compose = { "com.docker.compose.project": "consent-layer" };
+    expect(
+      await refused(ready(new Fake("docker", { [pgdata]: compose })), absent),
+    ).toContain("up did not make the volume");
+    expect(
+      await refused(
+        ready(new Fake("docker")),
+        ready(new Fake("podman", { [pgdata]: OURS })),
+      ),
+    ).toContain("up --engine podman");
+    expect(
+      await refused(
+        { state: "refused", why: "Docker does not answer you." },
+        ready(new Fake("podman")),
+        ["--engine", "podman"],
+      ),
+    ).toContain("must know that nothing there uses your data");
+  });
+
+  it("refuse an empty database next to a checkpoint log with entries", async () => {
+    await makeKeys();
+    writeFileSync(join(keys, "audit-checkpoints.log"), "{}\n", { mode: 0o600 });
+    const text = await refused({ state: "stopped" }, ready(new Fake("podman")));
+    expect(text).toContain("never starts an empty database");
+    expect(text).toContain("Docker is not running: your data may be there");
+  });
+
+  it("refuse to make a new key for old data", async () => {
+    await makeKeys();
+    rmSync(join(keys, "data.key"));
+    rmSync(join(keys, "vapid.key"));
+    const text = await refused(
+      ready(new Fake("docker", { [pgdata]: OURS })),
+      absent,
+    );
+    expect(text).toMatch(/missing: .*vapid\.key.*data\.key/);
+  });
+
+  it("refuse a name that another container has, a port in use and equal ports", async () => {
+    expect(
+      await refused(
+        ready(
+          new Fake("docker", {}, [{ name: `${NAME}-api`, status: "exited" }]),
+        ),
+        absent,
+      ),
+    ).toContain("already has the name");
+    const server = createServer().listen(47101, "127.0.0.1");
+    await new Promise((done) => server.once("listening", done));
+    try {
+      expect(await refused(ready(new Fake("docker")), absent)).toContain(
+        "Port 47101, for the API, is in use",
+      );
+    } finally {
+      server.close();
+    }
+    env.API_PORT = "47100";
+    expect(await refused(ready(new Fake("docker")), absent)).toContain(
+      "cannot both use port 47100",
+    );
+  });
+
+  it("refuse root, a build without images, and unknown options", async () => {
+    const docker = program(ready(new Fake("docker")), absent);
+    expect(await up([], io(), { ...docker, uid: 0 })).toBe(1);
+    expect(said.join()).toContain("without sudo");
+    const none = { name: "consent-layer", images: { ...images, api: null } };
+    expect(await up([], io(), { ...docker, stack: none })).toBe(1);
+    expect(said.join()).toContain("no container images");
+    for (const args of [
+      ["--image", "evil.example/api"],
+      ["--name", "x"],
+      ["--network", "host"],
+      ["--engine", "ssh://x"],
+      ["--engine"],
+    ])
+      expect(await up(args, io(), docker), args.join(" ")).toBe(2);
+    expect(existsSync(keys)).toBe(false);
+  });
+
+  it("list what was done, what runs and what to do next if a step fails", async () => {
+    const docker = new Fake("docker");
+    expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+    const text = said.join("\n");
+    // The fake has no images and refuses the download.
+    expect(docker.calls.at(-1)).toEqual(["pull", expect.any(String)]);
+    expect(text).toContain("Not finished: Cannot download");
+    expect(text).toMatch(
+      /Done before that:\n {2}Checked Docker[^]*key files and settings/,
+    );
+    expect(text).toContain("Nothing of Consent Layer runs.");
+    expect(text).toContain("only reads run");
+    expect(text).toMatch(/Next: correct that, then run ~?\S*consent-layer up/);
+  });
+
+  it("refuse a second one at the same time", async () => {
+    let second: Promise<number> | undefined;
+    const slow = new Fake("docker");
+    slow.reply = async (args) => {
+      if (args[0] !== "image") return undefined;
+      second ??= up([], io(), program(ready(new Fake("docker")), absent));
+      await second;
+      return undefined;
+    };
+    await up([], io(), program(ready(slow), absent));
+    expect(await second).toBe(1);
+    expect(said.join("\n")).toContain("Another up or down is running");
+  });
+
+  it("start over a database that was never ready, and no other", async () => {
+    await makeKeys();
+    const id = randomBytes(16).toString("hex");
+    const other = randomBytes(16).toString("hex");
+    for (const { label, saved, log = "", over } of [
+      { label: id, saved: id, over: true },
+      { label: other, saved: id, over: false },
+      { label: id, saved: undefined, over: false },
+      // A volume that you labelled by hand, for example from a backup.
+      { label: undefined, saved: undefined, over: false },
+      // Checkpoints: this database was used.
+      { label: id, saved: id, log: "1 checkpoint\n", over: false },
+    ]) {
+      writeFileSync(join(keys, "audit-checkpoints.log"), log, { mode: 0o600 });
+      writeFileSync(
+        join(keys, "settings.json"),
+        JSON.stringify({
+          version: 1,
+          engine: "docker",
+          api_port: 47101,
+          web_origins: ["http://localhost:47100"],
+          files: {},
+          ...(saved ? { creating_database: saved } : {}),
+        }),
+        { mode: 0o600 },
+      );
+      const docker = new Fake("docker", {
+        [pgdata]: { ...OURS, ...(label ? { "consent-layer.id": label } : {}) },
+      });
+      docker.reply = (args) => {
+        if (args[0] === "image" || args[0] === "network") return "";
+        if (args[0] === "run" && args.includes("--rm"))
+          return `${process.getuid!()} 600 ${readFileSync(join(keys, ".mount-check"), "utf8")}`;
+        return args.join(" ") === `volume rm ${pgdata}` ? "" : undefined;
+      };
+      await up([], io(), program(ready(docker), absent));
+      const removed = docker.calls.some(
+        (args) => args.join(" ") === `volume rm ${pgdata}`,
+      );
+      expect(removed).toBe(over);
+    }
+  });
+
+  it("stop an engine that shows key files with another owner, before any key is mounted", async () => {
+    const docker = new Fake("docker");
+    docker.reply = (args) =>
+      args[0] === "image" ? "" : args[0] === "run" ? "0 644 x" : undefined;
+    expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+    expect(said.join("\n")).toContain("No key was mounted");
+    const runs = docker.calls.filter(([first]) => first === "run");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.join(" ")).not.toMatch(/\.key|\.url|\.password/);
+    expect(existsSync(join(keys, ".mount-check"))).toBe(false);
+  });
+
+  it("down kills what does not stop, goes on after a problem, and keeps the data", async () => {
+    const docker = new Fake("docker", { [pgdata]: OURS }, [
+      ...["web", "api", "redis", "postgres"].map((name) => ({
+        name: `${NAME}-${name}`,
+        labels: OURS,
+      })),
+      { name: "someone-else" },
+    ]);
+    docker.reply = (args) => {
+      if (args[0] === "stop") return args.at(-1)!.endsWith("-api") ? null : "";
+      if (args[0] === "exec") return "gmail.send\u001b[2J\n";
+      return "";
+    };
+    // The questions still get the usual answers.
+    const change = docker.reply;
+    docker.reply = (args) =>
+      ["ps", "inspect", "volume"].includes(args[0]!) ? undefined : change(args);
+    expect(await down([], io(), program(ready(docker), absent))).toBe(0);
+    const calls = docker.calls.map((args) => args.join(" "));
+    expect(calls).toContain(`kill ${NAME}-api`);
+    expect(calls).toContain(`stop -t 30 ${NAME}-postgres`);
+    // The question about calls comes after the API and before Postgres stops.
+    const at = (text: string) =>
+      calls.findIndex((call) => call.startsWith(text));
+    expect(at(`rm --force ${NAME}-api`)).toBeLessThan(at("exec"));
+    expect(at("exec")).toBeLessThan(at(`stop -t 30 ${NAME}-postgres`));
+    expect(calls.join("\n")).not.toMatch(/volume|someone-else/);
+    const text = said.join("\n");
+    expect(text).toContain("1 call(s) had not reported a result: gmail.send.");
+    expect(text).toContain("only reads run");
+  });
+
+  it("status says that Podman is stopped and names the command", async () => {
+    await makeKeys();
+    const stopped = ["postgres", "redis", "api", "web"].map((name) => ({
+      name: `${NAME}-${name}`,
+      labels: OURS,
+      status: "exited",
+    }));
+    const podman = ready(new Fake("podman", {}, stopped));
+    expect(await status([], io(), program(absent, podman))).toBe(1);
+    const text = said.join("\n");
+    expect(text).toMatch(
+      /Consent Layer is stopped\. Start it: \S*consent-layer up/,
+    );
+    expect(text).toContain("Podman does not start it by itself");
+    expect(text).toContain("only reads run");
+  });
+
+  it("mount sources must be your own regular files, chmod 600", () => {
+    mkdirSync(keys, { recursive: true });
+    const uid = process.getuid!();
+    const path = join(keys, "data.key");
+    expect(() => checkSource("data.key", path, uid)).toThrow("is missing");
+    writeFileSync(path, "x", { mode: 0o600 });
+    checkSource("data.key", path, uid);
+    expect(() => checkSource("data.key", path, uid + 1)).toThrow("not by you");
+    chmodSync(path, 0o640);
+    expect(() => checkSource("data.key", path, uid)).toThrow("mode 640");
+    const link = join(keys, "link");
+    symlinkSync(path, link);
+    expect(() => checkSource("data.key", link, uid)).toThrow("is a link");
+    expect(() => checkSource("data.key", keys, uid)).toThrow("not a file");
+    const comma = join(keys, "a,dst=b");
+    writeFileSync(comma, "x", { mode: 0o600 });
+    expect(() => checkSource("data.key", comma, uid)).toThrow("a comma");
+  });
+});

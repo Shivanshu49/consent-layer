@@ -23,12 +23,15 @@ export const newHome = () =>
   realpathSync.native(mkdtempSync(join(tmpdir(), "consent-install-")));
 
 /** Packs the built package into `dest`, as `npm publish` would. Its tarball. */
-export function pack(dest: string): string {
+export function pack(
+  dest: string,
+  cwd = join(import.meta.dirname, ".."),
+): string {
   const packed = spawnSync(
     "npm",
     ["pack", "--json", "--pack-destination", dest],
     {
-      cwd: join(import.meta.dirname, ".."),
+      cwd,
       encoding: "utf8",
       shell: windows,
     },

@@ -13,6 +13,7 @@
     "test:integration": "turbo run test:integration",
     "test:e2e": "turbo run test:e2e",
     "test:images": "turbo run test:images",
+    "test:up": "turbo run test:up",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && eslint eslint.config.js && prettier --check .",
     "format": "prettier --write .",

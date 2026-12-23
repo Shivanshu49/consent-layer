@@ -36,7 +36,7 @@ const node = process.execPath;
 
 const COMMANDS = [
   "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "audit",
-  "enroll", "passkeys", "setup", "doctor", "phone", "hook",
+  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "status",
 ]; // prettier-ignore
 
 let home: string;
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("the packed command", () => {
     }
   });
 
-  it("init names the installed setup only when it is there", async () => {
+  it("init names the installed up only when it is there", async () => {
     const file = join(folder("init"), "consent-layer.mjs");
     copyFileSync(fixed, file);
     const init = async (at: string) => {
@@ -177,10 +177,10 @@ describe.skipIf(process.platform === "win32")("the packed command", () => {
       return result.stdout;
     };
     expect(await init(join(home, "fresh"))).toContain(
-      "Run pnpm consent:setup in a checkout and start the local API.",
+      "Start Consent Layer first: npx consent-layer up (in a checkout: pnpm consent:setup",
     );
     expect(await init(home)).toContain(
-      "Run ~/.config/consent-layer/bin/consent-layer setup and start",
+      "Start Consent Layer first: ~/.config/consent-layer/bin/consent-layer up",
     );
     rmSync(join(home, ".cursor"), { recursive: true });
   });

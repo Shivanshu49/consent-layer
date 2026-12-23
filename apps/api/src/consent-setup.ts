@@ -110,9 +110,9 @@ export interface SetupInput {
 
 const LABEL = { created: "created", kept: "kept   ", fixed: "fixed  ", rotated: "rotated", removed: "removed", problem: "PROBLEM" } as const; // prettier-ignore
 
-/** Temp files writeSecret leaves when setup is killed mid-write (and the older `<name>.<pid>.tmp`). */
+/** Temp files writeSecret leaves when setup or `up` is killed mid-write (and the older `<name>.<pid>.tmp`). */
 const STALE_TEMP = new RegExp(
-  `^\\.?(?:${FILES.map((f) => f.name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
+  `^\\.?(?:${[...FILES.map((f) => f.name), "settings.json"].map((name) => name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
 );
 
 function lstat(path: string) {

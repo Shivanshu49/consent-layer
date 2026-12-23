@@ -84,10 +84,10 @@ export const write = (path: string, body: string | Buffer) =>
   writeFileSync(path, body, { mode: 0o600, flag: "wx", flush: true });
 
 /** `init` runs from npx too, before anything is at the installed path. */
-const setupCommand = () =>
+const startCommand = () =>
   existsSync(installedCommand())
-    ? consentCommand("setup")
-    : "pnpm consent:setup in a checkout";
+    ? consentCommand("up")
+    : "npx consent-layer up (in a checkout: pnpm consent:setup, then start the API)";
 
 export function privateDirectory(path: string) {
   const stat = lstatSync(path);
@@ -97,7 +97,7 @@ export function privateDirectory(path: string) {
     (process.platform !== "win32" && stat.mode & 0o077)
   )
     throw new InstallerError(
-      `Use a private key directory that you own. Run ${setupCommand()}.`,
+      `Use a private key directory that you own (chmod 700). It is made by ${startCommand()}.`,
     );
 }
 
@@ -279,7 +279,7 @@ export async function preflight({ env, home }: Terminal) {
     return { origin, settings: { api_url: url.data, policies, limits } };
   } catch {
     throw new InstallerError(
-      `Cannot read the active rules. Run ${setupCommand()} and start the local API.`,
+      `Cannot read the active rules. Start Consent Layer first: ${startCommand()}`,
     );
   }
 }

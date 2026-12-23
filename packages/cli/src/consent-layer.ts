@@ -3,15 +3,19 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { askLine } from "@consent-layer/core";
 import { runCommand } from "./commands.js";
+import type { Stack } from "./stack.js";
 
-const code = await runCommand(process.argv.slice(2), import.meta.filename, {
+/** packages/cli/stack.json, put here by build.ts. */
+declare const CONSENT_LAYER_STACK: Stack;
+
+const io = {
   home: homedir(),
   cwd: process.cwd(),
   assets: import.meta.dirname,
   env: process.env,
   interactive: !!(process.stdin.isTTY && process.stdout.isTTY),
-  print: (line) => console.log(line),
-  async ask(question) {
+  print: (line: string) => console.log(line),
+  async ask(question: string) {
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -22,5 +26,13 @@ const code = await runCommand(process.argv.slice(2), import.meta.filename, {
       rl.close();
     }
   },
-});
+};
+const code = await runCommand(
+  process.argv.slice(2),
+  import.meta.filename,
+  io,
+  process.platform,
+  process.argv[1],
+  CONSENT_LAYER_STACK,
+);
 if (code !== undefined) process.exitCode = code;

@@ -1,27 +1,44 @@
 # consent-layer
 
-The Consent Layer MCP gateway, its installer for Claude Desktop and Cursor, and the terminal commands.
+Starts Consent Layer on your machine, connects Claude Desktop and Cursor to it, and has the terminal commands.
 
 ## Requirements
 
 - **Node.js 24 or newer.**
-- **A running local Consent Layer API.** The installer reads active rules from your local API (`http://127.0.0.1:3001` by default) and configures your MCP clients to route tool calls through the local Consent Layer gateway.
-- Set up and start the API server (with PostgreSQL, Redis, and your private keys in `~/.config/consent-layer`) from the Consent Layer repository before running `init`.
+- **Linux with Docker 28.3.3 or newer, or Podman 4.9 or newer** (as your own user), for `up`. On macOS `up` is not tested. On Windows only `init` and `uninstall` work.
 
 While the API is stopped, the gateway can still allow low-risk reads (when no limit or kill switch applies), and holds or blocks higher-risk actions until the API runs again.
 
 ## Quick start
 
-1. Start the local Consent Layer API and run setup if you have not generated keys yet.
-2. Back up your MCP client configs and install the gateway:
+1. Start Consent Layer. Run this from your home directory: in a project, `npx` can take another package with this name.
 
 ```sh
-npx consent-layer init
+cd ~
+npx consent-layer up
+```
+
+This makes your keys in `~/.config/consent-layer`, starts Postgres, Redis, the API and the approvals app in containers, and puts the command there too. Use that one from now on.
+
+2. Make your passkey, then connect your MCP clients:
+
+```sh
+~/.config/consent-layer/bin/consent-layer enroll
+~/.config/consent-layer/bin/consent-layer init
 ```
 
 The installer shows every file it plans to change, backs up your original config inside `~/.config/consent-layer/clients/`, and asks you to type `install` before writing anything.
 
 3. Restart Claude Desktop or Cursor so the client loads the gateway.
+
+## See and stop it
+
+```sh
+~/.config/consent-layer/bin/consent-layer status
+~/.config/consent-layer/bin/consent-layer down
+```
+
+`down` keeps your data, keys and held actions. After a restart of the computer, Docker starts Consent Layer again; with Podman, run `up`.
 
 ## Restore your original configs
 
@@ -35,9 +52,9 @@ Type `uninstall` when prompted, then restart your MCP clients.
 
 ## The other commands
 
-`approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`. Through `npx`, or from a copy or a link to the file or its folder, they stop and print that path. Nothing in this version puts the file there yet: use the commands of a checkout (`pnpm consent:approve`) until `consent-layer up` does. They do not work on Windows yet.
+`down`, `status`, `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `audit`, `enroll`, `passkeys`, `setup`, `doctor`, `phone check`, `hook install` and `hook uninstall` run from one place only: `~/.config/consent-layer/bin/consent-layer`, where `up` puts it. Through `npx`, or from a copy or a link to the file or its folder, they stop and print that path. They do not work on Windows yet.
 
-They read no `.env` file. Set the variables below in your terminal instead.
+They read no `.env` file. They use what `up` saved in `settings.json` in that directory, or the variables below if you set them.
 
 ## Supported MCP client configs
 
@@ -51,6 +68,8 @@ The installer discovers existing configurations at:
   - Project: `<cwd>/.cursor/mcp.json`
 
 ## Environment variables
+
+Set them for one `up`, and it saves them.
 
 - `CONSENT_API_URL` or `API_PORT` — Local Consent Layer API address (`http://127.0.0.1:3001` by default; loopback IPv4 only).
 - `CONSENT_WEB_ORIGINS` — Approvals app origin (`http://localhost:3000` by default).

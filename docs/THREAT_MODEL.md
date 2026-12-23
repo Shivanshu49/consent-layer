@@ -187,6 +187,23 @@ Give the `agent` user its own home and workspace and a sudoers rule for exactly 
 
 What this changes: the tools can no longer read the keys, fake your terminal with the approver key or run `consent:enroll`; rules 1b and 1c become a second line rather than the only one. What it does not change: what you approve runs with the agent user's rights in its workspace; a tool server can still reach everything listening on loopback. That is the API, where without a key, a session, a passkey or a one-time enrolment code it gets `/health`, an empty session check, a sign-out with nothing to end and the first step of a passkey sign-in (bounded, above), and `401` or `403` everywhere else; and Postgres and Redis on their ports, which need the passwords in your closed config directory (with a unix socket and peer auth, Postgres needs your OS user instead). And a malicious upstream server is still a malicious server (below).
 
+### Consent Layer in containers
+
+With [`consent-layer up`](./up.md), Postgres, Redis, the API and the approvals app run in containers. This protects the keys from a compromised web app (it has one key), and nobody can guess at Postgres or Redis from the machine's ports, because they have none. The rules of `up`:
+
+- The image digests, the names of the containers and the network are written into the package when it is built. No option, variable or `settings.json` entry changes them: whoever picks the image gets the mounted keys. A test build needs its own stack name, so it cannot use your volumes.
+- It uses an engine on this machine only (a local unix socket), and passes the engine a short list of your environment variables. It refuses an engine that it cannot ask what runs there.
+- `settings.json` is read like a key file, and an unknown field or value is refused.
+- Before it mounts a key, it checks with a file without a secret that containers see your files as yours, `chmod 600`.
+
+**It does not protect against a program that runs as you.** Such a program can:
+
+- read every key file, also `approver.key`, replace `approver.pub` with its own, and change the installed command, `settings.json` or the package that `npx` runs. The hook and the gateway block this only for calls that pass through them;
+- enter any container, open Postgres as superuser without a password, approve rows, and write the audit log again with its key;
+- stop or replace containers, put a false API on port 3001, or delete the volumes. A member of the `docker` group can become root.
+
+Rule 1c asks about a command that names `consent-layer`, but `docker ps -q | xargs docker rm -f` passes (tested). A stopped API fails closed: only reads run. So the advice stays: run the tool servers as another OS user, outside the `docker` group.
+
 **A malicious upstream MCP server.** It runs the tool, so it sees the params and can lie about the result. It can name a destructive tool like a read (`get_item` inferred risk 0) unless a user-local manifest pins it. It can change its tools or put instructions in their descriptions (tool poisoning, rug pulls; see the PLAN.md backlog), and it can ignore the idempotency key. Its output is untrusted content, which helps against injection, not against the server itself.
 
 **What a holder of the gateway's secret can still do (after P1.4b).** The API now decides with its own confirmed rules, never with rules sent in a proposal. A gateway-scope caller can only upload a pending revision, and a pending revision only tightens. Even so, such a caller can:
@@ -198,6 +215,7 @@ What this changes: the tools can no longer read the keys, fake your terminal wit
 
 - the migration step creates the role that `database.url` names and gives it the API's rights on the database. It is meant for its container, but a program running as you can run it on the host: with `CONSENT_CONTAINER=1`, a `CONSENT_DATABASE_URL_FILE` of its own and a changed `/etc/hosts` (`unshare -rm` needs no root), it got a login to a Postgres published on `127.0.0.1`, and with it could confirm its own gateway (tested). Rule 1c denies tool calls that name the step. A program running as you can also read `migration-database.url` and do the same without it;
 - `podman run <image> dist/consent-migrate.mjs` is not recognised as our migration step (`node dist/consent-migrate.mjs` is). Alone it can do nothing: it needs `migration-database.url`, and a command that names that file is denied. `docker run`, `docker exec` and `docker cp` on our containers are not recognised either;
+- `up` publishes no database port, so nothing stops `pnpm infra:up` in a checkout from starting a second Postgres on the same volume, which destroys the data. `up` checks for this; `infra:up` does not yet;
 - the first `approver.pub` is created without asking when both approver files are at their default paths, because every new install and every upgrade from v0.1.0 needs it. Setup prints the key it used ("made from ..."): check that it is yours. If `CONSENT_APPROVER_SECRET_FILE` or `CONSENT_APPROVER_PUBLIC_KEY_FILE` is set, setup shows both paths and creates nothing until you type `create` in a terminal. Setup copies a password out of a database URL only to that password's default path, never to one a variable names. So a command with another key or another `HOME` cannot make it quietly, except by the race below. What is left: until the file exists, a program running as you can put its own `approver.key` at the default path, or fake a terminal;
 - a race during setup: a program running as you can point `XDG_CONFIG_HOME` (or `HOME`) at a directory of its own, then swap that directory for a link to yours after setup has read its `approver.key`. If your `approver.pub` does not exist yet, setup makes it from the other key, and that key can approve. An existing `approver.pub` is never replaced this way;
 - setup with another `HOME` can overwrite your approver files: a variable such as `CONSENT_SESSION_SECRET_FILE` can name one of them, and setup cannot know that it is yours. `--rotate` then replaces it with a random value or a database URL, without asking. Nobody holds a key that matches, so this is not a takeover, but approvals stop. Setup and doctor report it. If `approver.pub` was overwritten, run `pnpm consent:setup --rotate approver.pub`; if `approver.key` was, restore it from a backup or make a new pair;

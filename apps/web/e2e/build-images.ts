@@ -12,8 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ENGINE, imageName } from "./images.ts";
 
-// `node e2e/build-images.ts`: builds both images, for amd64 and arm64, from a copy of the checkout
-// that has fake secrets where real ones could be. images.spec.ts then looks for them in every layer.
+// `node e2e/build-images.ts [amd64|arm64]`: builds both images, for that architecture or for both,
+// from a copy of the checkout that has fake secrets where real ones could be. images.spec.ts then looks for them in every layer.
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const context = mkdtempSync(join(tmpdir(), "consent-images-"));
 const canary = `canary-${randomBytes(16).toString("hex")}`;
@@ -63,7 +63,9 @@ for (const file of [
 
 try {
   // One architecture after the other: the second one only copies what the first one built.
-  for (const arch of ["amd64", "arm64"] as const)
+  for (const arch of (["amd64", "arm64"] as const).filter(
+    (one) => (process.argv[2] ?? one) === one,
+  ))
     for (const name of ["api", "web"] as const) {
       console.log(`${name} for ${arch}`);
       execFileSync(

@@ -1,4 +1,10 @@
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installedCommand } from "@consent-layer/core";
@@ -8,7 +14,7 @@ import type { Terminal } from "./install.js";
 
 const FIXED_ONLY = [
   "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "audit",
-  "enroll", "passkeys", "setup", "doctor", "phone", "hook",
+  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "status",
 ]; // prettier-ignore
 
 let home: string;
@@ -62,10 +68,38 @@ it("runs init and uninstall from anywhere, on Windows too", async () => {
   ]);
 });
 
+it("up runs from anywhere, but not on Windows or from a build without images", async () => {
+  expect(await run(["up"], import.meta.filename, "win32")).toBe(1);
+  expect(output).toEqual([
+    "up is not supported on Windows yet. No files changed.",
+  ]);
+  expect(await run(["up"])).toBe(1);
+  expect(output.at(-1)).toContain("no container images");
+});
+
+it("a settings.json that up did not write stops all but down, doctor and uninstall", async () => {
+  const keys = dirname(dirname(installedCommand({}, home)));
+  mkdirSync(keys, { recursive: true, mode: 0o700 });
+  writeFileSync(join(keys, "settings.json"), '{"image":"evil.example/api"}', {
+    mode: 0o600,
+  });
+  for (const name of ["up", "status", "approve", "init"]) {
+    output = [];
+    expect(await run([name]), name).toBe(1);
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain("has a value that up did not write");
+  }
+  for (const name of ["down", "doctor", "uninstall"]) {
+    output = [];
+    await run([name]);
+    expect(output.length, name).toBeGreaterThan(1);
+  }
+});
+
 it("lists the commands for anything else, compile and the migration step included", async () => {
   for (const argv of [[], ["compile"], ["migrate"], ["toString"], ["--help"]])
     expect(await run(argv)).toBe(2);
-  const usage = output.slice(0, 5).join("\n");
+  const usage = output.slice(0, 6).join("\n");
   for (const name of FIXED_ONLY) expect(usage).toContain(name);
   expect(usage).not.toMatch(/compile|migrate/);
 });

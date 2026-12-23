@@ -391,9 +391,27 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **Next's build keys are `false` in the image** (`apps/web/image.ts`). A request with the preview key skips `proxy.ts` (no Host check, no CSP), and with one more header it uses up the server's memory (reproduced). Zeros do not help: they are as public as the random key. After a Next upgrade, the test in `images.spec.ts` must still pass.
 - `pnpm test:images` builds both images for both platforms from a copy with fake secrets in it, then runs the whole browser suite against them (`E2E_IMAGES=1`), and fails on any reply or log line with `pnpm` or a path inside the container. CI runs it on amd64 and on arm64.
 - Podman's `--read-only` leaves `/tmp` writable: `up` must add `--read-only-tmpfs=false`.
-- **Next:** PR 5 (`up`, `down`, `status`, `delete-data`).
 
 | Base image (by digest)                        | Licence                             | Maintenance (checked 2026-12-23)                                                                                |
 | --------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `gcr.io/distroless/nodejs24-debian13:nonroot` | Apache-2.0 (Node MIT, Debian's own) | Google's distroless project: Node.js 24.24.0 on Debian 13, no shell or package manager. amd64 and arm64.        |
 | `docker.io/library/node:24-bookworm-slim`     | MIT (Node), Debian's own            | Docker official image, build stage only: nothing of it is in our images. Node.js 24.24.0, published 2026-12-19. |
+
+**PR 5a, `up`, `down` and `status` (2026-12-23):** [docs/up.md](docs/up.md). Files in `packages/cli/src`: `engine.ts` (Docker and Podman), `settings.ts`, `stack.ts` (shared), `up.ts`, `down.ts` (also `status`).
+
+- **`packages/cli/stack.json`** holds the stack's name and the image digests. `build.ts` writes them into the package (`CONSENT_LAYER_STACK`); no flag, variable or `settings.json` entry changes them. `api` and `web` are `null` until the release, and `up` then says so. A test build (`node build.ts <stack.json> <folder>`) must be named `consent-layer-test…`; the real build must be named `consent-layer`.
+- **Engines:** `DOCKER_HOST`, `CONTAINER_HOST` and the active Docker context must be `unix:///…`, both engines checked, whichever is used. The engine gets a list of variables (`PASSED`), not your environment. A `docker` that is Podman counts as Podman. Refused: Docker older than 28.3.3 or rootless, Podman older than 4.9, as root or remote.
+- **`settings.json`** is read with `readSecretFile` and a strict schema. `applySettings` fills only variables that are not set, before every command. Bad settings stop every command but `down`, `uninstall` and `doctor`.
+- **A first start that was cut off** leaves Postgres without its database. `up` writes a random id to `settings.json` (`creating_database`) and to the new volume's label, and removes it from the settings once the database answers. It starts a volume over only if both ids are there and the same **and** the audit checkpoint log is empty. Never loosen this.
+- **5a refuses** a data volume without our label (v0.1.0's), data in the other engine, a checkpoint log without a database, and missing key files next to a database. It never makes a new key for old data.
+- **Containers** have the label `consent-layer.config`: a hash of their arguments and of each mounted file's inode and time. Another hash means that the container is made again.
+- **Readiness:** `up` asks `/health` and the app's `/api/health` itself. Never use the engine's health check: Podman can leave it out.
+- **Ctrl-C** reaches only the CLI (`execute` starts engine commands in their own session). Only downloads and waits are cut off; the migration runs to its end. A second Ctrl-C stops at once.
+- **`down`** stops the API first, then asks Postgres for calls without a result (`executing`), then stops Redis and Postgres (30 s). It finds containers by their label, in both engines, without `settings.json`.
+- **Tests:** `pnpm test:up` (`packages/cli/test/up`). Each file has a package and a stack name of its own, so they run at the same time. `guard()` checks the names first. CI builds in one job and runs in another one without a checkout; `flow` restarts Docker there, so it runs alone. Not tested: Docker with SELinux (`chcon`), and macOS.
+- **Next:** 5b, then 5c.
+
+| Image (by digest, `packages/cli/stack.json`) | Licence                            | Maintenance (checked 2026-12-23)                                                                                               |
+| -------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `docker.io/library/postgres` (16.16)         | PostgreSQL License, Debian's own   | Docker official image, the major version of v0.1.0. A new major version cannot read the old files: never change it on its own. |
+| `docker.io/library/redis` (7.4.12)           | RSALv2 or SSPLv1 (not open source) | Docker official image, the version line of v0.1.0. We download it unchanged and do not distribute it.                          |
