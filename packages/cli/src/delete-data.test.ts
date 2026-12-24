@@ -274,8 +274,15 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
             expect(its.asked).toEqual([]);
           }
           its.machine.before = () => undefined;
-          expect(await its.run(by, ["not asked"]), its.out()).toBe(0);
-          expect(its.asked).toEqual([]);
+          // The second one made the volume again. A database that is listed goes only with the words.
+          const listed = again && name === PG;
+          if (listed) {
+            expect(await its.run(by)).toBe(1);
+            expect(its.machine.volumes.get(PG)!.files).toContain("your data");
+          }
+          const word = listed ? WORDS : "not asked";
+          expect(await its.run(by, [word]), its.out()).toBe(0);
+          expect(its.asked).toHaveLength(listed ? 1 : 0);
           expect(its.machine.left.size).toBe(0);
           if (by === deleteData) expect(volumes()).toEqual([]);
           await startsEmpty();
@@ -283,7 +290,8 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
         }
   });
 
-  it("asks again for a database that you kept after a deletion that was cut off", async () => {
+  /** The database that you use was made by a deletion that was cut off. Returns that marker. */
+  const keepAfterCutOff = async () => {
     // Podman was killed, and the next delete-data too, after it made the volume again to delete it.
     its.machine.before = (call) => {
       if (call !== `volume rm ${PG}`) return undefined;
@@ -297,9 +305,42 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
         : undefined;
     expect(await remove("not asked")).toBe(1);
     // You keep the data, as the docs say, and use it again.
+    const marker = readFileSync(join(its.keys, MARKER), "utf8");
     rmSync(join(its.keys, MARKER));
     its.machine.before = () => undefined;
     expect(await its.run(up), its.out()).toBe(0);
+    return marker;
+  };
+
+  it("asks for a listed database whatever delete-data.json says, also if an old one comes back", async () => {
+    for (const [command, more, then] of [
+      [up, {}, []],
+      [deleteData, {}, []],
+      [up, { rotate: "postgres.password" }, ["rotate"]],
+    ] as const) {
+      writeFileSync(join(its.keys, LOG), '{"seq":100}\n', { mode: 0o600 });
+      const marker = await keepAfterCutOff();
+      const yours = its.machine.volumes.get(PG);
+      writeFileSync(join(its.keys, MARKER), marker, { mode: 0o600 });
+      const before = logs().length;
+      // Without a terminal, and with other words.
+      for (const words of [[], ["no"], ["rotate"]]) {
+        expect(await its.run(command, words, more), its.out()).toBe(1);
+        expect(its.machine.volumes.get(PG)).toBe(yours);
+        expect(volumes()).toEqual([PG, REDIS]);
+        expect(its.machine.text().join("\n")).not.toContain("volume rm");
+        expect(logs()).toHaveLength(before);
+        expect(its.asked).toEqual(words.length ? [`Type "${WORDS}" to go on. `] : []); // prettier-ignore
+      }
+      expect(await its.run(command, [WORDS, ...then], more), its.out()).toBe(0);
+      expect(its.asked[0]).toContain(WORDS);
+      expect(its.machine.volumes.get(PG)).not.toBe(yours);
+      await startsEmpty();
+    }
+  });
+
+  it("asks again for a database that you kept after a deletion that was cut off", async () => {
+    await keepAfterCutOff();
     const yours = its.machine.volumes.get(PG);
     // Later you delete it, and change your mind.
     cutOff(new RegExp(`^volume rm ${PG}$`));

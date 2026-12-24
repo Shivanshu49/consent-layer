@@ -319,8 +319,9 @@ export async function finishDeletion(work: Work): Promise<boolean> {
   }
   await checkUnused(found, at.engine, stack, { stopped: true });
   print("Finishing the delete-data that was cut off.");
-  // The very one that you confirmed, whatever its label: `up` can have used one that drop() made.
-  if (database && database.created === marker.created[PG_DATA])
+  // Always, whatever the marker and the label say: `up` can have used a volume that drop() made, and
+  // an old marker can come back. One question too many is fine, a missing one is not.
+  if (database)
     await agree(
       {
         ...work,

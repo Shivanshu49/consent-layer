@@ -240,7 +240,7 @@ If the other engine still has a database, `up` does not start an empty one. The 
 
 To start again, run `up` and `enroll`, restart your MCP clients, and confirm your rules and gateways again.
 
-**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again (so does `setup --rotate`): nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. With Docker, a part of it can be gone already. If the database is gone already, or Podman had begun to delete it, they delete the rest without a question, and `up` makes an empty one. The rest can be files that Podman left on the disk when it was killed: of the volumes, or of the copies that `up` makes for a backup. They look for those too.
+**If it stops halfway,** run it again, or run `up`. If Docker or Podman still lists the database volume, both always ask you for the words again (so does `setup --rotate`), and without a terminal they stop: nothing deletes a listed database without the words. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. With Docker, a part of it can be gone already. If the database volume is not listed any more, they delete the rest without a question, and `up` makes an empty one. The rest can be files that Podman left on the disk when it was killed: of the volumes, or of the copies that `up` makes for a backup. They look for those too.
 
 ## If it stops halfway
 

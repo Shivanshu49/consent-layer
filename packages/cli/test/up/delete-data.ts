@@ -214,10 +214,30 @@ void alone(
       if (existsSync(saved)) unshare("rm", "-rf", saved);
     }
     engine("volume", "create", `--label=consent-layer.stack=${stack.name}`, "--label=consent-layer.made-by=delete-data", DATA[0]!); // prettier-ignore
-    rmSync(join(keys(), "delete-data.json"));
+    const marker = join(keys(), "delete-data.json");
+    const old = readFileSync(marker);
+    rmSync(marker);
     const kept = await cl("up");
     assert.equal(kept.code, 0, kept.out);
     assert.equal(count(), mine);
+    // An old copy of that file comes back. Without a terminal nothing is deleted.
+    writeFileSync(marker, old, { mode: 0o600 });
+    for (const by of [
+      ["up"],
+      ["delete-data"],
+      ["setup", "--rotate", "postgres.password"],
+    ]) {
+      // prettier-ignore
+      const plain = await cl(...by);
+      assert.equal(plain.code, 1, plain.out);
+      assert.match(plain.out, /in a terminal/);
+      const no = await cut("no", 0, ...by);
+      assert.equal(no.code, 1, no.out);
+      assert.match(no.out, /Type "delete data"/);
+      assert.deepEqual(volumes(), DATA);
+      assert.equal(count(), mine);
+    }
+    rmSync(marker);
     // Later: cut off just before the database goes. Nothing deletes it without the words.
     await cut(WORDS, at - 1, "delete-data");
     for (const by of ["up", "delete-data"]) {
