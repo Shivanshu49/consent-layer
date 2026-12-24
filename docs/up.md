@@ -222,11 +222,11 @@ After you rotate any other key file, run `up`: it starts the containers that use
 ~/.config/consent-layer/bin/consent-layer delete-data
 ```
 
-It runs only in a terminal. It shows the engine, the exact names of the volumes, and whether `up` or v0.1.0 made them. Then it asks you to type `delete data`. **You cannot undo this.** It deletes the audit log, your passkeys and paired phones, the confirmed rules and gateways, and every action, also those that wait.
+It runs only in a terminal. It shows the engine, the exact names of the volumes, and who made them: `up`, v0.1.0, or a `delete-data` that did not finish. Then it asks you to type `delete data`. **You cannot undo this.** It deletes the audit log, your passkeys and paired phones, the confirmed rules and gateways, and every action, also those that wait.
 
 It refuses if:
 
-- another container has one of these volumes, also a stopped one, in Docker or in Podman. A container that has a whole folder above them, such as `/`, does not count;
+- another container has one of these volumes, also a stopped one, in Docker or in Podman. A container that has a whole folder above them, such as `/`, does not count. With Docker, neither does one that reaches them through a link: your user cannot look into Docker's folder;
 - Docker or Podman is on this machine and is stopped, or does not let your user in. Nobody can see then whether a container there uses your data. This is also so if you have only the `docker` command and no Docker: start Docker, or uninstall that command;
 - the data is not in the engine that `settings.json` names, or both engines have such volumes and there is no `settings.json`.
 
@@ -234,11 +234,13 @@ These stay:
 
 - your keys and `settings.json`;
 - **your backups**, in `~/.config/consent-layer/backups`. They still hold private data: the audit log, and actions with their contents. If you do not need them, delete them by hand: `rm -r ~/.config/consent-layer/backups`;
-- the audit checkpoint log, under a new name (`audit-checkpoints.log.deleted-<time>`). The next database starts a new one.
+- the audit checkpoint log, under a new name (`audit-checkpoints.log.deleted-<time>`). The next database starts a new one. If there was no database, the log stays where it is: it belongs to a database that is somewhere else.
+
+If the other engine still has a database, `up` does not start an empty one. The command then says how to delete that one by hand.
 
 To start again, run `up` and `enroll`, restart your MCP clients, and confirm your rules and gateways again.
 
-**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again (so does `setup --rotate`): nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. If the database is gone already, they delete the rest without a question, and `up` makes an empty one. The rest can be files that Podman left on the disk when it was killed: they look for those too.
+**If it stops halfway,** run it again, or run `up`. If the database is still there, both ask you for the words again (so does `setup --rotate`): nothing deletes it without them. To keep it instead, remove `delete-data.json` from the key directory, then run `up`. With Docker, a part of it can be gone already. If the database is gone already, or Podman had begun to delete it, they delete the rest without a question, and `up` makes an empty one. The rest can be files that Podman left on the disk when it was killed: of the volumes, or of the copies that `up` makes for a backup. They look for those too.
 
 ## If it stops halfway
 
