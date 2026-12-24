@@ -125,7 +125,7 @@ export function checkTag(root: string, ref: string | undefined) {
   return { version, commit };
 }
 
-/** npm never takes a version twice, also not one that was removed. */
+/** npm never takes a version twice, also not one that was removed. And no npm tag goes back. */
 export async function checkFree(npm: string, version: string) {
   const reply = await fetch(`${npm}consent-layer`, {
     signal: AbortSignal.timeout(30_000),
@@ -135,11 +135,23 @@ export async function checkFree(npm: string, version: string) {
   if (reply.status === 404) return;
   if (reply.status !== 200)
     throw new Error(`npm answers ${reply.status}. Try again later.`);
-  const { versions, time } = (await reply.json()) as Record<string, object>;
-  if (!versions || !time) throw new Error("npm's answer has no versions.");
+  const {
+    versions,
+    time,
+    "dist-tags": tags,
+  } = (await reply.json()) as Record<string, Record<string, string>>;
+  if (!versions || !time || !tags)
+    throw new Error("npm's answer has no versions.");
   if (Object.hasOwn(versions, version) || Object.hasOwn(time, version))
     throw new Error(
       `npm has ${version} already. A version is published once: a change needs a new version.`,
+    );
+  const tag = distTag(version);
+  const now = tags[tag] ?? version;
+  const number = (of: string) => of.split("-")[0]!;
+  if (number(version).localeCompare(number(now), "en", { numeric: true }) < 0)
+    throw new Error(
+      `On npm, ${tag} is ${now}. ${version} is older, and everybody would go back to it. Release a higher version.`,
     );
 }
 

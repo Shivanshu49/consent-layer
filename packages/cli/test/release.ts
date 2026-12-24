@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fakeNpm } from "./fake-npm.ts";
-import { exec } from "./pack.ts";
+import { exec, serve } from "./pack.ts";
 
 // `IMAGES=<folder> node --test test/release.ts`: the steps of release.yml in their order, with the
 // images of apps/web/e2e/export-images.ts, a registry on localhost:5000 and a fake npm. It leaves the
@@ -217,6 +217,20 @@ void step("push: a failure between the images, then once more", async () => {
   assert.equal(third.code, 0, third.out);
   assert.deepEqual(third.outputs, again.outputs);
   pushed = again.outputs;
+});
+
+void step("push: stops if the registry does not say what it has", async () => {
+  const registry = await serve((request) =>
+    request === "GET /v2/" ? { body: {} } : { status: 500, body: {} },
+  );
+  const { code, out } = await release("push", IMAGES, {
+    ...{ GHCR_TOKEN: "", TESTED },
+    RELEASE_DRY_RUN: `${new URL(registry.url).port}:${new URL(npm.url).port}`,
+  });
+  registry.close();
+  assert.equal(code, 1, out);
+  assert.match(out, /does not say whether .* exists/);
+  assert.deepEqual(registry.calls.filter((call) => !call.startsWith("GET ")), []); // prettier-ignore
 });
 
 void step("push: never another content for the same version", async () => {

@@ -147,13 +147,29 @@ describe("what a release asks npm and GitHub", () => {
     npm.unpublished = ["0.2.0-rc.1"];
     await expect(again()).rejects.toThrow(/npm has 0\.2\.0-rc\.1 already/);
   });
+  it("refuses a version older than the one that has its npm tag", async () => {
+    npm.versions = ["0.9.0", "0.10.0", "0.11.0-rc.1"];
+    npm.tags = { latest: "0.10.0", next: "0.11.0-rc.1" };
+    for (const [old, message] of [
+      ["0.9.1", /latest is 0\.10\.0/],
+      ["0.2.0", /latest is 0\.10\.0/],
+      ["0.10.0-rc.9", /next is 0\.11\.0-rc\.1/],
+    ] as const)
+      await expect(checkFree(`${npm.url}/`, old)).rejects.toThrow(message);
+    for (const higher of ["0.10.1", "0.11.0", "1.0.0", "0.11.0-rc.2"])
+      await checkFree(`${npm.url}/`, higher);
+    // npm can give latest to a release candidate, for example after an unpublish.
+    npm.tags = { latest: "0.11.0-rc.1" };
+    await checkFree(`${npm.url}/`, "0.11.0");
+  });
   it("refuses if npm does not answer clearly", async () => {
-    const good = { versions: {}, time: {} };
+    const good = { versions: {}, time: {}, "dist-tags": {} };
     for (const [broken, message] of [
       [{ status: 500, body: good }, /npm answers 500/],
       [{ status: 403, body: good }, /npm answers 403/],
       [{ body: {} }, /has no versions/],
       [{ body: { versions: {} } }, /has no versions/],
+      [{ body: { versions: {}, time: {} } }, /has no versions/],
       [{ body: Buffer.from("<html>") }, /JSON/],
     ] as const) {
       npm.broken = broken;
@@ -455,6 +471,9 @@ describe("the workflows", () => {
   it("release starts for a version's tag only", () => {
     expect(head).toMatch(/^on:\n {2}push:\n {4}tags: \["v\*"\]\n\n/m);
     expect(head).toMatch(/^permissions: \{\}$/m);
+    expect(head).toMatch(
+      /^concurrency:\n {2}group: release\n {2}cancel-in-progress: false$/m,
+    );
     expect(
       having(/pull_request_target|workflow_run|repository_dispatch/),
     ).toEqual([]);
@@ -575,6 +594,51 @@ describe("the workflows", () => {
           if (step.includes("upload-artifact@"))
             expect(step, `${file} ${name}`).toMatch(/^ {10}overwrite: true$/m);
       }
+  });
+  it("compare with what an earlier job measured, not with what came along", () => {
+    const text = Object.values(release).join("");
+    const lines = text.match(/^ +(?:api|web|sha256|TESTED|PUSHED|SHA256): .*$/gm); // prettier-ignore
+    expect(lines!.map((line) => line.trim())).toEqual([
+      "api: ${{ steps.push.outputs.api }}",
+      "web: ${{ steps.push.outputs.web }}",
+      "TESTED: ${{ toJSON(needs.ci.outputs) }}",
+      "sha256: ${{ steps.pack.outputs.sha256 }}",
+      "PUSHED: ${{ toJSON(needs.release-images.outputs) }}",
+      "TESTED: ${{ toJSON(needs.ci.outputs) }}",
+      "SHA256: ${{ needs.pack.outputs.sha256 }}",
+      "SHA256: ${{ needs.pack.outputs.sha256 }}",
+    ]);
+    const ci = jobs("ci.yml");
+    for (const image of ["api-amd64", "api-arm64", "web-amd64", "web-arm64"]) {
+      expect(ci.head).toContain(
+        ` ${image}: { value: "\${{ jobs.images.outputs.${image} }}" }\n`,
+      );
+      expect(ci.jobs.images).toContain(
+        ` ${image}: \${{ steps.export.outputs.${image} }}\n`,
+      );
+    }
+  });
+  it("up runs the packed file, and nothing else, on every engine", () => {
+    const steps = release.up!.split(/^ {6}- /m);
+    const at = (text: string) => steps.findIndex((step) => step.includes(text));
+    const check = at('run: echo "$SHA256  flow.tgz" | sha256sum --check --strict\n'); // prettier-ignore
+    expect(check).toBeGreaterThan(at("download-artifact@"));
+    expect(at("flow.mjs")).toBeGreaterThan(check);
+    expect(release.up!.match(/engine: \w+, arch: \w+/g)).toEqual([
+      "engine: docker, arch: amd64",
+      "engine: docker, arch: arm64",
+      "engine: podman, arch: amd64",
+    ]);
+  });
+  it("keep every file as long as GitHub lets a job run again", () => {
+    for (const file of ["ci.yml", "release.yml"]) {
+      const kept = read(file).match(/(?<=retention-days: ).*/g)!;
+      expect(kept).toHaveLength(read(file).match(/upload-artifact@/g)!.length);
+      for (const days of kept)
+        expect(["30", "${{ github.ref_type == 'tag' && 30 || 1 }}"]).toContain(
+          days,
+        );
+    }
   });
   it("both wait for everything before them", () => {
     const needs = (name: string) =>

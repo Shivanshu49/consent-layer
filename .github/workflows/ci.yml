@@ -82,7 +82,7 @@ jobs:
         with:
           name: images-${{ matrix.arch }}
           path: ${{ runner.temp }}/images
-          # A release can wait for its owner for 30 days.
+          # A release can wait for its owner, and run failed jobs again, for 30 days.
           retention-days: ${{ github.ref_type == 'tag' && 30 || 1 }}
           compression-level: 0
           if-no-files-found: error
@@ -177,7 +177,8 @@ jobs:
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
           path: packages/cli/test/up/dist
-          retention-days: 1
+          # As above.
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 1 }}
           if-no-files-found: error
 
   up:
