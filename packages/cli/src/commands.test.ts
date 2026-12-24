@@ -113,6 +113,8 @@ it("runs from the installed path", async () => {
   copyFileSync(import.meta.filename, fixed);
   expect(await run(["hook", "install"], fixed)).toBe(1);
   expect(output).toEqual(["Run this command in an interactive terminal."]);
+  // `up` does this, and it asks for your user id first, which Windows does not have.
+  if (process.platform === "win32") return;
   // The servers have these too, so it needs them: never only a new file.
   for (const name of [
     "postgres.password",
