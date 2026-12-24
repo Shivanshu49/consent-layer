@@ -20,18 +20,28 @@ import { after, before, test } from "node:test";
 import { fakeNpm } from "./fake-npm.ts";
 import { exec } from "./pack.ts";
 
-// `IMAGES=<folder> TESTED=<digests> node --test test/release.ts`: the steps of release.yml in their
-// order, with the images of apps/web/e2e/export-images.ts, a registry on localhost:5000 and a fake npm.
-// It leaves the packed file and its test in test/up/dist.
+// `IMAGES=<folder> node --test test/release.ts`: the steps of release.yml in their order, with the
+// images of apps/web/e2e/export-images.ts, a registry on localhost:5000 and a fake npm. It leaves the
+// packed file and its test in test/up/dist.
 const CLI = join(import.meta.dirname, "..");
 const ROOT = join(CLI, "..", "..");
 const IMAGES = process.env.IMAGES!;
-const TESTED = process.env.TESTED!;
+const sha256 = (file: string) =>
+  createHash("sha256").update(readFileSync(file)).digest("hex");
+// In CI it is what the jobs that built the images reported, as in a release.
+const TESTED =
+  process.env.TESTED ??
+  JSON.stringify(
+    Object.fromEntries(
+      ["api-amd64", "api-arm64", "web-amd64", "web-arm64"].map((name) => [
+        name,
+        `sha256:${sha256(join(IMAGES, name, "manifest.json"))}`,
+      ]),
+    ),
+  );
 const { version } = JSON.parse(readFileSync(join(CLI, "package.json"), "utf8")) as { version: string }; // prettier-ignore
 const digests = JSON.parse(TESTED) as Record<string, string>;
 const REPO = "http://localhost:5000/v2/shivanshu49/consent-layer-";
-const sha256 = (file: string) =>
-  createHash("sha256").update(readFileSync(file)).digest("hex");
 
 let work: string;
 let npm: Awaited<ReturnType<typeof fakeNpm>>;

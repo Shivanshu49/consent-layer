@@ -19,7 +19,6 @@ concurrency:
 
 jobs:
   check:
-    name: Check the tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -43,14 +42,12 @@ jobs:
 
   # All of CI for this commit. It builds and tests the images that the next job pushes.
   ci:
-    name: CI
     needs: check
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   release-images:
-    name: Push the images
     needs: [check, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -84,7 +81,6 @@ jobs:
 
   # Has no login: it downloads the images as everybody does. The first time they are still private.
   pack:
-    name: Pack the npm package
     needs: [ci, release-images]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -129,7 +125,7 @@ jobs:
           overwrite: true
 
   up:
-    name: Up with the packed file (${{ matrix.engine }}, ${{ matrix.arch }})
+    name: up (${{ matrix.engine }}, ${{ matrix.arch }})
     needs: pack
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -159,7 +155,6 @@ jobs:
           RESTART_DOCKER: ${{ matrix.engine == 'docker' && '1' || '' }}
 
   release-npm:
-    name: Stage the npm package
     needs: [pack, up]
     runs-on: ubuntu-latest
     timeout-minutes: 10

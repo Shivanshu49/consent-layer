@@ -86,6 +86,8 @@ jobs:
           retention-days: ${{ github.ref_type == 'tag' && 30 || 1 }}
           compression-level: 0
           if-no-files-found: error
+          # The tests below can fail by chance, and then this job runs again.
+          overwrite: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter "@consent-layer/gateway..." build
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium

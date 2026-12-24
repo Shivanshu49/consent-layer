@@ -145,7 +145,10 @@ export async function checkFree(npm: string, version: string) {
 
 interface Environment {
   can_admins_bypass?: boolean;
-  protection_rules?: { type: string; reviewers?: unknown[] }[];
+  protection_rules?: {
+    type: string;
+    reviewers?: { reviewer?: { login?: string } }[];
+  }[];
   deployment_branch_policy?: { custom_branch_policies: boolean } | null;
 }
 /** GitHub makes a missing environment by itself, without a rule. Then nothing would wait for you. */
@@ -167,13 +170,14 @@ export async function checkEnvironments(github: string, token: string) {
     const { branch_policies: refs = [] } = ((await get(
       `${name}/deployment-branch-policies`,
     )) ?? {}) as { branch_policies?: { name: string; type: string }[] };
+    const reviewers = one?.protection_rules
+      ?.filter(({ type }) => type === "required_reviewers")
+      .flatMap((rule) => rule.reviewers ?? [])
+      .map(({ reviewer }) => reviewer?.login);
     const wrong = !one
       ? "does not exist"
-      : !one.protection_rules?.some(
-            ({ type, reviewers }) =>
-              type === "required_reviewers" && reviewers?.length,
-          )
-        ? 'does not name you under "Required reviewers"'
+      : String(reviewers) !== REPO.split("/")[0]
+        ? 'does not have you, and only you, under "Required reviewers"'
         : one.can_admins_bypass !== false
           ? "lets administrators bypass its rules"
           : !one.deployment_branch_policy?.custom_branch_policies ||

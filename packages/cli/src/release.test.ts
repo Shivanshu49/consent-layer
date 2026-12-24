@@ -178,6 +178,15 @@ describe("what a release asks npm and GitHub", () => {
       /Required reviewers/,
     ],
     [
+      "a reviewer besides the owner",
+      (one) =>
+        one.protection_rules[0]!.reviewers!.push({
+          type: "User",
+          reviewer: { login: "somebody" },
+        }),
+      /Required reviewers/,
+    ],
+    [
       "administrators who can skip it",
       (one) => (one.can_admins_bypass = true),
       /administrators/,
@@ -408,7 +417,9 @@ describe.skipIf(process.platform === "win32")("npm stage publish", () => {
 describe("the workflows", () => {
   const folder = join(import.meta.dirname, "../../../.github/workflows");
   const files = readdirSync(folder);
-  const read = (file: string) => readFileSync(join(folder, file), "utf8");
+  // Git on Windows ends the lines with \r\n.
+  const read = (file: string) =>
+    readFileSync(join(folder, file), "utf8").replaceAll("\r\n", "\n");
   /** The text of each job, without comments. */
   const jobs = (file: string) => {
     const text = read(file).replace(/(^|\s)#.*$/gm, "$1");
@@ -554,6 +565,16 @@ describe("the workflows", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     // Built once: a second build could be another image.
     expect(steps.filter((step) => /build-images|test:images/.test(step))).toHaveLength(1); // prettier-ignore
+  });
+  it("a job that failed after its upload can run again", () => {
+    // GitHub refuses a second artifact with the same name. The last step cannot fail after itself.
+    for (const file of ["ci.yml", "release.yml"])
+      for (const [name, job] of Object.entries(jobs(file).jobs)) {
+        const steps = job.split(/^ {6}- /m);
+        for (const step of steps.slice(0, -1))
+          if (step.includes("upload-artifact@"))
+            expect(step, `${file} ${name}`).toMatch(/^ {10}overwrite: true$/m);
+      }
   });
   it("both wait for everything before them", () => {
     const needs = (name: string) =>

@@ -16,7 +16,10 @@ const REPO = "/repos/Shivanshu49/consent-layer/environments";
 export const environment = () => ({
   can_admins_bypass: false,
   protection_rules: [
-    { type: "required_reviewers", reviewers: [{ type: "User" }] },
+    {
+      type: "required_reviewers",
+      reviewers: [{ type: "User", reviewer: { login: "Shivanshu49" } }],
+    },
     { type: "branch_policy" },
   ],
   deployment_branch_policy: {
