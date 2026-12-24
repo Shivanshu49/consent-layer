@@ -103,7 +103,8 @@ async function email(
   name = "fixture__send_email",
 ): Promise<{ id: string; text: string }> {
   let text = "";
-  // The gateway asks at most every 30 seconds whether the API is back. Until then it runs nothing.
+  // The gateway asks at most every 30 seconds whether the API is back. Until then it runs nothing,
+  // and it still knows a kill switch that `allow` turned off in the meantime.
   await until("the gateway to see the API", async () => {
     text = JSON.stringify(
       await gateway!.callTool({
@@ -111,7 +112,7 @@ async function email(
         arguments: { to },
       }),
     );
-    return !text.includes("API unreachable");
+    return !/API unreachable|kill switch/i.test(text);
   });
   const id = /\b[0-9A-HJKMNP-TV-Z]{26}\b/.exec(text)?.[0];
   return { id: id ?? "", text };

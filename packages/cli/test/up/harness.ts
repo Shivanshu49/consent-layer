@@ -84,8 +84,17 @@ function guard() {
 guard();
 const untouched = others();
 
+// Files that run at the same time have ports of their own: a port is free until its server starts.
+const PARTS = readdirSync(HERE)
+  .filter((name) => name.endsWith(".tgz"))
+  .sort();
+const SPAN = Math.floor(12_000 / PARTS.length);
+const FIRST = 20_000 + PARTS.indexOf(`${PART}.tgz`) * SPAN;
+const given = new Set<number>();
 export const freePort = async (): Promise<number> => {
-  const port = randomInt(20_000, 32_000);
+  const port = FIRST + randomInt(SPAN);
+  if (given.has(port)) return freePort();
+  given.add(port);
   const free = await new Promise((resolve) => {
     const server = createServer();
     server.once("error", () => resolve(false));
