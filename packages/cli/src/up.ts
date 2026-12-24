@@ -110,6 +110,7 @@ import { finishDeletion, type Work } from "./delete-data.js";
 import {
   begin,
   begun,
+  waiting,
   newPassword,
   isPassword,
   PASSWORDS,
@@ -310,7 +311,7 @@ export async function up(
       print(why);
       const typed = await io.ask(`Type "${word}" to go on. `);
       if (typed !== word)
-        throw new StackError("You did not confirm it. Your data is unchanged.");
+        throw new StackError("You did not confirm it. Nothing was changed.");
     };
     const save = () => {
       writeSettings(env, home, settings);
@@ -481,7 +482,8 @@ export async function up(
             fromOld = true;
             // v0.1.0 used it last, so it can go on. Else an `up` was killed, maybe after the migration.
             migrated = ours ? undefined : false;
-            altered = ours;
+            // Also if v0.1.0 ran since a rotation that was cut off.
+            altered = ours || begun(keys).length > 0;
           }
         }
         return `Checked ${TITLE[engine.kind]} ${engine.version}, your data, keys and ports`;
@@ -1010,7 +1012,7 @@ export async function up(
         altered: altered && begun(keys).length > 0,
       }))
         print(line);
-    for (const name of begun(keys))
+    for (const name of waiting(keys))
       print(
         fromOld && !altered
           ? `The rotation of ${name} has begun, but your database does not have the new password yet. ${command("up")} finishes it.`

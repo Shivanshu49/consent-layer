@@ -283,6 +283,99 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
         }
   });
 
+  it("asks again for a database that you kept after a deletion that was cut off", async () => {
+    // Podman was killed, and the next delete-data too, after it made the volume again to delete it.
+    its.machine.before = (call) => {
+      if (call !== `volume rm ${PG}`) return undefined;
+      its.machine.forget(PG);
+      return { status: null, stdout: "", stderr: "" };
+    };
+    expect(await remove(WORDS)).toBe(1);
+    its.machine.before = (call) =>
+      call === `volume rm ${PG}`
+        ? { status: null, stdout: "", stderr: "" }
+        : undefined;
+    expect(await remove("not asked")).toBe(1);
+    // You keep the data, as the docs say, and use it again.
+    rmSync(join(its.keys, MARKER));
+    its.machine.before = () => undefined;
+    expect(await its.run(up), its.out()).toBe(0);
+    const yours = its.machine.volumes.get(PG);
+    // Later you delete it, and change your mind.
+    cutOff(new RegExp(`^volume rm ${PG}$`));
+    expect(await remove(WORDS)).toBe(1);
+    expect(its.out()).toContain("up can have used it since");
+    its.machine.before = () => undefined;
+    for (const words of [[], ["no"]]) {
+      expect(await its.run(up, words)).toBe(1);
+      expect(await remove(...words)).toBe(1);
+    }
+    expect(its.machine.volumes.get(PG)).toBe(yours);
+    expect(await its.run(up, [WORDS]), its.out()).toBe(0);
+    await startsEmpty();
+  });
+
+  it("never takes a volume that another program makes while it looks for files", async () => {
+    let made: unknown;
+    its.machine.before = (call) => {
+      if (call === `volume rm ${REDIS}` && !made) {
+        its.machine.volumes.delete(REDIS);
+        return { status: 1, stdout: "", stderr: "no such volume" };
+      }
+      // The engine also says yes to a volume that exists.
+      if (/^volume create .*_redisdata$/.test(call))
+        made = its.machine.addVolume(REDIS, {});
+      return undefined;
+    };
+    expect(await remove(WORDS), its.out()).toBe(0);
+    expect(made).toBeDefined();
+    expect(its.machine.volumes.get(REDIS)).toBe(made);
+  });
+
+  it("deletes the copies of a backup that a killed Podman left behind", async () => {
+    await its.end();
+    its = new Install(47211, "podman");
+    expect(await its.run(up), its.out()).toBe(0);
+    const copies = ["backup", "restore"].map((name) => `${NAME}_${name}`);
+    for (const name of copies) {
+      its.machine.addVolume(name, {}).files.add("your data");
+      its.machine.forget(name);
+    }
+    expect(await remove(WORDS), its.out()).toBe(0);
+    expect(its.machine.left.size).toBe(0);
+    expect(volumes()).toEqual([]);
+    // One of yours with such a name stays.
+    await startsEmpty();
+    its.machine.addVolume(copies[0]!, {});
+    expect(await remove(WORDS), its.out()).toBe(0);
+    expect(volumes()).toEqual([copies[0]]);
+  });
+
+  it("keeps the log if there is no database, and does not say that your data is deleted", async () => {
+    its.machine.volumes.delete(PG);
+    its.machine.containers = [];
+    expect(await remove(WORDS), its.out()).toBe(0);
+    expect(its.out()).toContain("There is no database");
+    expect(its.out()).not.toContain("Your data is deleted");
+    expect(volumes()).toEqual([]);
+    expect(logs()).toEqual([]);
+    // So up still refuses to start an empty one.
+    expect(await its.run(up)).toBe(1);
+    expect(its.out()).toContain("Find your data first");
+  });
+
+  it("says that up refuses while the other engine has a database", async () => {
+    const other = new Machine("podman");
+    other.addVolume(PG, {});
+    its.other = { state: "ready", engine: other };
+    expect(await remove(WORDS), its.out()).toBe(0);
+    expect(its.out()).toContain(`podman volume rm ${PG}`);
+    expect(await its.run(up)).toBe(1);
+    expect(other.volumes.size).toBe(1);
+    other.volumes.clear();
+    await startsEmpty();
+  });
+
   it("never says that data is deleted while its files are there", async () => {
     let fails = true;
     its.machine.before = (call) => {
@@ -312,6 +405,11 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
     expect(its.out()).not.toMatch(/unchanged|Nothing was deleted/);
     expect(its.out()).toContain("A deletion has begun");
     its.machine.before = () => undefined;
+    for (const command of [up, deleteData]) {
+      expect(await its.run(command, ["no"])).toBe(1);
+      expect(its.out()).toContain("Docker can have deleted a part of it");
+      expect(its.out()).not.toMatch(/data is unchanged/);
+    }
     expect(await remove(WORDS), its.out()).toBe(0);
     await startsEmpty();
   });
@@ -402,7 +500,10 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
   it("does not take the log or the data of the installation that you use", async () => {
     // An old copy of the key directory brought back a file of a deletion in the other engine.
     const marker = { version: 1, engine: "podman", host: "", created: { pgdata: "x", redisdata: "y" } }; // prettier-ignore
-    its.other = { state: "ready", engine: new Machine("podman") };
+    const other = new Machine("podman");
+    // Also if something is left there, but no database.
+    other.addVolume(REDIS, {});
+    its.other = { state: "ready", engine: other };
     for (const command of [up, deleteData]) {
       writeFileSync(join(its.keys, MARKER), JSON.stringify(marker), { mode: 0o600 }); // prettier-ignore
       expect(await its.run(command, ["no"])).toBe(command === up ? 0 : 1);
@@ -493,6 +594,7 @@ describe.skipIf(process.platform === "win32")("delete-data", () => {
         expect(volumes()).toEqual([PG, REDIS]);
         expect(its.machine.text()).toEqual([]);
         if (mode === 0o600) expect(its.out()).toMatch(/Then remove that file/);
+        expect(its.out()).not.toMatch(/To finish it|Nothing was deleted/);
       }
     }
   });

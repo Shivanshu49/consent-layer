@@ -254,6 +254,7 @@ const PodmanInfo = z.object({
     serviceIsRemote: z.boolean(),
     security: z.object({ rootless: z.boolean(), selinuxEnabled: z.boolean() }),
   }),
+  store: z.object({ volumePath: z.string().min(1) }),
   version: z.object({ Version: z.string() }),
 });
 
@@ -277,7 +278,7 @@ async function findPodman(env: NodeJS.ProcessEnv): Promise<Found> {
     state: "ready",
     engine: {
       kind: "podman",
-      host: env.CONTAINER_HOST ?? "",
+      host: env.CONTAINER_HOST || info.store.volumePath,
       version,
       selinux: security.selinuxEnabled,
       run,

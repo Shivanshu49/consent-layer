@@ -232,7 +232,11 @@ export class Machine implements Engine {
   }
 
   private volume(args: string[], last: string): Result {
-    if (args[1] === "ls") return good(text([...this.volumes.keys()]));
+    if (args[1] === "ls") {
+      const label = /--filter=label=([^= ]+)=(\S+)/.exec(args.join(" "));
+      const listed = [...this.volumes].filter(([, { labels }]) => !label || labels[label[1]!] === label[2]); // prettier-ignore
+      return good(text(listed.map(([name]) => name)));
+    }
     if (args[1] === "create") {
       if (!this.volumes.has(last)) this.addVolume(last, labelsOf(args));
       return good();

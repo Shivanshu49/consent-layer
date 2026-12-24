@@ -170,6 +170,22 @@ export async function cleanUp(engine: Engine, stack: Stack) {
   if (ours.length) await ask(engine, what, ["volume", "rm", ...ours]);
 }
 
+/**
+ * Podman forgets a volume, then removes its files. One that was killed in between left a copy of the
+ * database that nothing lists. A new volume with that name has those files: so make it, then delete it.
+ */
+export async function sweepCopies(engine: Engine, stack: Stack) {
+  const all = lines(
+    await ask(engine, "Cannot list the volumes", [
+      ...["volume", "ls", "--format={{.Name}}"],
+    ]),
+  );
+  for (const name of [COPY, RESTORED])
+    if (!all.includes(`${stack.name}_${name}`))
+      await makeVolume(engine, stack, name);
+  await cleanUp(engine, stack);
+}
+
 async function makeVolume(
   engine: Engine,
   stack: Pick<Stack, "name">,

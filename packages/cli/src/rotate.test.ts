@@ -178,6 +178,8 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
       put("postgres.password.next", value, mode);
       expect(await its.run(up)).toBe(1);
       expect(its.out()).toContain(says);
+      // "Do not change that password" would be the opposite of what it says first.
+      expect(its.out()).not.toContain("has begun");
       if (value) expect(its.out()).not.toContain(value);
       expect(its.machine.text()).toEqual([]);
       expect(its.files(...ALL)).toEqual(files);
@@ -360,6 +362,11 @@ describe.skipIf(process.platform === "win32")("setup --rotate", () => {
         : undefined;
     expect(await its.run(up, [takeOver])).toBe(1);
     expect(its.out()).toContain("a bad backup");
+    expect(its.out()).not.toContain("v0.1.0 can use it again");
+    expect(its.out()).toContain("Do not change that password or start v0.1.0");
+    // Nor after v0.1.0 ran again: then it looks as if only v0.1.0 had used the data.
+    volume.ours = false;
+    expect(await its.run(up, [takeOver])).toBe(1);
     expect(its.out()).not.toContain("v0.1.0 can use it again");
     expect(its.out()).toContain("Do not change that password or start v0.1.0");
 

@@ -19,7 +19,7 @@ import {
   shellPath,
 } from "@consent-layer/core";
 import { z } from "zod";
-import { BACKUPS, backups, fsync, megabytes } from "./backup.js";
+import { BACKUPS, backups, fsync, megabytes, sweepCopies } from "./backup.js";
 import { stopAll } from "./down.js";
 import {
   findEngines,
@@ -84,10 +84,19 @@ function readMarker(keys: string): Marker | undefined {
     return Marker.parse(JSON.parse(text));
   } catch {
     throw new StackError(
-      `${DELETION} (${path}) has a value that delete-data did not write. Find out who changed it. Then remove that file. Nothing was deleted.`,
+      `${DELETION} (${path}) has a value that delete-data did not write. Find out who changed it. Then remove that file.`,
     );
   }
 }
+/** Then nothing is known about a deletion that may have begun, and no command goes on. */
+const damaged = (keys: string) => {
+  try {
+    readMarker(keys);
+    return false;
+  } catch {
+    return true;
+  }
+};
 const forget = (keys: string) => {
   rmSync(markerFile(keys));
   fsync(keys);
@@ -128,7 +137,7 @@ const origin = ({ labels }: Volume, stack: Stack) =>
   labels[MADE_BY] === "up"
     ? "made by up"
     : labels[MADE_BY] === LEFT
-      ? "left by a delete-data that did not finish"
+      ? "made by a delete-data that did not finish; up can have used it since"
       : labels["com.docker.compose.project"] === stack.name
         ? "from v0.1.0 (pnpm infra:up)"
         : "it is not known who made it: it has no label of Consent Layer";
@@ -158,7 +167,9 @@ async function agree(
         ? [
             "In them are the audit log, your passkeys and paired phones, the confirmed rules and gateways, and every action. Actions that wait never run.",
           ]
-        : []),
+        : [
+            `There is no database in ${TITLE[engine.kind]}. If you did not delete it, it is somewhere else, and stays there.`,
+          ]),
       ...elsewhere.flat(),
       `Your keys, settings and backups stay in ${keys}.`,
     ].join("\n"),
@@ -199,8 +210,14 @@ async function finish(work: Work, engine: Engine, marker: Marker) {
   // The database first: while it is there, you can still keep your data.
   for (const data of DATA)
     if (marker.created[data] !== null) await drop(work, engine, marker, data, tell); // prettier-ignore
+  if (engine.kind === "podman") await sweepCopies(engine, stack);
   let aside: Stats | undefined;
-  if ((aside = statSync(log, { throwIfNoEntry: false })) && aside.size > 0) {
+  if (
+    // Without a database that you confirmed, the log belongs to one that is somewhere else.
+    marker.created[PG_DATA] !== null &&
+    (aside = statSync(log, { throwIfNoEntry: false })) &&
+    aside.size > 0
+  ) {
     const kept = `${log}.deleted-${new Date().toISOString().replaceAll(":", "-")}`;
     renameSync(log, kept);
     fsync(dirname(log));
@@ -224,7 +241,6 @@ async function drop(
   const look = async () => find(await volumes(engine, stack), stack, data);
   for (let again = false; ; again = true) {
     let it = await look();
-    if (it && !confirmed(it, marker, data)) return;
     const whole = it?.created === marker.created[data];
     if (!it) {
       // Podman forgets a volume, then removes its files. If it was killed in between, they are still
@@ -235,6 +251,8 @@ async function drop(
       ]);
       it = await look();
     }
+    // Also after that: the engine says yes too if another program made it just now.
+    if (it && !confirmed(it, marker, data)) return;
     // Never by force: the engine refuses it too while a container has the volume.
     const { status, stderr } = await engine.run(["volume", "rm", name], {
       ms: 10 * 60_000,
@@ -272,8 +290,9 @@ export async function finishDeletion(work: Work): Promise<boolean> {
   const other = marker.engine === "docker" ? "podman" : "docker";
   // It asked you about the engine in settings.json, or the only one with data. So this file is from
   // another installation, for example in an old copy of the key directory.
+  const database = find(all, stack, PG_DATA);
   if (
-    !all.length &&
+    !database &&
     saved !== marker.engine &&
     (await hasDatabase(found[other], stack))
   ) {
@@ -289,9 +308,8 @@ export async function finishDeletion(work: Work): Promise<boolean> {
     );
   if (at.engine.host !== marker.host)
     throw new StackError(
-      `delete-data did not finish in the ${TITLE[marker.engine]} at ${marker.host || "its usual address"}, and now ${TITLE[marker.engine]} is at ${at.engine.host || "its usual address"}. Your old data can still be in the first one. Use that one again, then run delete-data.`,
+      `delete-data did not finish in the ${TITLE[marker.engine]} at ${marker.host}, and now ${TITLE[marker.engine]} is at ${at.engine.host}. Your old data can still be in the first one. Use that one again, then run delete-data.`,
     );
-  const database = find(all, stack, PG_DATA);
   if (database && !confirmed(database, marker, PG_DATA)) {
     print(
       `The database volume is not the one that delete-data began to delete. It stays.`,
@@ -301,14 +319,15 @@ export async function finishDeletion(work: Work): Promise<boolean> {
   }
   await checkUnused(found, at.engine, stack, { stopped: true });
   print("Finishing the delete-data that was cut off.");
-  if (database && database.labels[MADE_BY] !== LEFT)
+  // The very one that you confirmed, whatever its label: `up` can have used one that drop() made.
+  if (database && database.created === marker.created[PG_DATA])
     await agree(
       {
         ...work,
         confirm: (word, why) =>
           confirm(
             word,
-            `${why}\nTo keep your data, type something else, and remove ${markerFile(keys)}.`,
+            `${why}\n${marker.engine === "docker" ? "Docker can have deleted a part of it already. " : ""}To keep what is there, type something else, and remove ${markerFile(keys)}.`,
           ),
       },
       at.engine,
@@ -433,7 +452,12 @@ export async function deleteData(
     } catch {
       // Only their number and size are not known.
     }
-    print("Your data is deleted. Your keys and settings stay.");
+    const gone = did.some((text) => text.endsWith(` ${stack.name}_${PG_DATA}`));
+    print(
+      gone
+        ? "Your data is deleted. Your keys and settings stay."
+        : "There is no database here now. Your keys, your settings and the audit checkpoint log stay.",
+    );
     if (existsSync(kept))
       print(
         [
@@ -442,6 +466,15 @@ export async function deleteData(
           `  rm -r ${shellPath(kept, home)}`,
         ].join("\n"),
       );
+    for (const kind of KINDS)
+      if (
+        kind !== work.engine?.kind &&
+        (await hasDatabase(found[kind], stack).catch(() => false))
+      )
+        print(
+          `${TITLE[kind]} still has another database. While it is there, up does not start an empty one. If you do not need it, delete it by hand first: ${kind} volume rm ${stack.name}_${PG_DATA}`,
+        );
+    if (!gone) return 0;
     print(
       [
         "To start again with an empty database:",
@@ -463,11 +496,12 @@ export async function deleteData(
     if (work?.engine)
       for (const line of (await stillRuns(work.engine, stack)).says)
         print(line);
+    if (damaged(keys)) return 1;
     print(
       deletionBegan(keys)
         ? `A deletion has begun and did not end. To finish it, run ${command("delete-data")}`
         : did.some((text) => text.startsWith("Deleted "))
-          ? "Your data is deleted."
+          ? "What is listed above is deleted."
           : `Nothing was deleted. Your data is unchanged.${did.length ? ` Start Consent Layer again: ${command("up")}` : ""}`,
     );
     return stopped ? ABORTED_EXIT : 1;

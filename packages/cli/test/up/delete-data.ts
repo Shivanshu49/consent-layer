@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -177,6 +178,9 @@ void alone(
       assert.equal(basename(dir), DATA[0]);
       const saved = `${dir}-saved`;
       unshare("cp", "-a", dir, saved);
+      // And a copy of a backup, from an `up` that was killed the same way.
+      const copy = join(dirname(dir), `${stack.name}_backup`);
+      unshare("cp", "-a", dir, copy);
       try {
         await cut(WORDS, at, "delete-data");
         assert.deepEqual(volumes(), [DATA[1]]);
@@ -186,6 +190,7 @@ void alone(
         assert.equal(it.code, 0, it.out);
         assert.doesNotMatch(it.out, /Type "/);
         assert.match(it.out, /Deleted what was left of/);
+        assert.ok(!existsSync(copy));
         if (by === "delete-data") {
           assert.ok(!existsSync(dir));
           assert.equal((await cl("up")).code, 0);
@@ -195,6 +200,35 @@ void alone(
         if (existsSync(saved)) unshare("rm", "-rf", saved);
       }
     }
+
+    // The next delete-data was cut off too, after it made the volume again. You keep that database.
+    await use();
+    const mine = count();
+    const dir = dirname(engine("volume", "inspect", "--format={{.Mountpoint}}", DATA[0]!)); // prettier-ignore
+    const saved = `${dir}-saved`;
+    unshare("cp", "-a", dir, saved);
+    try {
+      await cut(WORDS, at, "delete-data");
+      unshare("mv", saved, dir);
+    } finally {
+      if (existsSync(saved)) unshare("rm", "-rf", saved);
+    }
+    engine("volume", "create", `--label=consent-layer.stack=${stack.name}`, "--label=consent-layer.made-by=delete-data", DATA[0]!); // prettier-ignore
+    rmSync(join(keys(), "delete-data.json"));
+    const kept = await cl("up");
+    assert.equal(kept.code, 0, kept.out);
+    assert.equal(count(), mine);
+    // Later: cut off just before the database goes. Nothing deletes it without the words.
+    await cut(WORDS, at - 1, "delete-data");
+    for (const by of ["up", "delete-data"]) {
+      const no = await cut("no", 0, by);
+      assert.equal(no.code, 1, no.out);
+      assert.match(no.out, /up can have used it since[^]*Type "delete data"/);
+      assert.deepEqual(volumes(), DATA);
+    }
+    const yes = await cut(WORDS, 0, "up");
+    assert.equal(yes.code, 0, yes.out);
+    await emptyAndWorks("deleted after all");
   },
 );
 

@@ -12,6 +12,7 @@ const INFO = (more: object = {}) =>
       security: { rootless: true, selinuxEnabled: false },
       ...more,
     },
+    store: { volumePath: "/home/me/volumes" },
     version: { Version: "5.7.0" },
   });
 
@@ -109,6 +110,15 @@ esac`,
     program("podman", `echo '${INFO({ serviceIsRemote: true })}'`);
     const found = await findEngines(env);
     expect(() => pick(found, "podman")).toThrow("not a local unix socket");
+  });
+
+  it("knows one Podman from another by where it keeps its volumes", async () => {
+    program("podman", `echo '${INFO()}'`);
+    const host = async (more: object) =>
+      pick(await findEngines({ ...env, ...more }), "podman").host;
+    expect(await host({})).toBe("/home/me/volumes");
+    const address = `unix://${dir}/podman.sock`;
+    expect(await host({ CONTAINER_HOST: address })).toBe(address);
   });
 
   it("stays on the address it checked, with a clean environment", async () => {

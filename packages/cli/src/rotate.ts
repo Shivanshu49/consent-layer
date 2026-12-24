@@ -49,6 +49,15 @@ export const unfinished = (keys: string) =>
     return { name, password };
   });
 
+/** The names once more. None if a file is damaged: its own message says what to do. */
+export const waiting = (keys: string) => {
+  try {
+    return unfinished(keys).map(({ name }) => name);
+  } catch {
+    return [];
+  }
+};
+
 /** From here on the rotation only goes forward. */
 export function begin(keys: string, name: PostgresPassword) {
   writeSecret(nextFile(keys, name), newPassword(), true);
