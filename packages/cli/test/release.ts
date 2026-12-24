@@ -161,7 +161,7 @@ void step("check: the tag of this version on main, and no other", async () => {
   npm.environments["release-npm"]!.protection_rules = [];
   const open = await check();
   assert.equal(open.code, 1, open.out);
-  assert.match(open.out, /release-npm does not name you/);
+  assert.match(open.out, /release-npm does not have you/);
   npm.environments["release-npm"] = npm.environments["release-images"];
   npm.versions = [version];
   const old = await check();
@@ -292,8 +292,41 @@ void step("stage: npm gets the tested file, and waits", async () => {
   assert.equal((await stage(packed)).code, 1);
 });
 
-void step("the test of this very file, for the next step", () => {
-  execFileSync(process.execPath, [join(CLI, "test", "up", "build.ts"), join(work, file)], { stdio: "inherit" }); // prettier-ignore
-  assert.equal(sha256(join(CLI, "test", "up", "dist", "flow.tgz")), packed);
-  return Promise.resolve();
-});
+void step(
+  "up: its test takes this very file, and never starts where Consent Layer is",
+  async () => {
+    execFileSync(process.execPath, [join(CLI, "test", "up", "build.ts"), join(work, file)], { stdio: "inherit" }); // prettier-ignore
+    const dist = join(CLI, "test", "up", "dist");
+    assert.equal(sha256(join(dist, "flow.tgz")), packed);
+    // At its end, it removes everything with the real name. Here the engines only write down what they
+    // are asked, and one volume is there.
+    const bin = join(work, "bin");
+    const asked = join(work, "asked");
+    mkdirSync(bin);
+    for (const engine of ["docker", "podman"])
+      writeFileSync(
+        join(bin, engine),
+        `#!/bin/sh
+echo "$*" >> "${asked}"
+case "$*" in "volume ls"*) echo consent-layer_pgdata ;; esac
+`,
+        { mode: 0o755 },
+      );
+    for (const [GITHUB_ACTIONS, message, looks] of [
+      ["", /never here/, 0],
+      ["true", /Consent Layer is on this machine/, 3],
+    ] as const) {
+      writeFileSync(asked, "");
+      const { code, stderr } = await exec(process.execPath, ["flow.mjs"], {
+        cwd: dist,
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: work, GITHUB_ACTIONS },
+      });
+      assert.equal(code, 1);
+      assert.match(stderr, message);
+      const calls = readFileSync(asked, "utf8").split("\n").filter(Boolean);
+      assert.equal(calls.length, looks, calls.join());
+      for (const call of calls)
+        assert.match(call, /^(?:ps|volume ls|network ls) /);
+    }
+  },
+);
