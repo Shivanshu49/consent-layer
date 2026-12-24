@@ -147,14 +147,14 @@ for (const name of ROLES)
   void step(`${name}: killed while v0.1.0 is taken over`, async () => {
     const begin = async () => {
       backToOld();
-      // Only to install the command.
+      // Only to install the command and to save the engine: another one can run here too.
       await typed(
         TAKE_OVER,
         process.execPath,
         [unpacked(), "up", "--engine", KIND],
         (line, kill) => {
           // prettier-ignore
-          if (line.startsWith("  ok  Installed the command")) kill("SIGKILL");
+          if (line.startsWith("  ok  The key files and settings are in")) kill("SIGKILL");
         },
       );
     };
