@@ -145,8 +145,9 @@ From the checkout, make the tarball in a private temporary directory.
 ```sh
 dest="$(mktemp -d)"
 pnpm --dir packages/cli pack --pack-destination "$dest"
-npx --offline --yes --package="$dest/consent-layer-0.1.0.tgz" -- consent-layer init
-npx --offline --yes --package="$dest/consent-layer-0.1.0.tgz" -- consent-layer uninstall
+package="$(ls "$dest"/*.tgz)"
+npx --offline --yes --package="$package" -- consent-layer init
+npx --offline --yes --package="$package" -- consent-layer uninstall
 ```
 
 The npm flag `--yes` accepts the local package. Both file operations still need your typed confirmation.

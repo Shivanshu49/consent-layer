@@ -1,6 +1,6 @@
 # Container images
 
-Consent Layer has two images: one for the API (it also holds the migration step) and one for the approvals app. [`consent-layer up`](./up.md) starts them. They are not published yet. Today you can build and test them.
+Consent Layer has two images: one for the API (it also holds the migration step) and one for the approvals app. [`consent-layer up`](./up.md) starts them. They are not published yet: v0.2.0 is the first [release](./releasing.md) with images. Today you can build and test them.
 
 ## Build and test
 
@@ -46,6 +46,10 @@ There is no source code, source map, test, `.env` file, git history, development
 `CONSENT_CONTAINER=1` turns on the four rules that differ from a checkout: the listen address, the app's address for the API, the host name the API accepts, and [no migration by the API](./api.md#two-database-roles). Only the two Dockerfiles set it.
 
 **Messages name the command on your machine,** `~/.config/consent-layer/bin/consent-layer`, never a path inside the container. If your key directory is somewhere else, `CONSENT_HOST_COMMAND` gives the containers the right path. A value that is not such a path is ignored.
+
+## How they are published
+
+[A release](./releasing.md) builds both images for both architectures on GitHub's machines, one architecture on each. It exports them before any other code runs there, runs the browser tests with them, and later pushes exactly these files. Then `up` runs with the pushed images, before npm gets the package. The npm package names each image by its digest, so `up` never uses another one.
 
 ## Update a base image
 

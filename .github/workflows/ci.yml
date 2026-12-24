@@ -4,6 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # release.yml runs all of this for a tag, and then pushes the images that passed here.
+  workflow_call:
+    outputs:
+      api-amd64: { value: "${{ jobs.images.outputs.api-amd64 }}" }
+      api-arm64: { value: "${{ jobs.images.outputs.api-arm64 }}" }
+      web-amd64: { value: "${{ jobs.images.outputs.web-amd64 }}" }
+      web-arm64: { value: "${{ jobs.images.outputs.web-arm64 }}" }
 
 permissions:
   contents: read
@@ -19,12 +26,12 @@ jobs:
       DO_NOT_TRACK: "1"
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
@@ -37,6 +44,7 @@ jobs:
       - run: pnpm test:e2e
 
   # Builds both images for amd64 and arm64, then runs the browser suite on the runner's own.
+  # A release pushes what passed here.
   images:
     name: Images (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
@@ -51,16 +59,84 @@ jobs:
     env:
       DO_NOT_TRACK: "1"
       NEXT_TELEMETRY_DISABLED: "1"
+    outputs:
+      api-amd64: ${{ steps.export.outputs.api-amd64 }}
+      api-arm64: ${{ steps.export.outputs.api-arm64 }}
+      web-amd64: ${{ steps.export.outputs.web-amd64 }}
+      web-arm64: ${{ steps.export.outputs.web-arm64 }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
+      # Before any dependency runs on this machine. The digests are known from here on: the tests
+      # below are for these images, and a release pushes nothing else.
+      - run: node e2e/build-images.ts
+        working-directory: apps/web
+      - id: export
+        run: node e2e/export-images.ts "$RUNNER_TEMP/images" ${{ matrix.arch }}
+        working-directory: apps/web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images
+          # A release can wait for its owner, and run failed jobs again, for 30 days.
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 1 }}
+          compression-level: 0
+          if-no-files-found: error
+          # The tests below can fail by chance, and then this job runs again.
+          overwrite: true
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@consent-layer/gateway..." build
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
-      - run: pnpm test:images
+      # `pnpm test:images`, without its own build.
+      - run: pnpm exec playwright test
+        working-directory: apps/web
+        env:
+          E2E_IMAGES: "1"
+
+  # The steps of release.yml, with an image registry and an npm registry on this machine.
+  release-dry-run:
+    name: Release, dry run
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    services:
+      registry:
+        image: docker.io/library/registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports: ["127.0.0.1:5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "consent-layer^..." build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - run: node --test --test-force-exit --test-reporter=spec test/release.ts
+        working-directory: packages/cli
+        env:
+          IMAGES: ${{ runner.temp }}/images
+          TESTED: ${{ toJSON(needs.images.outputs) }}
+      # The packed file, as release.yml tests it: with the real names, which only a new machine allows.
+      - run: node --test --test-force-exit --test-reporter=spec flow.mjs
+        working-directory: packages/cli/test/up/dist
+      - run: |
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' |
+            sudo tee /etc/containers/registries.conf.d/dry-run.conf
+          ENGINE=podman node --test --test-force-exit --test-reporter=spec flow.mjs
+        working-directory: packages/cli/test/up/dist
 
   # `consent-layer up`, down and status. The next job runs the packed file without a checkout.
   up-build:
@@ -78,12 +154,12 @@ jobs:
       DO_NOT_TRACK: "1"
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter "consent-layer^..." build
       - if: matrix.engine == 'podman'
@@ -97,11 +173,12 @@ jobs:
           localhost/consent-layer-test/web:${{ matrix.arch }}
           localhost/consent-layer-test/api-next:${{ matrix.arch }}
           localhost/consent-layer-test/api-broken:${{ matrix.arch }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
           path: packages/cli/test/up/dist
-          retention-days: 1
+          # As above.
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 1 }}
           if-no-files-found: error
 
   up:
@@ -114,10 +191,10 @@ jobs:
       ENGINE: ${{ matrix.engine }}
     steps:
       # No checkout and no install: only Node.js, the packed files, the images and the tests.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
       - run: ${{ matrix.engine }} load --input images.tar
@@ -151,10 +228,10 @@ jobs:
     env:
       ENGINE: ${{ matrix.engine }}
     steps:
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
       - run: ${{ matrix.engine }} load --input images.tar
@@ -173,21 +250,21 @@ jobs:
       ENGINE: ${{ matrix.engine }}
       V010: ${{ github.workspace }}/v0.1.0
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v0.1.0
           path: v0.1.0
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: v0.1.0/package.json
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - run: pnpm install --frozen-lockfile && pnpm build
         working-directory: v0.1.0
       - run: pnpm --filter @consent-layer/web exec playwright install --with-deps chromium
         working-directory: v0.1.0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: up-${{ matrix.engine }}-${{ matrix.arch }}
           path: up
@@ -219,12 +296,12 @@ jobs:
       DO_NOT_TRACK: "1"
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
+          cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter "consent-layer..." build
       - run: pnpm --filter consent-layer test

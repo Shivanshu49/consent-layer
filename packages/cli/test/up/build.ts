@@ -18,6 +18,8 @@ import { pack } from "../pack.ts";
 // `node test/up/build.ts`, in packages/cli: builds both images for this machine, packs the package as
 // npm would, but with those images and a stack name of its own, once for each test, and bundles the
 // tests. test/up/dist then needs only Node and the images.
+// `node test/up/build.ts <file>` prepares `flow` for the packed file of a release (release.yml) instead.
+const release = process.argv[2];
 const root = join(import.meta.dirname, "..", "..");
 const out = join(import.meta.dirname, "dist");
 const engine = process.env.DOCKER_HOST?.includes("podman")
@@ -38,11 +40,12 @@ const id = (name: string) =>
     .trim()
     .replace(/^sha256:/, "")}`;
 
-execFileSync(
-  process.execPath,
-  [join(root, "..", "..", "apps", "web", "e2e", "build-images.ts"), arch],
-  { stdio: "inherit" },
-);
+if (!release)
+  execFileSync(
+    process.execPath,
+    [join(root, "..", "..", "apps", "web", "e2e", "build-images.ts"), arch],
+    { stdio: "inherit" },
+  );
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const { images } = (
@@ -78,17 +81,19 @@ function later(name: string, statements: string): string {
   return name;
 }
 const next = "create table later (a int);\n--> statement-breakpoint\ninsert into later values (1);"; // prettier-ignore
-const versions = {
-  "": "api",
-  ".next": later("api-next", next),
-  ".broken": later(
-    "api-broken",
-    `${next}\n--> statement-breakpoint\ndelete from actions where 1 / 0 = 1;`,
-  ),
-};
+const versions: Record<string, string> = release
+  ? {}
+  : {
+      "": "api",
+      ".next": later("api-next", next),
+      ".broken": later(
+        "api-broken",
+        `${next}\n--> statement-breakpoint\ndelete from actions where 1 / 0 = 1;`,
+      ),
+    };
 
 // Each has a stack of its own, so they can run at the same time.
-const parts = {
+const all = {
   ...{ flow: "flow", interrupt: "interrupt", kill: "kill", trouble: "trouble" },
   ...{ upgrade: "upgrade", "upgrade-fails": "upgrade-fails" },
   ...{ "upgrade-kill1": "upgrade-kill", "upgrade-kill2": "upgrade-kill" },
@@ -99,6 +104,12 @@ const parts = {
   ...{ "rotate-kill3": "rotate-kill", "rotate-kill4": "rotate-kill" },
   ...{ "delete-data1": "delete-data", "delete-data2": "delete-data" },
 };
+const parts: Record<string, string> = release ? { flow: "flow" } : all;
+if (release) {
+  copyFileSync(release, join(out, "flow.tgz"));
+  // A release has the real name. The harness runs it only on GitHub's machines.
+  writeFileSync(join(out, "flow.json"), '{ "name": "consent-layer" }\n');
+}
 for (const part of Object.keys(parts)) {
   // Never the real name: its volumes are the ones with your data.
   const name = `consent-layer-test-${randomBytes(3).toString("hex")}`;
