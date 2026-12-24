@@ -84,6 +84,25 @@ V010=$(realpath ../../../../../../v0.1.0) node --test --test-force-exit rotate-o
 
 The upgrade tests take about 15 minutes. `upgrade-full.mjs` needs `TMPDIR` on a disk of about 200 MB, because it fills it. CI mounts one.
 
+## Test the release
+
+`packages/cli/release.ts` has our own steps of [a release](./docs/releasing.md). Its unit tests run with `pnpm test`. The dry run does all steps in their order, with an image registry on port 5000 and a fake npm. It needs [skopeo](https://github.com/containers/skopeo) and both images for both architectures, so build them first (`pnpm test:images`).
+
+```bash
+images=$(mktemp -d)
+(cd apps/web && node e2e/export-images.ts "$images" amd64 && node e2e/export-images.ts "$images" arm64)
+podman run --detach --rm --name consent-release-registry --publish 127.0.0.1:5000:5000 docker.io/library/registry:3
+cd packages/cli
+IMAGES=$images node --test --test-force-exit test/release.ts
+podman stop consent-release-registry
+```
+
+The registry must be a new one each time.
+
+The dry run leaves the packed file and its test in `test/up/dist`. **It has the real name, so the test starts only on GitHub's machines** (`GITHUB_ACTIONS`), and only if nothing of Consent Layer is there. CI does that. Never run it on your own computer: at the end it removes the containers and volumes with that name.
+
+## Texts with a command in them
+
 If you add a command to a text in the approvals app, use `command("...")` from `apps/web/lib/command.ts`, never `pnpm consent:...`. In the API use core's `consentCommand("...")`.
 
 ## Database migrations

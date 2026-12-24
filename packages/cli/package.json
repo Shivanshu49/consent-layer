@@ -1,7 +1,7 @@
 {
   "name": "consent-layer",
   "version": "0.2.0-rc.1",
-  "description": "Install the Consent Layer MCP gateway for Claude Desktop and Cursor.",
+  "description": "Starts Consent Layer on your machine, connects Claude Desktop and Cursor to it, and has the terminal commands.",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",

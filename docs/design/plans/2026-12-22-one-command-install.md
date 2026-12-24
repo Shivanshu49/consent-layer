@@ -2,7 +2,7 @@
 
 `npx consent-layer up` starts Postgres, Redis, the API and the approvals app from pinned images, with no checkout.
 
-**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1, 2 and 3a are merged. PR 3 is split into 3a, 3b and 3c (3c comes before 3b), and its command list is approved (2026-12-23). PRs 3c, 3b and 4 are merged too. PR 5 is split into 5a, 5b and 5c (2026-12-23). 5a and 5b are merged, and 5c is open as a draft PR. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
+**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1 to 5 are merged (3 and 5 in three parts each). PR 6 is open as a draft PR. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
 
 ## Decisions (2026-12-22)
 
@@ -36,7 +36,7 @@ A shared network namespace would avoid all three, but Postgres trusts loopback w
 
 **5. Only the migration container gets the owner's database URL.** The API container gets the app role's URL only. In container mode the API never migrates. It refuses to start if it is given an owner URL, if its role is anything but the plain runtime role (a superuser or a member of one, the tables' owner or a member of it, or a role acting as another one), or if a migration is still to run. The migration step runs in container mode only, which prevents mistakes. **It is not a security boundary, and neither is the fixed hostname:** the step creates the role that `database.url` names, and a program running as you can run it on the host against a published Postgres (reproduced with `unshare -rm` and a changed `/etc/hosts`). So rule 1c denies tool calls that name it, and the npm package does not contain it. (`postgres.password` is the owner's password too; only Postgres itself also gets that.)
 
-**6. First npm publish:** a short-lived token, limited as far as npm allows and revoked right after. Then trusted publishing. The details are decided before PR 6; the facts so far are under "Release".
+**6. First npm publish:** a short-lived token, limited as far as npm allows and revoked right after. Then trusted publishing. Decided in PR 6: both only stage, and you approve on npmjs.com (see "Release").
 
 ## How it runs
 
@@ -185,22 +185,27 @@ From v0.1.0: stop the API and app, run `pnpm infra:down`, then `up`. It reuses y
 
    All three: `packages/cli/src/engine.ts` and `stack.ts`; threat model and upgrade docs. Tests: every published port in the generated commands and in `infra/docker-compose.yml` is bound to `127.0.0.1`, and Postgres and Redis publish none in `up`; the volume, mount, restore and password tests above. `consent-migrate.ts` gets `--check`, and the installed `setup --rotate` changes the password in Postgres too. Also adds the volume check to `infra/check-secrets.sh`. The CI test is below.
 
-6. **Release.** `release.yml`, `SECURITY.md`, action SHAs in `ci.yml`. See "Release".
-7. **README and live guide.** Merge only after publishing, because merging deploys the guide.
+6. **Release.** `release.yml`, `packages/cli/release.ts`, `SECURITY.md`, `docs/releasing.md`, action SHAs in every workflow. See "Release".
+7. **README and live guide.** Merge only after publishing, because merging deploys the guide. Also correct the places that say that nothing is published yet: `docs/up.md`, `docs/images.md`, `docs/installer.md` and `PLAN.md`.
 
 PRs 1 to 6 get an independent review in a separate session before any push.
 
 ## Release
 
-Two jobs on a `v*` tag, each held by its own GitHub environment that needs your approval.
+Built in PR 6. [docs/releasing.md](../../releasing.md) has the steps, what to do if one fails, and how to withdraw a release.
 
-1. **`release-images`:** check that the tag matches the version, test both architectures, push the images to GHCR and record their digests. This job cannot publish to npm. After the first run, make the two packages public before you approve the second job.
-2. **`release-npm`:** has no GHCR login. It pulls both images anonymously by digest for both architectures, writes the digests into the CLI, packs it once, runs the `up` tests with that file (amd64; arm64 was tested before the push), then publishes the same file with provenance.
+A `v*` tag starts `release.yml`: `check` → all of CI → **`release-images`** → `pack` → `up` with the packed file → **`release-npm`**. The two in bold wait for you, each in an environment of its own that takes only tags `v*`. One can only push to GHCR, the other can only stage on npm. Changed since the plan:
 
-- `v0.2.0-rc.1` goes first, to the npm tag `next`. A pre-release version can only go to `next`, a normal one only to `latest`; the job refuses anything else. You try rc.1 with `npx consent-layer@0.2.0-rc.1 up`, from your home directory, before v0.2.0 is tagged.
-- So rc.1 is the first publish and the only one that needs the token. Trusted publishing is set up in the package's npm settings right after it, tied to `release.yml` and `release-npm`, and v0.2.0 already uses it. The setup [expires after 2 days](https://docs.npmjs.com/trusted-publishers) without a publish.
-- **Deadline:** npm plans to end publishing with such tokens on [28 February 2027](https://blog.github.com/changelog/2026-12-14-npm-ending-bypass-2fa-direct-publishing-feb-28-2027-whats-next-ga/). After that, rc.1 would have to be published by hand with 2FA, without provenance.
-- Not documented by npm, so checked before PR 6: whether a token can be limited to a package that does not exist yet, and whether a first publish to `next` also sets `latest`.
+- **`pack` and `up` are jobs of their own,** between the two. They need dependencies, and no dependency may run next to a right to publish. What passes between jobs is compared with digests that go as job outputs.
+- **npm gets the file with `npm stage publish`, not `npm publish`.** You make it public on npmjs.com with your second factor. So nothing on GitHub alone can publish, for rc.1 and also for v0.2.0.
+- `check` also refuses if one of the environments is missing or open: GitHub makes a missing one by itself, without any rule.
+
+What npm does (checked 2026-12-24), for the two questions of this plan:
+
+1. **A token cannot be limited to a package that does not exist yet.** You [choose from the packages that you have](https://docs.npmjs.com/creating-and-viewing-access-tokens), or allow all. But it can be [limited to staging](https://docs.npmjs.com/about-access-tokens), and since [2 October 2026](https://blog.github.com/changelog/2026-10-02-npm-staged-publishing-now-supports-creating-new-packages/) such a token can also stage a package that is new. It cannot publish. So rc.1 uses a token that is stage only, for all packages, for one day.
+2. **A first publish with `npm publish --tag next` also sets `latest`.** npm does not document it. The registry shows it: every package we found with one single version, a pre-release, has `latest` on it. With staging it does not happen: npm first makes [an empty public version `0.0.0-stage`](https://docs.npmjs.com/staged-publishing), which gets `latest`, and rc.1 gets only `next`.
+3. **Trusted publishing can fail for this repository.** npm has an [open bug](https://github.com/npm/cli/issues/9969) with some GitHub repositories made after 15 July 2026, and ours is from November. It works for other repositories of that age. The workflow is the same with a token, so there is a way back for v0.2.0.
+4. Publishing without staging [ends for tokens on 28 February 2027](https://blog.github.com/changelog/2026-12-14-npm-ending-bypass-2fa-direct-publishing-feb-28-2027-whats-next-ga/). Staging goes on, so this deadline does not matter for us.
 
 ## Tests for `up`
 
@@ -212,5 +217,5 @@ Two jobs on a `v*` tag, each held by its own GitHub environment that needs your 
 
 ## Only you can do
 
-- Turn on private vulnerability reporting, create the `release-images` and `release-npm` environments with yourself as reviewer, and make the two GHCR packages public after the first push.
+- All steps of a release: [docs/releasing.md](../../releasing.md).
 - The backlog line you asked for is already in PLAN.md (commit 6464c8a).

@@ -187,6 +187,14 @@ Give the `agent` user its own home and workspace and a sudoers rule for exactly 
 
 What this changes: the tools can no longer read the keys, fake your terminal with the approver key or run `consent:enroll`; rules 1b and 1c become a second line rather than the only one. What it does not change: what you approve runs with the agent user's rights in its workspace; a tool server can still reach everything listening on loopback. That is the API, where without a key, a session, a passkey or a one-time enrolment code it gets `/health`, an empty session check, a sign-out with nothing to end and the first step of a passkey sign-in (bounded, above), and `401` or `403` everywhere else; and Postgres and Redis on their ports, which need the passwords in your closed config directory (with a unix socket and peer auth, Postgres needs your OS user instead). And a malicious upstream server is still a malicious server (below).
 
+### How a release is made
+
+A tag on `main` starts [the release](./releasing.md#what-protects-a-release). The rules:
+
+- The workflow can only stage the npm package. You make it public on npmjs.com, with your second factor. So a program that has your GitHub login, a stolen npm token or a changed workflow cannot publish. If you approve a version there without comparing it, nothing else stops it.
+- The images and the package are compared with the digests of the ones that passed the tests, also when a step runs again. The package names the images by digest. Whoever changes an image tag in GitHub's registry later changes no installation.
+- One job can push images, another one can write to npm, and no dependency runs in either. Both wait for you, in an environment that takes only tags `v*`.
+
 ### Consent Layer in containers
 
 With [`consent-layer up`](./up.md), Postgres, Redis, the API and the approvals app run in containers. This protects the keys from a compromised web app: it has only one. Postgres and Redis open no port on the machine. With Docker on Linux, a local program can still reach them at the container's own address, so their passwords still count. The rules of `up`:

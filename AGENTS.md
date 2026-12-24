@@ -445,6 +445,23 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **`delete-data.json`** is there from just before the first `volume rm` until the log is archived. It also has the engine's address (for Podman the directory of its volumes): another one on the same machine does not list these volumes. The log is archived only if there was a database. It has each volume's creation time, so a volume that was made later is never taken for the old one. While a database is listed, `up`, `setup --rotate` and `delete-data` ask for the words again, and delete nothing without a terminal. The database goes first.
 - **Rule 1c was not changed.** Both commands run from the installed path only, so the gateway and the hook deny them (tests in `protected-commands.test.ts`, `installed.test.ts` and `commands.test.ts`). `npx consent-layer …` stays ASK, and the command refuses to run there.
 - **Tests:** `test/up/cut.ts` is loaded into the command with `NODE_OPTIONS`: it numbers everything that the command changes and kills it after number N, so no kill depends on time. `rotate-kill1` to `4` and `delete-data1` and `2` do this for every N and both ways to finish. It also writes down the arguments and environment of every program that the command starts, for the search for secrets.
-- **Next:** PR 6, the release.
+
+**PR 6, the release (2026-12-24):** [docs/releasing.md](docs/releasing.md) has the owner's steps. `.github/workflows/release.yml`, `packages/cli/release.ts` (our steps, Node's own modules only), `apps/web/e2e/export-images.ts`.
+
+- **You never tag, publish, push an image, or approve a deployment.** Only the owner does, step by step in that file.
+- **npm only by staging** (`npm stage publish`), with a token (rc.1) and with trusted publishing (from v0.2.0). The owner approves on npmjs.com with a second factor. Never add `npm publish`, and never give the trusted publisher more rights. A direct first publish to `next` would also set `latest`.
+- **Two jobs can write:** `release-images` (`packages: write`) and `release-npm` (`id-token: write`, and `NPM_TOKEN` in its last step only). No dependency, no pnpm and no third-party action in them. `src/release.test.ts` reads all workflows and fails if another job gets such a right, a secret, an environment or an action without a full SHA.
+- **Digests go as job outputs, never in an artifact:** every job of a run can replace an artifact, only a job itself sets its outputs. Artifacts are put outside the checkout, so a file in one never becomes our script.
+- **CI exports the images before `pnpm install` runs on that machine.** They are built once. A release pushes those files, byte for byte, with a manifest list of its own.
+- **`package.json` decides the version, the version decides the npm tag.** Only `x.y.z` (`latest`) and `x.y.z-rc.n` (`next`). `check` looks for the commit in the first-parent history of `main`: a commit of a merged branch does not count.
+- **`check` reads the rules of both environments** from GitHub's API and refuses open ones, because GitHub makes a missing environment by itself without rules.
+- **The dry run** (`packages/cli/test/release.ts`, CI job "Release, dry run"): `RELEASE_DRY_RUN` takes two ports, so it can only go to `localhost`. `test/fake-npm.ts` follows npm's documented rules. A changed rule of npm needs a change there.
+- **The packed file of a release has the real stack name.** `test/up/harness.ts` runs it only with `GITHUB_ACTIONS=true` and only if nothing with that name is there. Never set that variable on a computer that somebody uses.
+- **An action's update** needs the full SHA and `# vX.Y.Z` beside it. Look the tag up yourself (`git ls-remote`), never take a SHA from a pull request's text.
+- **Next:** PR 7, after v0.2.0 is public.
+
+| Image (tests only)             | Licence    | Maintenance (checked 2026-12-24)                                                                                                          |
+| ------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker.io/library/registry:3` | Apache-2.0 | CNCF Distribution 3.1.5, Docker official image, built 2026-12-22. Pinned by digest in `ci.yml`. Only the dry run uses it, on `127.0.0.1`. |
 
 `@playwright/test` (the pin above) is a dev dependency of `packages/cli` too, for its types.
