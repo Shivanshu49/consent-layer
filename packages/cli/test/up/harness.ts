@@ -35,6 +35,9 @@ const VOLUMES = [
 /** What `up` puts next to Postgres's files when the database answers for the first time. */
 export const READY = "/var/lib/postgresql/data/consent-layer.ready";
 const REAL = ["consent-layer_pgdata", "consent-layer_redisdata"];
+/** The packed file of a release has the real name (release.yml). See `guard`. */
+const RELEASE = stack.name === "consent-layer";
+const OURS = RELEASE ? "consent-layer" : "consent-layer-test-";
 export const SERVICES = ["postgres", "redis", "api", "web"];
 
 export function engine(...args: string[]): string {
@@ -57,17 +60,20 @@ const others = () => ({
   containers: rows(
     engine("ps", "-a", "--format={{.ID}} {{.Names}} {{.CreatedAt}}"),
   )
-    .filter((row) => !row.includes("consent-layer-test-"))
+    .filter((row) => !row.includes(OURS))
     .sort(),
   volumes: rows(engine("volume", "ls", "--format={{.Name}}"))
-    .filter((name) => !name.startsWith("consent-layer-test-"))
+    .filter((name) => !name.startsWith(OURS))
     .sort(),
 });
 
 /** Nothing below runs unless the package under test has volumes of its own. */
 function guard() {
-  assert.match(stack.name, /^consent-layer-test-[0-9a-f]{6}$/);
-  for (const name of VOLUMES) assert.ok(!REAL.includes(name), name);
+  if (RELEASE) assert.equal(process.env.GITHUB_ACTIONS, "true", "never here");
+  else {
+    assert.match(stack.name, /^consent-layer-test-[0-9a-f]{6}$/);
+    for (const name of VOLUMES) assert.ok(!REAL.includes(name), name);
+  }
   const code = spawnSync(
     "tar",
     ["-xzOf", TARBALL, "package/dist/consent-layer.mjs"],
@@ -82,6 +88,25 @@ function guard() {
   );
 }
 guard();
+// All with this name is removed at the end. So on a machine that has something of it, nothing starts.
+if (RELEASE) {
+  const there = [
+    engine("ps", "-a", "--format={{.Names}}"),
+    engine("volume", "ls", "--format={{.Name}}"),
+    engine("network", "ls", "--format={{.Name}}"),
+    ...[
+      ".config/consent-layer",
+      ".local/state/consent-layer/consent-layer.lock",
+    ]
+      .map((path) => join(userInfo().homedir, path))
+      .filter((path) => existsSync(path)),
+  ].flatMap(rows);
+  assert.deepEqual(
+    there.filter((name) => name.includes("consent-layer")),
+    [],
+    "Consent Layer is on this machine",
+  );
+}
 const untouched = others();
 
 // Files that run at the same time have ports of their own: a port is free until its server starts.

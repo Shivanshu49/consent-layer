@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { distTag } from "../release.js";
 
 it("ships one executable without requiring private workspace packages", () => {
   const file = join(import.meta.dirname, "../package.json");
@@ -10,7 +11,17 @@ it("ships one executable without requiring private workspace packages", () => {
     name: "consent-layer",
     bin: { "consent-layer": "dist/consent-layer.mjs" },
     files: ["dist"],
+    // npm compares it with where the package was built, letter by letter.
+    repository: {
+      url: "git+https://github.com/Shivanshu49/consent-layer.git",
+      directory: "packages/cli",
+    },
   });
+  // They would win over what release.ts asks npm for.
+  expect(pkg).not.toHaveProperty("publishConfig");
+  expect(pkg).not.toHaveProperty("tag");
+  const { version } = pkg as { version: string };
+  expect(["next", "latest"]).toContain(distTag(version));
   expect(pkg).not.toHaveProperty("dependencies");
   expect(pkg).not.toHaveProperty("private", true);
 

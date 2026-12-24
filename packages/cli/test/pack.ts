@@ -10,7 +10,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,7 +142,12 @@ type Reply = { status?: number; body: unknown } | undefined;
 
 /** An HTTP server on a loopback port of its own; `calls` is what it was asked. */
 export async function serve(
-  answer: (request: string, body: string) => Reply,
+  answer: (
+    request: string,
+    body: string,
+    headers: IncomingHttpHeaders,
+  ) => Reply,
+  port = 0,
 ): Promise<{ url: string; calls: string[]; close(): void }> {
   const calls: string[] = [];
   const server = createServer((req, res) => {
@@ -151,14 +156,14 @@ export async function serve(
     req.on("end", () => {
       const request = `${req.method} ${req.url}`;
       calls.push(request);
-      const reply = answer(request, body);
+      const reply = answer(request, body, req.headers);
       res.statusCode = reply ? (reply.status ?? 200) : 404;
       if (Buffer.isBuffer(reply?.body)) return res.end(reply.body);
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(reply?.body ?? { message: "not found" }));
     });
   });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
