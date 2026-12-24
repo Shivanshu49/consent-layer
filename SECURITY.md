@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-Please report it in private: [open a private report](https://github.com/Shivanshu49/consent-layer/security/advisories/new). Only the maintainer can read it. Do not open a public issue, and do not put a real key, password or email in the report.
+Please report it in private: [open a private report](https://github.com/Shivanshu49/consent-layer/security/advisories/new). Only you and the maintainer can read it. Do not open a public issue, and do not put a real key, password or email in the report.
 
 These things help:
 
@@ -10,7 +10,7 @@ These things help:
 - what an attacker needs, for example "a tool result that the agent reads" or "a program that runs as the user";
 - the steps to see the problem, and what you expected instead.
 
-One person maintains this project in their free time. You get an answer as soon as possible, usually within a week. Once a fix is released, the advisory becomes public and names you, if you want that.
+One person maintains this project, so an answer can take a few days. After the fix, the public advisory can name you, if you want that.
 
 ## Versions with security fixes
 
@@ -25,4 +25,4 @@ The [threat model](docs/THREAT_MODEL.md) says what Consent Layer defends against
 
 ## Check what you install
 
-`npm view consent-layer@<version> dist` shows the provenance of the package: the workflow and the commit that built it. The package names our container images by digest, so an image that somebody changes later is never used. [docs/releasing.md](docs/releasing.md) says how a release is made.
+The page of the package on [npmjs.com](https://www.npmjs.com/package/consent-layer) shows its provenance: the workflow and the commit that built it. The package names our container images by digest, so an image that somebody changes later is never used. [docs/releasing.md](docs/releasing.md) says how a release is made.

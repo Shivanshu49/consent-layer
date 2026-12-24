@@ -66,6 +66,7 @@ If an environment is missing or has other rules, the job `check` stops the relea
 1. Sign in on [npmjs.com](https://www.npmjs.com), or make an account.
 2. In the account settings, turn on two-factor authentication.
 3. Open [npmjs.com/package/consent-layer](https://www.npmjs.com/package/consent-layer). It must say "not found". If somebody else has the name, stop: the package needs another name.
+4. Search there for `consentlayer`, too. npm [refuses a new name](https://blog.npmjs.org/post/168978377570/new-package-moniker-rules) that differs from another one only by a `-`, `_` or `.`.
 
 ## Release v0.2.0-rc.1
 
@@ -148,7 +149,7 @@ Do this at once.
 2. Run `cd ~`.
 3. Run `npx consent-layer@0.2.0-rc.1 up`. If this computer has data of v0.1.0, `up` [asks before it uses it](./up.md#upgrade-from-v010).
 
-npm makes the empty version `0.0.0-stage` for every new package that is staged. Until v0.2.0, `npx consent-layer` without a version finds nothing to run.
+npm made the empty version `0.0.0-stage` public when the first file was staged. It does this for every new package. Until v0.2.0, `npx consent-layer` without a version finds nothing to run.
 
 ## Between v0.2.0-rc.1 and v0.2.0
 
