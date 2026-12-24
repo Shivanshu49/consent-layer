@@ -4,14 +4,14 @@ A tag `v<version>` on `main` starts [`release.yml`](../.github/workflows/release
 
 **Only your approval on npmjs.com makes a version public on npm.** It needs your second factor.
 
-| Job              | What it does                                                                                               | What it can change |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- | ------------------ |
-| `check`          | Refuses a wrong tag, a commit that `main` never was, a version that npm has, and an open environment.      | Nothing            |
-| `ci`             | Runs all tests for this commit, and builds the images.                                                     | Nothing            |
-| `release-images` | **Waits for you.** Pushes the images that passed the tests to GitHub's registry (GHCR).                    | GHCR only          |
-| `pack`           | Downloads the images as everybody does, compares them, and packs the npm package with their digests in it. | Nothing            |
-| `up`             | Runs `consent-layer up` with this packed file, with Docker and with Podman.                                | Nothing            |
-| `release-npm`    | **Waits for you.** Compares the file with the tested one, then gives it to npm.                            | npm only           |
+| Job              | What it does                                                                                                        | What it can change |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `check`          | Refuses a wrong tag, a commit that `main` never was, a version that npm has, an older one, and an open environment. | Nothing            |
+| `ci`             | Runs all tests for this commit, and builds the images.                                                              | Nothing            |
+| `release-images` | **Waits for you.** Pushes the images that passed the tests to GitHub's registry (GHCR).                             | GHCR only          |
+| `pack`           | Downloads the images as everybody does, compares them, and packs the npm package with their digests in it.          | Nothing            |
+| `up`             | Runs `consent-layer up` with this packed file, with Docker and with Podman.                                         | Nothing            |
+| `release-npm`    | **Waits for you.** Compares the file with the tested one, then gives it to npm.                                     | npm only           |
 
 npm keeps the file under "Staged Packages" until you approve it there. A version like `0.2.0-rc.1` always gets the npm tag `next`. A version like `0.2.0` always gets `latest`. The release refuses every other kind of version.
 
@@ -90,7 +90,7 @@ If an environment is missing or has other rules, the job `check` stops the relea
 
 ### Make the images public
 
-Only the first release needs this. GitHub keeps new images private, so the job `pack` fails with "Nobody can download".
+Only the first release needs this. GitHub can keep new images private. The job `pack` then fails with "Nobody can download". If `pack` is green, they are public already: go on with [Make the token](#make-the-token).
 
 1. Wait until `pack` fails.
 2. Open [your packages](https://github.com/Shivanshu49?tab=packages).
@@ -122,30 +122,33 @@ Only this release needs a token: npm cannot trust a workflow for a package that 
 13. As the name, type `NPM_TOKEN`.
 14. As the value, paste the token.
 15. Click "Add secret".
-16. In the sidebar, open "Secrets and variables", then "Actions". Make sure that there is no `NPM_TOKEN` under "Repository secrets". Every branch could read it there.
+16. In the sidebar, open "Secrets and variables", then "Actions". Make sure that there is no `NPM_TOKEN` under "Repository secrets". Every branch could read it there, and nothing else finds this mistake now: the job `check` ran before.
 
-### Approve the npm package
+### Give the file to npm
 
 1. At the bottom of the run's page, find "The npm package 0.2.0-rc.1", and write down its SHASUM.
 2. Click "Review deployments".
 3. Select `release-npm`.
 4. Click "Approve and deploy".
-5. Wait until the job is green.
-6. On npmjs.com, open your account settings, then "Staged Packages".
-7. Compare the name (`consent-layer`), the version, the tag (`next`) and the SHASUM. If one of them is different, click "Reject" and stop.
-8. Wait until npm has examined the file. "Approve" is off until then, usually for 5 to 15 minutes.
-9. Click "Approve", and use your second factor. **The version is public now.** Its number can never be used again.
+5. Wait until the job is green. npm now has the file, and it is not public.
 
 ### Remove the token
 
-Do this at once.
+Do this before anything else. Nothing needs the token any more, and npm can take up to an hour until it stops working.
 
 1. On GitHub, delete the secret `NPM_TOKEN` of the environment `release-npm`.
 2. On npmjs.com, delete the token under "Access Tokens".
 
+### Approve the version on npmjs.com
+
+1. On npmjs.com, open your account settings, then "Staged Packages".
+2. Compare the name (`consent-layer`), the version, the tag (`next`) and the SHASUM. If one of them is different, click "Reject" and stop.
+3. Wait until npm has examined the file. "Approve" is off until then, usually for 5 to 15 minutes.
+4. Click "Approve", and use your second factor. **The version is public now.** Its number can never be used again.
+
 ### Try it
 
-1. Run `npm view consent-layer dist-tags`. It must show `next: '0.2.0-rc.1'` and `latest: '0.0.0-stage'`.
+1. Run `npm view consent-layer dist-tags`. It must show `next: '0.2.0-rc.1'` and `latest: '0.0.0-stage'`. If `latest` is the release candidate, give it to `0.0.0-stage`, as in step 1 of [It is public and broken](#it-is-public-and-broken).
 2. Run `cd ~`.
 3. Run `npx consent-layer@0.2.0-rc.1 up`. If this computer has data of v0.1.0, `up` [asks before it uses it](./up.md#upgrade-from-v010).
 
@@ -184,8 +187,9 @@ Do this on the day of the release. If nothing is published within two days, npm 
 1. Do [Make the tag](#make-the-tag) with the version `0.2.0` and the tag `v0.2.0`.
 2. Do [Approve the images](#approve-the-images).
 3. Wait until `pack` and the three `up` jobs are green. The images are public already, so nothing fails.
-4. Do [Approve the npm package](#approve-the-npm-package). The version is `0.2.0`, and the tag is `latest`.
-5. Run `npm view consent-layer dist-tags`. It must show `latest: '0.2.0'`.
+4. Do [Give the file to npm](#give-the-file-to-npm).
+5. Do [Approve the version on npmjs.com](#approve-the-version-on-npmjscom). The version is `0.2.0`, and the tag is `latest`.
+6. Run `npm view consent-layer dist-tags`. It must show `latest: '0.2.0'`.
 
 For every later version, do only this block.
 
@@ -202,9 +206,10 @@ For every later version, do only this block.
 1. Compare the four names in [Trust the workflow](#trust-the-workflow), letter by letter. If one is wrong, delete the setting, make it again, and go to step 3.
 2. Do [Make the token](#make-the-token). For step 7, select "Only select packages and scopes", then only `consent-layer`.
 3. In the run, click "Re-run jobs", then "Re-run failed jobs".
-4. Do [Approve the npm package](#approve-the-npm-package).
-5. Do [Remove the token](#remove-the-token).
-6. Do not do [Disallow tokens](#disallow-tokens) until a release worked without a token.
+4. Do [Give the file to npm](#give-the-file-to-npm) from step 2 on.
+5. If you made a token, do [Remove the token](#remove-the-token).
+6. Do [Approve the version on npmjs.com](#approve-the-version-on-npmjscom).
+7. Do not do [Disallow tokens](#disallow-tokens) until a release worked without a token.
 
 ## If a step fails
 
@@ -212,39 +217,91 @@ Every step can run again. "Re-run failed jobs" keeps what the other jobs made, a
 
 **Do not use "Re-run all jobs" after the images were pushed.** It builds the images again, they are not the same, and the release then refuses to push them.
 
-| What failed                                                                  | What is public now               | What you do                                                                                                                                              |
-| ---------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`: a wrong tag, or not on `main`                                       | Nothing new                      | Delete the tag: `git push --delete origin <tag>`, then `git tag --delete <tag>`. Make the right one.                                                     |
-| `check`: an environment, or `NPM_TOKEN`                                      | Nothing new                      | Correct what the message says, then "Re-run failed jobs". If the token was a secret of the repository, delete it on npmjs.com too.                       |
-| `check`: npm has this version                                                | Nothing new                      | Delete the tag. Release a new version.                                                                                                                   |
-| `ci`                                                                         | Nothing new                      | If the cause was the network or a slow machine: "Re-run failed jobs". Else delete the tag, correct `main`, and make the same tag again.                  |
-| `release-images`: it stopped halfway                                         | None, one, or both of the images | "Re-run failed jobs". It pushes only what is missing.                                                                                                    |
-| `release-images`: "exists already, with another content"                     | The images of an earlier run     | Release a new version. The images of this version were pushed before, and are never replaced.                                                            |
-| `release-images`: GitHub refuses the login or the push                       | None, one, or both of the images | In the settings of the image's package, under "Manage Actions access", give this repository the role "Write". Then "Re-run failed jobs".                 |
-| `pack`: "Nobody can download"                                                | The images                       | Do [Make the images public](#make-the-images-public). If they are public already: "Re-run failed jobs".                                                  |
-| `up`                                                                         | The images                       | If the cause was the network or a slow machine: "Re-run failed jobs". Else correct `main`, and release a new version.                                    |
-| `release-npm`: npm says that you must be logged in                           | The images                       | For v0.2.0-rc.1: the token is wrong or too old. Make a new one, then "Re-run failed jobs". For v0.2.0: [see above](#if-npm-does-not-trust-the-workflow). |
-| `release-npm`: the version is staged already                                 | The images                       | An earlier try worked, but its answer was lost. Go on with step 6 of [Approve the npm package](#approve-the-npm-package).                                |
-| `release-npm`: another answer of npm, or none                                | The images                       | Look at "Staged Packages" on npmjs.com. If the version is there, go on with step 6. If not: "Re-run failed jobs".                                        |
-| Any job: "is not the one that was tested", or "not the file that was tested" | The images, or nothing new       | **Do not run it again, and approve nothing.** Something changed a file between two jobs. Find out what, then release a new version.                      |
-| npmjs.com: npm refuses the file, or you rejected it                          | The images                       | Correct `main`, and release a new version.                                                                                                               |
+| What failed                                                                                                                             | What is public now               | What you do                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Any job:** "is not the one that was tested", "is not the image that was tested", "not the file that was tested" or "flow.tgz: FAILED" | The images, or nothing new       | **Do not run it again, and approve nothing.** Something changed a file between two jobs. No normal failure does that: do [You did not make this release](#you-did-not-make-this-release). |
+| `check`: a wrong tag, or not on `main`                                                                                                  | Nothing new                      | Delete the tag: `git push --delete origin <tag>`, then `git tag --delete <tag>`. Make the right one.                                                                                      |
+| `check`: an environment, or `NPM_TOKEN`                                                                                                 | Nothing new                      | Correct what the message says, then "Re-run failed jobs". If the token was a secret of the repository, delete it on npmjs.com too.                                                        |
+| `check`: npm has this version, or a newer one                                                                                           | Nothing new                      | Delete the tag. Release a higher version.                                                                                                                                                 |
+| `check`: npm or GitHub "answers" with a number, or "does not answer"                                                                    | Nothing new                      | "Re-run failed jobs", later.                                                                                                                                                              |
+| `ci`                                                                                                                                    | Nothing new                      | If the cause was the network or a slow machine: "Re-run failed jobs". Else delete the tag, correct `main`, and make the same tag again.                                                   |
+| `release-images`: "did not report the digest"                                                                                           | Nothing new                      | "Re-run all jobs". This is right here, because nothing was pushed yet.                                                                                                                    |
+| `release-images`: it stopped halfway, or "does not say whether"                                                                         | None, one, or both of the images | "Re-run failed jobs". It pushes only what is missing.                                                                                                                                     |
+| `release-images`: GitHub refuses the login or the push                                                                                  | None, one, or both of the images | In the settings of the image's package, under "Manage Actions access", give this repository the role "Write". Then "Re-run failed jobs".                                                  |
+| `release-images`: "is not what was pushed"                                                                                              | One or both of the images        | "Re-run failed jobs", one time. If it says "exists already, with another content" then, somebody else pushed. Do [You did not make this release](#you-did-not-make-this-release).         |
+| `release-images`: "exists already, with another content"                                                                                | The images of an earlier run     | Release a new version. The images of this version were pushed before, and are never replaced.                                                                                             |
+| `pack`: "Nobody can download"                                                                                                           | The images                       | Do [Make the images public](#make-the-images-public). If they are public already: "Re-run failed jobs".                                                                                   |
+| `pack`: anything else                                                                                                                   | The images                       | "Re-run failed jobs". If it fails again, correct `main`, and release a new version.                                                                                                       |
+| `up`                                                                                                                                    | The images                       | If the cause was the network or a slow machine: "Re-run failed jobs". Else correct `main`, and release a new version.                                                                     |
+| `release-npm`: `E401`, `E404`, you must be logged in, or the token may not do this                                                      | The images                       | For v0.2.0-rc.1: delete the token, make a new one, put it into the secret, then "Re-run failed jobs". For v0.2.0: [see above](#if-npm-does-not-trust-the-workflow).                       |
+| `release-npm`: the name is too similar to another one                                                                                   | The images                       | Stop, and do [Remove the token](#remove-the-token). The package needs another name.                                                                                                       |
+| `release-npm`: the version is staged already                                                                                            | The images                       | An earlier try worked, but its answer was lost. Go on with [Remove the token](#remove-the-token).                                                                                         |
+| `release-npm`: another answer of npm, or none                                                                                           | The images                       | Look at "Staged Packages" on npmjs.com. If the version is there, go on with [Remove the token](#remove-the-token). If not: "Re-run failed jobs".                                          |
+| npmjs.com: npm refuses the file, or you rejected it                                                                                     | The images                       | Correct `main`, and release a new version.                                                                                                                                                |
 
 "The images" are public then, but nobody uses them: an installation takes its images by the digests in the npm package. You can leave them.
+
+If you stop a release, also do [Remove the token](#remove-the-token).
 
 Only one release runs at a time. A run that waits for you blocks the next one. If you do not want it any more, click "Cancel workflow".
 
 ## Withdraw a bad release
 
+If you did not make the release yourself, begin with [You did not make this release](#you-did-not-make-this-release). For your own release, go to the block that fits:
+
+- [You did not approve it on npmjs.com yet](#you-did-not-approve-it-on-npmjscom-yet)
+- [It is public and broken](#it-is-public-and-broken)
+- [It is public and does harm](#it-is-public-and-does-harm)
+
+The `npm` commands that change something need a login. Run `npm login` before the first one, and `npm logout` after the last one.
+
+### You did not make this release
+
+Somebody can use your GitHub or your npm account. Lock them out before you do anything else. **A new password alone does not do that:** tokens, keys and apps keep working. If a program on this computer can be the cause, use another computer.
+
+On npmjs.com:
+
+1. Open "Staged Packages", and reject everything there.
+2. Change your password.
+3. Under "Access Tokens", delete all tokens.
+4. In the settings of the package, delete the trusted publisher.
+5. In the account settings, under "Two-Factor Authentication", remove every second factor that is not yours.
+6. In the same place, make new recovery codes.
+
+In the [settings of your GitHub account](https://github.com/settings/profile):
+
+7. Under "Password and authentication", change your password.
+8. In the same place, remove every passkey and second factor that is not yours.
+9. In the same place, make new recovery codes.
+10. Under "Sessions", revoke all other sessions.
+11. Under "SSH and GPG keys", delete all keys.
+12. Under "Applications", revoke all "Authorized OAuth Apps". The GitHub CLI is one of them.
+13. In the same place, revoke all "Authorized GitHub Apps".
+14. Under "Developer settings", then "Personal access tokens", delete all fine-grained tokens and all classic tokens.
+
+In the repository:
+
+15. Under "Actions", cancel every run of "Release" that waits.
+16. In the settings, delete all "Deploy keys".
+17. In the settings, look at "Collaborators", and at the rules and secrets of both environments.
+18. Look at the last commits of `main`. If one is not yours, take it back before the next release.
+19. Delete the tag of this release.
+20. Look at the versions of [both images](https://github.com/Shivanshu49?tab=packages). If your releases did not make one of them, do [Delete one version of an image](#delete-one-version-of-an-image).
+
+GitHub has [more to look at](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/preventing-unauthorized-access). If the version is public, go on with [It is public and does harm](#it-is-public-and-does-harm).
+
 ### You did not approve it on npmjs.com yet
 
 1. On npmjs.com, open "Staged Packages".
 2. Click "Reject". It was never public.
+3. Correct `main`.
+4. Release a new version. The images of this one are at GitHub already, and are never replaced.
 
 ### It is public and broken
 
 Do not remove it: people who use it could not install it again.
 
-1. Give the npm tag back to the last good version: `npm dist-tag add consent-layer@<good version> latest`. If there is none, give it to `0.0.0-stage`, which is empty. For a pre-release, write `next` instead of `latest`. If there is no good one, run `npm dist-tag rm consent-layer next`.
+1. Give its npm tag to the last good version: `npm dist-tag add consent-layer@<good version> latest`. If there is none, use `0.0.0-stage`, which is empty. For a pre-release, write `next` instead of `latest`. If there is no good pre-release, run `npm dist-tag rm consent-layer next`.
 2. Mark the bad version: `npm deprecate consent-layer@<bad version> "Do not use this version. Use <good version>."`
 3. Correct `main`.
 4. Release a new version. npm never takes a number twice.
@@ -252,20 +309,31 @@ Do not remove it: people who use it could not install it again.
 
 ### It is public and does harm
 
-For example, it has a secret in it, it deletes data, or somebody else made it.
+For example, it has a secret in it, or it deletes data.
 
-1. Remove the version: `npm unpublish consent-layer@<bad version>`. npm allows this for 72 hours, and later only [if almost nobody uses the package](https://docs.npmjs.com/policies/unpublish). If npm refuses, do the steps for a broken version, and write to [npm support](https://www.npmjs.com/support).
-2. If an image does harm, delete this version of it: [your packages](https://github.com/Shivanshu49?tab=packages), the image, "Package settings".
-3. If there was a secret in it, replace that secret. Somebody has it.
-4. Publish an [advisory](https://github.com/Shivanshu49/consent-layer/security/advisories) that says what people must do.
-5. Release a new version.
+1. Do step 1 of [It is public and broken](#it-is-public-and-broken). **Do not leave this out:** if you remove the version that has `latest`, npm gives `latest` to the highest version that is left, also to a release candidate.
+2. Remove the version: `npm unpublish consent-layer@<bad version>`. npm allows this for 72 hours, and later only [if almost nobody uses the package](https://docs.npmjs.com/policies/unpublish). If npm refuses, do step 2 of the block above, and write to [npm support](https://www.npmjs.com/support).
+3. Run `npm view consent-layer dist-tags`. No tag may show the bad version.
+4. If an image does harm, do [Delete one version of an image](#delete-one-version-of-an-image).
+5. If there was a secret in it, replace that secret. Somebody has it.
+6. Publish an [advisory](https://github.com/Shivanshu49/consent-layer/security/advisories) that says what people must do.
+7. Release a new version.
 
-If you did not make this release yourself, do this first:
+### Delete one version of an image
 
-1. On npmjs.com, delete all access tokens.
-2. In the settings of the package, delete the trusted publisher.
-3. Change your passwords of npm and GitHub, and end all other sessions there.
-4. On GitHub, delete the tag, then look at the last changes of `main` and at the settings of both environments.
+**Never click "Delete this package".** It deletes every version of the image, and the good versions of Consent Layer cannot be installed any more.
+
+1. Write down the two digests that this shows: `skopeo inspect --raw docker://ghcr.io/shivanshu49/consent-layer-api:<bad version>`. They are its parts, one for each architecture. They stay when you delete only the version.
+2. Open [your packages](https://github.com/Shivanshu49?tab=packages).
+3. Click `consent-layer-api`.
+4. Click "View and manage all versions".
+5. Find the bad version, and click the three dots beside it.
+6. Click "Delete version".
+7. Type the name of the package to confirm.
+8. Do steps 5 to 7 for each of the two digests. They have no tag.
+9. Do all of this again for `consent-layer-web`, if it does harm too.
+
+GitHub can [restore a version](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package) for 30 days. If a version has more than 5,000 downloads, only [GitHub support](https://support.github.com) can delete it.
 
 ## What protects a release
 

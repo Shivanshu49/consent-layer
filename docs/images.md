@@ -49,7 +49,7 @@ There is no source code, source map, test, `.env` file, git history, development
 
 ## How they are published
 
-[A release](./releasing.md) builds both images for both architectures on GitHub's machines, one architecture on each. It exports them before any other code runs there, runs all tests against them, and later pushes exactly these files. The npm package names each image by its digest, so `up` never uses another one.
+[A release](./releasing.md) builds both images for both architectures on GitHub's machines, one architecture on each. It exports them before any other code runs there, runs the browser tests with them, and later pushes exactly these files. Then `up` runs with the pushed images, before npm gets the package. The npm package names each image by its digest, so `up` never uses another one.
 
 ## Update a base image
 
