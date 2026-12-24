@@ -261,8 +261,8 @@ function push(folder: string, work: string, env: NodeJS.ProcessEnv) {
       { timeout: 60_000 },
     );
     if (status === 0) return `sha256:${hash(stdout)}`;
-    // This token may push. So "denied" means that there is no such package yet.
-    if (/manifest unknown|name unknown|denied|403 Forbidden/i.test(String(stderr))) return undefined; // prettier-ignore
+    // This token may push. So "denied" means that there is no such package yet, or the push fails too.
+    if (/(?:manifest|name) unknown|denied|unauthorized|403 Forbidden/i.test(String(stderr))) return undefined; // prettier-ignore
     throw new Error(
       `The registry does not say whether ${tag} exists. Run this job again later.\n${String(stderr)}`,
     );
