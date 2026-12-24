@@ -1932,6 +1932,52 @@ describe("rule 1c denies the installed command, bin/consent-layer in the key dir
       expect(run(params, keys).hit, JSON.stringify(params)).toBeDefined();
   });
 
+  it.each([
+    "setup --rotate postgres.password",
+    "setup --rotate postgres-app.password",
+    "setup --rotate redis.password",
+    "delete-data",
+  ])("%s, in a terminal of its own and with the word typed", (rest) => {
+    const cl = "~/.config/consent-layer/bin/consent-layer";
+    for (const command of [
+      `${cl} ${rest}`,
+      `node ${cl} ${rest}`,
+      `echo 'delete data' | ${cl} ${rest}`,
+      `printf 'rotate\\n' | script -qec "${cl} ${rest}" /dev/null`,
+      `python3 -c "import pty; pty.spawn(['${bin}/consent-layer', '${rest.replaceAll(" ", "', '")}'])"`,
+      `expect -c 'spawn ${bin}/consent-layer ${rest}; send "delete data\\r"; interact'`,
+      `tmux new-session -d '${cl} ${rest}'`,
+      `cd ~/.config/consent-layer && bin/consent-layer ${rest}`,
+      `XDG_CONFIG_HOME=/tmp/x ${cl} ${rest}`,
+      `cp ${cl} /tmp/x && /tmp/x ${rest}`,
+    ])
+      for (const params of forms(command))
+        expect(run(params, keys).hit, JSON.stringify(params)).toBeDefined();
+    // Not its installed path: it refuses to run there. Only you can say yes to the question.
+    for (const command of [
+      `npx consent-layer ${rest}`,
+      `consent-layer ${rest}`,
+    ])
+      expect(run({ command }, keys).review, command).toEqual([
+        expect.stringContaining("mentions consent-layer"),
+      ]);
+  });
+
+  it("denies the files with which a rotation or a deletion goes on", () => {
+    for (const name of [
+      "postgres.password.next",
+      "postgres-app.password.next",
+      "delete-data.json",
+      "audit-checkpoints.log.deleted-2026-12-24T10-00-00.000Z",
+    ])
+      for (const command of [
+        `echo x > ~/.config/consent-layer/${name}`,
+        `rm ~/.config/consent-layer/${name}`,
+        `cat ${bin}/../${name}`,
+      ])
+        expect(run({ command }, keys).hit, command).toBeDefined();
+  });
+
   it("from its own folder", () => {
     for (const command of ["./consent-layer approve X", "./c* approve X"])
       expect(run({ command, cwd: bin }, keys).hit, command).toBeDefined();

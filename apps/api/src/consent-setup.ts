@@ -101,6 +101,8 @@ export interface SetupInput {
   cwd: string | undefined;
   /** `--rotate <name>`: replace this one file. */
   rotate?: string;
+  /** `up` is about to replace these: what is in them now does not matter. */
+  replaced?: readonly string[];
   /** Who you are (process.getuid()); existing files must be yours. */
   uid?: number;
   /** Asks a question; absent when stdin is not a terminal (nothing is then removed). */
@@ -110,9 +112,12 @@ export interface SetupInput {
 
 const LABEL = { created: "created", kept: "kept   ", fixed: "fixed  ", rotated: "rotated", removed: "removed", problem: "PROBLEM" } as const; // prettier-ignore
 
-/** Temp files writeSecret leaves when setup or `up` is killed mid-write (and the older `<name>.<pid>.tmp`). */
+/**
+ * Temp files writeSecret leaves when setup or `up` is killed mid-write (and the older
+ * `<name>.<pid>.tmp`). `<name>.next` is a rotation of the installed command that has begun.
+ */
 const STALE_TEMP = new RegExp(
-  `^\\.?(?:${[...FILES.map((f) => f.name), "settings.json"].map((name) => name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
+  `^\\.?(?:${[...FILES.flatMap((f) => [f.name, `${f.name}.next`]), "settings.json", "delete-data.json"].map((name) => name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
 );
 
 function lstat(path: string) {
@@ -406,6 +411,7 @@ export async function setup(input: SetupInput): Promise<number> {
     if (updated.has(spec.name)) continue;
     const path = spec.path(env, home);
     let found = lstat(path);
+    if (found && input.replaced?.includes(spec.name)) continue;
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       if (found?.isDirectory()) {

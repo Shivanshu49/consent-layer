@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -9,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { terminal } from "../pack.ts";
@@ -27,6 +28,7 @@ import {
   ids,
   keys,
   later,
+  logs,
   named,
   names,
   npx,
@@ -34,6 +36,7 @@ import {
   run,
   stack,
   step,
+  typed as inTerminal,
   until,
   type Ended,
 } from "./harness.ts";
@@ -200,7 +203,7 @@ void step("the containers are closed off and hold no secret", () => {
     );
   noSecrets(
     JSON.stringify(inspected),
-    ...all.map((id) => engine("logs", id)),
+    ...all.map(logs),
     ...all.map((id) =>
       engine(
         "history",
@@ -213,6 +216,7 @@ void step("the containers are closed off and hold no secret", () => {
   // The scan would be worth nothing if it could not see the servers. (Redis writes its title over its
   // own environment; what it was started with is in `inspect`.)
   assert.match(processes("postgres"), /PG_VERSION=/);
+  assert.match(logs(named("postgres")), /ready to accept connections/);
   assert.match(processes("redis"), /redis-server/);
 });
 
@@ -306,14 +310,33 @@ void step("two at once: the second one stops", async () => {
   // Work for the first one, so that the second one comes while it runs.
   const file = join(keys(), "forwarder.key");
   writeFileSync(file, readFileSync(file));
-  let second: Promise<Ended> | undefined;
+  // The same command with another key directory: the containers and volumes are the same.
+  const elsewhere = join(home, "elsewhere");
+  const other = join(elsewhere, "consent-layer", "bin", "consent-layer");
+  mkdirSync(dirname(other), { recursive: true, mode: 0o700 });
+  copyFileSync(command, other);
+  let second: Promise<Ended[]> | undefined;
   const first = await run(command, ["up"], (line) => {
-    if (/ok {2}Checked/.test(line)) second ??= cl("up");
+    if (!/ok {2}Checked/.test(line)) return;
+    second ??= Promise.all([
+      cl("up"),
+      ...[
+        ["up"],
+        ["down"],
+        ["setup", "--rotate", "redis.password"],
+        ["delete-data"],
+      ].map((args) =>
+        // prettier-ignore
+        inTerminal("", other, args, undefined, { XDG_CONFIG_HOME: elsewhere }),
+      ),
+    ]);
   });
   assert.equal(first.code, 0, first.out);
-  const { code, out } = (await second)!;
-  assert.equal(code, 1, out);
-  assert.match(out, /Another up or down is running/);
+  for (const { code, out } of (await second)!) {
+    assert.equal(code, 1, out);
+    assert.match(out, /Another command is at work/);
+  }
+  rmSync(elsewhere, { recursive: true });
 });
 
 void step("init, a held action and an approval in a terminal", async () => {

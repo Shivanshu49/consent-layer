@@ -19,7 +19,7 @@ export const installedCommand = (
 ): string => join(keyDirectory(env, home), "bin", "consent-layer");
 
 /** `path` as you can paste it into a shell: `~/...` in your home directory, quoted if it must be. */
-function shellPath(path: string, home: string): string {
+export function shellPath(path: string, home: string): string {
   if (!/^[\w@%+=:,./-]+$/.test(path))
     return `'${path.replaceAll("'", "'\\''")}'`;
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;

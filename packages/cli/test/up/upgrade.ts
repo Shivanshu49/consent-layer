@@ -36,21 +36,23 @@ import {
   until,
 } from "./harness.ts";
 import {
-  DATABASE,
   LATER,
+  call,
+  confirmGateways,
+  confirmRules,
+  manyEvents,
+  ok,
+} from "./api.ts";
+import {
+  DATABASE,
   OLD_POSTGRES,
   PGDATA,
   REDISDATA,
   TAKE_OVER,
-  call,
-  confirmGateways,
-  confirmRules,
   contents,
   infraDown,
   infraUp,
   lost,
-  manyEvents,
-  ok,
   oldCommand,
   origin,
   prepareOld,
@@ -248,17 +250,14 @@ void step("up refuses while v0.1.0 runs, and changes nothing", async () => {
   assert.match(quiet.out, /so run it in a terminal/);
   const no = await typed("yes", "npm", args);
   assert.equal(no.code, 1, no.out);
-  assert.match(no.out, /You did not confirm it\. Your data is unchanged/);
+  assert.match(no.out, /You did not confirm it\. Nothing was changed/);
   assert.deepEqual([contents(PGDATA), contents(REDISDATA)], files);
 });
 
 const backups = () => readdirSync(join(keys(), "backups")).sort();
 void step("up takes it over after a checked backup", async () => {
   const files = readdirSync(keys(), { withFileTypes: true })
-    .filter(
-      (it) =>
-        it.isFile() && !["up.lock", "audit-checkpoints.log"].includes(it.name),
-    ) // prettier-ignore
+    .filter((it) => it.isFile() && it.name !== "audit-checkpoints.log") // prettier-ignore
     .map(({ name }) => [name, readFileSync(join(keys(), name), "utf8")]);
   const pristine = contents(PGDATA);
   let checked = "";

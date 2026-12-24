@@ -485,6 +485,18 @@ export function doctor(input: DoctorInput): Finding[] {
     findings.push(found);
   }
   findings.push(...checkApproverPair(env, home, uid));
+  for (const [file, what] of [
+    ...["postgres.password", "postgres-app.password"].map((name) => [
+      `${name}.next`,
+      `The rotation of ${name}`,
+    ]),
+    ["delete-data.json", "delete-data"],
+  ] as [string, string][])
+    if (stat(join(keyDir, file)))
+      findings.push({
+        level: "warn",
+        text: `${what} did not finish (${join(keyDir, file)}). Finish it: ${consentCommand("up", { packaged: true, env, home })}`,
+      });
   let vars = new Map<string, string>();
   if (input.cwd !== undefined) {
     const dotenvPath = join(input.cwd, ".env");

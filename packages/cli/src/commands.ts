@@ -10,7 +10,9 @@ import { consentCommand, forTerminal } from "@consent-layer/core";
 import { runHook } from "./hook.js";
 import { runInstaller, type Terminal } from "./install.js";
 import { isInstalled } from "./installed.js";
+import { isPassword } from "./rotate.js";
 import { applySettings } from "./settings.js";
+import { deleteData } from "./delete-data.js";
 import { down, status } from "./down.js";
 import type { Stack } from "./stack.js";
 import { up } from "./up.js";
@@ -37,19 +39,20 @@ const INSTALLED_ONLY = new Map<string, Command>([
   ["phone", phone],
   ["hook", runHook],
   ["down", (args, io, stack) => down(args, io, { stack, installed: true })],
+  [
+    "delete-data",
+    (args, io, stack) => deleteData(args, io, { stack, installed: true }),
+  ],
   ["status", (args, io, stack) => status(args, io, { stack, installed: true })],
 ]);
 /**
- * Postgres keeps its own copy of these two passwords, so a new file alone locks the API out. The
+ * Postgres and Redis have to get a new password too, so `up` does that, with all its checks. The
  * containers take any other new file at the next `up`.
  */
-async function rotateOrSetup(args: string[], io: Terminal) {
-  if (args[0] === "--rotate" && /^postgres.*\.password$/.test(args[1] ?? "")) {
-    io.print(
-      "This version cannot change a Postgres password yet. Nothing was changed.",
-    );
-    return 1;
-  }
+async function rotateOrSetup(args: string[], io: Terminal, stack?: Stack) {
+  const [option, name] = args;
+  if (option === "--rotate" && args.length === 2 && isPassword(name))
+    return up([], io, { stack, installed: true, rotate: name });
   await setup(args);
   if (args[0] === "--rotate" && !process.exitCode)
     io.print(

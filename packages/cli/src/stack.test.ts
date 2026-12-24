@@ -12,10 +12,11 @@ import {
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createKeys } from "@consent-layer/api/cli";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Fake, images, NAME, OURS, stack } from "../test/fake-engine.js";
 import type { Engine, Found, Kind } from "./engine.js";
 import type { Terminal } from "./install.js";
 import { down, status } from "./down.js";
@@ -27,22 +28,13 @@ import {
   container,
   containerName,
   containers,
+  lock,
+  locksDirectory,
   SERVICES,
   webPort,
   type Plan,
-  type Stack,
 } from "./stack.js";
 import { up } from "./up.js";
-
-const NAME = "consent-layer-test-unit";
-const sha = (c: string) => `x/y@sha256:${c.repeat(64)}`;
-const images = {
-  postgres: sha("a"),
-  redis: sha("b"),
-  api: sha("c"),
-  web: sha("d"),
-};
-const stack: Stack = { name: NAME, images };
 
 const FILES = [
   "approver.key", "approver.pub", "service.key", "audit.key", "session.key", "forwarder.key",
@@ -136,74 +128,6 @@ it("the development stack publishes on 127.0.0.1 only", () => {
   for (const port of ports) expect(port.trim()).toMatch(/^- "127\.0\.0\.1:/);
 });
 
-interface FakeContainer {
-  name: string;
-  status?: string;
-  labels?: Record<string, string>;
-  mounts?: { Name?: string; Source?: string }[];
-}
-const OURS = { "consent-layer.stack": NAME };
-
-/** An engine that answers questions, and writes down every command that changes something. */
-class Fake implements Engine {
-  version = "9.9.9";
-  selinux = false;
-  calls: string[][] = [];
-  /** Answers instead: undefined goes on as usual. */
-  reply: (args: string[]) => string | null | undefined | Promise<undefined> =
-    () => undefined;
-  constructor(
-    readonly kind: Kind,
-    readonly volumes: Record<string, Record<string, string>> = {},
-    readonly containers: FakeContainer[] = [],
-  ) {}
-  async run(args: string[]) {
-    const lines = (all: unknown[]) =>
-      all
-        .map((o) => `${typeof o === "string" ? o : JSON.stringify(o)}\n`)
-        .join("");
-    const answer = (stdout: string) => ({ status: 0, stdout, stderr: "" });
-    const own = await this.reply(args);
-    if (own !== undefined) {
-      this.calls.push(args);
-      return own === null
-        ? { status: null, stdout: "", stderr: "" }
-        : answer(own);
-    }
-    const [first, second] = args;
-    if (first === "ps")
-      return answer(lines(this.containers.map((c) => c.name)));
-    if (first === "inspect" && args[2]?.includes(".ID"))
-      return answer(
-        lines(
-          this.containers.map((c) => ({
-            id: c.name,
-            name: `/${c.name}`,
-            status: c.status ?? "running",
-            labels: c.labels ?? null,
-            mounts: c.mounts ?? null,
-          })),
-        ),
-      );
-    if (first === "volume" && second === "ls")
-      return answer(lines(Object.keys(this.volumes)));
-    if (first === "volume" && second === "inspect")
-      return answer(
-        lines(
-          Object.entries(this.volumes)
-            .filter(([name]) => args.includes(name))
-            .map(([name, labels]) => ({
-              name,
-              labels,
-              path: `/${this.kind}/volumes/${name}/_data`,
-            })),
-        ),
-      );
-    this.calls.push(args);
-    return { status: 1, stdout: "", stderr: "the fake ends here" };
-  }
-}
-
 describe.skipIf(process.platform === "win32")("up, down and status", () => {
   let home: string;
   let keys: string;
@@ -233,6 +157,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     installed: true,
     uid: process.getuid!(),
     gid: process.getgid!(),
+    locks: join(home, "locks"),
     find: () => Promise.resolve({ docker, podman }),
   });
   const absent: Found = { state: "absent" };
@@ -247,9 +172,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     expect(await up(args, io(), program(docker, podman))).toBe(1);
     for (const it of [docker, podman])
       if (it.state === "ready") expect((it.engine as Fake).calls).toEqual([]);
-    expect(readdirSync(keys).sort()).toEqual(
-      [...new Set([...before, "up.lock"])].sort(),
-    );
+    expect(readdirSync(keys).sort()).toEqual(before);
     const text = said.join("\n");
     expect(text).toContain("Nothing was started or changed.");
     expect(text).toMatch(/Next: .*consent-layer up/);
@@ -777,7 +700,41 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     };
     await up([], io(), program(ready(slow), absent));
     expect(await second).toBe(1);
-    expect(said.join("\n")).toContain("Another up or down is running");
+    expect(said.join("\n")).toContain("Another command is at work");
+  });
+
+  it("take one lock for each user and stack, whatever the key directory is", async () => {
+    const unlock = await lock(stack, join(home, "locks"));
+    try {
+      env.XDG_CONFIG_HOME = join(home, "elsewhere");
+      mkdirSync(env.XDG_CONFIG_HOME);
+      for (const run of [up, down]) {
+        said = [];
+        const docker = new Fake("docker");
+        expect(await run([], io(), program(ready(docker), absent))).toBe(1);
+        expect(said.join("\n")).toContain("Another command is at work");
+        expect(docker.calls).toEqual([]);
+      }
+      // Another stack has a lock of its own.
+      (await lock({ name: `${NAME}-2` }, join(home, "locks")))();
+    } finally {
+      unlock();
+    }
+  });
+
+  it("keep the lock where no variable can move it", () => {
+    const path = join(userInfo().homedir, ".local", "state", "consent-layer");
+    const names = ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "TMPDIR"];
+    const before = names.map((name) => process.env[name]);
+    try {
+      for (const name of names) process.env[name] = home;
+      expect(locksDirectory()).toBe(path);
+    } finally {
+      names.forEach((name, i) => {
+        if (before[i] === undefined) delete process.env[name];
+        else process.env[name] = before[i];
+      });
+    }
   });
 
   /** Lets `up` pass the images, the mount check and the network. */
@@ -1044,10 +1001,11 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
 
   it("say that the lock file is damaged, not that another up runs", async () => {
     await makeKeys();
-    writeFileSync(join(keys, "up.lock"), "garbage ".repeat(20));
+    mkdirSync(join(home, "locks"));
+    writeFileSync(join(home, "locks", `${NAME}.lock`), "garbage ".repeat(20));
     const text = await refused(ready(new Fake("docker")), absent);
     expect(text).toContain("Cannot use the lock file");
-    expect(text).not.toContain("Another up");
+    expect(text).not.toContain("Another command");
   });
 
   it("stop an engine that shows key files with another owner, before any key is mounted", async () => {

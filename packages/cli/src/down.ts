@@ -4,6 +4,7 @@ import { consentCommand, forTerminal, keyDirectory } from "@consent-layer/core";
 import { backups, cleanUp, megabytes } from "./backup.js";
 import { findEngines, TITLE, type Engine } from "./engine.js";
 import { type Terminal } from "./install.js";
+import { begun } from "./rotate.js";
 import { readSettings, settingsFile } from "./settings.js";
 
 import {
@@ -28,7 +29,9 @@ import {
   reservedNames,
   running,
   capital,
+  deletionBegan,
   type Program,
+  type Stack,
 } from "./stack.js";
 
 function savedSettings(env: NodeJS.ProcessEnv, home: string) {
@@ -75,7 +78,7 @@ export async function down(
     const found = await find(env);
     const keys = keyDirectory(env, home);
     makeKeyDirectory(keys, ids.uid ?? process.getuid!());
-    unlock = await lock(keys);
+    unlock = await lock(stack, ids.locks);
     for (const kind of KINDS) {
       const it = found[kind];
       if (it.state === "refused") {
@@ -88,44 +91,14 @@ export async function down(
     }
     let any = false;
     for (const engine of ready(found)) {
-      const mine = (await containers(engine)).filter(isOurs(stack));
-      if (!mine.length) {
-        // An `up` that was killed can leave a copy of the database, and nothing else.
-        await cleanUp(engine, stack);
-        continue;
-      }
-      any = true;
-      const byName = (name: string) =>
-        mine.filter((c) => c.name === containerName(stack, name));
-      const end = async (group: Container[]) => {
-        const results = await Promise.allSettled(
-          group.map((c) => remove(engine, c)),
-        );
-        for (const result of results)
-          if (result.status === "rejected") {
-            problems++;
-            print(
-              result.reason instanceof Error
-                ? result.reason.message
-                : "Cannot stop a container",
-            );
-          }
-      };
-      print(`Stopping Consent Layer in ${TITLE[engine.kind]}.`);
-      const [database] = byName("postgres").filter(runs);
-      const names = mine.filter((c) => reservedNames(stack).includes(c.name));
-      const last = [...byName("redis"), ...byName("postgres"), ...names];
-      const apiRan = byName("api").some(runs);
-      const ourNetwork = await ownNetwork(engine, stack).catch(() => false);
-      await end(mine.filter((c) => !last.includes(c)));
-      // Only now is the answer final: nothing can report a result any more.
-      if (database || apiRan)
-        await reportCalls(engine, database, print, apiRan);
-      await end(byName("redis"));
-      await end(byName("postgres"));
-      await end(names);
-      await cleanUp(engine, stack);
-      if (ourNetwork) await engine.run(["network", "rm", stack.name]);
+      const ran = await stopAll(
+        engine,
+        stack,
+        print,
+        "down does not stop a call: it may still run or be done. Check it in the tool itself. The gateway sends the result when Consent Layer runs again; after 10 minutes the action is marked failed, even if it was done.",
+      );
+      any ||= ran.any;
+      problems += ran.problems;
     }
     if (problems) {
       print(`Not everything was stopped. Run ${command("down")} again.`);
@@ -164,11 +137,63 @@ export async function down(
   }
 }
 
+/**
+ * Stops and removes the containers and the network, in the order that keeps the data safe. Never a
+ * volume. It goes on after a problem. `calls` is what to say about calls without a result.
+ */
+export async function stopAll(
+  engine: Engine,
+  stack: Stack,
+  print: (line: string) => void,
+  calls: string,
+): Promise<{ any: boolean; problems: number }> {
+  let problems = 0;
+  const mine = (await containers(engine)).filter(isOurs(stack));
+  if (!mine.length) {
+    // An `up` that was killed can leave a copy of the database, and nothing else.
+    await cleanUp(engine, stack);
+    return { any: false, problems };
+  }
+  const byName = (name: string) =>
+    mine.filter((c) => c.name === containerName(stack, name));
+  const end = async (group: Container[]) => {
+    const results = await Promise.allSettled(
+      group.map((c) => remove(engine, c)),
+    );
+    for (const result of results)
+      if (result.status === "rejected") {
+        problems++;
+        print(
+          result.reason instanceof Error
+            ? result.reason.message
+            : "Cannot stop a container",
+        );
+      }
+  };
+  print(`Stopping Consent Layer in ${TITLE[engine.kind]}.`);
+  const [database] = byName("postgres").filter(runs);
+  const names = mine.filter((c) => reservedNames(stack).includes(c.name));
+  const last = [...byName("redis"), ...byName("postgres"), ...names];
+  const apiRan = byName("api").some(runs);
+  const ourNetwork = await ownNetwork(engine, stack).catch(() => false);
+  await end(mine.filter((c) => !last.includes(c)));
+  // Only now is the answer final: nothing can report a result any more.
+  if (database || apiRan)
+    await reportCalls(engine, database, print, apiRan, calls);
+  await end(byName("redis"));
+  await end(byName("postgres"));
+  await end(names);
+  await cleanUp(engine, stack);
+  if (ourNetwork) await engine.run(["network", "rm", stack.name]);
+  return { any: true, problems };
+}
+
 async function reportCalls(
   engine: Engine,
   database: Container | undefined,
   print: (line: string) => void,
   apiRan: boolean,
+  what: string,
 ) {
   const asked =
     database &&
@@ -190,7 +215,7 @@ async function reportCalls(
   if (!calls.length) return;
   const more = calls.length > 5 ? ` and ${calls.length - 5} more` : "";
   print(
-    `${calls.length} call(s) had not reported a result: ${calls.slice(0, 5).join(", ")}${more}. down does not stop a call: it may still run or be done. Check it in the tool itself. The gateway sends the result when Consent Layer runs again; after 10 minutes the action is marked failed, even if it was done.`,
+    `${calls.length} call(s) had not reported a result: ${calls.slice(0, 5).join(", ")}${more}. ${what}`,
   );
 }
 
@@ -245,6 +270,12 @@ export async function status(
     print(
       `  ${"Backups".padEnd(18)} ${saved.count}, ${megabytes(saved.size)} together, in ${saved.path}. The newest: ${saved.newest}`,
     );
+  for (const name of begun(keyDirectory(env, home)))
+    print(
+      `  The rotation of ${name} did not finish. Finish it: ${command("up")}`,
+    );
+  if (deletionBegan(keyDirectory(env, home)))
+    print(`  delete-data did not finish. Finish it: ${command("delete-data")}`);
   let good = settings ? 0 : -1;
   for (const name of SERVICES) {
     let ok = up.includes(name);

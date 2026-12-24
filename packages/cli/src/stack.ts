@@ -1,11 +1,24 @@
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { ABORTED_EXIT, readSecretFile } from "@consent-layer/core";
+import {
+  ABORTED_EXIT,
+  consentCommand,
+  readSecretFile,
+} from "@consent-layer/core";
 import { z } from "zod";
 import {
   findEngines,
@@ -16,6 +29,7 @@ import {
   type Kind,
 } from "./engine.js";
 
+import type { Password } from "./rotate.js";
 import { keyFiles, type Settings } from "./settings.js";
 
 export const SERVICES = ["postgres", "redis", "api", "web"] as const;
@@ -64,6 +78,9 @@ export const AUDIT_LOG = "audit-checkpoints.log";
 export const PG_DATA = "pgdata";
 export const REDIS_DATA = "redisdata";
 export const DATA = [PG_DATA, REDIS_DATA] as const;
+/** In the key directory while `delete-data` deletes: it has begun, and did not end. */
+export const DELETION = "delete-data.json";
+export const deletionBegan = (keys: string) => existsSync(join(keys, DELETION));
 
 /** The key files each container gets, one mount each. Never approver.key. */
 export const MOUNTS: Record<Service | "migrate", readonly string[]> = {
@@ -270,7 +287,12 @@ const Container = z.object({
     .transform((mounts) => mounts ?? []),
 });
 export type Container = z.infer<typeof Container>;
-const Volume = z.object({ name: z.string(), labels: Labels, path: z.string() });
+const Volume = z.object({
+  name: z.string(),
+  labels: Labels,
+  path: z.string(),
+  created: z.string(),
+});
 export type Volume = z.infer<typeof Volume>;
 
 export const lines = (text: string) => text.split("\n").filter(Boolean);
@@ -318,7 +340,7 @@ export async function volumes(engine: Engine, stack: Stack): Promise<Volume[]> {
     await ask(engine, what, [
       "volume",
       "inspect",
-      '--format={"name":{{json .Name}},"labels":{{json .Labels}},"path":{{json .Mountpoint}}}',
+      '--format={"name":{{json .Name}},"labels":{{json .Labels}},"path":{{json .Mountpoint}},"created":{{json .CreatedAt}}}',
       ...names,
     ]),
   );
@@ -356,12 +378,14 @@ export async function ownNetwork(engine: Engine, stack: Stack) {
 /**
  * Two Postgres servers on one volume destroy it. So no other container may run on the data, in
  * either engine, by the volume's name or by its path on disk. Ours is known by its label and its
- * name: a renamed one is another one, because `up` would start a second one next to it.
+ * name: a renamed one is another one, because `up` would start a second one next to it. With
+ * `stopped`, before the data is deleted, one that does not run counts too.
  */
 export async function checkUnused(
   found: Engines,
   engine: Engine,
   stack: Stack,
+  { stopped = false } = {},
 ) {
   const engines = ready(found);
   const [all, existing] = await Promise.all([
@@ -369,26 +393,39 @@ export async function checkUnused(
     Promise.all(engines.map((e) => volumes(e, stack))),
   ]);
   const names = DATA.map((data) => `${stack.name}_${data}`);
-  const paths = existing.flat().map(({ path }) => path);
+  // As written, and without links. Docker's own directory is closed to you: then only as written.
+  const both = (path: string) => {
+    try {
+      return [path, realpathSync(path)];
+    } catch {
+      return [path];
+    }
+  };
+  const paths = existing.flat().flatMap(({ path }) => both(path));
   engines.forEach((e, i) => {
     for (const other of all[i]!) {
       const own =
         e === engine &&
         isOurs(stack)(other) &&
-        [
-          containerName(stack, "postgres"),
-          containerName(stack, "redis"),
-        ].includes(other.name);
-      if (!runs(other) || own) continue;
+        ["postgres", "redis", ...(stopped ? ["check", "backup"] : [])]
+          .map((name) => containerName(stack, name))
+          .includes(other.name);
+      if (own || (!stopped && !runs(other))) continue;
       const used = other.mounts.find(
         ({ Name, Source }) =>
           (Name && names.includes(Name)) ||
           (Source &&
-            paths.some((p) => Source === p || Source.startsWith(`${p}/`))),
+            both(Source).some((source) =>
+              paths.some((p) => source === p || source.startsWith(`${p}/`)),
+            )),
       );
       if (used)
         throw new StackError(
-          `The container ${other.name} in ${TITLE[e.kind]} uses Consent Layer's data (${used.Name || used.Source}). Two database servers on the same data destroy it. Stop that container first: ${e.kind} stop ${other.name}${
+          `The container ${other.name} in ${TITLE[e.kind]} uses Consent Layer's data (${used.Name || used.Source}). ${
+            stopped
+              ? `delete-data never deletes the data of another container. If you do not need that container, stop it and remove it first`
+              : `Two database servers on the same data destroy it. Stop that container first: ${e.kind} stop ${other.name}`
+          }${
             other.labels["com.docker.compose.project"]
               ? " (or pnpm infra:down in its checkout)"
               : ""
@@ -432,8 +469,15 @@ export function checkSource(name: string, path: string, uid: number) {
   if (wrong) throw new StackError(`${name} (${path}) ${wrong}.`);
 }
 
-/** The owner's name and the database's, from the URL files. No password is ever shown. */
-export function database(env: NodeJS.ProcessEnv, home: string) {
+/**
+ * The names of both roles and of the database, from the URL files. Each password must be the one in
+ * its own file too, unless a rotation is about to give them a new one. No password is ever shown.
+ */
+export function database(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  { rotating = false } = {},
+) {
   const files = keyFiles(env, home);
   const read = (file: string, passwordFile: string) => {
     let url;
@@ -456,9 +500,12 @@ export function database(env: NodeJS.ProcessEnv, home: string) {
       throw new StackError(
         `${file} (${files[file]}) must name this machine (127.0.0.1): up runs its own Postgres.`,
       );
-    if (url.password !== readSecretFile(passwordFile, files[passwordFile]!))
+    if (
+      !rotating &&
+      url.password !== readSecretFile(passwordFile, files[passwordFile]!)
+    )
       throw new StackError(
-        `The password in ${file} is not the one in ${passwordFile}. No password was changed. Put the right one in both files (${dirname(files[file]!)}).`,
+        `The password in ${file} is not the one in ${passwordFile}. Neither was changed. Put the right one in both files (${dirname(files[file]!)}), or set a new one: ${consentCommand(`setup --rotate ${passwordFile}`, { packaged: true, env, home })}`,
       );
     return url;
   };
@@ -468,25 +515,48 @@ export function database(env: NodeJS.ProcessEnv, home: string) {
     throw new StackError(
       "database.url and migration-database.url must name the same database and two different users.",
     );
-  return { owner: owner.user, name: owner.name };
+  return { owner: owner.user, app: app.user, name: owner.name };
 }
 
-/** One `up` or `down` at a time. The system frees this lock when the process ends, however it ends. */
-export async function lock(keys: string): Promise<() => void> {
-  const path = join(keys, "up.lock");
-  closeSync(openSync(path, "a", 0o600));
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path);
+/**
+ * Where the locks are: in your home directory as the system's user database has it. So no variable
+ * (HOME, XDG_CONFIG_HOME) gives a second lock for the same containers and volumes.
+ */
+export const locksDirectory = () =>
+  join(userInfo().homedir, ".local", "state", "consent-layer");
+
+/**
+ * One `up`, `down`, `setup --rotate` or `delete-data` at a time, for each user and stack. The system
+ * frees this lock when the process ends, however it ends. The file stays: removing it would let two in.
+ */
+export async function lock(
+  stack: Pick<Stack, "name">,
+  directory = locksDirectory(),
+): Promise<() => void> {
+  const path = join(directory, `${stack.name}.lock`);
+  const wrong = (error: unknown) =>
+    new StackError(
+      `Cannot use the lock file ${path} (${(error as Error).message}). Nothing is kept in it: remove it, then try again.`,
+    );
+  let db;
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    closeSync(openSync(path, "a", 0o600));
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(path);
+  } catch (error) {
+    throw wrong(error);
+  }
   try {
     db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
   } catch (error) {
     db.close();
     // 5 is SQLITE_BUSY.
-    throw new StackError(
-      (error as { errcode?: number }).errcode === 5
-        ? "Another up or down is running. Wait until it ends, or press Ctrl-C there."
-        : `Cannot use the lock file ${path} (${(error as Error).message}). Nothing is kept in it: remove it, then try again.`,
-    );
+    throw (error as { errcode?: number }).errcode === 5
+      ? new StackError(
+          "Another command is at work on Consent Layer (up, down, setup --rotate or delete-data). Wait until it ends, or press Ctrl-C there.",
+        )
+      : wrong(error);
   }
   return () => db.close();
 }
@@ -600,6 +670,30 @@ export const running = (stack: Stack, all: Container[]) =>
   );
 export const list = (names: readonly Service[]) =>
   names.map((name) => NAMES[name]).join(", ");
+/** What of the stack runs now, and the lines that say it. Without `now`: the engine does not say. */
+export async function stillRuns(
+  engine: Engine,
+  stack: Stack,
+): Promise<{ now?: Service[]; says: string[] }> {
+  try {
+    const now = running(stack, await containers(engine));
+    return {
+      now,
+      says: [
+        now.length
+          ? `Still running: ${list(now)}.`
+          : "Nothing of Consent Layer runs.",
+        ...(now.includes("api")
+          ? []
+          : ["The API does not run: until it does, only reads run."]),
+      ],
+    };
+  } catch {
+    return {
+      says: [`Unknown what still runs: ${TITLE[engine.kind]} does not answer.`],
+    };
+  }
+}
 export const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 
 /** The first Ctrl-C calls `first`, a second one ends the program. Returns how to undo this. */
@@ -628,4 +722,8 @@ export interface Program {
   find?: typeof findEngines;
   uid?: number;
   gid?: number;
+  /** `setup --rotate <name>`: one of the three passwords gets a new value on the way. */
+  rotate?: Password;
+  /** Only for the unit tests: where the lock is. */
+  locks?: string;
 }

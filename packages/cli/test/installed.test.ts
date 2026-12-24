@@ -22,6 +22,13 @@ import { runInstaller } from "../src/install.js";
 import { newHome, pack } from "./pack.js";
 
 const assets = join(import.meta.dirname, "../dist");
+/** What locks you out or deletes your data. */
+const AGENT_NEVER = [
+  "setup --rotate postgres.password",
+  "setup --rotate postgres-app.password",
+  "setup --rotate redis.password",
+  "delete-data",
+];
 const homes: string[] = [];
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -258,6 +265,25 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
         expect(await says(params), JSON.stringify(params)).toContain(
           "runs a Consent Layer command",
         );
+      // It refuses these without a terminal, and an agent can make one.
+      const own = `${keys.replaceAll("\\", "/")}/bin/consent-layer`;
+      for (const rest of AGENT_NEVER) {
+        for (const command of [
+          `${own} ${rest}`,
+          `echo 'delete data' | ${own} ${rest}`,
+          `script -qec "${own} ${rest}" /dev/null`,
+        ])
+          for (const params of forms(command)) {
+            const said = await says(params);
+            expect(said, JSON.stringify(params)).toContain('"isError":true');
+            expect(said, JSON.stringify(params)).toMatch(
+              /protected|Consent Layer/,
+            );
+          }
+        expect(await says(`npx consent-layer ${rest}`)).toMatch(
+          /mentions consent-layer.*needs your review/,
+        );
+      }
       const checkout = expectedCwd.replaceAll("\\", "/");
       for (const command of [
         "node -r ./packages/core/dist/index.js -e 1",

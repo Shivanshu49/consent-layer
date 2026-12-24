@@ -523,7 +523,7 @@ describe("CredentialFileName", () => {
         ...["data.key", "forwarder.key", "vapid.key", "audit-checkpoints.log"],
         ...["database.url", "migration-database.url", "redis.password"],
         ...["postgres.password", "postgres-app.password"],
-        ...["settings.json", "up.lock"],
+        ...["settings.json", "delete-data.json"],
       ]),
     );
     for (const name of [
@@ -532,6 +532,9 @@ describe("CredentialFileName", () => {
       "approver.key.",
       "approver.key.bak",
       "data.key.1234.tmp",
+      // What a rotation that has begun leaves.
+      ...["postgres.password.next", "postgres-app.password.next"],
+      "redis.password.next",
       "",
       ".hidden",
       "../x.token",

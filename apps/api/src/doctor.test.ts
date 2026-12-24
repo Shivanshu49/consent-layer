@@ -139,6 +139,20 @@ describe("consent:doctor", () => {
       }
   });
 
+  it("reports a rotation or a deletion of the installed command that did not end", () => {
+    const input = setup();
+    const keys = join(input.home, ".config", "consent-layer");
+    const name = "postgres-app.password.next";
+    writeFileSync(join(keys, name), "a1".repeat(32), { mode: 0o600 });
+    writeFileSync(join(keys, "delete-data.json"), "{}", { mode: 0o600 });
+    const found = warnings(doctor(input)).join("\n");
+    expect(found).toContain(
+      "The rotation of postgres-app.password did not finish",
+    );
+    expect(found).toContain("delete-data did not finish");
+    expect(found).not.toContain("a1a1");
+  });
+
   it("has no warnings for the recommended setup", () => {
     const findings = doctor(setup());
     expect(warnings(findings)).toEqual([]);

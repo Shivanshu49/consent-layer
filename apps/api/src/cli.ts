@@ -10,3 +10,4 @@ export { main as doctor } from "./doctor.js";
 export { main as enroll } from "./enroll.js";
 export { main as passkeys } from "./passkeys.js";
 export { main as phone } from "./phone.js";
+export { SASLPREP_ONLY, scramVerifier } from "./scram.js";

@@ -57,7 +57,7 @@ void step("a password that Postgres does not have", async () => {
     assert.equal(up.code, 1, up.out);
     assert.ok(
       up.out.includes(
-        `does not accept the password that your files have for ${role}. No password was changed. If you have the old one, put it back in ${files.join(" and ")} `,
+        `does not accept the password that your files have for ${role}. That password was not changed. If you have the old one, put it back in ${files.join(" and ")} `,
       ),
       up.out,
     );

@@ -94,6 +94,10 @@ const parts = {
   ...{ "upgrade-kill1": "upgrade-kill", "upgrade-kill2": "upgrade-kill" },
   ...{ "upgrade-kill3": "upgrade-kill", "upgrade-kill4": "upgrade-kill" },
   "upgrade-full": "upgrade-full",
+  ...{ rotate: "rotate", "rotate-old": "rotate-old" },
+  ...{ "rotate-kill1": "rotate-kill", "rotate-kill2": "rotate-kill" },
+  ...{ "rotate-kill3": "rotate-kill", "rotate-kill4": "rotate-kill" },
+  ...{ "delete-data1": "delete-data", "delete-data2": "delete-data" },
 };
 for (const part of Object.keys(parts)) {
   // Never the real name: its volumes are the ones with your data.
