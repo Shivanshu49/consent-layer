@@ -12,6 +12,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -295,6 +296,8 @@ void step("stage: npm gets the tested file, and waits", async () => {
   const { code, out } = await stage(packed);
   assert.equal(code, 0, out);
   assert.ok(!out.includes(npm.token));
+  // In a dry run there is nobody to sign it.
+  assert.match(out, / --provenance=false /);
   const [[id, staged]] = [...npm.staged] as [[string, object]];
   const tag = version.includes("-") ? "next" : "latest";
   assert.deepEqual(staged, { version, tag, sha256: packed });
@@ -313,10 +316,12 @@ void step(
     const dist = join(CLI, "test", "up", "dist");
     assert.equal(sha256(join(dist, "flow.tgz")), packed);
     // At its end, it removes everything with the real name. Here the engines only write down what they
-    // are asked, and one volume is there.
+    // are asked, and one volume is there. No other program is in reach, so never a real engine.
     const bin = join(work, "bin");
     const asked = join(work, "asked");
     mkdirSync(bin);
+    for (const tool of ["sh", "tar", "gzip"])
+      symlinkSync(execFileSync("which", [tool], { encoding: "utf8" }).trim(), join(bin, tool)); // prettier-ignore
     for (const engine of ["docker", "podman"])
       writeFileSync(
         join(bin, engine),
@@ -333,7 +338,7 @@ case "$*" in "volume ls"*) echo consent-layer_pgdata ;; esac
       writeFileSync(asked, "");
       const { code, stderr } = await exec(process.execPath, ["flow.mjs"], {
         cwd: dist,
-        env: { PATH: `${bin}:${process.env.PATH}`, HOME: work, GITHUB_ACTIONS },
+        env: { PATH: bin, HOME: work, GITHUB_ACTIONS },
       });
       assert.equal(code, 1);
       assert.match(stderr, message);

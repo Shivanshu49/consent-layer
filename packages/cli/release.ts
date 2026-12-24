@@ -125,13 +125,18 @@ export function checkTag(root: string, ref: string | undefined) {
   return { version, commit };
 }
 
+const ask = (who: string, url: string, headers?: Record<string, string>) =>
+  fetch(url, { headers, signal: AbortSignal.timeout(30_000) }).catch(
+    (error: unknown) => {
+      throw new Error(
+        `${who} does not answer (${String(error)}). Try again later.`,
+      );
+    },
+  );
+
 /** npm never takes a version twice, also not one that was removed. And no npm tag goes back. */
 export async function checkFree(npm: string, version: string) {
-  const reply = await fetch(`${npm}consent-layer`, {
-    signal: AbortSignal.timeout(30_000),
-  }).catch((error: unknown) => {
-    throw new Error(`npm does not answer (${String(error)}). Try again later.`);
-  });
+  const reply = await ask("npm", `${npm}consent-layer`);
   if (reply.status === 404) return;
   if (reply.status !== 200)
     throw new Error(`npm answers ${reply.status}. Try again later.`);
@@ -148,10 +153,12 @@ export async function checkFree(npm: string, version: string) {
     );
   const tag = distTag(version);
   const now = tags[tag] ?? version;
-  const number = (of: string) => of.split("-")[0]!;
+  // 1.2.3 is newer than its own release candidates, so there only the first part counts.
+  const number = (of: string) =>
+    version.includes("-") ? of : of.split("-")[0]!;
   if (number(version).localeCompare(number(now), "en", { numeric: true }) < 0)
     throw new Error(
-      `On npm, ${tag} is ${now}. ${version} is older, and everybody would go back to it. Release a higher version.`,
+      `On npm, ${tag} is ${now}, and ${version} is older. Release a higher version. If ${tag} is on the wrong version, correct that first: "If a step fails" in docs/releasing.md.`,
     );
 }
 
@@ -166,13 +173,14 @@ interface Environment {
 /** GitHub makes a missing environment by itself, without a rule. Then nothing would wait for you. */
 export async function checkEnvironments(github: string, token: string) {
   const get = async (path: string): Promise<unknown> => {
-    const reply = await fetch(`${github}repos/${REPO}/environments/${path}`, {
-      headers: {
+    const reply = await ask(
+      "GitHub",
+      `${github}repos/${REPO}/environments/${path}`,
+      {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
       },
-      signal: AbortSignal.timeout(30_000),
-    });
+    );
     if (reply.status === 404) return undefined;
     if (!reply.ok) throw new Error(`GitHub answers ${reply.status}.`);
     return reply.json();

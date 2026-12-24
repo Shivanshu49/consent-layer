@@ -148,15 +148,16 @@ describe("what a release asks npm and GitHub", () => {
     await expect(again()).rejects.toThrow(/npm has 0\.2\.0-rc\.1 already/);
   });
   it("refuses a version older than the one that has its npm tag", async () => {
-    npm.versions = ["0.9.0", "0.10.0", "0.11.0-rc.1"];
-    npm.tags = { latest: "0.10.0", next: "0.11.0-rc.1" };
+    npm.versions = ["0.9.0", "0.10.0", "0.11.0-rc.9"];
+    npm.tags = { latest: "0.10.0", next: "0.11.0-rc.9" };
     for (const [old, message] of [
       ["0.9.1", /latest is 0\.10\.0/],
       ["0.2.0", /latest is 0\.10\.0/],
-      ["0.10.0-rc.9", /next is 0\.11\.0-rc\.1/],
+      ["0.10.0-rc.10", /next is 0\.11\.0-rc\.9/],
+      ["0.11.0-rc.2", /next is 0\.11\.0-rc\.9/],
     ] as const)
       await expect(checkFree(`${npm.url}/`, old)).rejects.toThrow(message);
-    for (const higher of ["0.10.1", "0.11.0", "1.0.0", "0.11.0-rc.2"])
+    for (const higher of ["0.10.1", "0.11.0", "1.0.0", "0.11.0-rc.10"])
       await checkFree(`${npm.url}/`, higher);
     // npm can give latest to a release candidate, for example after an unpublish.
     npm.tags = { latest: "0.11.0-rc.1" };
@@ -251,6 +252,12 @@ describe("what a release asks npm and GitHub", () => {
     npm.environments["release-npm"] = undefined;
     await expect(checkEnvironments(`${npm.url}/`, "token")).rejects.toThrow(
       /release-npm does not exist/,
+    );
+  });
+  it("says so if GitHub does not answer", async () => {
+    npm.close();
+    await expect(checkEnvironments(`${npm.url}/`, "token")).rejects.toThrow(
+      /GitHub does not answer/,
     );
   });
 });
@@ -639,6 +646,29 @@ describe("the workflows", () => {
           days,
         );
     }
+  });
+  it("run these commands and no other, and none can fail in silence", () => {
+    const lines = (text: string) =>
+      text.match(/(?<=^ +(?:- )?)(?:run|if|shell|continue-on-error): .*/gm);
+    expect(lines(Object.values(release).join(""))).toEqual([
+      "run: node packages/cli/release.ts check",
+      'run: node packages/cli/release.ts push "$RUNNER_TEMP/images"',
+      'run: pnpm install --frozen-lockfile --ignore-scripts --filter "consent-layer..."',
+      'run: pnpm --filter "consent-layer^..." build',
+      "run: node packages/cli/release.ts pack package",
+      "run: node packages/cli/test/up/build.ts package/consent-layer.tgz",
+      'run: echo "$SHA256  flow.tgz" | sha256sum --check --strict',
+      "run: node --test --test-force-exit --test-reporter=spec flow.mjs",
+      'run: node packages/cli/release.ts stage "$RUNNER_TEMP/package/consent-layer.tgz"',
+    ]);
+    // Of CI, a release skips nothing.
+    const ci = Object.values(jobs("ci.yml").jobs).join("");
+    const skips = lines(ci)!.filter((line) => !line.startsWith("run: "));
+    expect([...new Set(skips)]).toEqual([
+      "if: matrix.engine == 'podman'",
+      "if: ${{ !cancelled() }}",
+    ]);
+    expect(ci).not.toMatch(/\|\| *(?:true|:|exit 0)\b/);
   });
   it("both wait for everything before them", () => {
     const needs = (name: string) =>
