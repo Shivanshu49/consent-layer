@@ -16,6 +16,7 @@ Rules run in this order; the first that applies wins.
 | 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3                                                                                                                                                       | ASK (DENY at risk 3, or if a value could not be read)             | `provenance`        |
 | 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                                                                                                                                                                           | DELAY                                                             | `policy:<id>`       |
 | 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address, an encoded blob, a bare `consent-layer` or anything rule 1c could not check; a write that would reach Consent Layer), or the params are too large to show in full | ASK                                                               | `needs_review`      |
+| 6b  | The tool's [definition](#tool-definitions) is new or changed, and you have not reviewed it. Rules 1 to 4 still win                                                                                                                                 | ASK                                                               | `tool_review`       |
 | 7   | Risk tier: 0 or 1                                                                                                                                                                                                                                  | ALLOW                                                             | `risk_tier`         |
 |     | Risk tier: 2 or 3                                                                                                                                                                                                                                  | ASK                                                               | `risk_tier`         |
 | –   | Anything goes wrong while deciding                                                                                                                                                                                                                 | ASK                                                               | `fail_closed`       |
@@ -203,6 +204,32 @@ A manifest in your own `manifests_dir` with the same `action` replaces the bundl
 
 Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
 
+## Tool definitions
+
+A tool server tells your agent what each tool does: a name, a description and the parameters. The agent reads these texts as instructions. A bad server can use them to attack the agent, from the start or after an update.
+
+- **First use.** When a gateway starts a server for the first time, Consent Layer trusts its tools, as you did when you installed it. A definition that looks like an attack is not trusted.
+- **Later.** Consent Layer compares each list with the definitions that you know. A new tool, or a changed one, waits for your review.
+- **While it waits,** the agent sees only the tool's name and the shape of its parameters. Each call of the tool asks you first, also a read. A call that you approved before the change does not run.
+
+To review, open **Rules** and **Tools** on your paired phone, or run:
+
+```bash
+pnpm consent:tools                  # what waits
+pnpm consent:tools <id>             # every line, and what changed
+pnpm consent:tools <id> confirm
+```
+
+A line with `+` is new, a line with `-` is gone. A line with `!` is a warning: hidden characters, instructions to the agent, the name of a key file, an email address or a long encoded text. Some good servers have such texts too, so read the line that the warning names. If you do not trust the text, do not confirm it, and remove the server from `consent.config.json`.
+
+A server that updates often asks often. Pin its version in the command that starts it, for example `npx -y @modelcontextprotocol/server-filesystem@<version>`.
+
+A tool is not offered at all if its definition is longer than 100,000 characters, or if its name has characters other than printable ASCII. The gateway logs `tool_refused`.
+
+If a server changes its tools while it runs, the gateway reads the list again and tells your MCP client. A server that does this all the time is read less and less often, at most once a minute.
+
+This check needs the gateway. The Claude Code hook sees only the names of the tools that Claude Code connects by itself.
+
 ## The summary line
 
 If a call has recipients, attachments or a list of files, its approval starts with one line about them. For example: "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the call's parameters. The agent cannot write it and does not see it.
@@ -271,10 +298,10 @@ Asked about instead (`needs_review`: ASK, or DENY when the call came from conten
 
 ## When the API is unreachable
 
-The gateway fails closed. Read-only actions (risk 0) still run; everything else returns `Not run: Consent Layer API unreachable.` as an error. Offline, the file kill switch, the API's kill switch as last seen, and deny policies still apply, and a read that a limit applies to is refused (the limit cannot be checked). What happened offline is kept in `state_dir` (bounded: 10,000 events or 5 MB, redacted) and sent to the API once it answers again; the gateway checks with growing gaps (1 s up to 30 s).
+The gateway fails closed. Read-only actions (risk 0) still run; everything else returns `Not run: Consent Layer API unreachable.` as an error. A read of a tool that you have not [reviewed](#tool-definitions) does not run either. Offline, the file kill switch, the API's kill switch as last seen, and deny policies still apply, and a read that a limit applies to is refused (the limit cannot be checked). What happened offline is kept in `state_dir` (bounded: 10,000 events or 5 MB, redacted) and sent to the API once it answers again; the gateway checks with growing gaps (1 s up to 30 s).
 
 A read runs offline only if its record fits. When the log is full, reads stop too (`Not run: Consent Layer API unreachable, and the offline log is full.`, and `offline_buffer_full` / `offline_read_refused` at level `error` on every refusal) until the API is back and the log has been sent.
 
 ## Limits right now
 
-- Before pairing, approve in your [terminal](./api.md#from-your-terminal) with `pnpm consent:approve <id>`. While a phone is paired, approve actions there. Use **Rules** on the [phone](./phone.md) for revisions and gateways.
+- Before pairing, approve in your [terminal](./api.md#from-your-terminal) with `pnpm consent:approve <id>`. While a phone is paired, approve actions there. Use **Rules** on the [phone](./phone.md) for revisions, gateways and tools.

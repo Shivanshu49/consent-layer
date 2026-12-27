@@ -198,9 +198,9 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [x] Rule 1c, L6: resolve paths asynchronously and time-boxed (today up to 200 synchronous realpath calls per call, on paths the agent chooses: a hung network mount stalls the gateway). Same for protected paths (rule 1b). Done in the P2.1b2a fourth review: rules 1b and 1c run in a worker thread under a 50 ms budget per call; a hung mount holds only that worker's thread.
 - [ ] Fourth review, L3: the gateway's `state_dir/proposals.json` keeps a plain sha256 of each held call's params, so short, guessable params (a recipient, an amount) can be checked against guesses by whoever reads it. Key it: an HMAC with a key only the gateway holds.
 - [x] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1): `packages/gateway/manifests`. Any other tool gets its risk from name inference or your own manifests. Tests: "loadAllManifests" in `packages/gateway/src/config.test.ts`.
-- [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
-- [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
-- [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
+- [x] Tool definition pinning. A new or changed definition waits for your review, and the agent does not see it. Code: `apps/api/src/tools.service.ts`, `packages/gateway/src/gateway.ts`. Tests: `tools.int.test.ts`, `tool-safety.test.ts`, `apps/web/e2e/rules.spec.ts`.
+- [x] Tool description scanning. Code: `packages/core/src/tool-review.ts`. Tests: `tool-review.test.ts`.
+- [x] `tools/list_changed` refresh, from each server and to the client. Tests: `tool-safety.test.ts`.
 - [ ] Remote (`url`) server authentication: credential files for headers and tokens, as stdio servers have `{ "file": "<name>" }` in `env`. Today a `url` server takes only `name` and `url`, and anything else is refused with "not supported for remote servers yet" (P2.1b2a sixth review).
 - [ ] Progress notification forwarding
 - [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
@@ -284,7 +284,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M0. Docs match the code
 - [x] M1. README and live guide for the one-command install
 - [x] M2. Default manifests and the approval summary line
-- [ ] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
+- [x] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
 - [ ] M4. The open lines of [section 8](#8-production-must-haves)
 - [ ] M5. The rest of the backlog, security items first
 - [ ] M6. The manifest undo spec, then Revert in the timeline

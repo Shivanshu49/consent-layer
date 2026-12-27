@@ -109,7 +109,7 @@ The package also has the terminal commands of the checkout. They have the same n
 | ---------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- |
 | `init`                                                                       | `npx`, or anywhere | `service.key`                                                                               |
 | `uninstall`                                                                  | `npx`, or anywhere | none                                                                                        |
-| `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`          | the installed path | `approver.key`                                                                              |
+| `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `tools` | the installed path | `approver.key`                                                                              |
 | `audit` (checks the audit log: exit 0 if it is intact), `enroll`, `passkeys` | the installed path | `approver.key`                                                                              |
 | [`up`](./up.md)                                                              | `npx`, or anywhere | makes the missing ones, checks all of them, and gives each container its own                |
 | `down`, `status`                                                             | the installed path | none                                                                                        |
