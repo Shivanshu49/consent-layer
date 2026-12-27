@@ -41,6 +41,20 @@ With only a phone's address, the app always uses port 3000. If you change the AP
 
 With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`; it saves this too.
 
+## Update
+
+```sh
+cd ~
+npx consent-layer@latest up
+```
+
+This updates the containers and the command in `~/.config/consent-layer/bin`. Each MCP client and the Claude Code hook have a copy of the gateway of their own. To update these copies too:
+
+1. Close the clients.
+2. Run `~/.config/consent-layer/bin/consent-layer uninstall`, then `init`. In a project with its own `.cursor/mcp.json`, do this in that project.
+3. For Claude Code, run `~/.config/consent-layer/bin/consent-layer hook uninstall`, then `hook install`.
+4. Start the clients again. If you changed the rules in an old copy's `consent.config.json`, look at the new copy: it starts with the rules that the API uses now.
+
 ## What it does
 
 1. Checks the engine, your data, your keys and the ports. A problem here changes nothing.

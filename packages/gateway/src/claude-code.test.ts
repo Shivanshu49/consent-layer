@@ -280,6 +280,14 @@ describe("Claude Code tool permissions", () => {
     }
   });
 
+  it("says why when an unconfirmed gateway made too many calls, and still blocks", async () => {
+    const { run, proposed } = setup();
+    proposed.mockRejectedValue(new ApiRejectedError(429, "POST /actions: 429"));
+    const answer = await run();
+    expect(answer).toMatchObject(blocked);
+    expect(JSON.stringify(answer)).toMatch(/Too many calls.*gateways/);
+  });
+
   it("cancels held calls on reconnect even if the local switch was reset while offline", async () => {
     const { run, api, config } = setup();
     writeFileSync(config, JSON.stringify({ kill_switch: true }));

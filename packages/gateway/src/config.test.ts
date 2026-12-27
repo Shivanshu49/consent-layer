@@ -639,6 +639,7 @@ describe("approver secret and protected paths", () => {
       "/home/u/Library/Application Support/Claude/claude_desktop_config.json",
       "/home/u/.cursor/mcp.json",
       join(dir, ".cursor/mcp.json"),
+      "/home/u/.config/Claude/claude_desktop_config.json",
       join(import.meta.dirname, "../dist"),
       join(import.meta.dirname, "../../core/dist"),
     ];

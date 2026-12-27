@@ -429,6 +429,9 @@ export async function runInstaller(
       print("Restored the original settings. Restart the listed clients.");
     } else {
       print("Restart the listed clients to start their gateways.");
+      print(
+        `After its first call, review each new gateway and its rules: ${consentCommand("gateways")}, ${consentCommand("revisions")}, or Rules on your paired phone.`,
+      );
       print(`Open ${runtime.origin}`);
     }
     return 0;

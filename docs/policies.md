@@ -167,7 +167,7 @@ Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo
 
 ### Kill switch
 
-`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Other changes to the file need a restart (`config_change_ignored` is logged).
+`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Changes to `policies` and `limits` are uploaded live too (`policies_changed`): a stricter one applies at once, a looser one [waits for you](#where-the-rules-live). Other changes to the file need a restart (`config_change_ignored` is logged).
 
 The API has its own switch (`POST /kill-switch`). The kill switch is **on if either is on**. Turning either on cancels every held action (staged or waiting for approval) with the reason `kill switch`, and stops any action whose undo window had ended but that had not started. Turning it off never brings them back. Approval is refused while it is on.
 

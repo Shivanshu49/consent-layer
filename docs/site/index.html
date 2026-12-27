@@ -66,8 +66,8 @@
         <section id="quickstart">
           <h1>Quickstart</h1>
           <p class="lead">
-            Consent Layer checks each action of your AI agent before it runs.
-            Safe actions run. Risky ones wait for you.
+            Consent Layer checks your AI agent's tool calls before they run.
+            Safe ones run. Risky ones wait for you.
           </p>
           <p>
             You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or
@@ -77,7 +77,7 @@
               >what is supported</a
             >. Use a terminal that your agent cannot control.
           </p>
-          <h3>1. Start Consent Layer</h3>
+          <h2>1. Start Consent Layer</h2>
           <p>
             Run it from your home directory. In a project, <code>npx</code> can
             take another package with this name.
@@ -90,41 +90,61 @@ npx consent-layer up</code></pre>
             containers. Only this machine can reach them. It also puts the
             command in that directory. Use this one from now on.
           </p>
-          <h3>2. Make your passkey</h3>
+          <h2>2. Make your passkey</h2>
           <p>
             Open the one-time link in a browser that your agent cannot control.
             Then answer the question in the terminal. On Linux, the browser
             needs a passkey manager or a security key.
           </p>
           <pre><code>~/.config/consent-layer/bin/consent-layer enroll</code></pre>
-          <h3>3. Connect your agent</h3>
-          <p>
-            For Claude Desktop and Cursor, close them first. The command puts
-            Consent Layer in front of your MCP servers. It shows every change,
-            and waits until you type <code>install</code>.
-          </p>
-          <pre><code>~/.config/consent-layer/bin/consent-layer init</code></pre>
-          <p>
-            Claude Code has tools of its own, so it needs
-            <a
-              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
-              >the hook</a
-            >. The command shows each line that it adds to your settings.
-          </p>
-          <pre><code>~/.config/consent-layer/bin/consent-layer hook install</code></pre>
-          <p>
-            Start your client again. The approvals app is at
-            <code>http://localhost:3000</code>.
-          </p>
+          <h2>3. Connect your agent</h2>
           <aside>
-            Tool servers run with your rights. Run them as another user or in a
-            container: read the
+            Tool servers run with your rights, and the installer copies their
+            commands. Read your servers' commands before you connect them. Run
+            servers that you do not trust as another user or in a container: see
+            the
             <a
               href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/THREAT_MODEL.md#recommended-setup"
               >recommended setup</a
-            >. If a client uses a file in a project, keep the changed file out
-            of Git.
+            >.
           </aside>
+          <p>
+            For Claude Desktop and Cursor, close them first. The command puts
+            Consent Layer in front of your MCP servers. It shows every change,
+            and waits until you type <code>install</code>. For servers in a
+            project's <code>.cursor/mcp.json</code>, run it again in that
+            project, and keep the changed file out of Git.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer init</code></pre>
+          <p>
+            Claude Code 2.1.295 or later needs
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
+              >the hook</a
+            >. It also checks Claude Code's own tools, such as its terminal. The
+            command shows each line that it adds to your settings.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer hook install</code></pre>
+          <p>
+            Consent Layer checks only what goes through its gateway or this
+            hook. The terminal and the editor inside Cursor do not.
+          </p>
+          <h2>4. Confirm the new gateway</h2>
+          <p>
+            Start your client again. Open
+            <code>http://localhost:3000</code> (not <code>127.0.0.1</code>) and
+            sign in with your passkey. Then ask your agent to use a tool. The
+            timeline shows the call.
+          </p>
+          <p>
+            Each client has its own gateway. Look at its rules, then confirm
+            them with the ID from the list. Until then the client can make only
+            20 calls a minute, and delay rules do not work.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer revisions</code></pre>
+          <pre
+            class="json"
+          ><code>~/.config/consent-layer/bin/consent-layer revisions &lt;id&gt; confirm</code></pre>
           <p>
             <code>up</code> needs version 0.2.0 or newer.
             <code>npm view consent-layer version</code> shows the newest one. To
@@ -247,16 +267,18 @@ pnpm demo</code></pre>
           </p>
           <aside>
             To stop new calls and cancel waiting and delayed actions, select
-            “Stop everything”. This cannot reverse completed actions.
+            “Stop everything”. It blocks reads too, and cannot reverse completed
+            actions. To go on, use your paired phone or
+            <code>kill-switch off</code> in the terminal.
           </aside>
         </section>
         <section id="phone">
           <h2>Pair a phone</h2>
           <p>
             A paired phone shows each request in full, and approves it with your
-            fingerprint, face or PIN. It gets a notification for each new
-            request. The phone reaches your computer over your private Tailscale
-            network, never over the public internet.
+            fingerprint, face or PIN. You can turn on notifications for new
+            requests. The phone reaches your computer over your private
+            Tailscale network, never over the public internet.
           </p>
           <p>
             Follow the
@@ -282,6 +304,17 @@ pnpm demo</code></pre>
     { "param": "to", "op": "not_ends_with", "value": "@mycompany.com" }
   ]
 }</code></pre>
+          <p>
+            Add it to <code>policies</code> in the
+            <code>consent.config.json</code> of your client's gateway. The
+            directory is the backup path that <code>init</code> showed, in
+            <code>~/.config/consent-layer/clients</code>. A stricter rule works
+            at once. A looser one
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/policies.md#where-the-rules-live"
+              >waits until you confirm it</a
+            >.
+          </p>
           <p>
             Match the action ID and fields to your tool. The rule ignores case.
             A missing field never matches. Use separate rules for
@@ -314,13 +347,18 @@ pnpm demo</code></pre>
         <section id="services">
           <h2>Stop and update</h2>
           <p>
-            <code>down</code> stops the containers. It keeps your data, your
-            keys and the waiting actions. While it is stopped, only reads can
-            run. <code>up</code> starts everything again.
+            <code>status</code> shows what runs. <code>down</code> stops the
+            containers and keeps your data. While they are stopped, only reads
+            can run.
           </p>
-          <pre><code>~/.config/consent-layer/bin/consent-layer status
-~/.config/consent-layer/bin/consent-layer down
-~/.config/consent-layer/bin/consent-layer up</code></pre>
+          <pre><code>~/.config/consent-layer/bin/consent-layer status</code></pre>
+          <pre><code>~/.config/consent-layer/bin/consent-layer down</code></pre>
+          <aside>
+            <code>down</code> cancels nothing. A delayed action whose time is
+            over runs after the next <code>up</code>. To cancel it, select “Stop
+            everything” first.
+          </aside>
+          <pre><code>~/.config/consent-layer/bin/consent-layer up</code></pre>
           <p>
             To update, run the newest version from your home directory. Before
             it changes the database, it makes a
@@ -332,6 +370,13 @@ pnpm demo</code></pre>
           </p>
           <pre><code>cd ~
 npx consent-layer@latest up</code></pre>
+          <p>
+            Each client has a copy of the gateway. To update it too, follow
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#update"
+              >the update steps</a
+            >.
+          </p>
           <p>
             If you used v0.1.0, stop it first. <code>up</code> then
             <a
@@ -355,8 +400,9 @@ npx consent-layer@latest up</code></pre>
           </p>
           <p>
             The original file can contain credentials. Keep it private. Backups
-            and credential files remain in the key directory. To delete the
-            database with your rules and history too, use
+            and credential files remain in the key directory. The containers run
+            until you use <code>down</code>. To delete the database with your
+            rules and history, use
             <a
               href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#delete-your-data"
               ><code>delete-data</code></a

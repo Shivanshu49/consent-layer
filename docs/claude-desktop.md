@@ -1,6 +1,6 @@
 # Using Consent Layer with Claude Desktop
 
-Claude Desktop runs on macOS and Windows; on Linux, use [Claude Code](./claude-code.md). Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
+Claude Desktop runs on macOS, Windows and, as a beta, on Ubuntu and Debian. On other Linux systems, use [Claude Code](./claude-code.md). Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
 
 The Consent Layer API decides every call ([how](./policies.md)). Allowed calls run, and denied calls return the reason. Calls that need approval wait until you approve them in your terminal or on a [paired phone](./phone.md). Calls behind an undo window run when it ends, unless you cancel them. The gateway needs the API running ([the API](./api.md)); without it, only reads run.
 
@@ -72,6 +72,7 @@ Open Claude Desktop's config file:
 
 - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
 
 Replace the servers you moved with a single entry:
 
@@ -108,11 +109,11 @@ The gateway writes one JSON line per event to stderr; Claude Desktop saves it to
 Every tool call produces two lines with the same `id`. The first has `"status": "proposed"`, the `decision`, its `reason` and `rule_id`, and the redacted `params`. The second is the outcome: `done` or `failed` (it ran; with `duration_ms`), `denied`, `pending_approval` (ASK) or `staged` (DELAY):
 
 ```json
-{"ts":"2026-11-25T17:54:47.438Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"unknown","status":"proposed","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","rule_id":"risk_tier","reason":"Read-only action (risk 0). This tool has no manifest, so its risk was inferred from its name.","params":{"owner":"[redacted]","repo":"[redacted]"}}
-{"ts":"2026-11-25T17:54:47.451Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"unknown","status":"done","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","duration_ms":13}
+{"ts":"2026-11-25T17:54:47.438Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"agent","status":"proposed","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","rule_id":"risk_tier","reason":"Read-only action (risk 0). This tool has no manifest, so its risk was inferred from its name.","params":{"owner":"[redacted]","repo":"[redacted]"}}
+{"ts":"2026-11-25T17:54:47.451Z","event":"action","id":"01M89XH20B736CXKQ3AHMD4304","agent":"claude-ai","server":"github","tool":"list_issues","action":"github.list_issues","provenance":"agent","status":"done","created_at":"2026-11-25T17:54:47.438Z","decision":"ALLOW","duration_ms":13}
 ```
 
-Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working), `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject), `rejected_unknown_tool` (a call to a tool that does not exist; no action is recorded), `duplicate_pending` (a retry of a call that is already held), `api_unreachable` / `api_reachable` (the API went away or came back; while away only reads run), `held_actions_cancelled` (the file kill switch went on), `execution_refused` (a due action the gateway would not run, with the reason), `offline_buffer_full`, `kill_switch_changed`, `config_change_ignored` (an edit other than `kill_switch`; restart to apply it), `config_invalid` (the file is broken or missing; the kill switch is forced on) and `config_valid_again`.
+Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the gateway exits), `upstream_error` (one server failed to start; the others keep working), `tool_name_warning` (an exposed name longer than 64 characters or with characters some clients reject), `rejected_unknown_tool` (a call to a tool that does not exist; no action is recorded), `duplicate_pending` (a retry of a call that is already held), `api_unreachable` / `api_reachable` (the API went away or came back; while away only reads run), `held_actions_cancelled` (the file kill switch went on), `execution_refused` (a due action the gateway would not run, with the reason), `offline_buffer_full`, `kill_switch_changed`, `policies_changed`, `config_change_ignored` (an edit other than `kill_switch`, `policies` or `limits`; restart to apply it), `config_invalid` (the file is broken or missing; the kill switch is forced on) and `config_valid_again`.
 
 `agent` is the name the client reports about itself. It is useful for attribution, but any client can claim any name.
 

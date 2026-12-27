@@ -477,7 +477,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - **Never:** push to or merge into `main`, tag, publish, push images, or change GitHub's settings, secrets or environments. Never touch the real key directory, containers, volumes, MCP configurations or accounts. Never sign in anywhere, accept terms, spend money, send a message, or open a PR or an issue in another repository.
 - **If something is blocked,** or fails after three different tries, its PR stays a draft and the next milestone goes on. Never weaken or skip a test.
 - **Rules that no milestone may change:**
-  - Any error gives ASK, never ALLOW.
+  - Any error gives ASK, never ALLOW. Where an error gives DENY today (an unfinished rule 1b check on a read, or everything but a read while the API is unreachable), it stays DENY.
   - Approving and every other loosening happens only on the paired phone or in the terminal. The desktop browser, chat bots, SDKs and adapters can only show and tighten.
   - Learned trust can only change ASK to DELAY, only for risk 2. Never for risk 3, never for untrusted content, never to ALLOW. The user confirms each promotion on the phone or in the terminal, and can reset it.
   - Rule 1c is frozen: only fail-open, crash and performance fixes. H1b and L3 of rule 1c stay in the backlog. So does the standalone SQLite runtime.

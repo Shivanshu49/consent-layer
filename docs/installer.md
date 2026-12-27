@@ -41,6 +41,7 @@ It skips missing files and files without MCP servers.
 | ------------------------------ | ----------------------------------------------------------------- |
 | Claude Desktop on macOS        | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | Claude Desktop on Windows      | `%APPDATA%\Claude\claude_desktop_config.json`                     |
+| Claude Desktop on Linux (beta) | `~/.config/Claude/claude_desktop_config.json`                     |
 | Cursor for your account        | `~/.cursor/mcp.json`                                              |
 | Cursor for the current project | `./.cursor/mcp.json`                                              |
 

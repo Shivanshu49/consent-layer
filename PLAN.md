@@ -35,7 +35,7 @@
 | **AIOS** | Syscall model for every action (id, agent, priority, time limit, status); multi-framework adapters |
 | **OpenClaw** | One-command install, local-first, viral demo; lesson → **verified tool registry** |
 | **Gmail** | Undo send, generalised to every agent action |
-| **Trust-calibration research (2026)** | Learn the auto-approve / ask boundary from approve/deny feedback |
+| **Trust-calibration research (2026)** | Learn from approve/deny feedback which actions to delay instead of ask about |
 
 ---
 
@@ -149,7 +149,7 @@ consent-layer/
 - **Done when:** ~500 GitHub stars, 50 real installs
 
 ### Phase 3: Learned trust + Python + adapters (Months 3–4)
-- [ ] Trust v1: approval counters with auto-promotion
+- [ ] Trust v1: approval counters. You confirm each promotion, which changes ASK to DELAY for risk 2 only.
 - [ ] Trust v2: preference model that asks only when uncertain
 - [ ] Python SDK
 - [ ] TypeScript SDK
@@ -229,10 +229,10 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 
 **Security**
 - [ ] OAuth tokens encrypted at rest (AES-GCM, per-user keys via KMS), never logged, least-privilege scopes. Today no OAuth token is stored: a tool server's token is a `chmod 600` file. Missing: the token vault (Phase 5).
-- [x] Zod checks every request to the API, every configuration file and every API reply that the gateway, the terminal and the app read. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`.
+- [x] Zod checks every request to the API, every configuration file and every successful API reply that the gateway, the terminal and the app read. The service worker checks its one reply by hand. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`, `apps/api/src/approve.test.ts`, `apps/web/lib/api.test.ts`.
 - [ ] Check every tool parameter against the tool's own input schema before a decision. Today the gateway passes parameters on, and the tool server checks them.
-- [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`.
-- [x] Rate limits for proposals, step-up challenges and failed passkey proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
+- [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`, and `packages/core/src/secrets.test.ts` for the minute.
+- [x] Rate limits for proposals, step-up challenges and failed step-up proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
 - [ ] Signed webhooks. There are no webhooks yet (they come with the chat bots).
 - [x] Secrets in private files that you can rotate, nothing secret in the frontend or the images. Code: `packages/core/src/secrets.ts`, `apps/api/src/consent-setup.ts`, `packages/cli/src/rotate.ts`. Tests: `secrets.test.ts`, `consent-setup.test.ts`, `packages/cli/test/pasted-key.test.ts`, `apps/web/e2e/images.spec.ts`, `packages/cli/test/up/rotate*.ts`. A secrets manager is only for the hosted cloud (Phase 4).
 - [x] Auth via a proven library, with two factors: Better Auth passkeys that always ask for the device's PIN or biometrics. Code: `apps/api/src/auth.ts`. Tests: `auth.int.test.ts`, `apps/web/e2e/auth.spec.ts`.
@@ -240,13 +240,13 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 
 **Correctness**
 - [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races). Code: `packages/core/src/lifecycle.ts`, `apps/api/src/actions.service.ts`. Tests: `lifecycle.test.ts`, `apps/api/src/races.int.test.ts`.
-- [x] Idempotency keys on every executed action. Code: `runUpstream` in `packages/gateway/src/gateway.ts`. Tests: "refuses to run the same idempotency key twice" in `gateway.test.ts`, "race: double execution" in `races.int.test.ts`.
+- [x] Idempotency keys on every action that the gateway runs. Claude Code runs its own tools, and gets one permission for each call. Code: `runUpstream` in `packages/gateway/src/gateway.ts`. Tests: "refuses to run the same idempotency key twice" in `gateway.test.ts`, "race: double execution" in `races.int.test.ts`.
 - [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested today: an error in the decision (`decide.test.ts`), and the API down (`gateway.test.ts`, "API unreachable"). Missing: tests with Postgres and Redis down, and the trust service.
 - [x] Hash-chained, append-only audit log. Code: `apps/api/src/audit.ts`, migration `0004`. Tests: `audit.int.test.ts`.
 
 **Reliability & ops**
-- [ ] Timeouts, exponential backoff, circuit breaker per downstream tool. Today only the gateway's connection to the API has a timeout and backoff.
-- [x] Health checks, and database migrations with a checked backup before each one. Code: `apps/api/src/health.controller.ts`, `packages/cli/src/backup.ts`. Tests: `health.controller.test.ts`, `migrations.int.test.ts`, `packages/cli/test/up/upgrade*.ts`.
+- [ ] Timeouts, exponential backoff, circuit breaker per downstream tool. Today a tool call has only the MCP client's default timeout of 60 seconds, which we do not set or test. Only the connection to the API has backoff.
+- [x] Health checks, and database migrations. `consent-layer up` makes a checked backup before each one that changes a database with data. A checkout migrates when the API starts, without a backup. Code: `apps/api/src/health.controller.ts`, `packages/cli/src/backup.ts`. Tests: `health.controller.test.ts`, `migrations.int.test.ts`, `packages/cli/test/up/upgrade*.ts`.
 - [ ] Graceful shutdown. The gateway and the API close on SIGTERM. Missing: a time limit when Redis is unreachable, and a wait for running tool calls.
 - [ ] Structured logs, tracing, error tracking, uptime + cost alerts. The gateway and each API request log JSON lines. Missing: one format for every line, and an id that connects the logs of one action.
 - [ ] Load test the gateway (it sits in every agent's hot path)
@@ -254,7 +254,7 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 - [ ] API versioning. The API, the gateway and the app come from one version, and nothing checks that yet.
 
 **Compliance**
-- [ ] GDPR / DPDP: data export + delete, privacy policy, T&C. Today `consent-layer delete-data` deletes everything on the machine (tests: `packages/cli/test/up/delete-data*.ts`). Missing: an export, deletion of one user's data while the audit chain stays valid, and the two texts.
+- [ ] GDPR / DPDP: data export + delete, privacy policy, T&C. Today `consent-layer delete-data` deletes the database and Redis (tests: `packages/cli/test/up/delete-data*.ts`). Keys, settings, backups and the renamed checkpoint log stay, and the backups hold private data. Missing: an export, deletion of one user's data while the audit chain stays valid, and the two texts.
 
 ---
 

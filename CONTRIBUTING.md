@@ -27,7 +27,7 @@ Use Node 24, pnpm 9 and Docker Compose. These steps use the default ports and or
 8. Close Claude Desktop and Cursor. Run `pnpm consent:init`. Review the [proposed changes](./docs/installer.md#install-from-the-checkout) before you type `install`.
 9. Restart each client. To restore its original configuration, close the client and run `pnpm consent:uninstall`.
 
-In a checkout, each command of the npm package is a `pnpm` script: `consent-layer approve <id>` is `pnpm consent:approve <id>`. [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) exists only there.
+In a checkout, most commands of the npm package are `pnpm` scripts: `consent-layer approve <id>` is `pnpm consent:approve <id>`. For `up` and `down`, use `pnpm infra:up` and `pnpm infra:down`. Install the [Claude Code hook](./docs/claude-code.md#by-hand-from-a-checkout) by hand. [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) exists only there.
 
 If `pnpm install` cannot link `consent-gateway`, run `pnpm build` and install again: the first install looks for a file that the build makes.
 
