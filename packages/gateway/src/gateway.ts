@@ -19,7 +19,8 @@ import {
   type ResolvedManifest,
   type ToolDefinition,
   DEFAULT_UNDO_WINDOW_SEC,
-  MAX_DEFINITION,
+  MAX_TOOLS,
+  MAX_TOOLS_BYTES,
   ToolDefinitionSchema,
   checksFor,
   decide,
@@ -164,6 +165,7 @@ interface ProxiedTool {
   server: string;
   client: Client;
   tool: Tool;
+  definition: ToolDefinition;
   manifest: Manifest;
   source: ResolvedManifest["source"];
   /** What the user knows, or not: any change of the definition changes it. */
@@ -267,23 +269,38 @@ export async function startGateway({
   const toolsOf = (server: string) =>
     [...tools.values()].filter((t) => t.server === server);
 
+  /** The first list of a server that nobody saw before, until the API has it. */
+  const first = new Map<
+    string,
+    { tools: ToolDefinition[]; known: Record<string, string> }
+  >();
+
   /** Reads a server's tools and replaces the ones it had. */
   const loadTools = async (name: string, client: Client) => {
     const listed = await listAllTools(client);
-    const known = pins.get(name);
     const now = new Map<string, ProxiedTool>();
+    let bytes = 0;
+    let refused = 0;
     for (const tool of listed) {
       const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
       const key = `${name}.${tool.name}`;
       let definition: ToolDefinition;
       let hash: string;
       try {
-        definition = ToolDefinitionSchema.parse(tool);
-        if (toolMessage(definition).length > MAX_DEFINITION)
-          throw new Error("its definition is too long");
+        definition = ToolDefinitionSchema.parse({
+          ...tool,
+          outputSchema: undefined,
+        });
+        const text = toolMessage(definition);
+        if (now.size >= MAX_TOOLS)
+          throw new Error(`The server has more than ${MAX_TOOLS} tools`);
+        bytes += Buffer.byteLength(text);
+        if (bytes > MAX_TOOLS_BYTES)
+          throw new Error("The server's definitions are too long together");
         hash = toolHash(definition);
       } catch (err) {
         // Nobody could review it, so no agent gets it.
+        if (++refused > 20) continue;
         log({
           event: "tool_refused",
           level: "warn",
@@ -307,13 +324,11 @@ export async function startGateway({
         server: name,
         client,
         tool,
+        definition,
         manifest,
         source,
         hash,
-        // Until the API answers: what it said last, or for a new server only what looks bad.
-        held: known
-          ? known[tool.name] !== hash
-          : scanTool(definition).length > 0,
+        held: true,
       });
       if (!PORTABLE_TOOL_NAME.test(exposed))
         log({
@@ -322,6 +337,28 @@ export async function startGateway({
           expected: PORTABLE_TOOL_NAME.source,
         });
     }
+    if (refused > 20)
+      log({
+        event: "tool_refused",
+        level: "warn",
+        server: name,
+        more: refused - 20,
+      });
+    // Until the API answers: what it said last, or for a new server its first list, without what
+    // looks bad.
+    if (!pins.get(name) && !first.has(name)) {
+      const listed = [...now.values()];
+      first.set(name, {
+        tools: listed.map((t) => t.definition),
+        known: Object.fromEntries(
+          listed
+            .filter((t) => scanTool(t.definition).length === 0)
+            .map((t) => [t.tool.name, t.hash]),
+        ),
+      });
+    }
+    const known = pins.get(name) ?? first.get(name)?.known ?? {};
+    for (const t of now.values()) t.held = known[t.tool.name] !== t.hash;
     for (const [exposed, { server }] of tools)
       if (server === name) tools.delete(exposed);
     for (const [exposed, tool] of now) tools.set(exposed, tool);
@@ -410,22 +447,29 @@ export async function startGateway({
   const syncTools = async (name: string) => {
     const list = lists.get(name);
     const offered = toolsOf(name);
+    const upload = (tools: ToolDefinition[]) =>
+      api.uploadTools({ gateway_id: gatewayId, server: name, tools });
     let answer;
     try {
-      answer = await api.uploadTools({
-        gateway_id: gatewayId,
-        server: name,
-        tools: offered.map((t) => ToolDefinitionSchema.parse(t.tool)),
-      });
+      // It changed before the API ever saw it: the first list is the one that you installed.
+      const installed = pins.get(name) ? undefined : first.get(name);
+      if (installed && list !== 1) await upload(installed.tools);
+      answer = await upload(offered.map((t) => t.definition));
     } catch (err) {
-      // Refused: the API holds every call of a definition that it does not know.
-      if (!(err instanceof ApiRejectedError)) throw err;
-      log({
-        event: "tools_refused",
-        level: "error",
-        server: name,
-        error: errorMessage(err),
-      });
+      if (!(err instanceof ApiRejectedError) && !(await api.health()))
+        throw err;
+      // Only this list fails: nothing of it is reviewed, and the other servers go on.
+      if (reviews.get(name) !== "refused")
+        log({
+          event: "tools_refused",
+          level: "error",
+          server: name,
+          error: errorMessage(err),
+        });
+      reviews.set(name, "refused");
+      for (const t of offered)
+        t.held = pins.get(name)?.[t.tool.name] !== t.hash;
+      announce();
       return;
     }
     // The list was read again meanwhile: that one gets its own answer.
@@ -439,15 +483,19 @@ export async function startGateway({
         review: answer.review,
         tools: held.size,
         message:
-          "New or changed tool descriptions wait for the user's review. Until then each call of these tools waits for approval.",
+          "New or changed tools wait for the user's review. Until then the agent does not see what the server says about them, and each call waits for approval.",
       });
     reviews.set(name, answer.review);
     for (const t of offered) t.held = held.has(t.tool.name);
+    const before = pins.get(name) ?? {};
     await pins
       .set(
         name,
         Object.fromEntries(
-          offered.filter((t) => !t.held).map((t) => [t.tool.name, t.hash]),
+          offered
+            // Of a tool that changed only the name stays known: no hash is empty.
+            .filter((t) => !t.held || Object.hasOwn(before, t.tool.name))
+            .map((t) => [t.tool.name, t.held ? "" : t.hash]),
         ),
       )
       .catch((err: unknown) =>
@@ -824,8 +872,12 @@ export async function startGateway({
   // outputSchema is dropped: a held or denied result carries no structuredContent, which clients
   // would reject for a tool that declares one. Upstream structuredContent still passes through.
   const exposedTools = (): Tool[] =>
-    [...tools].map(([name, { tool, held }]) => {
-      if (held) return heldDefinition(tool, name);
+    [...tools].flatMap(([name, { server, tool, held }]) => {
+      // No word of the server that you have not reviewed, so not the name of a new tool either.
+      if (held)
+        return Object.hasOwn(pins.get(server) ?? {}, tool.name)
+          ? heldDefinition(name)
+          : [];
       const exposed: Tool = { ...tool, name };
       delete exposed.outputSchema;
       return exposed;

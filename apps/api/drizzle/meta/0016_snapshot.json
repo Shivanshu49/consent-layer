@@ -1,5 +1,5 @@
 {
-  "id": "92923c4b-5bf2-4f07-b6af-4e41837cee5e",
+  "id": "9ae81bf8-0a88-466d-afd2-f061829a26f9",
   "prevId": "831a29c7-958d-4a4e-8b82-cc9e96899181",
   "version": "7",
   "dialect": "postgresql",
@@ -1620,6 +1620,31 @@
           "with": {}
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.tool_servers": {
+      "name": "tool_servers",
+      "schema": "",
+      "columns": {
+        "server": {
+          "name": "server",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

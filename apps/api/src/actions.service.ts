@@ -449,6 +449,7 @@ export class ActionsService {
     });
     // A regular dedupe key is base64url. A hook also binds an exact retry to its session.
     const dedupe = req.hook_key ? `hook:${req.hook_key}:${callHash}` : callHash;
+    let released = false;
     const { row, duplicate, apiKill, created } = await this.db.transaction(
       async (tx) => {
         const apiKill = await this.killSwitch(tx, "share");
@@ -463,6 +464,9 @@ export class ActionsService {
         if (same)
           return { row: same, duplicate: false, apiKill, created: false };
 
+        const reviewed =
+          !req.tool_hash ||
+          (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
         const killSwitch = apiKill || req.kill_switch;
         if (!killSwitch) {
           const [held] = await tx
@@ -495,13 +499,17 @@ export class ActionsService {
             )
             .orderBy(asc(actions.createdAt))
             .limit(1);
-          if (held)
+          // It waited only for a review of its tool: the same call now gets its own decision.
+          if (held?.ruleId === "tool_review" && req.tool_hash && reviewed) {
+            released = true;
+            await this.move(tx, held, "cancelled", {
+              statusReason:
+                "you reviewed the tool, and the call was made again",
+            });
+          } else if (held)
             return { row: held, duplicate: true, apiKill, created: false };
         }
 
-        const reviewed =
-          !req.tool_hash ||
-          (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
         const decided = withGatewayHold(
           await decide(
             {
@@ -537,7 +545,14 @@ export class ActionsService {
         const decision = reviewed
           ? decided
           : decided.decision === "ASK"
-            ? { ...decided, reason: `${decided.reason} ${note}` }
+            ? {
+                ...decided,
+                // First, so that no long reason hides it.
+                reason: `${note} ${decided.reason}`,
+                ...(decided.rule_id === "risk_tier"
+                  ? { rule_id: "tool_review" }
+                  : {}),
+              }
             : withGatewayHold(decided, note, "tool_review");
         const status = STATUS_FOR[decision.decision];
         assertTransition("proposed", status);
@@ -590,7 +605,8 @@ export class ActionsService {
     );
 
     if (created) this.schedule(row);
-    if (created && row.status === "pending_approval") this.notify();
+    if (released || (created && row.status === "pending_approval"))
+      this.notify();
     return {
       id: row.id,
       decision: row.decision,

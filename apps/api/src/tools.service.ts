@@ -1,5 +1,4 @@
 import {
-  MAX_DEFINITION,
   type ToolDefinition,
   type ToolReviewContent,
   type ToolReviewView,
@@ -14,7 +13,7 @@ import { BadRequestException } from "@nestjs/common";
 import { and, desc, eq, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditLog } from "./audit.js";
-import { type Db, toolPins, toolReviews } from "./db.js";
+import { type Db, toolPins, toolReviews, toolServers } from "./db.js";
 import { requireTrustedDisplay } from "./enrollments.js";
 import {
   ConflictError,
@@ -86,7 +85,6 @@ export class ToolsService {
       const name = definition.name;
       try {
         const text = toolMessage(definition);
-        if (text.length > MAX_DEFINITION) throw new Error("too long");
         return {
           name,
           text,
@@ -102,7 +100,6 @@ export class ToolsService {
     const at = new Date(this.now());
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${TOOLS_LOCK})`);
-      await this.policies.touchGateway(tx, req.gateway_id);
       const pins = await tx
         .select()
         .from(toolPins)
@@ -110,11 +107,16 @@ export class ToolsService {
         .orderBy(desc(toolPins.createdAt));
       const known = new Set(pins.map((p) => `${p.tool} ${p.hash}`));
       const unknown = offered.filter((o) => !known.has(`${o.name} ${o.hash}`));
-      const firstUse = pins.length === 0;
+      const [firstUse] = await tx
+        .insert(toolServers)
+        .values({ server: req.server, createdAt: at })
+        .onConflictDoNothing()
+        .returning();
       const trusted = firstUse
         ? unknown.filter((o) => o.findings.length === 0)
         : [];
       if (trusted.length > 0) {
+        await this.policies.touchGateway(tx, req.gateway_id);
         await tx.insert(toolPins).values(
           trusted.map((o) => ({
             server: req.server,
@@ -151,6 +153,7 @@ export class ToolsService {
       }));
       const contentHash = toolReviewHash({ server: req.server, tools });
       if (own?.contentHash === contentHash) return { review: own.id, held };
+      await this.policies.touchGateway(tx, req.gateway_id);
       if (own) await tx.delete(toolReviews).where(mine);
       const id = ulid(this.now());
       await tx.insert(toolReviews).values({

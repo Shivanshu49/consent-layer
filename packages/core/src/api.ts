@@ -230,13 +230,16 @@ export const toolReviewHash = (review: ToolReviewContent): string =>
 export const ToolDefinitionSchema = z.looseObject({
   name: z.string().regex(/^[\x21-\x7e]{1,200}$/),
 });
+/** What the gateway offers of one server, and the API takes: so many tools, in so many bytes. */
+export const MAX_TOOLS = 1000;
+export const MAX_TOOLS_BYTES = 4_000_000;
 /** A gateway's complete list of the tools that one server offers now. */
 export const ToolUploadSchema = z.strictObject({
   gateway_id: Ulid,
   server: Name,
   tools: z
     .array(ToolDefinitionSchema)
-    .max(1000)
+    .max(MAX_TOOLS)
     .refine(
       (tools) => new Set(tools.map((t) => t.name)).size === tools.length,
       "tool names must be unique",

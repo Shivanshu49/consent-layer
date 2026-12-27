@@ -36,8 +36,17 @@ describe("forTerminal: what the trusted terminal prints", () => {
     ).toBe("link");
     expect(forTerminal(`${ESC}]52;c;cm0gLXJmIH4=\u0007x`)).toBe("x");
     expect(forTerminal("\u009d0;t\u009cy")).toBe("y");
+    // One inside another: the text between them stays visible.
+    expect(forTerminal("\u009da\u009db\u009cc")).toBe("ac");
     // Unterminated: the introducer goes, the rest stays visible (a terminal would swallow it).
     expect(forTerminal(`a${ESC}]0;never ends`)).toBe("a0;never ends");
+  });
+
+  it("takes linear time, whatever starts and never ends", () => {
+    const start = performance.now();
+    for (const c of ["\u009f", `${ESC}]`, "\u009b", `${ESC}[`, ESC, `${ESC} `])
+      forTerminal(c.repeat(200_000));
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("removes every C0 and C1 control and DEL: no newlines, tabs, bells or backspaces", () => {

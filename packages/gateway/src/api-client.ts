@@ -164,6 +164,8 @@ export function httpConsentApi({
       call("POST", "/tools/definitions", {
         body: req,
         schema: ToolUploadResponseSchema,
+        // It scans every definition.
+        timeout: 30_000,
       }),
     effectivePolicies: () =>
       call("GET", "/policies/effective", { schema: EffectivePoliciesSchema }),

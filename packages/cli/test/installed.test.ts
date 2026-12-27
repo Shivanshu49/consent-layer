@@ -344,9 +344,10 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
 
   // It reads the API's last answer when it starts: this tool is not the one that you know.
   const { state_dir } = await loadConfig(projectCursorLaunch.args[2]!);
+  mkdirSync(join(state_dir, "tools"), { recursive: true });
   writeFileSync(
-    join(state_dir, "tools.json"),
-    JSON.stringify({ fixture: { read_file: "0".repeat(64) } }),
+    join(state_dir, "tools/fixture.json"),
+    JSON.stringify({ read_file: "0".repeat(64) }),
   );
   const client = new Client({ name: "mcp-client", version: "1" });
   try {

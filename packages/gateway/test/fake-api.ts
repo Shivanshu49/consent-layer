@@ -10,6 +10,7 @@ import {
   type ProposeResponse,
   type ReportRequest,
   type ToolUpload,
+  ToolUploadSchema,
   type WithdrawReason,
   canonicalJson,
   decide,
@@ -72,6 +73,9 @@ export function fakeApi() {
     );
   const state = {
     down: false,
+    /** Every list of tools gets a 4xx, or a 5xx while the API is up. */
+    refuseTools: false,
+    failTools: false,
     killSwitch: false,
     /** Record the next proposal, then fail as if the reply was lost. */
     loseNextReply: false,
@@ -264,7 +268,11 @@ export function fakeApi() {
     uploadTools(req) {
       check();
       calls.toolUploads.push(req);
-      const first = !pins.get(req.server)?.size;
+      if (state.failTools) throw new ApiUnreachableError("HTTP 503");
+      const { error } = ToolUploadSchema.safeParse(req);
+      if (error || state.refuseTools)
+        throw new ApiRejectedError(400, "refused");
+      const first = !pins.has(req.server);
       const known = pins.get(req.server) ?? new Set();
       pins.set(req.server, known);
       const unknown = req.tools.filter(

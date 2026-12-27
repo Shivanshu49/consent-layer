@@ -8,17 +8,28 @@ import { canonicalJson } from "./canonical-json.js";
 import { codePoints, safe } from "./describe.js";
 import { nfkc } from "./nfkc.js";
 
-/** Longest definition as JSON. The gateway does not offer a tool with a longer one. */
+/** Longest definition as JSON, and the deepest. The gateway does not offer a tool with another. */
 export const MAX_DEFINITION = 100_000;
+const MAX_DEPTH = 40;
 /** One tool as its server lists it (`ToolDefinitionSchema`), without `outputSchema`. */
 export interface ToolDefinition {
   name: string;
   [key: string]: unknown;
 }
 
-/** What toolHash hashes. Throws for what canonical JSON cannot hold. */
+const tooDeep = (value: unknown, left = MAX_DEPTH): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  (left < 0 || Object.values(value).some((item) => tooDeep(item, left - 1)));
+
+/** What toolHash hashes. Throws for what canonical JSON cannot hold or nobody could review. */
 export function toolMessage(tool: ToolDefinition): string {
-  return canonicalJson({ ...tool, outputSchema: undefined });
+  const seen = { ...tool, outputSchema: undefined };
+  if (tooDeep(seen)) throw new Error("The definition is nested too deep");
+  const text = canonicalJson(seen);
+  if (text.length > MAX_DEFINITION)
+    throw new Error("The definition is too long");
+  return text;
 }
 
 export interface ToolReviewContent {
@@ -75,7 +86,6 @@ const plain = (text: string) =>
     .toLowerCase();
 
 const MAX_TEXTS = 10_000;
-const MAX_DEPTH = 40;
 
 /** What looks like an attack in a definition. A net for known tricks, not a proof of safety. */
 export function scanTool(tool: ToolDefinition): Finding[] {
@@ -112,66 +122,69 @@ export function scanTool(tool: ToolDefinition): Finding[] {
   );
 }
 
-const PLAIN_NAME = /^[\w.$-]{1,64}$/;
-const TYPES = new Set([
-  "object",
-  "array",
-  "string",
-  "number",
-  "integer",
-  "boolean",
-  "null",
-]);
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** A JSON schema without its free texts: names, types and structure only. */
-function shape(schema: unknown, depth = 0): Record<string, unknown> {
-  if (!isRecord(schema) || depth > MAX_DEPTH) return {};
-  const out: Record<string, unknown> = {};
-  const types = [schema.type].flat().filter((t) => TYPES.has(t as string));
-  if (types.length > 0) out.type = types.length === 1 ? types[0] : types;
-  if (
-    Array.isArray(schema.enum) &&
-    schema.enum.every((v) => typeof v !== "string" || PLAIN_NAME.test(v)) &&
-    schema.enum.every((v) => typeof v !== "object" || v === null)
-  )
-    out.enum = schema.enum;
-  if (isRecord(schema.properties))
-    out.properties = Object.fromEntries(
-      Object.entries(schema.properties)
-        .filter(([key]) => PLAIN_NAME.test(key))
-        .map(([key, value]) => [key, shape(value, depth + 1)]),
-    );
-  if (Array.isArray(schema.required))
-    out.required = schema.required.filter(
-      (key) => typeof key === "string" && PLAIN_NAME.test(key),
-    );
-  if (isRecord(schema.items)) out.items = shape(schema.items, depth + 1);
-  for (const key of ["anyOf", "oneOf", "allOf"] as const)
-    if (Array.isArray(schema[key]))
-      out[key] = schema[key].map((item) => shape(item, depth + 1));
-  if (typeof schema.additionalProperties === "boolean")
-    out.additionalProperties = schema.additionalProperties;
-  return out;
-}
-
-/** What the agent sees of a tool that you have not reviewed: its shape, and none of its texts. */
-export function heldDefinition(tool: ToolDefinition, name: string) {
-  return {
-    name,
-    description:
-      "The user has not reviewed this tool's description yet, so Consent Layer hides it. Each call waits for the user's approval.",
-    inputSchema: { ...shape(tool.inputSchema), type: "object" as const },
-  };
-}
+/**
+ * What the agent sees of a tool that changed until you reviewed it: a name that you know. Nothing
+ * else, because names of parameters and values can be read as instructions too.
+ */
+export const heldDefinition = (name: string) => ({
+  name,
+  description:
+    "The user has not reviewed this tool since it changed, so Consent Layer hides its description and its parameters. Ask the user to review it before you use it. Until then each call waits for the user's approval.",
+  inputSchema: { type: "object" as const },
+});
 
 // Through the canonical form, so another order of the keys is no change.
-const lines = (tool: ToolDefinition) =>
-  JSON.stringify(JSON.parse(toolMessage(tool)), null, 2).split("\n");
+const canonical = (tool: ToolDefinition) =>
+  JSON.parse(toolMessage(tool)) as unknown;
+const isBox = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** Every line of `now`, with what is new in it (+) and what it replaces (-), at its own place. */
+function compare(now: unknown, before: unknown, lead = ""): [string, string][] {
+  const whole = (sign: string, value: unknown) =>
+    value === undefined
+      ? []
+      : JSON.stringify(value, null, 2)
+          .split("\n")
+          .map((line, i): [string, string] => [
+            sign,
+            i === 0 ? lead + line : /^ */.exec(lead)![0] + line,
+          ]);
+  if (
+    !isBox(now) ||
+    !isBox(before) ||
+    Array.isArray(now) !== Array.isArray(before)
+  )
+    return now === before
+      ? whole(" ", now)
+      : [...whole("-", before), ...whole("+", now)];
+  const pad = /^ */.exec(lead)![0];
+  const [open, close] = Array.isArray(now) ? "[]" : "{}";
+  const own = (from: Record<string, unknown>, key: string) =>
+    Object.hasOwn(from, key) ? from[key] : undefined;
+  return [
+    [" ", lead + open],
+    ...[...new Set([...Object.keys(now), ...Object.keys(before)])].flatMap(
+      (key) =>
+        compare(
+          own(now, key),
+          own(before, key),
+          `${pad}  ${Array.isArray(now) ? "" : `${JSON.stringify(key)}: `}`,
+        ),
+    ),
+    [" ", pad + close],
+  ];
+}
 /** Anything outside printable ASCII is also spelled out: letters can look alike. */
 const shown = (sign: string, line: string) => [
-  `${sign} ${safe(line, Infinity)}`,
+  // JSON leaves these controls as they are: spelled out, they cannot hide the text around them.
+  `${sign} ${safe(
+    line.replace(
+      /[\u007f-\u009f]/g,
+      (c) => `\\u00${c.charCodeAt(0).toString(16)}`,
+    ),
+    Infinity,
+  )}`,
   ...(/[^\x20-\x7e]/.test(line)
     ? [`    as code points: ${codePoints(line)}`]
     : []),
@@ -186,19 +199,15 @@ export function describeToolReview({
   return [
     `Server "${safe(server)}": ${tools.length} tool${tools.length === 1 ? "" : "s"} to review${flagged ? `, ${flagged} with warnings (!)` : ""}.`,
     ...tools.flatMap(({ definition, previous }) => {
-      const now = lines(definition);
-      const before = previous ? lines(previous) : [];
-      const [has, had] = [new Set(now), new Set(before)];
+      const now = canonical(definition);
+      const all = compare(now, previous ? canonical(previous) : now);
       return [
         "",
         `${safe(definition.name)}: ${previous ? "changed" : "new tool"}`,
         ...scanTool(definition).map(
           (f) => `! ${FINDINGS[f.code]} (${safe(f.where, 200)}).`,
         ),
-        ...now.flatMap((line) =>
-          shown(previous && !had.has(line) ? "+" : " ", line),
-        ),
-        ...before.flatMap((line) => (has.has(line) ? [] : shown("-", line))),
+        ...all.flatMap(([sign, line]) => shown(sign, line)),
       ];
     }),
   ];

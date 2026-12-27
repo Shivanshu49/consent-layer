@@ -497,8 +497,10 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **M3, tool definitions:** [plan](docs/design/plans/2026-12-27-m3-tool-safety.md).
 
 - The API decides which definitions are known (`tool_pins`), scans by itself, and holds a call whose `tool_hash` it does not know (`tool_review`). The gateway only hides texts and keeps the last answer for offline reads.
-- First use is trusted, except what the scan finds. Nothing else ever becomes known without the user: `confirm_tools` is the seventh loosening operation (typed word or phone step-up, bound to `toolReviewHash`).
+- First use is trusted, except what the scan finds. It is the first list that a server ever sends, also an empty one (`tool_servers`, no DELETE for the runtime role). Nothing else ever becomes known without the user: `confirm_tools` is the seventh loosening operation (typed word or phone step-up, bound to `toolReviewHash`).
 - `packages/core/src/tool-review.ts` has no Node modules and no Zod: the phone uses it. Its patterns must take linear time, because a tool server writes the text.
 - A definition's text goes to a display only through `describeToolReview()`, never to a log or the audit log. Those get names, counts and the hash.
 - A record in `proposals.json` has the `tool_hash` that the agent saw. If the tool has another one when the action comes due, it does not run.
-- The first `tools/list` of a server is an attack surface of its own: a new field that a client shows to an agent must go through the scan and through `heldDefinition()`.
+- An agent sees no word of a server about a tool that waits: a new tool is not listed, and a changed one is only `heldDefinition(name)`. Never add a name of a parameter or a value there, also not in an error message.
+- One server must not stop the others: `toolMessage()` refuses what is too long or too deep, the gateway cuts a list at the API's limits (`MAX_TOOLS`, `MAX_TOOLS_BYTES`), and a list that the API does not take holds only that server's tools.
+- `state_dir/tools/<server>.json` is one file for each server, because two gateways can share a `state_dir`.

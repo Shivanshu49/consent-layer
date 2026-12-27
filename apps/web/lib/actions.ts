@@ -242,6 +242,7 @@ export const denyFirst = (a: Pick<Action, "provenance" | "rule_id">) =>
   a.provenance === "untrusted_content" ||
   a.rule_id === "needs_review" ||
   a.rule_id === "gateway_review" ||
+  a.rule_id === "tool_review" ||
   a.rule_id === "tool_review";
 
 /** True for one of the API's action ids (a ULID). */

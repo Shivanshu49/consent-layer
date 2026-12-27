@@ -209,8 +209,8 @@ Claude Code names a server after your connection: Claude's own Gmail connector i
 A tool server tells your agent what each tool does: a name, a description and the parameters. The agent reads these texts as instructions. A bad server can use them to attack the agent, from the start or after an update.
 
 - **First use.** When a gateway starts a server for the first time, Consent Layer trusts its tools, as you did when you installed it. A definition that looks like an attack is not trusted.
-- **Later.** Consent Layer compares each list with the definitions that you know. A new tool, or a changed one, waits for your review.
-- **While it waits,** the agent sees only the tool's name and the shape of its parameters. Each call of the tool asks you first, also a read. A call that you approved before the change does not run.
+- **Later.** Consent Layer compares each list with the definitions that you know. A new tool, or a changed one, waits for your review. This is also so if the first list was empty.
+- **While it waits,** the agent sees nothing that the server says about the tool. A new tool is not in the agent's list. A changed one keeps its name, without its description and its parameters. Each call of the tool asks you first, also a read. A call that you approved before the change does not run.
 
 To review, open **Rules** and **Tools** on your paired phone, or run:
 
@@ -220,11 +220,17 @@ pnpm consent:tools <id>             # every line, and what changed
 pnpm consent:tools <id> confirm
 ```
 
-A line with `+` is new, a line with `-` is gone. A line with `!` is a warning: hidden characters, instructions to the agent, the name of a key file, an email address or a long encoded text. Some good servers have such texts too, so read the line that the warning names. If you do not trust the text, do not confirm it, and remove the server from `consent.config.json`.
+A line with `+` is new, a line with `-` is what was there before. A line with `!` is a warning: hidden characters, instructions to the agent, the name of a key file, an email address or a long encoded text. Some good servers have such texts too, so read the line that the warning names. If you do not trust the text, do not confirm it, and remove the server from `consent.config.json`.
 
 A server that updates often asks often. Pin its version in the command that starts it, for example `npx -y @modelcontextprotocol/server-filesystem@<version>`.
 
-A tool is not offered at all if its definition is longer than 100,000 characters, or if its name has characters other than printable ASCII. The gateway logs `tool_refused`.
+Some tools are not offered at all, and the gateway logs `tool_refused`:
+
+- Its definition is longer than 100,000 characters, or nested deeper than 40 levels.
+- Its name is longer than 200 characters, or it has a space or a character that is not printable ASCII.
+- It comes after the first 1,000 tools of its server, or after the first 4 MB of definitions.
+
+If the API does not accept a server's list, the gateway logs `tools_refused`. All tools of this server that you do not know then wait. The gateway sends the list again at least every 25 seconds.
 
 If a server changes its tools while it runs, the gateway reads the list again and tells your MCP client. A server that does this all the time is read less and less often, at most once a minute.
 

@@ -154,6 +154,12 @@ export const toolPins = pgTable(
   (t) => [primaryKey({ columns: [t.server, t.tool, t.hash] })],
 );
 
+/** Every server that ever sent a list, also an empty one: only its first list is trusted. */
+export const toolServers = pgTable("tool_servers", {
+  server: text().primaryKey(),
+  createdAt: instant().notNull(),
+});
+
 /** New and changed definitions that wait for you: one row for each gateway and server. */
 export const toolReviews = pgTable(
   "tool_reviews",
@@ -468,7 +474,11 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_pins, tool_reviews to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews to ${r}`,
+  );
+  // Nothing deletes these: without them, a server's next list would count as its first.
+  await db.execute(
+    sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
     sql`grant select, insert, update, delete on push_subscriptions to ${r}`,

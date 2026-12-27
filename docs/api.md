@@ -114,7 +114,7 @@ A `CONSENT_*_FILE` variable takes the full path of a file, in a folder that exis
 
 One `actions` row per tool call: who asked, the action, the decision and its reason, the status, and the **redacted** params (`params_preview`). The real params of a held action are stored only encrypted (AES-256-GCM, random 96-bit nonce, the action id bound as associated data, `key_version` for rotation) and deleted as soon as the action reaches `done`, `failed`, `cancelled`, `denied` or `expired`. A sweep every minute also catches anything a lost timer missed. Params and ciphertext are never logged.
 
-`tool_pins` holds each [tool definition](./policies.md#tool-definitions) that you know, and `tool_reviews` the ones that wait for you. Both hold the text that the tool server sent.
+`tool_pins` holds each [tool definition](./policies.md#tool-definitions) that you know, and `tool_reviews` the ones that wait for you. Both hold the text that the tool server sent. `tool_servers` holds the name of every server that ever sent a list.
 
 ## Signing in to the approvals app
 

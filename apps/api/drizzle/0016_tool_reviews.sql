@@ -17,4 +17,9 @@ CREATE TABLE "tool_reviews" (
 	"created_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "tool_servers" (
+	"server" text PRIMARY KEY NOT NULL,
+	"created_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 CREATE UNIQUE INDEX "tool_reviews_gateway_idx" ON "tool_reviews" USING btree ("gateway","server");

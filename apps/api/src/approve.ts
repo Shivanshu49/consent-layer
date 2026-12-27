@@ -406,7 +406,13 @@ async function revisions(
   return 0;
 }
 
-async function tools(io: Io, id?: string, op?: "confirm"): Promise<Exit> {
+const TOOLS_PAGE = 100;
+async function tools(
+  io: Io,
+  id?: string,
+  op?: "confirm",
+  after?: string,
+): Promise<Exit> {
   if (!id) {
     const rows = z
       .array(
@@ -417,7 +423,12 @@ async function tools(io: Io, id?: string, op?: "confirm"): Promise<Exit> {
           tools: z.int(),
         }),
       )
-      .parse(await io.call("GET", "/tools/reviews"));
+      .parse(
+        await io.call(
+          "GET",
+          `/tools/reviews?limit=${TOOLS_PAGE}${after ? `&after=${after}` : ""}`,
+        ),
+      );
     if (rows.length === 0) io.print("No tools need your review.");
     for (const r of rows)
       io.print(
@@ -425,6 +436,10 @@ async function tools(io: Io, id?: string, op?: "confirm"): Promise<Exit> {
       );
     if (rows.length > 0)
       io.print(`Read one with ${consentCommand("tools")} <id>.`);
+    if (rows.length === TOOLS_PAGE)
+      io.print(
+        `Showing ${TOOLS_PAGE}; there may be more: ${consentCommand("tools")} --after ${rows.at(-1)!.id}`,
+      );
     return 0;
   }
   const r = ToolReviewViewSchema.parse(
@@ -622,7 +637,7 @@ const USAGE = [
   `  ${consentCommand("kill-switch")} [status|on|off]`,
   `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
-  `  ${consentCommand("tools")} [<review id> [confirm]]`,
+  `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
   `  ${consentCommand("audit")}`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
   ...(inPackage
@@ -674,6 +689,8 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
         : undefined;
     case "tools":
       if (a === undefined) return (io) => tools(io);
+      if (a === "--after")
+        return isId(b) ? (io) => tools(io, undefined, undefined, b) : undefined;
       return isId(a) && (b === undefined || b === "confirm")
         ? (io) => tools(io, a, b)
         : undefined;

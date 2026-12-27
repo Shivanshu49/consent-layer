@@ -1119,11 +1119,11 @@ describe("consent:tools: the definitions that a tool server gives your agent", (
   });
 
   it("lists what waits, and says so when nothing does", async () => {
-    const none = fake({ "GET /tools/reviews": [] });
+    const none = fake({ "GET /tools/reviews?limit=100": [] });
     expect(await run(["tools"], none.io)).toBe(0);
     expect(none.lines).toEqual(["No tools need your review."]);
     const some = fake({
-      "GET /tools/reviews": [
+      "GET /tools/reviews?limit=100": [
         {
           id: REV,
           server: "mail\u001b[2J",
@@ -1184,6 +1184,8 @@ describe("consent:tools: the definitions that a tool server gives your agent", (
     for (const argv of [
       ["tools", "x"],
       ["tools", REV, "reject"],
+      ["tools", "--after"],
+      ["tools", "--after", "x"],
     ])
       expect(await run(argv, fake({}).io)).toBe(2);
   });

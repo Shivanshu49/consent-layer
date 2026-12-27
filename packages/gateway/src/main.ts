@@ -70,10 +70,7 @@ async function main() {
     stderrLog,
   );
   const gateway = await startGateway({
-    toolPins: await openToolPins(
-      join(config.state_dir, "tools.json"),
-      stderrLog,
-    ),
+    toolPins: await openToolPins(join(config.state_dir, "tools"), stderrLog),
     api: httpConsentApi({ url: config.api_url, secret }),
     buffer,
     // Persistent, so actions held before a restart still come back to this gateway and run.

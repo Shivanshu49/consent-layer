@@ -4,9 +4,10 @@ export const TERMINAL_FIELD_MAX = 200;
 
 /** CSI: ESC [ (or the 8-bit 0x9B), parameters, intermediates, one final byte (cursor moves, SGR). */
 const CSI = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
-/** OSC, DCS, SOS, PM, APC (7- or 8-bit) up to their terminator: titles, hyperlinks, clipboard. */
+/** OSC, DCS, SOS, PM, APC (7- or 8-bit) up to their terminator: titles, hyperlinks, clipboard.
+ * An 8-bit start inside one starts another, so that each character is read only once. */
 const STRING =
-  /(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)/g;
+  /(?:\u001b[\]PX^_]|[\u0090\u0098\u009d\u009e\u009f])[^\u0007\u001b\u009c\u0090\u0098\u009d\u009e\u009f]*(?:\u0007|\u001b\\|\u009c)/g;
 /** Any other escape: ESC, intermediates, a final byte (ESC 7 / ESC 8 save and restore the cursor). */
 const ESCAPE = /\u001b[ -/]*[0-~]/g;
 /** What is left: C0, DEL, C1, and the bidi controls (overrides, embeddings, isolates, marks). */
