@@ -13,8 +13,11 @@ import {
   type ReportRequest,
   type RevisionUpload,
   type RevisionView,
+  type ToolUpload,
+  type ToolUploadResponse,
   type WithdrawReason,
   RevisionViewSchema,
+  ToolUploadResponseSchema,
   signServiceToken,
 } from "@consent-layer/core";
 import type { z } from "zod";
@@ -46,6 +49,8 @@ export interface ConsentApi {
   replay(gatewayId: string, actions: OfflineAction[]): Promise<void>;
   /** The config file's policies and limits, as a revision for the approver to confirm. */
   uploadRevision(req: RevisionUpload): Promise<RevisionView>;
+  /** Every tool that one server offers now. The answer: which ones wait for the user's review. */
+  uploadTools(req: ToolUpload): Promise<ToolUploadResponse>;
   /** The rules in force (confirmed, tightened by the latest pending revision). */
   effectivePolicies(): Promise<EffectivePolicies>;
   /** True if the API (and its database) answer. Never throws. */
@@ -154,6 +159,11 @@ export function httpConsentApi({
       call("POST", "/policies/revisions", {
         body: req,
         schema: RevisionViewSchema,
+      }),
+    uploadTools: (req) =>
+      call("POST", "/tools/definitions", {
+        body: req,
+        schema: ToolUploadResponseSchema,
       }),
     effectivePolicies: () =>
       call("GET", "/policies/effective", { schema: EffectivePoliciesSchema }),

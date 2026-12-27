@@ -81,6 +81,7 @@ function setup() {
     claim,
     report,
     uploadRevision: upload,
+    uploadTools: vi.fn(),
     replay,
     withdraw: vi.fn(),
     cancelHeld: vi.fn(),

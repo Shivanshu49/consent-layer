@@ -16,6 +16,11 @@ export const ProposalRecordSchema = z.strictObject({
   tool: z.string().min(1).max(200),
   /** sha256 of the canonical params: the claimed params must be exactly these. */
   params_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** The tool's definition that the agent saw. Older records have none. */
+  tool_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   provenance: z.enum(PROVENANCES),
   provenance_detail: z.string().max(1000).optional(),
   status: z.enum(["staged", "pending_approval"]),

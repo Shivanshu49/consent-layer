@@ -17,12 +17,19 @@ import {
   type Provenance,
   type ReportRequest,
   type ResolvedManifest,
+  type ToolDefinition,
   DEFAULT_UNDO_WINDOW_SEC,
+  MAX_DEFINITION,
+  ToolDefinitionSchema,
   checksFor,
   decide,
+  heldDefinition,
   matchesAction,
   redactParams,
   resolveManifest,
+  scanTool,
+  toolHash,
+  toolMessage,
 } from "@consent-layer/core";
 import { Client, type Transport } from "@modelcontextprotocol/client";
 import {
@@ -51,12 +58,16 @@ import {
   USER_TURN_META_KEY,
   createProvenanceTracker,
 } from "./provenance.js";
+import { type ToolPins, openToolPins } from "./tool-pins.js";
 
 const VERSION = "0.0.0";
 export const TOOL_SEPARATOR = "__";
 /** Shown to the agent for anything but a read while the API is down. */
 export const API_UNREACHABLE =
   "Not run: Consent Layer API unreachable. Only read-only actions run until it is back.";
+/** A read of a tool that is new or changed, while nobody can be asked. */
+export const TOOL_NOT_REVIEWED =
+  "Not run: Consent Layer API unreachable, and the user has not reviewed this tool.";
 /** Offline reads stop rather than run unrecorded. */
 export const OFFLINE_LOG_FULL =
   "Not run: Consent Layer API unreachable, and the offline log is full. Nothing runs until the API is back.";
@@ -98,6 +109,8 @@ export interface GatewayOptions {
   buffer?: OfflineBuffer;
   /** What this gateway proposed and the API holds: only these may run. Default: in memory. */
   proposals?: ProposalStore;
+  /** Which tool definitions the user knows, for when the API is down. Default: in memory. */
+  toolPins?: ToolPins;
   manifests?: ReadonlyMap<string, Manifest>;
   /** Which of `manifests` are ours, not the user's: a server may raise the risk of these. */
   bundled?: ReadonlySet<string>;
@@ -153,6 +166,10 @@ interface ProxiedTool {
   tool: Tool;
   manifest: Manifest;
   source: ResolvedManifest["source"];
+  /** What the user knows, or not: any change of the definition changes it. */
+  hash: string;
+  /** The user has to review this definition: the agent does not see it, and calls wait. */
+  held: boolean;
 }
 
 // Some MCP clients and model APIs reject other tool names.
@@ -178,16 +195,9 @@ function agentName(envelope: unknown, legacyClientInfo: unknown): string {
   return parsed.success ? parsed.data.name : "unknown";
 }
 
-async function listAllTools(client: Client): Promise<Tool[]> {
-  const tools: Tool[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await client.listTools(cursor ? { cursor } : undefined);
-    tools.push(...page.tools);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return tools;
-}
+/** Every page (the SDK stops at 64). `refresh`: ask the server again, not the SDK's cache. */
+const listAllTools = async (client: Client): Promise<Tool[]> =>
+  (await client.listTools(undefined, { cacheMode: "refresh" })).tools;
 
 const textResult = (text: string, isError = false): CallToolResult => ({
   content: [{ type: "text", text }],
@@ -223,6 +233,7 @@ export async function startGateway({
   api,
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
+  toolPins,
   manifests = new Map(),
   bundled = new Set(),
   aliases = {},
@@ -249,38 +260,96 @@ export async function startGateway({
       throw new Error(`Alias "${from}" -> "${to}": no local manifest "${to}"`);
   }
 
+  const pins = toolPins ?? (await openToolPins());
   const tools = new Map<string, ProxiedTool>();
+  /** Counts the lists read from each server: an API answer about an older one is ignored. */
+  const lists = new Map<string, number>();
+  const toolsOf = (server: string) =>
+    [...tools.values()].filter((t) => t.server === server);
+
+  /** Reads a server's tools and replaces the ones it had. */
+  const loadTools = async (name: string, client: Client) => {
+    const listed = await listAllTools(client);
+    const known = pins.get(name);
+    const now = new Map<string, ProxiedTool>();
+    for (const tool of listed) {
+      const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
+      const key = `${name}.${tool.name}`;
+      let definition: ToolDefinition;
+      let hash: string;
+      try {
+        definition = ToolDefinitionSchema.parse(tool);
+        if (toolMessage(definition).length > MAX_DEFINITION)
+          throw new Error("its definition is too long");
+        hash = toolHash(definition);
+      } catch (err) {
+        // Nobody could review it, so no agent gets it.
+        log({
+          event: "tool_refused",
+          level: "warn",
+          server: name,
+          tool: String(tool.name).slice(0, 200),
+          error: errorMessage(err),
+        });
+        continue;
+      }
+      const { manifest, source } = resolveManifest(
+        {
+          server: name,
+          name: tool.name,
+          annotations: tool.annotations,
+          _meta: tool._meta,
+        },
+        manifests.get(aliases[key] ?? key),
+        bundled.has(aliases[key] ?? key),
+      );
+      now.set(exposed, {
+        server: name,
+        client,
+        tool,
+        manifest,
+        source,
+        hash,
+        // Until the API answers: what it said last, or for a new server only what looks bad.
+        held: known
+          ? known[tool.name] !== hash
+          : scanTool(definition).length > 0,
+      });
+      if (!PORTABLE_TOOL_NAME.test(exposed))
+        log({
+          event: "tool_name_warning",
+          tool: exposed,
+          expected: PORTABLE_TOOL_NAME.source,
+        });
+    }
+    for (const [exposed, { server }] of tools)
+      if (server === name) tools.delete(exposed);
+    for (const [exposed, tool] of now) tools.set(exposed, tool);
+    lists.set(name, (lists.get(name) ?? 0) + 1);
+  };
+
   const clients: Client[] = [];
+  /** Servers whose list changed while the gateway starts; read again once it has. */
+  let onListChanged = (name: string, client: Client) => {
+    early.set(name, client);
+  };
+  const early = new Map<string, Client>();
   await Promise.all(
     upstreams.map(async ({ name, transport }) => {
-      const client = new Client({
-        name: "consent-layer-gateway",
-        version: VERSION,
-      });
+      const client: Client = new Client(
+        { name: "consent-layer-gateway", version: VERSION },
+        {
+          listChanged: {
+            tools: {
+              autoRefresh: false,
+              onChanged: () => onListChanged(name, client),
+            },
+          },
+        },
+      );
       try {
         await client.connect(transport);
-        for (const tool of await listAllTools(client)) {
-          const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
-          const key = `${name}.${tool.name}`;
-          const { manifest, source } = resolveManifest(
-            {
-              server: name,
-              name: tool.name,
-              annotations: tool.annotations,
-              _meta: tool._meta,
-            },
-            manifests.get(aliases[key] ?? key),
-            bundled.has(aliases[key] ?? key),
-          );
-          tools.set(exposed, { server: name, client, tool, manifest, source });
-          if (!PORTABLE_TOOL_NAME.test(exposed)) {
-            log({
-              event: "tool_name_warning",
-              tool: exposed,
-              expected: PORTABLE_TOOL_NAME.source,
-            });
-          }
-        }
+        await loadTools(name, client);
         clients.push(client);
       } catch (err) {
         // One broken upstream must not take the others down; its tools are simply not offered.
@@ -293,7 +362,7 @@ export async function startGateway({
       }
     }),
   );
-  const servers = [...new Set([...tools.values()].map((t) => t.server))];
+  const servers = [...lists.keys()];
   const tracker = createProvenanceTracker(provenance);
 
   // --- connection to the API --------------------------------------------------------------------
@@ -333,6 +402,62 @@ export async function startGateway({
           }
         : {}),
     });
+  };
+
+  /** The review that waits for each server, as last logged. */
+  const reviews = new Map<string, string | null>();
+  /** Tells the API what a server offers now, and learns which tools wait for the user. */
+  const syncTools = async (name: string) => {
+    const list = lists.get(name);
+    const offered = toolsOf(name);
+    let answer;
+    try {
+      answer = await api.uploadTools({
+        gateway_id: gatewayId,
+        server: name,
+        tools: offered.map((t) => ToolDefinitionSchema.parse(t.tool)),
+      });
+    } catch (err) {
+      // Refused: the API holds every call of a definition that it does not know.
+      if (!(err instanceof ApiRejectedError)) throw err;
+      log({
+        event: "tools_refused",
+        level: "error",
+        server: name,
+        error: errorMessage(err),
+      });
+      return;
+    }
+    // The list was read again meanwhile: that one gets its own answer.
+    if (lists.get(name) !== list) return;
+    const held = new Set(answer.held);
+    if (answer.review && answer.review !== reviews.get(name))
+      log({
+        event: "tools_held",
+        level: "warn",
+        server: name,
+        review: answer.review,
+        tools: held.size,
+        message:
+          "New or changed tool descriptions wait for the user's review. Until then each call of these tools waits for approval.",
+      });
+    reviews.set(name, answer.review);
+    for (const t of offered) t.held = held.has(t.tool.name);
+    await pins
+      .set(
+        name,
+        Object.fromEntries(
+          offered.filter((t) => !t.held).map((t) => [t.tool.name, t.hash]),
+        ),
+      )
+      .catch((err: unknown) =>
+        log({
+          event: "tool_pins_not_saved",
+          level: "error",
+          error: errorMessage(err),
+        }),
+      );
+    announce();
   };
   /** Proposals sent whose answer is not recorded yet: a claim for one waits for it. */
   const inflight = new Map<string, Promise<unknown>>();
@@ -386,6 +511,7 @@ export async function startGateway({
   /** Kill switch first, then the offline backlog, all before anything can be claimed. */
   const syncWithApi = async () => {
     await syncPolicies();
+    await Promise.all(servers.map(syncTools));
     if (cancelHeldPending) {
       const res = await api.cancelHeld();
       cancelHeldPending = false;
@@ -561,6 +687,9 @@ export async function startGateway({
       `${claimed.server}${TOOL_SEPARATOR}${claimed.tool}`,
     );
     if (!proxied) return refuse("tool not available on this gateway");
+    // You approved a call of the tool as it was then.
+    if (record.tool_hash && record.tool_hash !== proxied.hash)
+      return refuse("the tool's definition changed while the action waited");
     // The rules now: the API's effective ones (read fresh; the last copy if that fails; none, no
     // run), plus this gateway's own deny policies and protected paths (a path may have become a
     // symlink to .env meanwhile). Delays come only from the effective rules. Limits are the API's.
@@ -633,6 +762,7 @@ export async function startGateway({
     });
   };
 
+  let toolsAsked = Date.now();
   const claimLoop = async () => {
     const stop = new AbortController();
     stopClaiming = stop;
@@ -657,6 +787,14 @@ export async function startGateway({
       }
       apiKillSwitch = res.kill_switch;
       for (const action of res.actions) await executeClaimed(action);
+      // Did the user confirm the tools that wait? At most once in a poll's time.
+      if (Date.now() - toolsAsked >= claimWaitMs) {
+        toolsAsked = Date.now();
+        const waiting = servers.filter((s) => toolsOf(s).some((t) => t.held));
+        await Promise.all(waiting.map(syncTools)).catch((err: unknown) =>
+          log({ event: "api_sync_failed", error: errorMessage(err) }),
+        );
+      }
       // The API answers at once while its own kill switch is on: poll gently instead.
       if (res.kill_switch)
         await sleep(Math.min(claimWaitMs, 5000), undefined, {
@@ -680,18 +818,81 @@ export async function startGateway({
 
   const server = new Server(
     { name: "consent-layer", version: VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: { listChanged: true } } },
   );
 
   // outputSchema is dropped: a held or denied result carries no structuredContent, which clients
   // would reject for a tool that declares one. Upstream structuredContent still passes through.
-  server.setRequestHandler("tools/list", () => ({
-    tools: [...tools].map(([name, { tool }]) => {
+  const exposedTools = (): Tool[] =>
+    [...tools].map(([name, { tool, held }]) => {
+      if (held) return heldDefinition(tool, name);
       const exposed: Tool = { ...tool, name };
       delete exposed.outputSchema;
       return exposed;
-    }),
-  }));
+    });
+  server.setRequestHandler("tools/list", () => ({ tools: exposedTools() }));
+
+  /** Tells the client that its list of tools is old, if it is. */
+  let announced = JSON.stringify(exposedTools());
+  function announce() {
+    const now = JSON.stringify(exposedTools());
+    if (now === announced) return;
+    announced = now;
+    // Not connected yet: the client reads the list later anyway.
+    server.sendToolListChanged().catch(() => undefined);
+  }
+
+  const reading = new Map<string, "once" | "again">();
+  /** When each server's list was read again, in the last ten minutes. */
+  const reads = new Map<string, number[]>();
+  /**
+   * A server says that its tools changed. One read at a time, and one more if it says so again,
+   * each time after a longer wait: a server must not keep the gateway and the audit log busy.
+   */
+  onListChanged = (name, client) => {
+    if (closing.signal.aborted) return;
+    if (reading.has(name)) {
+      reading.set(name, "again");
+      return;
+    }
+    reading.set(name, "once");
+    void (async () => {
+      const recent = (reads.get(name) ?? []).filter(
+        (at) => Date.now() - at < 600_000,
+      );
+      reads.set(name, [...recent, Date.now()]);
+      if (recent.length > 0)
+        await sleep(Math.min(60_000, 250 * 2 ** recent.length), undefined, {
+          signal: closing.signal,
+        }).catch(() => undefined);
+      if (closing.signal.aborted) return;
+      reading.set(name, "once");
+      try {
+        await loadTools(name, client);
+        log({
+          event: "tools_changed",
+          server: name,
+          tools: toolsOf(name).length,
+        });
+        announce();
+        if (online) await syncTools(name);
+      } catch (err) {
+        // The old list stays.
+        if (err instanceof ApiUnreachableError) markDown(err);
+        else
+          log({
+            event: "upstream_error",
+            server: name,
+            error: errorMessage(err),
+          });
+      }
+      const again = reading.get(name) === "again";
+      reading.delete(name);
+      if (again) onListChanged(name, client);
+    })();
+  };
+  for (const [name, client] of early)
+    if (servers.includes(name)) onListChanged(name, client);
 
   server.setRequestHandler("tools/call", async (request, ctx) => {
     const { name, arguments: args } = request.params;
@@ -819,6 +1020,7 @@ export async function startGateway({
             server: proxied.server,
             tool: proxied.tool.name,
             params_sha256: hashParams(params),
+            tool_hash: proxied.hash,
             provenance: origin.provenance,
             ...(origin.detail
               ? { provenance_detail: origin.detail.slice(0, 1000) }
@@ -948,8 +1150,9 @@ export async function startGateway({
       const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
         matchesAction(l.action, manifest.action),
       );
-      const runs =
+      const read =
         local.decision === "ALLOW" && manifest.risk === 0 && !limited;
+      const runs = read && !proxied.held;
       const decision =
         local.decision === "DENY" || runs
           ? local
@@ -988,7 +1191,7 @@ export async function startGateway({
             kind: "action",
           });
         return decision.rule_id === "api_unreachable"
-          ? textResult(API_UNREACHABLE, true)
+          ? textResult(read ? TOOL_NOT_REVIEWED : API_UNREACHABLE, true)
           : blocked(decision.reason);
       }
       // Room for its record first (sized for the longest error): no record, no run.
@@ -1031,6 +1234,7 @@ export async function startGateway({
       manifest,
       manifest_source: source,
       params,
+      tool_hash: proxied.hash,
       provenance: origin.provenance,
       ...(origin.detail
         ? { provenance_detail: origin.detail.slice(0, 1000) }
