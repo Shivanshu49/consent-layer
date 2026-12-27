@@ -81,9 +81,13 @@ const count = (n: number, one: string, many = `${one}s`) =>
   Number.isNaN(n) ? many : `${n} ${n === 1 ? one : many}`;
 function lengthOf(value: unknown): number {
   if (Array.isArray(value)) return value.length;
-  // `{ "a.ts": {…}, "b.ts": {…} }` is a list too; `{ filename: "a.pdf" }` is one file.
+  // `{ filename: "a.pdf" }` is one file; `{ "a.ts": …, "b.ts": … }` is a list too.
   if (isRecord(value))
-    return Object.values(value).every(isRecord) ? Object.keys(value).length : 1;
+    return ["filename", "name", "path", "content", "fileUrl"].some((key) =>
+      Object.hasOwn(value, key),
+    )
+      ? 1
+      : Object.keys(value).length;
   if (typeof value === "string" && /[,;\n]/.test(value)) return Number.NaN;
   return value ? 1 : 0;
 }
@@ -120,7 +124,7 @@ export const sendsDraft = (
   tool: string,
   params: Record<string, unknown>,
 ) =>
-  server !== "slack" &&
+  !tokenize(`${server} ${tool}`).includes("slack") &&
   tokenize(tool).includes("send") &&
   has(params, /^draftid$/);
 
@@ -161,13 +165,16 @@ export function summarize({
     (n, v) => n + lengthOf(v),
     0,
   );
-  // A reply goes to the people in the original message, unless the call replaces them.
+  // A reply goes to the people in the original message, unless the call replaces them. Only the
+  // exact names count here: a server ignores any other, and the line would miss someone.
+  const replaces = (name: "to" | "cc") =>
+    Object.hasOwn(params, name) &&
+    recipientsOf({ to: params[name] }).addresses.length > 0;
   const all = words.includes("all") || has(params, /^replyall$/);
   const original =
     words.includes("reply") &&
     has(params, /^messageid$/) &&
-    (!has(params, /^to(recipients)?$/) ||
-      (all && !has(params, /^cc(recipients)?$/)));
+    !(replaces("to") && (!all || replaces("cc")));
 
   let line = "";
   if (attachments !== 0)
@@ -185,6 +192,8 @@ export function summarize({
     who.push(`${count(unread, "recipient")} that Consent Layer can't read`);
   if (more) who.push("more recipients than Consent Layer can read");
   if (original) who.push("whoever the original message names");
+  if (who.length && has(params, /^eventid$/))
+    who.push("the guests that the event already has");
   if (who.length)
     line += ` to ${[who.slice(0, -1).join(", "), who.at(-1)].filter(Boolean).join(" and ")}`;
   if (files !== 0) line += `: ${count(files, "file")}`;

@@ -244,13 +244,21 @@ describe("resolveManifest trust levels", () => {
   });
 
   it("lets the server raise the risk of a bundled manifest, never lower it", () => {
-    const bundled = (risk: 0 | 2 | 3, extra: object) =>
+    const bundled = (risk: 0 | 1 | 2 | 3, extra: object) =>
       resolveManifest(tool(extra), { ...(base as Manifest), risk }, true);
     const claims = (risk: number) => embedding({ ...base, risk });
     expect(bundled(0, destructive).manifest.risk).toBe(3);
     expect(bundled(0, claims(3)).manifest.risk).toBe(3);
     expect(bundled(2, claims(3)).manifest.risk).toBe(3);
     expect(bundled(3, claims(0)).manifest.risk).toBe(3);
+    expect(
+      bundled(0, embedding({ ...base, risk: 0, action: "gmail.run_command" }))
+        .manifest.risk,
+    ).toBe(3);
+    const writes = { annotations: { readOnlyHint: false } };
+    expect(bundled(0, writes).manifest.risk).toBe(2);
+    // The official filesystem server says so about `create_directory`.
+    expect(bundled(1, writes).manifest.risk).toBe(1);
     // The official filesystem server gives the hint to every write.
     expect(bundled(2, destructive).manifest.risk).toBe(2);
     expect(bundled(0, claims(0))).toEqual({

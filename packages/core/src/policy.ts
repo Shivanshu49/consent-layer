@@ -117,12 +117,16 @@ const param = (params: Record<string, unknown>, name: string) =>
   Object.hasOwn(params, name) ? params[name] : undefined;
 
 const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+/** Combining marks, and the two letters that NFKC turns into one. No real text has 30 in a row. */
+const MARKS = "[\\p{M}\\uFF9E\\uFF9F]{30}";
+const LONG_RUN = new RegExp(MARKS, "u");
+const LONG_RUNS = new RegExp(MARKS, "gu");
 /**
  * NFKC in linear time. Sorting one long run of combining marks takes quadratic time, so a run is
  * cut every 30 marks with U+034F, as Unicode's Stream-Safe Text Process does (UAX #15).
  */
 export const nfkc = (text: string) =>
-  text.replace(/\p{M}{30}/gu, "$&\u034F").normalize("NFKC");
+  text.replace(LONG_RUNS, "$&\u034F").normalize("NFKC");
 const clean = (text: string) => nfkc(text).replace(ZERO_WIDTH, "").trim();
 const SEPARATOR = /[,;\n\r]/;
 
@@ -206,8 +210,12 @@ function addressLeaves(value: unknown, depth = 0): string[] {
   return Object.values(value).flatMap((item) => addressLeaves(item, depth + 1));
 }
 
-const textValues = (text: string) =>
-  splitList(text).map(normalizeText).filter(Boolean);
+/** A cut run is not the text that was sent, so such a value counts as one that nobody can read. */
+const UNREADABLE = {};
+const textValues = (text: string): unknown[] =>
+  splitList(text)
+    .map((item) => (LONG_RUN.test(item) ? UNREADABLE : normalizeText(item)))
+    .filter(Boolean);
 
 /**
  * The values of a param for text matching and item counts: array items and list strings,

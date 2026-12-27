@@ -403,6 +403,33 @@ const cases: Case[] = [
     "ASK",
     "needs_review",
   ],
+  ...(
+    [
+      ["deny", "contains", "caf\u00e9", "", "needs_review"],
+      ["deny", "not_starts_with", "cafe", "", "needs_review"],
+      ["delay", "not_contains", "caf\u00e9", "", "needs_review"],
+      ["deny", "ends_with", "@evil.com", "x@evil.com", "policy:p"],
+    ] as const
+  ).map(([effect, op, value, also, rule]): Case => {
+    // 30 accents in a row: what they hide cannot be compared, so it never counts as harmless.
+    const to = `cafe${"\u0316".repeat(30)}\u0301,${also}`;
+    return [
+      `${effect} ${op} on a text with a long run of accents`,
+      send({ to }),
+      {
+        policies: [
+          policy({
+            id: "p",
+            effect,
+            action: "gmail.*",
+            when: [{ param: "to", op, value }],
+          }),
+        ],
+      },
+      also ? "DENY" : "ASK",
+      rule,
+    ];
+  }),
   [
     "items limit exceeded across params",
     send({ to: ["a@x.com", "b@x.com"], cc: "c@x.com, d@x.com" }),

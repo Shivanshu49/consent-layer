@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { valuesOf } from "./policy.js";
+import { parseAmount, valuesOf } from "./policy.js";
 import { recipientsOf, summarize } from "./summary.js";
 
 const line = (
@@ -90,7 +90,15 @@ describe("summarize: one line from the params, never from the agent's words", ()
     expect(reply({ cc })).toBe(
       "Reply to 1 address and whoever the original message names",
     );
-    expect(reply({ to: [], cc })).toBe(reply({ cc }));
+    // A `to` that the server does not know, or an empty one, replaces nobody.
+    for (const other of [
+      { to: [] },
+      { to: [""] },
+      { To: cc },
+      { x: { to: cc } },
+      { toRecipients: cc },
+    ])
+      expect(reply({ cc, ...other })).toBe(reply({ cc }));
     expect(reply({ to: cc })).toBe("Reply to 1 address");
     expect(reply({ to: cc, replyAll: true })).toBe(reply({ cc }));
     expect(reply({ to: cc, cc, replyAll: true })).toBe("Reply to 1 address");
@@ -111,6 +119,17 @@ describe("summarize: one line from the params, never from the agent's words", ()
         { server: "calendar", tool: "create_event" },
       ),
     ).toBe("Create event to 3 addresses (2 outside your domain)");
+    expect(
+      line(
+        {
+          eventId: "e1",
+          addedAttendees: [{ email: "bob@mycompany.com" }],
+        },
+        { server: "calendar", tool: "update_event" },
+      ),
+    ).toBe(
+      "Update event to 1 address and the guests that the event already has",
+    );
   });
 
   it("counts files, and the type only if all have the same one", () => {
@@ -121,9 +140,13 @@ describe("summarize: one line from the params, never from the agent's words", ()
       ),
     ).toBe("Push files: 2 files");
     // A list can also be an object or one text.
-    expect(
-      line({ files: { "a.ts": {}, "b.ts": {} } }, { tool: "create_gist" }),
-    ).toBe("Create gist: 2 files");
+    for (const files of [
+      { "a.ts": {}, "b.ts": {} },
+      { "a.ts": "x", "b.ts": "y" },
+    ])
+      expect(line({ files }, { tool: "create_gist" })).toBe(
+        "Create gist: 2 files",
+      );
     expect(line({ attachments: "a.pdf,b.pdf", to: "b@mycompany.com" })).toBe(
       "Send message with attachments to 1 address",
     );
@@ -154,12 +177,13 @@ describe("summarize: one line from the params, never from the agent's words", ()
     );
     expect(line({ draftId: "r1" }, { tool: "get_draft" })).toBe(null);
     // Slack sends the message in the call, then deletes the draft.
-    expect(
-      line(
-        { channel_id: "C1", message: "Hi", draft_id: "D1" },
-        { server: "slack", tool: "slack_send_message" },
-      ),
-    ).toBe(null);
+    for (const server of ["slack", "claude_ai_Slack"])
+      expect(
+        line(
+          { channel_id: "C1", message: "Hi", draft_id: "D1" },
+          { server, tool: "slack_send_message" },
+        ),
+      ).toBe(null);
   });
 
   it("is null when there is nothing to add to the action's name", () => {
@@ -193,6 +217,8 @@ it("reads long recipient texts in linear time: an agent chooses them, and the AP
   valuesOf("a" + " ".repeat(n) + "b@c");
   valuesOf("<" + "@a".repeat(n / 2) + "<");
   valuesOf("a@" + "\u0301\u0316".repeat(n / 2));
+  valuesOf("\uFF9E\u0301".repeat(n / 2));
+  parseAmount("\uFF9E\u0301".repeat(n / 2));
   // The old, quadratic readers took more than a minute here.
   expect(performance.now() - start).toBeLessThan(3000);
 });

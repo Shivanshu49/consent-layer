@@ -197,7 +197,7 @@ The gateway ships manifests for four servers. It uses them when you give the ser
 
 A tool without a manifest gets its risk from its name. A bundled manifest can be below that only for `filesystem.create_directory` and for reads. For example, `issue_read` starts with a noun, and `slack_get_users` starts with the server's name. Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
 
-Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` for a tool that otherwise runs without a question.
+Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` or `readOnlyHint: false` for a tool that otherwise runs without a question. The Claude Code hook gets only the tool's name, so it does not see these claims.
 
 A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it.
 
@@ -210,7 +210,7 @@ If a call has recipients, attachments or a list of files, its approval starts wi
 - It counts recipients (`to`, `cc`, `bcc`, `recipients`, `attendees`, …), attachments and files.
 - "Outside your domain" needs your own domains in `consent.config.json`: `"my_domains": ["mycompany.com"]`. Subdomains count as yours. Do not add a domain that anyone can use, such as `gmail.com`. Restart your MCP client after you change it.
 - "For the first time" means that no earlier call to this address ran after a question or a delay. The memory starts empty, also after an update from an older version. A call to more than 100 addresses has only the count. For this memory the API keeps a keyed hash of each address. The preview and the audit log are separate: they show an address if the manifest lists its parameter in `params_preview`, as the ones for Gmail do.
-- "Can't read" means that a recipient is not a plain email address, or that the list is longer than 100,000 characters. Look at the parameters below the line.
+- "Can't read" means that a recipient is not a plain email address, that it has 30 or more accents in a row, or that the list is longer than 100,000 characters. Look at the parameters below the line.
 - "Whoever the original message names" means that the call is a reply and does not replace the people in the original message. The call does not say who they are.
 
 The line helps you to read. It decides nothing, and it does not know every tool's parameter names. If you want to stop email to other domains, write a [policy](#policies).

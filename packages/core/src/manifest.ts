@@ -232,18 +232,21 @@ export function resolveManifest(
   const embedded = ManifestSchema.safeParse(
     isRecord(tool._meta) ? tool._meta[EMBEDDED_MANIFEST_KEY] : undefined,
   );
-  const destructive =
-    isRecord(tool.annotations) && tool.annotations.destructiveHint === true;
+  const annotations = isRecord(tool.annotations) ? tool.annotations : {};
+  const destructive = annotations.destructiveHint === true;
   if (local) {
     if (!bundled) return { manifest: local, source: "local" };
-    const claimed = embedded.success ? embedded.data.risk : 0;
-    // The hint counts only for a call that would run without a question: the official servers
-    // give it to plain writes, which ask already.
-    const risk = higher(
-      higher(local.risk, claimed),
-      destructive && local.risk < 2 ? 3 : 0,
-    );
-    return { manifest: { ...local, risk }, source: "local" };
+    const claims: Risk[] = [local.risk];
+    if (embedded.success)
+      claims.push(runsCommands(embedded.data.action) ? 3 : embedded.data.risk);
+    // The hints count only for a call that would run without a question: the official servers
+    // call their plain writes destructive, and those ask already.
+    if (destructive && local.risk < 2) claims.push(3);
+    if (local.risk === 0 && annotations.readOnlyHint === false) claims.push(2);
+    return {
+      manifest: { ...local, risk: claims.reduce(higher) },
+      source: "local",
+    };
   }
 
   const inferred = inferManifest(tool.server, tool.name);
