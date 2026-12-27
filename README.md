@@ -87,6 +87,7 @@ The API applies your [rules and limits](./docs/policies.md#how-a-decision-is-mad
 | DENY | The tool cannot run. | Read a protected `.env` file. |
 
 - [Provenance tracking](./docs/provenance.md) finds calls that use information from tool results.
+- A [new or changed tool description](./docs/policies.md#tool-definitions) waits for your review. Until then, your agent does not see it.
 - [Limits](./docs/policies.md#limits) can restrict the number of emails, the total spend or the number of recipients.
 - The approval view shows the whole request and the reason. Review it in your terminal or on a [paired phone](./docs/phone.md).
 - The timeline shows the history of each agent. You can cancel a delayed action before it runs, and verify the audit log.

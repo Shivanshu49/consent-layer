@@ -20,6 +20,7 @@ import { httpConsentApi } from "./api-client.js";
 import { type Upstream, startGateway, stderrLog } from "./gateway.js";
 import { openOfflineBuffer } from "./offline-buffer.js";
 import { loadGatewayId, openProposalStore } from "./proposal-store.js";
+import { openToolPins } from "./tool-pins.js";
 
 function upstream(server: ServerConfig, cwd: string): Upstream {
   // Credential files are read now: a missing or readable-by-others one stops the start.
@@ -69,6 +70,7 @@ async function main() {
     stderrLog,
   );
   const gateway = await startGateway({
+    toolPins: await openToolPins(join(config.state_dir, "tools"), stderrLog),
     api: httpConsentApi({ url: config.api_url, secret }),
     buffer,
     // Persistent, so actions held before a restart still come back to this gateway and run.

@@ -9,9 +9,13 @@ import {
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
+  type ToolUpload,
+  ToolUploadSchema,
   type WithdrawReason,
   canonicalJson,
   decide,
+  scanTool,
+  toolHash,
   withGatewayHold,
   effectivePolicySet,
   policySetHash,
@@ -55,7 +59,11 @@ export function fakeApi() {
     cancelHeld: 0,
     replayed: [] as OfflineAction[],
     uploads: [] as RevisionUpload[],
+    toolUploads: [] as ToolUpload[],
   };
+  /** Known definitions by server ("name hash"), and the ones that wait, as in tools.service.ts. */
+  const pins = new Map<string, Set<string>>();
+  const waiting = new Map<string, { id: string; pins: string[] }>();
   /** Policy revisions: by default every upload is confirmed at once (as if the user had). */
   const revisions: { confirmed?: PolicySet; pending?: PolicySet } = {};
   const rules = () =>
@@ -65,6 +73,9 @@ export function fakeApi() {
     );
   const state = {
     down: false,
+    /** Every list of tools gets a 4xx, or a 5xx while the API is up. */
+    refuseTools: false,
+    failTools: false,
     killSwitch: false,
     /** Record the next proposal, then fail as if the reply was lost. */
     loseNextReply: false,
@@ -146,7 +157,11 @@ export function fakeApi() {
             history,
           },
         ),
-        req.hold_for_review,
+        req.hold_for_review ??
+          (req.tool_hash &&
+          !pins.get(req.server)?.has(`${req.tool} ${req.tool_hash}`)
+            ? "You have not reviewed this tool."
+            : undefined),
       );
       if (state.decideNext) {
         decision.decision = state.decideNext;
@@ -250,6 +265,31 @@ export function fakeApi() {
         ...set,
       });
     },
+    uploadTools(req) {
+      check();
+      calls.toolUploads.push(req);
+      if (state.failTools) throw new ApiUnreachableError("HTTP 503");
+      const { error } = ToolUploadSchema.safeParse(req);
+      if (error || state.refuseTools)
+        throw new ApiRejectedError(400, "refused");
+      const first = !pins.has(req.server);
+      const known = pins.get(req.server) ?? new Set();
+      pins.set(req.server, known);
+      const unknown = req.tools.filter(
+        (t) => !known.has(`${t.name} ${toolHash(t)}`),
+      );
+      const held = unknown.filter((t) => !first || scanTool(t).length > 0);
+      for (const t of unknown)
+        if (!held.includes(t)) known.add(`${t.name} ${toolHash(t)}`);
+      const own = held.map((t) => `${t.name} ${toolHash(t)}`);
+      const same = waiting.get(req.server);
+      const id = same?.pins.join() === own.join() ? same.id : ulid();
+      waiting.set(req.server, { id, pins: own });
+      return Promise.resolve({
+        review: held.length > 0 ? id : null,
+        held: held.map((t) => t.name),
+      });
+    },
     effectivePolicies() {
       check();
       if (state.failEffective) throw new ApiUnreachableError("effective lost");
@@ -272,6 +312,11 @@ export function fakeApi() {
       if (rows.get(id)?.status !== "pending_approval")
         throw new Error(`cannot approve ${id}`);
       release(id, "approval");
+    },
+    /** The approver confirms the tool definitions that wait. */
+    confirmTools(server: string) {
+      for (const pin of waiting.get(server)?.pins ?? [])
+        pins.get(server)?.add(pin);
     },
     /** The approver confirms the pending revision. */
     confirmPending() {

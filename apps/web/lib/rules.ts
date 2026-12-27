@@ -4,6 +4,10 @@ import {
   policyMessage,
   reviewLines,
 } from "@consent-layer/core/policy-review";
+import {
+  describeToolReview,
+  toolReviewMessage,
+} from "@consent-layer/core/tool-review";
 import * as z from "zod/mini";
 import { ApiError, api } from "./api";
 import { sha256hex } from "./device";
@@ -17,6 +21,8 @@ const Gateway = z.object({
   first_seen_at: DateTime,
   last_seen_at: DateTime,
 });
+const ToolReview = z.object({ ...Pending.shape, server: z.string() });
+export type ToolReview = z.infer<typeof ToolReview>;
 export type Pending = z.infer<typeof Pending>;
 export type Gateway = z.infer<typeof Gateway>;
 
@@ -79,9 +85,18 @@ const Revision = z.object({
 });
 
 export const PAGE_SIZE = 20;
-export type Section = "Revisions" | "Gateways";
-export function readPage(section: Section, after?: string) {
+export type Section = "Revisions" | "Gateways" | "Tools";
+export function readPage(
+  section: Section,
+  after?: string,
+): Promise<(Pending | Gateway | ToolReview)[]> {
   const page = `limit=${PAGE_SIZE}${after ? `&after=${after}` : ""}`;
+  if (section === "Tools")
+    return api(
+      "GET",
+      `/tools/reviews?${page}`,
+      z.array(ToolReview).check(z.maxLength(PAGE_SIZE)),
+    );
   return section === "Revisions"
     ? api(
         "GET",
@@ -129,6 +144,37 @@ export async function readRevision(selected: Pending) {
     against,
     hash: row.content_hash,
   };
+}
+
+const Definition = z.looseObject({ name: z.string() });
+const ToolReviewShown = z.object({
+  ...ToolReview.shape,
+  content_hash: z.string(),
+  tools: z.array(
+    z.strictObject({
+      definition: Definition,
+      previous: z.nullable(Definition),
+    }),
+  ),
+});
+/** The definitions as the terminal shows them, and the hash of exactly what is shown. */
+export async function readTools(selected: ToolReview) {
+  const row = await api(
+    "GET",
+    `/tools/reviews/${selected.id}`,
+    ToolReviewShown,
+  );
+  const hash = await sha256hex(toolReviewMessage(row));
+  if (
+    row.id !== selected.id ||
+    row.server !== selected.server ||
+    hash !== row.content_hash
+  )
+    throw new ApiError(
+      409,
+      "The tools changed. Reload the list and review them again.",
+    );
+  return { tools: describeToolReview(row), hash };
 }
 
 export const reviewGateway = (g: Gateway) => sha256hex(gatewayMessage(g));

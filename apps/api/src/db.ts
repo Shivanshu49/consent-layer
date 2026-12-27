@@ -18,9 +18,11 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { SASLPREP_ONLY, scramVerifier } from "./scram.js";
@@ -135,6 +137,44 @@ export const gateways = pgTable("gateways", {
   firstSeenAt: instant().notNull(),
   lastSeenAt: instant().notNull(),
 });
+
+/**
+ * The tool definitions that you know, by their hash: from a server's first use, or confirmed. A
+ * call with any other definition waits. JSON as text: a definition can hold a NUL, jsonb cannot.
+ */
+export const toolPins = pgTable(
+  "tool_pins",
+  {
+    server: text().notNull(),
+    tool: text().notNull(),
+    hash: text().notNull(),
+    definition: text().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.server, t.tool, t.hash] })],
+);
+
+/** Every server that ever sent a list, also an empty one: only its first list is trusted. */
+export const toolServers = pgTable("tool_servers", {
+  server: text().primaryKey(),
+  createdAt: instant().notNull(),
+});
+
+/** New and changed definitions that wait for you: one row for each gateway and server. */
+export const toolReviews = pgTable(
+  "tool_reviews",
+  {
+    id: text().primaryKey(),
+    gateway: text().notNull(),
+    server: text().notNull(),
+    /** JSON of a ToolReviewContent's `tools`. */
+    tools: text().notNull(),
+    count: smallint().notNull(),
+    contentHash: text().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [uniqueIndex("tool_reviews_gateway_idx").on(t.gateway, t.server)],
+);
 
 export const auditActor = pgEnum("audit_actor", ["agent", "user", "system"]);
 
@@ -434,7 +474,11 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews to ${r}`,
+  );
+  // Nothing deletes these: without them, a server's next list would count as its first.
+  await db.execute(
+    sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
     sql`grant select, insert, update, delete on push_subscriptions to ${r}`,

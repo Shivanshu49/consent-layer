@@ -256,9 +256,8 @@ describe("denyFirst", () => {
     expect(denyFirst({ provenance: "agent", rule_id: "needs_review" })).toBe(
       true,
     );
-    expect(denyFirst({ provenance: "agent", rule_id: "gateway_review" })).toBe(
-      true,
-    );
+    for (const rule_id of ["gateway_review", "tool_review"])
+      expect(denyFirst({ provenance: "agent", rule_id })).toBe(true);
     expect(denyFirst({ provenance: "agent", rule_id: "risk_tier" })).toBe(
       false,
     );

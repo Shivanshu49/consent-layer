@@ -27,6 +27,7 @@ const INSTALLED_ONLY = new Map<string, Command>([
     "kill-switch",
     "revisions",
     "gateways",
+    "tools",
     "audit",
   ].map((name): [string, Command] => [
     name,

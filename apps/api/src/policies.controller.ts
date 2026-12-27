@@ -28,7 +28,7 @@ import {
 import { PoliciesService } from "./policies.service.js";
 import { PolicyCompiler } from "./policy-compiler.js";
 
-const Page = z.strictObject({
+export const Page = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   after: Ulid.optional(),
 });

@@ -182,6 +182,8 @@ your passkey and a signature from that phone. Cancelling the passkey prompt chan
 - In **Rules**, select **Gateways**. Check the ID and when the API first and last saw it.
   **Confirm gateway** lets the gateway share your limits. **Revoke gateway** gives it separate
   counters and cancels its held actions.
+- In **Rules**, select **Tools** and choose a server. Read what it tells your agent, and the
+  warnings. **Confirm tools** lets agents see these texts, and your rules then decide on the calls.
 
 If the details change, go back to the list and review them again. The desktop and terminal can
 still deny, cancel and stop actions. The terminal also lets you list, add and remove passkeys.
