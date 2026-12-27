@@ -408,7 +408,9 @@ export async function startTestApi({
       }
     },
     reset: async () => {
-      await sql.query("truncate actions, policy_revisions, gateways");
+      await sql.query(
+        "truncate actions, policy_revisions, gateways, tool_pins, tool_reviews",
+      );
       await sql.query(
         "truncate push_subscriptions, auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
       );

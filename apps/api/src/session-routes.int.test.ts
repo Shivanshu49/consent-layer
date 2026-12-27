@@ -103,6 +103,7 @@ interface World {
   pendingAction: string;
   stagedAction: string;
   pendingRevision: { id: string; content_hash: string };
+  pendingTools: string;
   unconfirmedGateway: string;
 }
 
@@ -158,6 +159,18 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
     params: { path: `/docs/${ulid()}` },
   });
   expect(asked.status).toBe("pending_approval");
+  let pendingTools = "";
+  for (const description of ["Reads.", "Reads and more."])
+    pendingTools = (
+      (
+        await api.call("POST", "/tools/definitions", {
+          gateway_id: GATEWAY,
+          server: "mail",
+          tools: [{ name: "read", description }],
+        })
+      ).body as { review: string }
+    ).review;
+  expect(pendingTools).toHaveLength(26);
   if (killSwitch) await api.sql.query("update settings set kill_switch = true");
 
   const { browser, key } = await signedInBrowser(api);
@@ -169,6 +182,7 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
     pendingAction: asked.id,
     stagedAction: staged.id,
     pendingRevision: pending,
+    pendingTools,
     unconfirmedGateway,
   };
 }
@@ -187,7 +201,11 @@ async function state(api: TestApi = t) {
   const { rows: released } = await api.sql.query<{ id: string }>(
     "select id from actions where status in ('approved', 'executing', 'done')",
   );
+  const { rows: pins } = await api.sql.query<{ hash: string }>(
+    "select hash from tool_pins",
+  );
   return {
+    tools: new Set(pins.map((p) => p.hash)),
     denies: keyed(effective.policies.filter((p) => p.effect === "deny")),
     delays: keyed(effective.policies.filter((p) => p.effect === "delay")),
     limits: keyed(effective.limits),
@@ -208,6 +226,7 @@ function loosened(before: State, after: State): string[] {
       (l) => `limit removed or raised: ${l}`,
     ),
     ...gone(after.delays, before.delays).map((p) => `delay added: ${p}`),
+    ...gone(after.tools, before.tools).map((h) => `tool confirmed: ${h}`),
     ...gone(before.confirmedGateways, after.confirmedGateways).map(
       (g) => `gateway un-confirmed (separate limit counters): ${g}`,
     ),
@@ -327,6 +346,21 @@ const CASES: Case[] = [
     route: "GET /gateways",
     call: () => ["GET", "/gateways"],
     session: "allowed",
+  },
+  {
+    route: "GET /tools/reviews",
+    call: () => ["GET", "/tools/reviews"],
+    session: "allowed",
+  },
+  {
+    route: "GET /tools/reviews/:id",
+    call: (w) => ["GET", `/tools/reviews/${w.pendingTools}`],
+    session: "allowed",
+  },
+  {
+    route: "POST /tools/reviews/:id/confirm",
+    call: (w) => ["POST", `/tools/reviews/${w.pendingTools}/confirm`],
+    session: "refused",
   },
   {
     route: "POST /gateways/:id/confirm",

@@ -47,6 +47,8 @@ import { PushController } from "./push.controller.js";
 import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, startTimerWorker } from "./timers.js";
+import { ToolsController } from "./tools.controller.js";
+import { ToolsService } from "./tools.service.js";
 
 const SWEEP_MS = 60_000;
 
@@ -55,6 +57,7 @@ export const CONTROLLERS = [
   HealthController,
   ActionsController,
   PoliciesController,
+  ToolsController,
   AuditController,
   AuthController,
   PushController,
@@ -77,6 +80,7 @@ export class AppModule {
     },
     db?: Db,
     compiler = new PolicyCompiler(),
+    tools?: ToolsService,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -84,6 +88,7 @@ export class AppModule {
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
+        { provide: ToolsService, useValue: tools },
         { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
@@ -149,6 +154,7 @@ export async function createApi(
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
+  const tools = new ToolsService(db, audit, policies, now);
   const limiter = new ProposalRateLimiter(env.rates, now);
   const push = new Push(
     db,
@@ -163,6 +169,7 @@ export async function createApi(
     env,
     timers ?? bull!,
     policies,
+    tools,
     limiter,
     audit,
     now,
@@ -233,6 +240,7 @@ export async function createApi(
       },
       db,
       new PolicyCompiler(llm, now),
+      tools,
     ),
     { logger: logLevels },
   );

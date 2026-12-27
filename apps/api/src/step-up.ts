@@ -39,6 +39,7 @@ export const LOOSENING_OPS = [
   "confirm_gateway",
   "reject_revision",
   "revoke_gateway",
+  "confirm_tools",
 ] as const;
 export type LooseningOp = (typeof LOOSENING_OPS)[number];
 

@@ -20,6 +20,7 @@ import {
   assertTransition,
   canTransition,
   checksFor,
+  consentCommand,
   decide,
   withGatewayHold,
   isTerminal,
@@ -65,6 +66,7 @@ import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
 import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
+import type { ToolsService } from "./tools.service.js";
 
 import {
   ConflictError,
@@ -253,6 +255,7 @@ export class ActionsService {
     private readonly env: ApiEnv,
     private readonly timers: Timers,
     private readonly policies: PoliciesService,
+    private readonly tools: ToolsService,
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
@@ -496,7 +499,10 @@ export class ActionsService {
             return { row: held, duplicate: true, apiKill, created: false };
         }
 
-        const decision = withGatewayHold(
+        const reviewed =
+          !req.tool_hash ||
+          (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
+        const decided = withGatewayHold(
           await decide(
             {
               manifest: req.manifest,
@@ -527,6 +533,12 @@ export class ActionsService {
           ),
           req.hold_for_review,
         );
+        const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
+        const decision = reviewed
+          ? decided
+          : decided.decision === "ASK"
+            ? { ...decided, reason: `${decided.reason} ${note}` }
+            : withGatewayHold(decided, note, "tool_review");
         const status = STATUS_FOR[decision.decision];
         assertTransition("proposed", status);
         const held = HELD.includes(status);
