@@ -12,6 +12,7 @@ import {
   Ulid,
   canonicalJson,
   checksFor,
+  consentCommand,
   decide,
   loadServiceSecret,
   matchesAction,
@@ -85,6 +86,10 @@ const deny = (reason: string) => ({
 const failed = () =>
   deny(
     "Consent Layer could not check this call. Check the hook configuration and the API.",
+  );
+const tooMany = () =>
+  deny(
+    `Too many calls in one minute. A gateway that the user has not confirmed can make only a few: the user confirms it with ${consentCommand("gateways")} or on the paired phone.`,
   );
 const refused = (id: string) =>
   deny(`Consent Layer blocked this call. Check action ${id}.`);
@@ -503,8 +508,10 @@ export async function runHook(
       config,
       runKey,
     );
-  } catch {
-    return failed();
+  } catch (error) {
+    return error instanceof ApiRejectedError && error.status === 429
+      ? tooMany()
+      : failed();
   } finally {
     state?.close();
   }

@@ -486,3 +486,9 @@ footer {
     display: none;
   }
 }
+/* The steps of the quickstart are h2 for the outline, and look like the other steps. */
+main #quickstart h2 {
+  font-size: 1.28rem;
+  letter-spacing: -0.024em;
+  margin-top: 2rem;
+}

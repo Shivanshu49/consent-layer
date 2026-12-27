@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { COMMANDS } from "./commands.js";
 
 /** The docs name links, scripts, variables and routes: every one must be in the code, and back. */
 
@@ -73,7 +74,6 @@ describe("the docs match the code", () => {
   });
 
   it("every command of the npm package in the docs and the live guide exists", () => {
-    const commands = read("packages/cli/src/commands.ts");
     const named = [...docs, "docs/site/index.html"].flatMap((file) =>
       [
         ...read(file).matchAll(
@@ -82,12 +82,9 @@ describe("the docs match the code", () => {
       ].map((m) => m[1] ?? ""),
     );
     expect(named.length).toBeGreaterThan(20);
-    const unknown = [...new Set(named)].filter(
-      (name) =>
-        !["init", "uninstall", "up"].includes(name) &&
-        !commands.includes(`"${name}"`),
+    expect([...new Set(named)].filter((n) => !COMMANDS.includes(n))).toEqual(
+      [],
     );
-    expect(unknown).toEqual([]);
   });
 
   it("the live guide starts with the one command, and its links to the docs work", () => {
@@ -96,6 +93,8 @@ describe("the docs match the code", () => {
       guide.indexOf('<section id="quickstart">'),
       guide.indexOf("</section>"),
     );
+    for (const command of ["enroll", "init", "hook install", "revisions"])
+      expect(quickstart).toContain(`bin/consent-layer ${command}</code>`);
     expect(quickstart).toContain("npx consent-layer up</code>");
     expect(quickstart).not.toContain("pnpm");
     const links = [

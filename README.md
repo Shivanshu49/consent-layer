@@ -25,25 +25,36 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 
    It makes your keys in `~/.config/consent-layer`, and starts PostgreSQL, Redis, the API and the approvals app in containers. Only this machine can reach them.
 
-2. Make your passkey. Open the link in a browser that your agent cannot control, then answer in the terminal.
+2. Make your passkey. Open the link in a browser that your agent cannot control, then answer in the terminal. On Linux, the browser needs a passkey manager or a security key.
 
    ```sh
    ~/.config/consent-layer/bin/consent-layer enroll
    ```
 
-3. Close Claude Desktop and Cursor. Put Consent Layer in front of their MCP servers. The command shows every change, and waits until you type `install`.
+3. Connect your agents. Read your [server commands](./docs/THREAT_MODEL.md#recommended-setup) first: they run with your rights.
+
+   For Claude Desktop and Cursor, close them, then put Consent Layer in front of their MCP servers. The command shows every change, and waits until you type `install`. For servers in a project's `.cursor/mcp.json`, run it again [in that project](./docs/installer.md).
 
    ```sh
    ~/.config/consent-layer/bin/consent-layer init
    ```
 
-   For Claude Code, install [the hook](./docs/claude-code.md#with-the-installed-command) instead:
+   For Claude Code 2.1.295 or later, install [the hook](./docs/claude-code.md#2-install-the-hook). It also checks Claude Code's own tools, such as its terminal.
 
    ```sh
    ~/.config/consent-layer/bin/consent-layer hook install
    ```
 
-4. Start your client again, and open the approvals app at `http://localhost:3000`.
+   **Consent Layer checks only what goes through its gateway or this hook.** The terminal and the editor inside Cursor do not.
+
+4. Start your client again. Open the approvals app at `http://localhost:3000` (not `127.0.0.1`) and sign in with your passkey.
+
+5. Ask your agent to use a tool. Then look at the new gateway and its rules, and confirm them. Until you do, that client can make only 20 calls a minute, and delay rules do not work.
+
+   ```sh
+   ~/.config/consent-layer/bin/consent-layer revisions
+   ~/.config/consent-layer/bin/consent-layer revisions <id> confirm
+   ```
 
 `up` needs version 0.2.0 or newer (`npm view consent-layer version` shows the newest one). To run it from the source, see [CONTRIBUTING.md](./CONTRIBUTING.md#run-it-from-a-checkout).
 
@@ -52,11 +63,11 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 | You want to | Do this |
 |---|---|
 | See what waits for you | Open the app, or run `~/.config/consent-layer/bin/consent-layer approve` |
-| Approve an action | Use your [paired phone](./docs/phone.md), or run `~/.config/consent-layer/bin/consent-layer approve <id>`. The desktop browser can deny and cancel, but never approve |
-| Stop everything | Press "Stop everything" in the app, or run `~/.config/consent-layer/bin/consent-layer kill-switch on` |
-| Stop or start the services | `~/.config/consent-layer/bin/consent-layer down`, then `up`. Your data and waiting actions stay |
-| Update | `cd ~ && npx consent-layer@latest up`. It makes a [checked backup](./docs/up.md#backups) before it changes the database |
-| Remove it | `~/.config/consent-layer/bin/consent-layer uninstall` restores your MCP settings. [`delete-data`](./docs/up.md#delete-your-data) deletes the database |
+| Approve an action | Use your [paired phone](./docs/phone.md). Without one, run `~/.config/consent-layer/bin/consent-layer approve <id>`. The desktop browser can deny and cancel, but never approve |
+| Stop everything | Press "Stop everything" in the app, or run `~/.config/consent-layer/bin/consent-layer kill-switch on`. It blocks reads too. To go on, use your paired phone, or `kill-switch off` in the terminal |
+| Stop or start the services | `~/.config/consent-layer/bin/consent-layer down`, then `up`. Your data stays. `down` cancels nothing: a delayed action whose time is over runs after the next `up` |
+| Update | `cd ~ && npx consent-layer@latest up`. It makes a [checked backup](./docs/up.md#backups) before it changes the database. Then [update the clients](./docs/up.md#update) |
+| Remove it | `~/.config/consent-layer/bin/consent-layer uninstall` restores your MCP settings, and `hook uninstall` removes the Claude Code hook. Then stop the services with `down`, or delete the database with [`delete-data`](./docs/up.md#delete-your-data) |
 
 If you used v0.1.0, `up` [takes over its data](./docs/up.md#upgrade-from-v010).
 
@@ -77,7 +88,7 @@ The API applies your [rules and limits](./docs/policies.md#how-a-decision-is-mad
 - The approval view shows the whole request and the reason. Review it in your terminal or on a [paired phone](./docs/phone.md).
 - The timeline shows the history of each agent. You can cancel a delayed action before it runs, and verify the audit log.
 - The kill switch blocks new calls, and cancels waiting and delayed actions. It cannot reverse a completed action.
-- Write a rule by hand, or [draft it from a sentence](./docs/policies.md#draft-a-policy-from-a-sentence) in a checkout.
+- Write a rule [by hand](./docs/policies.md#where-the-rules-live), or [draft it from a sentence](./docs/policies.md#draft-a-policy-from-a-sentence) in a checkout.
 
 If the API is down, only reads can run. Read the [threat model](./docs/THREAT_MODEL.md) for what Consent Layer does not stop. Most important: run your tool servers as [another user or in a container](./docs/THREAT_MODEL.md#recommended-setup).
 

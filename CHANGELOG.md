@@ -21,6 +21,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `pnpm infra:up` stops if a container of another project uses the database volumes, for example one of `consent-layer up`. Two servers on the same data destroy it.
 - The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
 
+### Fixed
+
+- `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`), and tools cannot change that file. Before, it skipped it without a word.
+- If a gateway that you did not confirm makes too many calls in a minute, the Claude Code hook now says so, and how to confirm it. `init` says how to confirm the new gateways too.
+
 ### Added
 
 - README and the [live guide](https://consent.shivanshudev.me/) now start with `npx consent-layer up`. The steps for a checkout are in [CONTRIBUTING.md](./CONTRIBUTING.md#run-it-from-a-checkout). The npm page has a new description.
