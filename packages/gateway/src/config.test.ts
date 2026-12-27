@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -465,11 +465,14 @@ describe("watchKillSwitch", () => {
     );
     // Let the poller take its first stat before the file changes.
     await new Promise((r) => setTimeout(r, POLL_MS * 3));
-    const write = (content: unknown) =>
-      writeFile(
-        file,
+    // Renamed into place: the poller must not read a file that is only half written.
+    const write = async (content: unknown) => {
+      await writeFile(
+        `${file}.new`,
         typeof content === "string" ? content : JSON.stringify(content),
       );
+      await rename(`${file}.new`, file);
+    };
     return { file, states, events, rules, stop, write };
   }
   const base = { servers: [{ name: "a", command: "x" }] };
