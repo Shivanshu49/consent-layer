@@ -50,10 +50,12 @@ npx consent-layer@latest up
 
 This updates the containers and the command in `~/.config/consent-layer/bin`. Each MCP client and the Claude Code hook have a copy of the gateway of their own. To update these copies too:
 
-1. Close the clients.
-2. Run `~/.config/consent-layer/bin/consent-layer uninstall`, then `init`. In a project with its own `.cursor/mcp.json`, do this in that project.
-3. For Claude Code, run `~/.config/consent-layer/bin/consent-layer hook uninstall`, then `hook install`.
-4. Start the clients again. If you changed the rules in an old copy's `consent.config.json`, look at the new copy: it starts with the rules that the API uses now.
+1. Approve or deny the actions that wait. The new copy cannot run what the old one asked for.
+2. Close the clients.
+3. Run `~/.config/consent-layer/bin/consent-layer uninstall`, then `init`. In a project with its own `.cursor/mcp.json`, do this in that project.
+4. For Claude Code, run `~/.config/consent-layer/bin/consent-layer hook uninstall`, then `hook install`.
+5. Start the clients again. Each new copy starts with the rules that the API uses now, and is a new gateway.
+6. After its first call, confirm it: `~/.config/consent-layer/bin/consent-layer gateways` shows the ID, and `gateways <id> confirm` confirms it. Until then it can make only 20 calls a minute.
 
 ## What it does
 

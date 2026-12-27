@@ -301,7 +301,7 @@ export function mcpClientFiles(
           },
         ]),
     // The Linux app (modelcontextprotocol.io, "Connect to local MCP servers").
-    ...(env.APPDATA
+    ...(env.APPDATA && isAbsolute(env.APPDATA)
       ? []
       : [
           {

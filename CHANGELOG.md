@@ -23,7 +23,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
-- `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`), and tools cannot change that file. Before, it skipped it without a word.
+- `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`). Before, it skipped it without a word.
 - If a gateway that you did not confirm makes too many calls in a minute, the Claude Code hook now says so, and how to confirm it. `init` says how to confirm the new gateways too.
 
 ### Added

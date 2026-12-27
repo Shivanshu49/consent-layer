@@ -93,7 +93,7 @@ describe("the docs match the code", () => {
       guide.indexOf('<section id="quickstart">'),
       guide.indexOf("</section>"),
     );
-    for (const command of ["enroll", "init", "hook install", "revisions"])
+    for (const command of ["enroll", "init", "hook install", "gateways"])
       expect(quickstart).toContain(`bin/consent-layer ${command}</code>`);
     expect(quickstart).toContain("npx consent-layer up</code>");
     expect(quickstart).not.toContain("pnpm");

@@ -35,11 +35,12 @@ The installer shows every file it plans to change, backs up your original config
 
 3. Restart Claude Desktop or Cursor so the client loads the gateway. Open `http://localhost:3000` and sign in with your passkey.
 
-4. After the first tool call, look at the new gateway's rules and confirm them. Until you do, that client can make only 20 calls a minute.
+4. After the first tool call, look at the rules, then confirm each gateway that says "not confirmed". Until you do, that client can make only 20 calls a minute.
 
 ```sh
 ~/.config/consent-layer/bin/consent-layer revisions
-~/.config/consent-layer/bin/consent-layer revisions <id> confirm
+~/.config/consent-layer/bin/consent-layer gateways
+~/.config/consent-layer/bin/consent-layer gateways <id> confirm
 ```
 
 ## See and stop it
