@@ -220,19 +220,33 @@ function inferManifest(server: string, tool: string): Manifest {
 
 /**
  * Picks the manifest for an upstream tool (spec section 4, "Trust rules"). A user-local manifest
- * is authoritative and may lower risk. Otherwise the server's embedded manifest and MCP hints can
- * only make the action look riskier than inference would.
+ * is authoritative and may lower risk. A `bundled` one is ours, found by the server's name alone:
+ * what the server says about itself can still raise its risk. Without either, the server's
+ * embedded manifest and MCP hints can only make the action look riskier than inference would.
  */
 export function resolveManifest(
   tool: UpstreamTool,
   local?: Manifest,
+  bundled = false,
 ): ResolvedManifest {
-  if (local) return { manifest: local, source: "local" };
-
-  const inferred = inferManifest(tool.server, tool.name);
   const embedded = ManifestSchema.safeParse(
     isRecord(tool._meta) ? tool._meta[EMBEDDED_MANIFEST_KEY] : undefined,
   );
+  const destructive =
+    isRecord(tool.annotations) && tool.annotations.destructiveHint === true;
+  if (local) {
+    if (!bundled) return { manifest: local, source: "local" };
+    const claimed = embedded.success ? embedded.data.risk : 0;
+    // The hint counts only for a call that would run without a question: the official servers
+    // give it to plain writes, which ask already.
+    const risk = higher(
+      higher(local.risk, claimed),
+      destructive && local.risk < 2 ? 3 : 0,
+    );
+    return { manifest: { ...local, risk }, source: "local" };
+  }
+
+  const inferred = inferManifest(tool.server, tool.name);
 
   let manifest = inferred;
   if (embedded.success) {
@@ -260,8 +274,6 @@ export function resolveManifest(
     };
   }
 
-  if (isRecord(tool.annotations) && tool.annotations.destructiveHint === true) {
-    manifest = { ...manifest, risk: 3 };
-  }
+  if (destructive) manifest = { ...manifest, risk: 3 };
   return { manifest, source: embedded.success ? "embedded" : "inferred" };
 }

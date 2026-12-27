@@ -117,8 +117,13 @@ const param = (params: Record<string, unknown>, name: string) =>
   Object.hasOwn(params, name) ? params[name] : undefined;
 
 const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
-const clean = (text: string) =>
-  text.normalize("NFKC").replace(ZERO_WIDTH, "").trim();
+/**
+ * NFKC in linear time. Sorting one long run of combining marks takes quadratic time, so a run is
+ * cut every 30 marks with U+034F, as Unicode's Stream-Safe Text Process does (UAX #15).
+ */
+export const nfkc = (text: string) =>
+  text.replace(/\p{M}{30}/gu, "$&\u034F").normalize("NFKC");
+const clean = (text: string) => nfkc(text).replace(ZERO_WIDTH, "").trim();
 const SEPARATOR = /[,;\n\r]/;
 
 // An agent chooses these texts, and a policy reads them while the API holds its lock: each reader

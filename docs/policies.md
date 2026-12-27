@@ -195,20 +195,23 @@ The gateway ships manifests for four servers. It uses them when you give the ser
 - `gmail` ([Google's server](https://developers.google.com/workspace/gmail/api/reference/mcp) and [Gmail-MCP-Server](https://github.com/GongRzhe/Gmail-MCP-Server)): reads are risk 0. Sending, replying, forwarding, drafts, labels and the trash are risk 2. Deleting for good and creating or deleting a filter are risk 3, because a filter can forward every later email.
 - `slack` ([Slack's server](https://docs.slack.dev/ai/slack-mcp-server/) and [slack-mcp-server](https://github.com/zencoderai/slack-mcp-server)): reads and searches are risk 0, messages, drafts and reactions risk 2. Creating a conversation and sharing an uploaded file are risk 3.
 
-A tool without a manifest gets its risk from its name. A bundled manifest is never below that, except for `filesystem.create_directory` and ten reads whose names start with a noun (such as `issue_read`). Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
+A tool without a manifest gets its risk from its name. A bundled manifest can be below that only for `filesystem.create_directory` and for reads. For example, `issue_read` starts with a noun, and `slack_get_users` starts with the server's name. Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
 
-A manifest in your own `manifests_dir` with the same `action` replaces the bundled one.
+Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` for a tool that otherwise runs without a question.
+
+A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it.
 
 Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
 
 ## The summary line
 
-Each approval starts with one line that says what the call does, for example "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the call's parameters. The agent cannot write it and does not see it.
+If a call has recipients, attachments or a list of files, its approval starts with one line about them. For example: "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the call's parameters. The agent cannot write it and does not see it.
 
 - It counts recipients (`to`, `cc`, `bcc`, `recipients`, `attendees`, …), attachments and files.
 - "Outside your domain" needs your own domains in `consent.config.json`: `"my_domains": ["mycompany.com"]`. Subdomains count as yours. Do not add a domain that anyone can use, such as `gmail.com`. Restart your MCP client after you change it.
-- "For the first time" means that nothing to this address ran before after a question or a delay. A call to more than 100 addresses has only the count. The API keeps a keyed hash of each address, never the address.
-- "Can't read" means that a recipient is not a plain email address. Look at the parameters below the line.
+- "For the first time" means that no earlier call to this address ran after a question or a delay. The memory starts empty, also after an update from an older version. A call to more than 100 addresses has only the count. For this memory the API keeps a keyed hash of each address. The preview and the audit log are separate: they show an address if the manifest lists its parameter in `params_preview`, as the ones for Gmail do.
+- "Can't read" means that a recipient is not a plain email address, or that the list is longer than 100,000 characters. Look at the parameters below the line.
+- "Whoever the original message names" means that the call is a reply and does not replace the people in the original message. The call does not say who they are.
 
 The line helps you to read. It decides nothing, and it does not know every tool's parameter names. If you want to stop email to other domains, write a [policy](#policies).
 

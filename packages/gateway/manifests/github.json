@@ -424,7 +424,7 @@
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "params_preview": ["query"],
+    "params_preview": [],
     "description": "Search the GitHub documentation."
   }
 ]

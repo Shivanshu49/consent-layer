@@ -487,8 +487,9 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 
 **M2, manifests and the summary line:** [plan](docs/design/plans/2026-12-27-m2-manifests-and-summary.md).
 
-- A bundled manifest is authoritative. Its risk must not be below the name inference, except for the tools listed in `packages/gateway/src/config.test.ts`. Drafts and labels stay at risk 2.
-- Core `summarize()` writes only counts, fixed words and the tool's name. Never put a param's text into it. A recipient that it cannot read is counted, never left out.
-- The API makes the line in `propose()`. It never decides, and it is not in the reply to the gateway, because the agent could read it there.
-- An address is known only after an ASK or a DELAY to it ran. `recipients` holds HMACs, at most 100 an action.
+- A bundled manifest is found by the server's name alone, so the server's own claims can raise its risk (`resolveManifest(…, bundled)`). Only the user's own manifests are authoritative. Its risk must not be below the name inference (without the server's name in front), except for the tools listed in `packages/gateway/src/config.test.ts`. Drafts and labels stay at risk 2.
+- Core `summarize()` writes only counts, fixed words, file types from a fixed list and the tool's name. Never put a param's text into it. A recipient that it cannot read is counted or called "more recipients", never left out.
+- The API makes the line in `propose()`, before the transaction. It never decides, and no reply to the gateway has it, because the agent could read it there.
+- An address is known only after an ASK or a DELAY that can reach it ran (`external`, not a saved draft). `recipients` holds HMACs, at most 100 an action. The preview and the audit log show addresses in clear if the manifest lists them.
+- Text from a call or a tool server goes through core `nfkc()`, never plain `normalize("NFKC")`: that one takes quadratic time on a long run of accents. Rules 1b and 1c run in workers with a time limit and keep it.
 - Every regular expression or loop that reads a call's params must take linear time, also in `policy.ts` and `summary.ts`: the API reads them under its global lock.

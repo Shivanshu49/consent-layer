@@ -101,7 +101,7 @@ test("the oldest waiting action is in focus: preview, why, expiry, Deny left and
     "deletes, pays, shares, changes access or runs commands (level 3 of 3)",
   );
   await expect(card(page)).toContainText("the agent");
-  await expect(card(page)).toContainText("Send to 1 address");
+  await expect(card(page)).toContainText("Send email to 1 address");
   await expect(card(page)).toContainText("Expires in");
   await expect(
     card(page).getByRole("table", { name: "What it would do" }),

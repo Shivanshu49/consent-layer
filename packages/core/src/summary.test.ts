@@ -7,7 +7,8 @@ const line = (
   over: Partial<Parameters<typeof summarize>[0]> = {},
 ) =>
   summarize({
-    action: "gmail.send_message",
+    server: "gmail",
+    tool: "send_message",
     params,
     my_domains: ["mycompany.com"],
     ...over,
@@ -69,40 +70,100 @@ describe("summarize: one line from the params, never from the agent's words", ()
     expect(line({ to: ["bob@mycompany.com", { id: 7 }, "the team"] })).toBe(
       "Send message to 1 address and 2 recipients that Consent Layer can't read",
     );
-    expect(line({ to: "a".repeat(200_000) })).toBe(
-      "Send message to 1 recipient that Consent Layer can't read",
+    const mass = Array.from(
+      { length: 5000 },
+      (_, i) => `u${i}@evil.example.com`,
     );
+    expect(line({ to: mass })).toBe(
+      "Send message to more recipients than Consent Layer can read",
+    );
+    expect(line({ to: "bob@mycompany.com", cc: "the team", bcc: mass })).toBe(
+      "Send message to 1 address, 1 recipient that Consent Layer can't read and more recipients than Consent Layer can read",
+    );
+  });
+
+  it("names the people whom a reply goes to, unless the call replaces them", () => {
+    const reply = (params: Record<string, unknown>, tool = "reply") =>
+      line({ messageId: "m1", body: "Hi", ...params }, { tool });
+    const cc = ["bob@mycompany.com"];
+    expect(reply({})).toBe("Reply to whoever the original message names");
+    expect(reply({ cc })).toBe(
+      "Reply to 1 address and whoever the original message names",
+    );
+    expect(reply({ to: [], cc })).toBe(reply({ cc }));
+    expect(reply({ to: cc })).toBe("Reply to 1 address");
+    expect(reply({ to: cc, replyAll: true })).toBe(reply({ cc }));
+    expect(reply({ to: cc, cc, replyAll: true })).toBe("Reply to 1 address");
+    expect(reply({ to: cc }, "reply_all")).toBe(
+      "Reply all to 1 address and whoever the original message names",
+    );
+    expect(reply({ to: cc }, "forward")).toBe("Forward to 1 address");
+  });
+
+  it("counts every guest of a calendar event", () => {
+    expect(
+      line(
+        {
+          attendees: [{ email: "bob@mycompany.com" }],
+          attendeeEmails: ["eve@evil.com"],
+          addedAttendees: [{ email: "x@evil.com" }],
+        },
+        { server: "calendar", tool: "create_event" },
+      ),
+    ).toBe("Create event to 3 addresses (2 outside your domain)");
   });
 
   it("counts files, and the type only if all have the same one", () => {
     expect(
       line(
         { files: [{ path: "a.ts" }, { path: "b.md" }] },
-        { action: "github.push_files" },
+        { server: "github", tool: "push_files" },
       ),
     ).toBe("Push files: 2 files");
+    // A list can also be an object or one text.
+    expect(
+      line({ files: { "a.ts": {}, "b.ts": {} } }, { tool: "create_gist" }),
+    ).toBe("Create gist: 2 files");
+    expect(line({ attachments: "a.pdf,b.pdf", to: "b@mycompany.com" })).toBe(
+      "Send message with attachments to 1 address",
+    );
+    expect(line({ attachments: { filename: "a.pdf", content: "" } })).toBe(
+      "Send message with 1 PDF attachment",
+    );
     expect(
       line({ attachments: ["a.pdf", "b.zip"], to: "b@mycompany.com" }),
     ).toBe("Send message with 2 attachments to 1 address");
-    // An extension is shown only if it is short, plain text.
-    expect(
-      line({
-        attachments: [{ filename: "x.\u202Efdp" }],
-        to: "b@mycompany.com",
-      }),
-    ).toBe("Send message with 1 attachment to 1 address");
+    // Only file types that we know, and only if every name agrees.
+    for (const attachment of [
+      { filename: "x.\u202Efdp" },
+      { filename: "payload.SAFE" },
+      { filename: "x.pdf", path: "/home/me/keys.tar" },
+      { content: "x" },
+    ])
+      expect(line({ attachments: [attachment], to: "b@mycompany.com" })).toBe(
+        "Send message with 1 attachment to 1 address",
+      );
   });
 
-  it("warns that a saved draft's recipients are unknown", () => {
+  it("warns that a saved draft's recipients are unknown, only where it is sent", () => {
     expect(line({ draftId: "r1" })).toBe(
       "Send message: a saved draft, its recipients are not in this call",
     );
+    expect(line({ draftId: "r1", to: "b@mycompany.com" })).toBe(
+      "Send message to 1 address: a saved draft, its recipients are not in this call",
+    );
+    expect(line({ draftId: "r1" }, { tool: "get_draft" })).toBe(null);
+    // Slack sends the message in the call, then deletes the draft.
+    expect(
+      line(
+        { channel_id: "C1", message: "Hi", draft_id: "D1" },
+        { server: "slack", tool: "slack_send_message" },
+      ),
+    ).toBe(null);
   });
 
   it("is null when there is nothing to add to the action's name", () => {
-    expect(line({ path: "/tmp/x" }, { action: "filesystem.move_file" })).toBe(
-      null,
-    );
+    expect(line({ path: "/tmp/x" }, { tool: "move_file" })).toBe(null);
     expect(line({})).toBe(null);
   });
 
@@ -121,7 +182,7 @@ describe("summarize: one line from the params, never from the agent's words", ()
       recipientsOf({
         message: { to: [{ emailAddress: { address: "A@x.com" } }] },
       }),
-    ).toEqual({ addresses: ["a@x.com"], unread: 0 });
+    ).toEqual({ addresses: ["a@x.com"], unread: 0, more: false });
   });
 });
 
@@ -131,6 +192,7 @@ it("reads long recipient texts in linear time: an agent chooses them, and the AP
   valuesOf("x@y z@w " + "a".repeat(n));
   valuesOf("a" + " ".repeat(n) + "b@c");
   valuesOf("<" + "@a".repeat(n / 2) + "<");
-  // The old, quadratic readers took a minute here.
+  valuesOf("a@" + "\u0301\u0316".repeat(n / 2));
+  // The old, quadratic readers took more than a minute here.
   expect(performance.now() - start).toBeLessThan(3000);
 });

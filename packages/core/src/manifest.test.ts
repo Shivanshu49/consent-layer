@@ -243,6 +243,22 @@ describe("resolveManifest trust levels", () => {
     expect(resolved).toEqual({ manifest: local, source: "local" });
   });
 
+  it("lets the server raise the risk of a bundled manifest, never lower it", () => {
+    const bundled = (risk: 0 | 2 | 3, extra: object) =>
+      resolveManifest(tool(extra), { ...(base as Manifest), risk }, true);
+    const claims = (risk: number) => embedding({ ...base, risk });
+    expect(bundled(0, destructive).manifest.risk).toBe(3);
+    expect(bundled(0, claims(3)).manifest.risk).toBe(3);
+    expect(bundled(2, claims(3)).manifest.risk).toBe(3);
+    expect(bundled(3, claims(0)).manifest.risk).toBe(3);
+    // The official filesystem server gives the hint to every write.
+    expect(bundled(2, destructive).manifest.risk).toBe(2);
+    expect(bundled(0, claims(0))).toEqual({
+      manifest: { ...base, risk: 0 },
+      source: "local",
+    });
+  });
+
   it("falls back to inference when there is no manifest", () => {
     expect(resolveManifest(tool())).toEqual({
       source: "inferred",

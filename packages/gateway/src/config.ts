@@ -52,13 +52,17 @@ export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
 );
 
 /** The bundled defaults, overridden action by action by the user's own manifests. */
-export async function loadAllManifests(
-  userDir?: string,
-): Promise<Map<string, Manifest>> {
+export async function loadAllManifests(userDir?: string): Promise<{
+  manifests: Map<string, Manifest>;
+  /** The actions that still have the bundled manifest. A server may raise the risk of these. */
+  bundled: Set<string>;
+}> {
   const defaults = await loadManifests(DEFAULT_MANIFESTS_DIR);
-  return userDir
-    ? new Map([...defaults, ...(await loadManifests(userDir))])
-    : defaults;
+  const own = userDir ? await loadManifests(userDir) : new Map<string, never>();
+  return {
+    manifests: new Map([...defaults, ...own]),
+    bundled: new Set([...defaults.keys()].filter((a) => !own.has(a))),
+  };
 }
 
 export { ConfigSchema };

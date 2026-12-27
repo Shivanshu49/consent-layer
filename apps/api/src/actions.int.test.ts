@@ -456,16 +456,32 @@ describe("proposals", () => {
     const third = await to(address);
     expect(await summary(third.id)).toBe(NEW);
 
-    await t.approve(third.id);
-    await t.claimAll();
-    await t.call("POST", `/actions/${third.id}/result`, {
-      gateway_id: GATEWAY,
-      status: "done",
-    });
+    const done = async (id: string) => {
+      await t.approve(id);
+      await t.claimAll();
+      const reply = await t.call("POST", `/actions/${id}/result`, {
+        gateway_id: GATEWAY,
+        status: "done",
+      });
+      expect(reply.status).toBe(200);
+      return reply.body;
+    };
+    // Nor does a call that cannot reach the address: a saved draft, a tool that sends nothing.
+    await done(
+      (await to(address, { params: { to: address, draftId: "d" } })).id,
+    );
+    const { manifest } = proposal();
+    await done(
+      (await to(address, { manifest: { ...manifest, external: false } })).id,
+    );
+    expect(await summary((await to(address)).id)).toBe(NEW);
+
+    // The gateway's own replies say nothing about it either.
+    expect(await done(third.id)).not.toHaveProperty("summary");
     expect(await summary((await to(address.toUpperCase())).id)).toBe(
       "Send email to 1 address outside your domain",
     );
-    // The database holds a keyed hash, never the address.
+    // What "for the first time" reads is a keyed hash.
     const row = (await t.row(third.id)) as unknown as { recipients: string[] };
     expect(row.recipients).toHaveLength(1);
     expect(JSON.stringify(row.recipients)).not.toContain("evil");

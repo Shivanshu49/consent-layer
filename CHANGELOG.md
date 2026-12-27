@@ -24,13 +24,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Fixed
 
 - `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`). Before, it skipped it without a word.
-- Very long parameter values no longer slow down policies on addresses. Before, 300,000 characters took about a minute, and the API answered nobody else in that time.
+- Very long parameter values no longer slow down policies on addresses. Before, 300,000 characters took about a minute, and the API answered nobody else in that time. A long run of accents had the same effect.
 - If a gateway that you did not confirm makes too many calls in a minute, the Claude Code hook now says so, and how to confirm it. `init` says how to confirm the new gateways too.
 
 ### Added
 
-- Each approval starts with [one line that sums the call up](./docs/policies.md#the-summary-line), for example "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the parameters, never from the agent's words. Set `my_domains` in `consent.config.json` for "outside your domain". The terminal, the phone, the inbox and the timeline show it. Migration `0015` adds it to the database.
-- Manifests for the Gmail and Slack servers, and for the tools of GitHub and the filesystem server that had none ([the list](./docs/policies.md#bundled-manifests)). Their reads now run without a question, and approvals name the recipient or the file.
+- An approval of a call with recipients, attachments or files starts with [one line that sums the call up](./docs/policies.md#the-summary-line), for example "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the parameters, never from the agent's words. Set `my_domains` in `consent.config.json` for "outside your domain". The terminal, the phone, the inbox and the timeline show it. Migration `0015` adds it to the database.
+- Manifests for the Gmail and Slack servers, and for the tools of GitHub and the filesystem server that had none ([the list](./docs/policies.md#bundled-manifests)). Their reads now run without a question, and approvals name the recipient or the file. So the database and the audit log now hold the recipients and the subject of an email in clear. Before, both said `[redacted]`. A server can still raise the risk of a bundled manifest.
 - README and the [live guide](https://consent.shivanshudev.me/) now start with `npx consent-layer up`. The steps for a checkout are in [CONTRIBUTING.md](./CONTRIBUTING.md#run-it-from-a-checkout). The npm page has a new description.
 - A test that compares the docs with the code (links, scripts, variables and API routes), and corrections in PLAN.md, PROMPTS.md and the guides. [The list](./docs/design/plans/2026-12-27-m0-docs-match-code.md).
 - [A release workflow](./docs/releasing.md). A tag on `main` runs all tests, pushes the two container images that passed them, tests `up` with the packed npm package, and stages exactly this file on npm. The owner approves the images and the package, and makes the version public on npmjs.com with a second factor. A wrong tag, a version that exists, an older one, and a file that is not the tested one are refused.

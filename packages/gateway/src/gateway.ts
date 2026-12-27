@@ -99,6 +99,8 @@ export interface GatewayOptions {
   /** What this gateway proposed and the API holds: only these may run. Default: in memory. */
   proposals?: ProposalStore;
   manifests?: ReadonlyMap<string, Manifest>;
+  /** Which of `manifests` are ours, not the user's: a server may raise the risk of these. */
+  bundled?: ReadonlySet<string>;
   aliases?: Readonly<Record<string, string>>;
   kill_switch?: boolean;
   /**
@@ -222,6 +224,7 @@ export async function startGateway({
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
   manifests = new Map(),
+  bundled = new Set(),
   aliases = {},
   kill_switch = false,
   policies: initialPolicies = [],
@@ -267,6 +270,7 @@ export async function startGateway({
               _meta: tool._meta,
             },
             manifests.get(aliases[key] ?? key),
+            bundled.has(aliases[key] ?? key),
           );
           tools.set(exposed, { server: name, client, tool, manifest, source });
           if (!PORTABLE_TOOL_NAME.test(exposed)) {

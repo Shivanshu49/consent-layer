@@ -336,7 +336,7 @@ describe("serverEnv: credential files from the key directory", () => {
 
 describe("loadAllManifests", () => {
   it("loads the bundled filesystem and GitHub manifests", async () => {
-    const manifests = await loadAllManifests();
+    const { manifests } = await loadAllManifests();
     expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
     expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
     expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
@@ -366,7 +366,7 @@ describe("loadAllManifests", () => {
   });
 
   it("covers Gmail and Slack: reads run, messages ask, filters and deletes are risk 3", async () => {
-    const manifests = await loadAllManifests();
+    const { manifests } = await loadAllManifests();
     const risks = (names: string[]) =>
       names.map((name) => manifests.get(name)?.risk);
     expect(
@@ -404,7 +404,8 @@ describe("loadAllManifests", () => {
   // harmless that its name does not.
   it("is never below the risk that the tool's name gives, but for the ones listed here", async () => {
     const lower: string[] = [];
-    for (const [action, { risk, params_preview }] of await loadAllManifests()) {
+    const { manifests } = await loadAllManifests();
+    for (const [action, { risk, params_preview }] of manifests) {
       const [server = "", tool = ""] = action.split(".");
       if (risk < inferRisk(tool.replace(`${server}_`, ""))) lower.push(action);
       // Text that a tool sends or writes is never in a preview.
@@ -431,14 +432,16 @@ describe("loadAllManifests", () => {
   it("lets the user's manifests override a bundled one", async () => {
     const dir = await mkdtemp(join(tmpdir(), "consent-user-manifests-"));
     dirs.push(dir);
-    const defaults = await loadAllManifests();
+    const { manifests: defaults } = await loadAllManifests();
     const merge = defaults.get("github.merge_pull_request");
     await writeFile(
       join(dir, "github.json"),
       JSON.stringify([{ ...merge, risk: 2 }]),
     );
-    const manifests = await loadAllManifests(dir);
+    const { manifests, bundled } = await loadAllManifests(dir);
     expect(manifests.get("github.merge_pull_request")?.risk).toBe(2);
+    expect(bundled.has("github.merge_pull_request")).toBe(false);
+    expect(bundled.size).toBe(defaults.size - 1);
     expect(manifests.size).toBe(defaults.size);
   });
 });
