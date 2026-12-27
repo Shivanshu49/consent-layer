@@ -104,6 +104,7 @@ describe.skipIf(process.platform === "win32")(
           ["kill-switch"],
           ["revisions"],
           ["gateways"],
+          ["tools"],
           ["audit"],
           ["passkeys", "list"],
           ["enroll"],

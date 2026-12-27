@@ -127,6 +127,7 @@ const replies: Record<string, (body: string) => unknown> = {
   "GET /kill-switch": () => ({ kill_switch: false }),
   "GET /policies/revisions": () => [],
   "GET /gateways": () => [],
+  "GET /tools/reviews": () => [],
   "GET /passkeys": () => [],
   "GET /audit/verify": () => ({
     valid: true,
@@ -205,6 +206,7 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     ["kill-switch", "GET /kill-switch", "Kill switch: off"],
     ["revisions", "GET /policies/revisions", "No policy revisions."],
     ["gateways", "GET /gateways", "No gateways"],
+    ["tools", "GET /tools/reviews", "No tools need your review."],
     ["audit", "GET /audit/verify", "Audit log intact: 3 events"],
     ["passkeys list", "GET /passkeys", "No passkeys"],
   ])("%s asks the API and prints its answer", async (args, call, says) => {

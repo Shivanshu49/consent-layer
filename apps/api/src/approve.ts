@@ -1,6 +1,6 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways | audit`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | tools | audit`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
@@ -22,6 +22,7 @@ import {
   STATUS_WORDS,
   RevisionViewSchema,
   TOO_LARGE,
+  ToolReviewViewSchema,
   Ulid,
   approverSecretFile,
   consentCommand,
@@ -29,6 +30,7 @@ import {
   describeHeader,
   describeParams,
   describePreview,
+  describeToolReview,
   diffPolicySets,
   forTerminal,
   gatewayHash,
@@ -41,6 +43,7 @@ import {
   row,
   safe,
   tooLargeToReview,
+  toolReviewHash,
   when,
   words,
 } from "@consent-layer/core";
@@ -403,6 +406,58 @@ async function revisions(
   return 0;
 }
 
+async function tools(io: Io, id?: string, op?: "confirm"): Promise<Exit> {
+  if (!id) {
+    const rows = z
+      .array(
+        z.object({
+          id: Ulid,
+          server: z.string(),
+          created_at: z.string(),
+          tools: z.int(),
+        }),
+      )
+      .parse(await io.call("GET", "/tools/reviews"));
+    if (rows.length === 0) io.print("No tools need your review.");
+    for (const r of rows)
+      io.print(
+        `${r.id}  server "${safe(r.server)}"  ${r.tools} new or changed  ${when(r.created_at)}`,
+      );
+    if (rows.length > 0)
+      io.print(`Read one with ${consentCommand("tools")} <id>.`);
+    return 0;
+  }
+  const r = ToolReviewViewSchema.parse(
+    await io.call("GET", `/tools/reviews/${id}`),
+  );
+  if (r.id !== id || toolReviewHash(r) !== r.content_hash) {
+    io.print(
+      "This review's content does not match its hash: nothing shown, nothing sent.",
+    );
+    return 1;
+  }
+  for (const line of describeToolReview(r)) io.print(line);
+  if (!op) {
+    io.print("");
+    io.print(
+      `If you trust these texts, run ${consentCommand("tools")} ${id} confirm. Agents then see them, and your rules decide on the calls.`,
+    );
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "confirm",
+    'Type "confirm" to let agents see exactly these texts; anything else changes nothing: ',
+    "Not confirmed. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", `/tools/reviews/${id}/confirm`, {
+    content_hash: r.content_hash,
+  });
+  io.print("Confirmed: your rules decide on calls of these tools now.");
+  return 0;
+}
+
 async function gateways(
   io: Io,
   id?: string,
@@ -567,6 +622,7 @@ const USAGE = [
   `  ${consentCommand("kill-switch")} [status|on|off]`,
   `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
+  `  ${consentCommand("tools")} [<review id> [confirm]]`,
   `  ${consentCommand("audit")}`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
   ...(inPackage
@@ -616,6 +672,11 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
       return isId(a) && (b === "confirm" || b === "revoke")
         ? (io) => gateways(io, a, b)
         : undefined;
+    case "tools":
+      if (a === undefined) return (io) => tools(io);
+      return isId(a) && (b === undefined || b === "confirm")
+        ? (io) => tools(io, a, b)
+        : undefined;
     default:
       return undefined;
   }
@@ -628,9 +689,10 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
 export async function run(argv: string[], io: Io): Promise<Exit> {
   // The last guard: every line and every question goes through forTerminal once more, so no
   // print path can skip it (each field was already made safe, with its own length cap). With
-  // --full or a schema-bounded policy draft no line is cut: the terminal wraps it.
+  // --full, a schema-bounded policy draft or a tool's definition no line is cut: the terminal
+  // wraps it.
   const max =
-    argv.includes("--full") || argv[0] === "compile"
+    argv.includes("--full") || argv[0] === "compile" || argv[0] === "tools"
       ? Number.POSITIVE_INFINITY
       : LINE_MAX;
   const guarded: Io = {
