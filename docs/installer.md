@@ -6,7 +6,7 @@ Each client starts its own gateway when it connects. The installer never starts 
 ## Before you start
 
 1. Complete the [source setup](../README.md#quickstart) through the approvals app. Use Node 24 and pnpm 9.
-2. Start PostgreSQL, Redis, the API and the approvals app. The installer needs the existing API. SQLite support is deferred. (From v0.2.0, [`consent-layer up`](./up.md) does steps 1 and 2.)
+2. Start PostgreSQL, Redis, the API and the approvals app. The installer needs the existing API. There is no SQLite version. (From v0.2.0, [`consent-layer up`](./up.md) does steps 1 and 2.)
 3. Review your server commands, arguments, URLs and environment variables. Use only projects and servers you trust.
 4. Close Claude Desktop and Cursor. Open a terminal that an agent cannot control.
 

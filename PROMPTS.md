@@ -1,8 +1,26 @@
 # Consent Layer: Build Prompts
 
-Paste-ready prompts for Claude Code / Codex / Cursor. Run them **in order**, one per session. Put `README.md` and `PLAN.md` in the repo root first, because every prompt refers to them.
+Paste-ready prompts for Claude Code / Codex / Cursor. Run them **in order**, one per session.
 
-**Rules for every session (paste once at the top, or put in `CLAUDE.md` / `AGENTS.md`):**
+**The prompts for Phases 0 to 2 are done and stay here as they were given.** The code differs from them where a later decision changed the plan. If a prompt differs from [`AGENTS.md`](./AGENTS.md) or the [threat model](./docs/THREAT_MODEL.md), the newer document wins.
+
+| Prompt | State | What is different in the code |
+|---|---|---|
+| P0.1 | Done | Also `packages/cli`, `examples/` and `docs/`. |
+| P0.2 | Done | The spec also has `manifest_version` and trust rules for a manifest that a server sends. |
+| P1.1 | Done | It uses the MCP TypeScript SDK v2 (`@modelcontextprotocol/server` and `/client`), not `@modelcontextprotocol/sdk`. |
+| P1.2 | Done | More rules: protected paths (1b), protected commands (1c), delay policies, and "needs review" for a value that a rule cannot read. |
+| P1.3 | Done | A tool result marks later calls until the next user turn, if the client reports one. |
+| P1.4 | Done | Drizzle, not Prisma. The gateway runs due actions, not the API. |
+| P1.4b | Done | A stricter rule applies at once. Only a looser one waits for you. |
+| P1.5 | Done | Also signed checkpoints and an anchor file. |
+| P1.6 | Done | The injected send is held for you (`ASK`), not denied. |
+| P2.1 | Done, but for Revert | Better Auth passkeys in the API, not Auth.js or Supabase Auth. The desktop browser can deny and cancel, never approve. You approve on a paired phone or in the terminal. |
+| P2.2 | Done | Anthropic only. The terminal shows the draft and saves it. |
+| P2.3 | Done, not published | No SQLite. `consent-layer up` starts Postgres and Redis in containers. |
+| P3.1 to P5.2 | Open | Corrected on 2026-12-27 to match the rules in `AGENTS.md`. |
+
+**Rules for every session (they are in [`AGENTS.md`](./AGENTS.md)):**
 
 ```
 You are building Consent Layer, described in README.md and PLAN.md. Read both before starting.
@@ -163,10 +181,10 @@ Create packages/cli published as `consent-layer`.
 Add learned trust to packages/core.
 - trust_stats table keyed by (user, agent, tool, target), where target = normalised recipient/channel/repo from params.
 - On approve: increment approvals; on deny: increment denials and reset the streak.
-- Promotion: risk-2 actions with >= 5 approvals and 0 denials in 30 days become DELAY instead of ASK. Never promote risk 3. Never promote if provenance is untrusted_content.
-- Every promotion is visible in the UI with a "reset trust" button.
+- Promotion: risk-2 actions with >= 5 approvals and 0 denials in 30 days are offered for promotion. Once the user confirms the promotion on the paired phone or in the terminal, they become DELAY instead of ASK. Never promote risk 3. Never promote if provenance is untrusted_content. Never to ALLOW.
+- Every promotion is visible in the UI with a "reset trust" button. A reset only tightens, so the desktop browser may do it.
 - Decision reason mentions it: "auto-delayed: you approved this 7 times".
-Tests proving no path from untrusted provenance or risk 3 to ALLOW.
+Tests proving no path from untrusted provenance or risk 3 to DELAY or ALLOW, and no path from learned trust to ALLOW.
 ```
 
 ### P3.2: Trust v2 (Python service)
@@ -174,16 +192,17 @@ Tests proving no path from untrusted provenance or risk 3 to ALLOW.
 Create apps/trust-ml (FastAPI, uv).
 - POST /predict: features (tool, risk, target novelty, time of day, recipient domain match, provenance, recent approval rate) → p_approve + uncertainty.
 - Start with a logistic regression per user with a global prior; later swap in a Gaussian-process preference model.
-- The core engine only uses it to downgrade ASK → DELAY when p_approve > 0.95 and uncertainty is low; it can never produce ALLOW for risk >= 2, and if the service is down → fall back to v1 rules (fail closed).
-- Offline evaluation script on a synthetic dataset: report prompt reduction vs. unsafe-approval rate.
+- The core engine only uses it to change ASK → DELAY for risk 2, never for untrusted content, when p_approve > 0.95, uncertainty is low and the user confirmed the promotion. It can never produce ALLOW. If the service is down → fall back to v1 rules (fail closed).
+- Offline evaluation script on a synthetic dataset: report prompt reduction vs. unsafe-approval rate, and say that the dataset is synthetic. Zero unsafe approvals is required.
 ```
 
 ### P3.3: Python SDK + adapters
 ```
 Create packages/sdk-python (published as consent-layer).
-- A client: guard(action_name, params, provenance) → decision, plus a decorator @consent("gmail.send") for tool functions.
+- A client: guard(action_name, params, provenance) → decision, plus a decorator @consent("gmail.send") for tool functions. An SDK can only show and tighten: it never approves, and an error is never ALLOW.
 - Adapters in packages/adapters: LangGraph (tool node wrapper), CrewAI (tool wrapper), OpenAI Agents SDK (tool guardrail), Claude Agent SDK (pre-tool-use hook), AutoGen.
-- Each adapter gets a runnable example and a test.
+- Each adapter gets a runnable example and a test that needs no paid key.
+- The same client in packages/sdk-ts (MIT). It must never import core or gateway.
 ```
 
 ### P3.4: AIOS + Tilo adapters
@@ -200,15 +219,15 @@ Create packages/sdk-python (published as consent-layer).
 
 ### P4.1: Mobile app
 ```
-Build apps/mobile with Expo + React Native: lock-screen actionable notifications (approve/deny without opening the app), a daily "what your agents did" digest, a kill-switch widget, biometric confirm for risk-3 approvals. Reuse the API from apps/api.
+Build apps/mobile with Expo + React Native: inbox, approvals with a device key and biometrics (every approval, not only risk 3), a daily "what your agents did" digest, and the kill switch. A notification can open the approval, never approve it: no approval from a lock screen without biometrics. Reuse the API from apps/api.
 ```
 
 ### P5.1: Rust daemon
 ```
-Port packages/core decide() and the MCP gateway to Rust in daemon/ (tokio, rmcp or the official Rust MCP SDK, serde). Use the TypeScript test tables as a shared conformance suite (export them as JSON) so both implementations give identical decisions. Encrypted local token vault using the OS keychain. Target: single binary, < 20 MB RAM idle.
+Port packages/core decide() and the MCP gateway to Rust in daemon/ (tokio, rmcp or the official Rust MCP SDK, serde). Use the TypeScript test tables as a shared conformance suite (export them as JSON) so both implementations give identical decisions. Encrypted local token vault using the OS keychain. Target: single binary, < 20 MB RAM idle (measure it). The TypeScript gateway stays the default.
 ```
 
 ### P5.2: Verified registry
 ```
-Design a registry for MCP servers with signed Action Manifests (Sigstore/cosign), community risk ratings and a review queue. The gateway warns on unsigned servers and refuses servers on a revocation list.
+Design a registry for MCP servers with signed Action Manifests, community risk ratings and a review queue. The gateway warns on unsigned servers and refuses servers on a revocation list. A signed manifest can raise a risk. Only the user's own manifest can lower one.
 ```

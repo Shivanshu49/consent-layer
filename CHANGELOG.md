@@ -23,6 +23,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- A test that compares the docs with the code (links, scripts, variables and API routes), and corrections in PLAN.md, PROMPTS.md and the guides. [The list](./docs/design/plans/2026-12-27-m0-docs-match-code.md).
 - [A release workflow](./docs/releasing.md). A tag on `main` runs all tests, pushes the two container images that passed them, tests `up` with the packed npm package, and stages exactly this file on npm. The owner approves the images and the package, and makes the version public on npmjs.com with a second factor. A wrong tag, a version that exists, an older one, and a file that is not the tested one are refused.
 - [SECURITY.md](./SECURITY.md) says how to report a vulnerability in private.
 - [`consent-layer up`, `down` and `status`](./docs/up.md) run Postgres, Redis, the API and the approvals app in Docker or Podman, without a checkout. `up` makes the keys, puts the command in your key directory and saves your ports and origins there in `settings.json`. If it stops halfway, it says what it did, what still runs and what to do next, and you can run it again. `down` keeps your data. The images are fixed in the package and come with v0.2.0; until then `up` says that the build has none.

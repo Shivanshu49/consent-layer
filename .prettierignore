@@ -10,5 +10,6 @@ apps/api/drizzle/meta/
 .superpowers/
 # Local agent and tool files (git-ignored).
 HANDOFF.md
+NIGHT-REPORT.md
 .codex/
 .github/modernize/

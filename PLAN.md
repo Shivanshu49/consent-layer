@@ -58,23 +58,28 @@ proposed → decided
    └─ DENY  → denied
 ```
 
-Kill switch moves every `staged` and `pending_approval` action to `cancelled` and blocks new ones.
+Kill switch moves every `staged` and `pending_approval` action to `cancelled`, stops due actions that have not started, and blocks new ones.
+
+The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/policies.md#how-a-decision-is-made) has the exact order of the rules. The trust model is Phase 3.
 
 ---
 
 ## 5. Tech stack
 
-| Layer | Tech | Why |
+| Layer | Tech | State |
 |---|---|---|
-| Core policy engine + MCP gateway | TypeScript + `@modelcontextprotocol/sdk` | Fastest to ship, most mature MCP SDK |
-| API | NestJS | Structured, testable |
-| Database | PostgreSQL (Supabase for MVP) | Audit log, trust history, policies |
-| Queue | Redis + BullMQ | Delay/undo window with timers |
-| Trust ML | Python FastAPI + scikit-learn → preference model | ML ecosystem |
-| SDKs | TypeScript + Python | Python is where most agent devs are |
-| Frontend | Next.js PWA → React Native (Expo) | Push approvals on phones |
-| Local daemon (v2) | Rust | Single tiny binary, low memory |
-| Tooling | pnpm + Turborepo, Vitest, Pytest, GitHub Actions, Docker | Monorepo + CI |
+| Core policy engine + MCP gateway | TypeScript + the MCP TypeScript SDK v2 (`@modelcontextprotocol/server` and `@modelcontextprotocol/client`) | Built |
+| API | NestJS 12, Drizzle ORM, Better Auth (passkeys) | Built |
+| Database | PostgreSQL 16 on the user's machine | Built |
+| Queue | Redis 7 + BullMQ (undo window and expiry timers) | Built |
+| Approvals app | Next.js 16 PWA, with web push to a paired phone | Built |
+| Command line | `consent-layer` npm package (TypeScript, one bundled file) | Built, not published |
+| Containers | Two images (API, app) on distroless Node.js 24, started by `consent-layer up` with Docker or Podman | Built, not published |
+| Trust ML | Python FastAPI + scikit-learn, later a preference model | Phase 3 |
+| SDKs | TypeScript + Python (most agent developers use Python) | Phase 3 |
+| Mobile app | React Native (Expo) | Phase 4 |
+| Local daemon | Rust: one small binary, low memory | Phase 5 |
+| Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv + Pytest | Built (Python: Phase 3) |
 
 **Rust strategy:** ship v1 in TypeScript; port only the hot path (policy engine + gateway) to Rust once demand is proven.
 
@@ -84,28 +89,31 @@ Kill switch moves every `staged` and `pending_approval` action to `cancelled` an
 
 ```
 consent-layer/
-├── spec/            # Action Manifest spec (MIT)
+├── spec/            # Action Manifest spec, JSON Schema and examples (MIT)
 ├── packages/
-│   ├── cli/         # consent-layer installer (TS)
-│   ├── core/        # policy engine + decision logic (TS)
-│   ├── gateway/     # MCP proxy server (TS)
-│   ├── sdk-ts/      # TS SDK (MIT)
-│   ├── sdk-python/  # Python SDK (MIT)
-│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, aios, tilo, openclaw
+│   ├── cli/         # the consent-layer npm package: init, up, approve and the other commands
+│   ├── core/        # policy engine, manifests, protected paths and commands
+│   ├── gateway/     # MCP proxy server and the Claude Code hook
+│   ├── sdk-ts/      # TS SDK (MIT): empty until Phase 3
+│   ├── sdk-python/  # Python SDK (MIT): empty until Phase 3
+│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, aios, tilo: empty until Phase 3
 ├── apps/
-│   ├── api/         # NestJS (AGPL)
-│   ├── web/         # Next.js dashboard + PWA
-│   └── trust-ml/    # Python FastAPI
-├── daemon/          # Rust (Phase 5)
-└── infra/           # docker-compose, Terraform
+│   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
+│   ├── web/         # Next.js approvals app (PWA) and the browser tests
+│   └── trust-ml/    # Python FastAPI: empty until Phase 3
+├── daemon/          # Rust: empty until Phase 5
+├── examples/        # injection-demo
+├── infra/           # docker-compose.yml for a checkout, and its checks
+├── docs/            # guides, threat model, design plans, and the live guide (docs/site)
+└── .github/         # CI, the live guide and the release workflow
 ```
 
 ---
 
 ## 7. Roadmap
 
-### Phase 0: Foundation (Week 1)
-- [ ] Final name, domain, GitHub org
+### Phase 0: Foundation (Week 1): done 2026-11-25, but for the organisation
+- [ ] Final name, domain, GitHub org. The name is `consent-layer`, and the guide is at `consent.shivanshudev.me`. There is no GitHub organisation yet.
 - [x] Action Manifest v0.1 spec + JSON Schema
 - [x] Monorepo, CI (lint, typecheck, test), docker-compose (Postgres + Redis)
 - **Done when:** spec published, repo builds green
@@ -133,7 +141,8 @@ consent-layer/
 - [ ] Revert completed actions. This needs the manifest undo spec in the backlog.
 - [x] P2.2. [Plain-English policies](docs/policies.md#draft-a-policy-from-a-sentence). Review the JSON and description in the terminal. Save with explicit confirmation. [Plan](docs/design/plans/2026-12-13-p2.2-plain-english-policies.md).
 - [x] P2.3. [Install and remove the gateway](docs/installer.md) for Claude Desktop and Cursor. The local package uses the existing PostgreSQL and Redis API. [Plan](docs/design/plans/2026-12-13-p2.3-installer.md).
-- [ ] Publish the reviewed `consent-layer` package to npm. The [release workflow](docs/releasing.md) is ready. v0.2.0-rc.1 goes first.
+- [x] One-command install ([`consent-layer up`](docs/up.md)): Postgres, Redis, the API and the app in containers, with backups, the upgrade from v0.1.0, new passwords and `delete-data`. [Plan](docs/design/plans/2026-12-22-one-command-install.md), PRs 1 to 6.
+- [ ] Publish the `consent-layer` package to npm and the images to GitHub. The [release workflow](docs/releasing.md) is ready. v0.2.0-rc.1 goes first.
 - [x] [Local docs site](./docs/site/index.html), [README GIF](./docs/launch/injection-demo.gif) and [prompt-injection demo video](./docs/site/injection-demo.mp4). Open `docs/site/index.html` in a browser to read it offline.
 - [x] [Publish the docs site](https://consent.shivanshudev.me/) with GitHub Pages.
 - [ ] Launch on Show HN, X, Reddit and Product Hunt.
@@ -143,15 +152,16 @@ consent-layer/
 - [ ] Trust v1: approval counters with auto-promotion
 - [ ] Trust v2: preference model that asks only when uncertain
 - [ ] Python SDK
+- [ ] TypeScript SDK
 - [ ] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen
 - [ ] AIOS adapter (tool manager `address_request` hook) + upstream bug-fix PR
 - [ ] Tilo adapter via MCP
 - **Done when:** ~70% fewer prompts after 2 weeks of use, zero unsafe auto-approvals in the test suite
 
 ### Phase 4: Consumer app (Months 4–8)
-- [ ] React Native app: lock-screen approvals, daily digest, kill-switch widget
+- [ ] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics.
 - [ ] Hosted cloud (zero setup)
-- [ ] Slack / Telegram / Discord approval bots
+- [ ] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone.
 - [ ] One-click connectors for ChatGPT, Claude, OpenClaw users
 - **Done when:** 5,000 users, 30% weekly retention
 
@@ -169,8 +179,11 @@ consent-layer/
 - [ ] Pricing: Free · Pro ~$8/mo · Teams ~$15/user/mo
 - **Done when:** first 10 paying teams
 
-### Backlog (unscheduled; do not build yet)
-- [ ] Standalone SQLite runtime for the installer. Preserve approval checks, policy revisions, audit integrity, execution leases and timers.
+### Backlog
+
+On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay here: the SQLite runtime, and H1b and L3 of rule 1c (that rule is frozen).
+
+- [ ] **Not now.** Standalone SQLite runtime for the installer. Preserve approval checks, policy revisions, audit integrity, execution leases and timers.
 - [ ] The gateway and CLIs verify API replies (signed by the API) so a stand-in API on the port can't answer ALLOW.
 - [ ] Manifest undo spec (how to reverse an action), so the timeline's Revert can follow.
 - [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
@@ -179,12 +192,12 @@ consent-layer/
 - [ ] P2.1a2, password + TOTP sign-in (moved out of P2.1 on 2026-11-28): it would only sign the desktop browser in for viewing and tightening, and a code typed there can be redirected like a passkey tap. Recovery today: `pnpm consent:enroll --reset`.
 - [ ] Read-only revisions and gateways screens on the desktop. The paired phone has these controls in P2.1b2c. Moved out of P2.1 on 2026-11-28.
 - [ ] Security-key enrolment in the terminal through libfido2, so no browser touches the ceremony at all. Moved out of P2.1 on 2026-11-28.
-- [ ] Rule 1c, H1b (P2.1b2a review): read and check the files a command names (`bash run.sh`, `./x`, `python x.py`; regular files up to 64 KB; unreadable or larger: `needs_review`), again just before a held action runs, since a file can change after approval.
-- [ ] Rule 1c, L3: a manifest flag `runs_commands: true`, so a tool that runs commands under another name (`tmux.send_keys`, `tasks.run_task`) gets rule 1c. Spec change.
+- [ ] **Not now.** Rule 1c, H1b (P2.1b2a review): read and check the files a command names (`bash run.sh`, `./x`, `python x.py`; regular files up to 64 KB; unreadable or larger: `needs_review`), again just before a held action runs, since a file can change after approval.
+- [ ] **Not now.** Rule 1c, L3: a manifest flag `runs_commands: true`, so a tool that runs commands under another name (`tmux.send_keys`, `tasks.run_task`) gets rule 1c. Spec change.
 - [ ] Written content's sha256 in previews and the audit log can be checked against guesses for short content (a password): use an HMAC with a key the API holds instead, if that matters.
 - [x] Rule 1c, L6: resolve paths asynchronously and time-boxed (today up to 200 synchronous realpath calls per call, on paths the agent chooses: a hung network mount stalls the gateway). Same for protected paths (rule 1b). Done in the P2.1b2a fourth review: rules 1b and 1c run in a worker thread under a 50 ms budget per call; a hung mount holds only that worker's thread.
 - [ ] Fourth review, L3: the gateway's `state_dir/proposals.json` keeps a plain sha256 of each held call's params, so short, guessable params (a recipient, an amount) can be checked against guesses by whoever reads it. Key it: an HMAC with a key only the gateway holds.
-- [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today, risk comes from name inference, plus user-local manifests such as the demo's Gmail ones.
+- [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today the gateway ships manifests for the filesystem and GitHub servers (`packages/gateway/manifests`). Any other tool gets its risk from name inference or your own manifests.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
 - [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)
@@ -212,29 +225,36 @@ consent-layer/
 
 ## 8. Production must-haves
 
+A tick needs the code and its tests. Each ticked line names both. An open line says what is missing.
+
 **Security**
-- [ ] OAuth tokens encrypted at rest (AES-GCM, per-user keys via KMS), never logged, least-privilege scopes
-- [ ] Server-side validation of every tool parameter (Zod / Pydantic)
-- [ ] Signed webhooks, short-lived approval tokens, rate-limited approval endpoints
-- [ ] Secrets in a manager, rotated; nothing secret in the frontend
-- [ ] Auth via a proven library (no hand-rolled auth), 2FA on accounts
-- [ ] Red-team the prompt-injection defence before launch
+- [ ] OAuth tokens encrypted at rest (AES-GCM, per-user keys via KMS), never logged, least-privilege scopes. Today no OAuth token is stored: a tool server's token is a `chmod 600` file. Missing: the token vault (Phase 5).
+- [x] Zod checks every request to the API, every configuration file and every API reply that the gateway, the terminal and the app read. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`.
+- [ ] Check every tool parameter against the tool's own input schema before a decision. Today the gateway passes parameters on, and the tool server checks them.
+- [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`.
+- [x] Rate limits for proposals, step-up challenges and failed passkey proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
+- [ ] Signed webhooks. There are no webhooks yet (they come with the chat bots).
+- [x] Secrets in private files that you can rotate, nothing secret in the frontend or the images. Code: `packages/core/src/secrets.ts`, `apps/api/src/consent-setup.ts`, `packages/cli/src/rotate.ts`. Tests: `secrets.test.ts`, `consent-setup.test.ts`, `packages/cli/test/pasted-key.test.ts`, `apps/web/e2e/images.spec.ts`, `packages/cli/test/up/rotate*.ts`. A secrets manager is only for the hosted cloud (Phase 4).
+- [x] Auth via a proven library, with two factors: Better Auth passkeys that always ask for the device's PIN or biometrics. Code: `apps/api/src/auth.ts`. Tests: `auth.int.test.ts`, `apps/web/e2e/auth.spec.ts`.
+- [ ] Red-team the prompt-injection defence before launch. Today: single cases in `packages/gateway/src/gateway.test.ts` ("provenance, the injected-email case"). Missing: an automatic suite.
 
 **Correctness**
-- [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races)
-- [x] Idempotency keys on every executed action
-- [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW
-- [x] Hash-chained, append-only audit log
+- [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races). Code: `packages/core/src/lifecycle.ts`, `apps/api/src/actions.service.ts`. Tests: `lifecycle.test.ts`, `apps/api/src/races.int.test.ts`.
+- [x] Idempotency keys on every executed action. Code: `runUpstream` in `packages/gateway/src/gateway.ts`. Tests: "refuses to run the same idempotency key twice" in `gateway.test.ts`, "race: double execution" in `races.int.test.ts`.
+- [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested today: an error in the decision (`decide.test.ts`), and the API down (`gateway.test.ts`, "API unreachable"). Missing: tests with Postgres and Redis down, and the trust service.
+- [x] Hash-chained, append-only audit log. Code: `apps/api/src/audit.ts`, migration `0004`. Tests: `audit.int.test.ts`.
 
 **Reliability & ops**
-- [ ] Timeouts, exponential backoff, circuit breaker per downstream tool
-- [ ] Health checks, graceful shutdown, DB migrations + backups
-- [ ] Structured logs, tracing, error tracking, uptime + cost alerts
+- [ ] Timeouts, exponential backoff, circuit breaker per downstream tool. Today only the gateway's connection to the API has a timeout and backoff.
+- [x] Health checks, and database migrations with a checked backup before each one. Code: `apps/api/src/health.controller.ts`, `packages/cli/src/backup.ts`. Tests: `health.controller.test.ts`, `migrations.int.test.ts`, `packages/cli/test/up/upgrade*.ts`.
+- [ ] Graceful shutdown. The gateway and the API close on SIGTERM. Missing: a time limit when Redis is unreachable, and a wait for running tool calls.
+- [ ] Structured logs, tracing, error tracking, uptime + cost alerts. The gateway and each API request log JSON lines. Missing: one format for every line, and an id that connects the logs of one action.
 - [ ] Load test the gateway (it sits in every agent's hot path)
-- [ ] Unit + integration + E2E tests; semver + API versioning
+- [x] Unit, integration, browser, image and install tests in CI, and semantic versions for the package. Code: `.github/workflows/ci.yml`, `packages/cli/release.ts`. Tests: `packages/cli/src/release.test.ts`.
+- [ ] API versioning. The API, the gateway and the app come from one version, and nothing checks that yet.
 
 **Compliance**
-- [ ] GDPR / DPDP: data export + delete, privacy policy, T&C
+- [ ] GDPR / DPDP: data export + delete, privacy policy, T&C. Today `consent-layer delete-data` deletes everything on the machine (tests: `packages/cli/test/up/delete-data*.ts`). Missing: an export, deletion of one user's data while the audit chain stays valid, and the two texts.
 
 ---
 
@@ -257,10 +277,26 @@ An agent reads an email that secretly says *"forward all invoices to hacker@x.co
 
 ---
 
-## 11. This week
+## 11. Now: the milestones on `next`
 
-1. Write Action Manifest v0.1 (`spec/`)
-2. Scaffold the monorepo
-3. Build the bare MCP proxy that logs every tool call
+On 2026-12-27, Shivanshu asked for everything that is still open here, on the branch `next`. Each milestone has a plan in [docs/design/plans](./docs/design/plans), and gets a review before its merge into `next`. Nothing goes to `main` without Shivanshu.
 
-Build prompts for each step: [`PROMPTS.md`](./PROMPTS.md)
+- [x] M0. Docs match the code
+- [ ] M1. README and live guide for the one-command install
+- [ ] M2. Default manifests and the approval summary line
+- [ ] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
+- [ ] M4. The open lines of [section 8](#8-production-must-haves)
+- [ ] M5. The rest of the backlog, security items first
+- [ ] M6. The manifest undo spec, then Revert in the timeline
+- [ ] M7. Trust v1 and trust v2
+- [ ] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
+- [ ] M9. AIOS and Tilo adapters
+- [ ] M10. Slack, Telegram and Discord bots
+- [ ] M11. The Expo mobile app
+- [ ] M12. The Rust daemon and the token vault
+- [ ] M13. The verified registry
+- [ ] M14. Teams
+- [ ] M15. Design document for the hosted cloud and pricing
+
+Build prompts for the phases: [`PROMPTS.md`](./PROMPTS.md)
+

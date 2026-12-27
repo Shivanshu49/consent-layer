@@ -14,6 +14,7 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 
 ## Workflow
 
+- **On the branch `next`, [another workflow](#agreed-decisions-2026-12-27-everything-that-is-open-on-next) replaces the three lines about approval below.**
 - Work through PROMPTS.md in order; each prompt is one milestone.
 - Per milestone: plan the files, implement with tests, run `pnpm lint && pnpm typecheck && pnpm test && pnpm build` until green, then stop and report (what was built, diff summary, test results, deferrals and own decisions).
 - Wait for approval before committing and before starting the next milestone.
@@ -467,3 +468,19 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 | `docker.io/library/registry:3` | Apache-2.0 | CNCF Distribution 3.1.5, Docker official image, built 2026-12-22. Pinned by digest in `ci.yml`. Only the dry run uses it, on `127.0.0.1`. |
 
 `@playwright/test` (the pin above) is a dev dependency of `packages/cli` too, for its types.
+
+## Agreed decisions (2026-12-27, everything that is open, on `next`)
+
+Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15 ([PLAN.md, section 11](PLAN.md#11-now-the-milestones-on-next)). **For work on `next` only,** this replaces "wait for approval", "stop and report", "show me a diff summary before committing", "do not push or merge without my explicit approval" and the backlog's "do not build yet". All other rules stay.
+
+- **Each milestone:** a short plan in `docs/design/plans/`, small feature branches from `next`, failing tests first, all checks that apply, one independent read-only review in a fresh clone, fixes for high and medium findings, one re-review, docs in the same PR. Then a PR into `next`. Merge it only if CI is green and no high or medium finding is open.
+- **Never:** push to or merge into `main`, tag, publish, push images, or change GitHub's settings, secrets or environments. Never touch the real key directory, containers, volumes, MCP configurations or accounts. Never sign in anywhere, accept terms, spend money, send a message, or open a PR or an issue in another repository.
+- **If something is blocked,** or fails after three different tries, its PR stays a draft and the next milestone goes on. Never weaken or skip a test.
+- **Rules that no milestone may change:**
+  - Any error gives ASK, never ALLOW.
+  - Approving and every other loosening happens only on the paired phone or in the terminal. The desktop browser, chat bots, SDKs and adapters can only show and tighten.
+  - Learned trust can only change ASK to DELAY, only for risk 2. Never for risk 3, never for untrusted content, never to ALLOW. The user confirms each promotion on the phone or in the terminal, and can reset it.
+  - Rule 1c is frozen: only fail-open, crash and performance fixes. H1b and L3 of rule 1c stay in the backlog. So does the standalone SQLite runtime.
+  - No container gets `approver.key`.
+
+**M0, docs match the code:** `packages/cli/src/docs.test.ts` compares the docs with the code: relative links and headings, `pnpm` scripts, `CONSENT_*` variables and the API's routes. If you add a route, a variable or a `consent:` script, name it in the docs. A box in section 8 of PLAN.md is ticked only with its code and its tests beside it.

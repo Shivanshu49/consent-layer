@@ -1,6 +1,6 @@
 # P2.1 Approvals PWA: design
 
-Status: approved 2026-11-27 (proposal plus four changes). Section 9 lists what reading Better Auth 1.7.28 changed; those are the builder's calls, flagged for review. **Re-planned 2026-11-28 (section 11): the desktop browser views and tightens; approving and every other loosening operation happens on a trusted display (the terminal, then a paired phone).** Section 11 overrides sections 5.2, 5.4, 5.5 and 7 where they differ.
+Status: built (P2.1a to P2.1c, P2.1b2a to P2.1b2c, done 2026-12-13). Approved 2026-11-27 (proposal plus four changes). Section 9 lists what reading Better Auth 1.7.28 changed; those are the builder's calls, flagged for review. **Re-planned 2026-11-28 (section 11): the desktop browser views and tightens; approving and every other loosening operation happens on a trusted display (the terminal, then a paired phone).** Section 11 overrides sections 5.2, 5.4, 5.5 and 7 where they differ.
 
 ## 1. Intent
 

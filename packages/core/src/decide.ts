@@ -58,8 +58,8 @@ export interface ProposedAction {
 
 /**
  * An action that counts towards windowed limits: one that ran, or that is staged (DELAY) or
- * waiting for approval (ASK), so an agent cannot queue past a limit.
- * TODO(P1.4): remove the entry when its action is cancelled, denied by the user or expires.
+ * waiting for approval (ASK), so an agent cannot queue past a limit. The API releases the count
+ * when an action is cancelled, denied by the user or expires.
  */
 export interface CountedAction {
   id?: string;

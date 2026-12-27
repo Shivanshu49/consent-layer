@@ -2,7 +2,9 @@
 
 Claude Desktop runs on macOS and Windows; on Linux, use [Claude Code](./claude-code.md). Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
 
-> **Status (P1.4):** every call is decided by the Consent Layer API ([how](./policies.md)). Allowed calls run; denied calls return the reason; calls that need approval wait until you approve them through the API, and calls behind an undo window run when it ends unless you cancel them. The gateway needs the API running ([the API](./api.md)); without it, only reads run.
+The Consent Layer API decides every call ([how](./policies.md)). Allowed calls run, and denied calls return the reason. Calls that need approval wait until you approve them in your terminal or on a [paired phone](./phone.md). Calls behind an undo window run when it ends, unless you cancel them. The gateway needs the API running ([the API](./api.md)); without it, only reads run.
+
+[The installer](./installer.md) does steps 2 and 3 below for you. This guide shows how to do them by hand from a checkout.
 
 ## 1. Build the gateway
 
@@ -116,7 +118,6 @@ Other events: `gateway_ready`, `gateway_failed` (bad config or manifests; the ga
 
 ## Limits right now
 
-- Approving, denying and cancelling go through the API by hand (`curl`, see [the API](./api.md)) until the approvals app (P2.1).
 - A held action runs on a gateway that has its server. If Claude Desktop is closed when its time comes, nothing picks it up, and it is marked failed after 10 minutes rather than run later.
 - Tool output schemas are not passed on to Claude Desktop: a held or denied result has no structured content, which clients reject for a tool that declares an output schema. Structured results from tools that ran still pass through.
 - The tool list is read once at startup. Restart Claude Desktop after adding tools to an upstream server.

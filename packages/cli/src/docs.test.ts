@@ -1,0 +1,114 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/** The docs name links, scripts, variables and routes: every one must be in the code, and back. */
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
+const files = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" })
+  .split("\n")
+  .filter((file) => file && existsSync(join(ROOT, file)));
+// Plans and the changelog say what was true on their day.
+const docs = files.filter(
+  (f) =>
+    f.endsWith(".md") && !f.startsWith("docs/design/") && f !== "CHANGELOG.md",
+);
+const code = files.filter(
+  (f) =>
+    /\.(ts|tsx|mjs|json|ya?ml|sh|py|rs|example)$|Dockerfile$/.test(f) &&
+    f !== "pnpm-lock.yaml" &&
+    f !== "packages/cli/src/docs.test.ts",
+);
+const names = (text: string) =>
+  new Set(text.match(/\bCONSENT_[A-Z0-9_]*[A-Z0-9]\b/g) ?? []);
+const scripts = Object.keys(
+  (JSON.parse(read("package.json")) as { scripts: Record<string, string> })
+    .scripts,
+);
+
+/** GitHub's id for a heading, near enough for ours. */
+const slug = (heading: string) =>
+  heading
+    .trim()
+    .toLowerCase()
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/\s/g, "-");
+const anchors = (file: string) => {
+  const text = read(file);
+  return new Set([
+    ...[...text.matchAll(/^#{1,6} (.+)$/gm)].map((m) => slug(m[1] ?? "")),
+    ...[...text.matchAll(/<a id="([^"]+)"/g)].map((m) => m[1]),
+  ]);
+};
+
+describe("the docs match the code", () => {
+  it("every relative link leads to a file and a heading that exist", () => {
+    const broken: string[] = [];
+    for (const file of files.filter((f) => f.endsWith(".md")))
+      for (const [, link = ""] of read(file).matchAll(/\]\(([^)\s]+)\)/g)) {
+        if (/^[a-z]+:|^[^\w.#/]/.test(link)) continue;
+        const [path, anchor] = link.split("#");
+        const target = path ? normalize(join(dirname(file), path)) : file;
+        if (!existsSync(join(ROOT, target))) broken.push(`${file}: ${link}`);
+        else if (anchor && target.endsWith(".md"))
+          if (!anchors(target).has(anchor)) broken.push(`${file}: ${link}`);
+      }
+    expect(broken).toEqual([]);
+  });
+
+  it("every pnpm script in the docs exists, and every consent: script is in the docs", () => {
+    const text = docs.map(read).join("\n");
+    const named = [...text.matchAll(/pnpm ([a-z][a-z0-9-]*:[a-z0-9:-]+)/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(named.filter((name) => !scripts.includes(name))).toEqual([]);
+    const missing = scripts.filter(
+      (name) => name.startsWith("consent:") && !text.includes(name),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("every CONSENT_ variable in the docs is in the code, and every one we read is in the docs", () => {
+    const inDocs = names(docs.map(read).join("\n"));
+    const inCode = names(code.map(read).join("\n"));
+    expect([...inDocs].filter((name) => !inCode.has(name))).toEqual([]);
+    const used = names(
+      code
+        .filter((f) => /\/src\/.*\.ts$|^infra\/|proxy\.ts$/.test(f))
+        .filter((f) => !/\.test\.ts$/.test(f))
+        .map(read)
+        .join("\n"),
+    );
+    expect([...used].filter((name) => !inDocs.has(name))).toEqual([]);
+  });
+
+  it("docs/api.md has every route of the API, and no other", () => {
+    const routes = files
+      .filter((f) => /^apps\/api\/src\/.*controller\.ts$/.test(f))
+      .flatMap((f) => {
+        const text = read(f);
+        const base = /@Controller\("([^"]*)"\)/.exec(text)?.[1] ?? "";
+        return [
+          ...text.matchAll(
+            /^ {2}@(Get|Post|Put|Patch|Delete)\((?:"(.*)")?\)/gm,
+          ),
+        ].map(
+          ([, method = "", path]) =>
+            `${method.toUpperCase()} /${[base, path].filter(Boolean).join("/")}`,
+        );
+      });
+    const text = read("docs/api.md");
+    expect(routes.filter((route) => !text.includes(route))).toEqual([]);
+    const known = new Set(routes);
+    const named = [
+      ...text.matchAll(/`(GET|POST|PUT|PATCH|DELETE) (\/[a-z][\w/:-]*)[?`{ ]/g),
+    ].map(([, method, path]) => `${method} ${path}`);
+    expect(
+      named.filter((r) => !known.has(r) && !/ \/(auth|api)\//.test(r)),
+    ).toEqual([]);
+  });
+});

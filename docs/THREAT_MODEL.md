@@ -1,6 +1,6 @@
 # Threat model
 
-This model covers Phase 1, the approvals app, the [paired phone](./phone.md) and [policy drafts](./policies.md#draft-a-policy-from-a-sentence).
+This model covers the gateway, the API, the [Claude Code hook](./claude-code.md), the approvals app, the [paired phone](./phone.md), [policy drafts](./policies.md#draft-a-policy-from-a-sentence), the [installer](./installer.md), [`consent-layer up`](./up.md) with its [images](./images.md), and [the release](./releasing.md).
 One owner runs the gateway, API, Postgres, Redis and approvals app on one machine. The API listens on loopback.
 The optional phone uses the owner's Tailscale network.
 
