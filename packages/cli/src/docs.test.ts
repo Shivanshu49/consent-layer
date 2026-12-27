@@ -72,6 +72,45 @@ describe("the docs match the code", () => {
     expect(missing).toEqual([]);
   });
 
+  it("every command of the npm package in the docs and the live guide exists", () => {
+    const commands = read("packages/cli/src/commands.ts");
+    const named = [...docs, "docs/site/index.html"].flatMap((file) =>
+      [
+        ...read(file).matchAll(
+          /(?:npx consent-layer(?:@latest)?|bin\/consent-layer) ([a-z][a-z-]*)/g,
+        ),
+      ].map((m) => m[1] ?? ""),
+    );
+    expect(named.length).toBeGreaterThan(20);
+    const unknown = [...new Set(named)].filter(
+      (name) =>
+        !["init", "uninstall", "up"].includes(name) &&
+        !commands.includes(`"${name}"`),
+    );
+    expect(unknown).toEqual([]);
+  });
+
+  it("the live guide starts with the one command, and its links to the docs work", () => {
+    const guide = read("docs/site/index.html");
+    const quickstart = guide.slice(
+      guide.indexOf('<section id="quickstart">'),
+      guide.indexOf("</section>"),
+    );
+    expect(quickstart).toContain("npx consent-layer up</code>");
+    expect(quickstart).not.toContain("pnpm");
+    const links = [
+      ...guide.matchAll(/consent-layer\/blob\/main\/([^"#]+)(?:#([^"]+))?"/g),
+    ];
+    expect(links.length).toBeGreaterThan(5);
+    const broken = links.filter(
+      ([, path = "", anchor]) =>
+        !existsSync(join(ROOT, path)) || (anchor && !anchors(path).has(anchor)),
+    );
+    expect(broken.map((m) => m[0])).toEqual([]);
+    const own = [...guide.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
+    expect(own.filter((id) => !guide.includes(`id="${id}"`))).toEqual([]);
+  });
+
   it("every CONSENT_ variable in the docs is in the code, and every one we read is in the docs", () => {
     const inDocs = names(docs.map(read).join("\n"));
     const inCode = names(code.map(read).join("\n"));

@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Consent Layer docs | Run the demo and connect your MCP tools</title>
+    <title>Consent Layer docs | Approve your AI agent's risky actions</title>
     <meta
       name="description"
-      content="Try a simulated email attack, install the local MCP gateway, review tool calls and restore your Claude Desktop or Cursor settings."
+      content="Install Consent Layer with one command. Approve, delay or stop the actions of your AI agent before they run."
     />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -44,13 +44,13 @@
       <nav aria-label="Documentation">
         <h2>Get started</h2>
         <a href="#quickstart" aria-current="location">Quickstart</a>
-        <a href="#demo">Run the demo</a>
-        <a href="#setup">Start the services</a>
-        <a href="#connect">Connect a client</a>
+        <a href="#demo">Watch the demo</a>
         <h2>Guides</h2>
         <a href="#approvals">Review actions</a>
+        <a href="#phone">Pair a phone</a>
         <a href="#policies">Write a policy</a>
-        <a href="#restore">Restore a client</a>
+        <a href="#services">Stop and update</a>
+        <a href="#restore">Remove it</a>
         <a href="#help">Troubleshooting</a>
         <h2>Reference</h2>
         <a
@@ -66,6 +66,78 @@
         <section id="quickstart">
           <h1>Quickstart</h1>
           <p class="lead">
+            Consent Layer checks each action of your AI agent before it runs.
+            Safe actions run. Risky ones wait for you.
+          </p>
+          <p>
+            You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or
+            newer). See
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md"
+              >what is supported</a
+            >. Use a terminal that your agent cannot control.
+          </p>
+          <h3>1. Start Consent Layer</h3>
+          <p>
+            Run it from your home directory. In a project, <code>npx</code> can
+            take another package with this name.
+          </p>
+          <pre><code>cd ~
+npx consent-layer up</code></pre>
+          <p>
+            It makes your keys in <code>~/.config/consent-layer</code>. Then it
+            starts PostgreSQL, Redis, the API and the approvals app in
+            containers. Only this machine can reach them. It also puts the
+            command in that directory. Use this one from now on.
+          </p>
+          <h3>2. Make your passkey</h3>
+          <p>
+            Open the one-time link in a browser that your agent cannot control.
+            Then answer the question in the terminal. On Linux, the browser
+            needs a passkey manager or a security key.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer enroll</code></pre>
+          <h3>3. Connect your agent</h3>
+          <p>
+            For Claude Desktop and Cursor, close them first. The command puts
+            Consent Layer in front of your MCP servers. It shows every change,
+            and waits until you type <code>install</code>.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer init</code></pre>
+          <p>
+            Claude Code has tools of its own, so it needs
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
+              >the hook</a
+            >. The command shows each line that it adds to your settings.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer hook install</code></pre>
+          <p>
+            Start your client again. The approvals app is at
+            <code>http://localhost:3000</code>.
+          </p>
+          <aside>
+            Tool servers run with your rights. Run them as another user or in a
+            container: read the
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/THREAT_MODEL.md#recommended-setup"
+              >recommended setup</a
+            >. If a client uses a file in a project, keep the changed file out
+            of Git.
+          </aside>
+          <p>
+            <code>up</code> needs version 0.2.0 or newer.
+            <code>npm view consent-layer version</code> shows the newest one. To
+            run it from the source, see
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#run-it-from-a-checkout"
+              >the steps for a checkout</a
+            >.
+          </p>
+        </section>
+        <section id="demo">
+          <h2>Watch the demo</h2>
+          <p>
             An agent copies a recipient from an untrusted email. See why Consent
             Layer holds the send for approval.
           </p>
@@ -119,9 +191,7 @@
               <a href="injection-demo.mp4" download>Download MP4</a>
             </figcaption>
           </figure>
-        </section>
-        <section id="demo">
-          <h2>Run the demo</h2>
+          <h3>Run it yourself</h3>
           <p>
             Use Node 24, pnpm 9, Git and Docker. Start Docker before you run the
             commands. For Podman, use the
@@ -129,7 +199,7 @@
               href="https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#integration-tests"
               >socket instructions</a
             >. The demo uses a simulated mailbox and temporary PostgreSQL and
-            Redis containers.
+            Redis containers. It needs no API key or email account.
           </p>
           <pre><code>git clone https://github.com/Shivanshu49/consent-layer.git
 cd consent-layer
@@ -140,93 +210,6 @@ pnpm demo</code></pre>
             Look for <code>Held</code> on the second run. The final line with
             the audit result must show
             <code>Sent: 0 emails. Audit log: 4 events, chain verified.</code>
-          </p>
-          <aside>
-            The demo needs no API key or email account. Continue only if you
-            want to connect your own tools.
-          </aside>
-        </section>
-        <section id="setup">
-          <h2>Start the services</h2>
-          <p>
-            Use the checkout you built above. Run each command from the
-            repository root in a terminal you control. Keep untrusted tool
-            servers in a separate account or container. Read the
-            <a
-              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/THREAT_MODEL.md#recommended-setup"
-              >recommended setup</a
-            >
-            before you connect them.
-          </p>
-          <h3>1. Start the API</h3>
-          <p>
-            Use Docker Compose for the local database and queue. Keep secrets
-            out of <code>.env</code>. The setup command creates private key
-            files. Resolve any warnings before you start the services.
-          </p>
-          <pre><code>test -e .env || cp .env.example .env
-pnpm consent:setup</code></pre>
-          <p>
-            On the first start, the API applies migrations to the local
-            database.
-          </p>
-          <pre><code>pnpm infra:up
-node --env-file=.env apps/api/dist/main.js</code></pre>
-          <h3>2. Start the approvals app</h3>
-          <p>
-            Leave the API open. Start the approvals app in a second terminal.
-          </p>
-          <pre><code>pnpm --filter @consent-layer/web start</code></pre>
-          <p>
-            Open <code>http://localhost:3000</code>. Passkeys need the hostname.
-            If you change the default ports or origin, use the
-            <a
-              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/installer.md#before-you-start"
-              >same configuration</a
-            >
-            in each terminal.
-          </p>
-          <h3>3. Add a passkey</h3>
-          <p>
-            Run this command in a third terminal. Open the one-time link in a
-            browser that your agent cannot control. Confirm your own passkey in
-            the terminal. Sign in to the approvals app.
-          </p>
-          <pre><code>pnpm consent:enroll</code></pre>
-        </section>
-        <section id="connect">
-          <h2>Connect a client</h2>
-          <p>
-            The gateway checks calls that use the Model Context Protocol (MCP).
-            Close Claude Desktop and Cursor. Inspect the commands in your
-            existing server files before you continue.
-          </p>
-          <pre><code>pnpm consent:init</code></pre>
-          <ol>
-            <li>
-              Read the proposed changes for each client. The installer also
-              checks the current project's <code>.cursor/mcp.json</code>.
-            </li>
-            <li>
-              Type <code>install</code> to save private backups and replace the
-              server entries.
-            </li>
-            <li>
-              Restart the listed clients. Each client starts its own gateway.
-            </li>
-            <li>
-              Review the gateway and its policy revision before you confirm
-              them.
-            </li>
-          </ol>
-          <p>
-            Keep the modified project file out of Git. The gateway sees only
-            calls that pass through it. Claude Code needs its
-            <a
-              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
-              >separate hook</a
-            >
-            for built-in tools and direct MCP calls.
           </p>
         </section>
         <section id="approvals">
@@ -253,26 +236,36 @@ node --env-file=.env apps/api/dist/main.js</code></pre>
           </dl>
           <p>
             Use the desktop browser to deny a request or cancel a delayed
-            action. If you have no paired phone, list requests in the terminal.
+            action. It can never approve one, because an agent can control a
+            browser. If you have no paired phone, approve in the terminal. This
+            lists the waiting requests:
           </p>
-          <pre><code>pnpm consent:approve</code></pre>
+          <pre><code>~/.config/consent-layer/bin/consent-layer approve</code></pre>
           <p>
-            Run <code>pnpm consent:approve &lt;id&gt;</code> with the action ID
-            from the list. Read the parameters and the destination before you
-            type <code>approve</code>.
-          </p>
-          <p>
-            Once you
-            <a
-              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/phone.md"
-              >pair a phone</a
-            >, use that phone for approvals and rule changes. Keep the API on
-            loopback.
+            Run it again with the action ID from the list. Read the parameters
+            and the destination before you type <code>approve</code>.
           </p>
           <aside>
-            To stop new calls and cancel pending and delayed actions, select
+            To stop new calls and cancel waiting and delayed actions, select
             “Stop everything”. This cannot reverse completed actions.
           </aside>
+        </section>
+        <section id="phone">
+          <h2>Pair a phone</h2>
+          <p>
+            A paired phone shows each request in full, and approves it with your
+            fingerprint, face or PIN. It gets a notification for each new
+            request. The phone reaches your computer over your private Tailscale
+            network, never over the public internet.
+          </p>
+          <p>
+            Follow the
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/phone.md"
+              >phone guide</a
+            >. While a phone is paired, only the phone can approve actions and
+            change rules.
+          </p>
         </section>
         <section id="policies">
           <h2>Write a policy</h2>
@@ -296,7 +289,11 @@ node --env-file=.env apps/api/dist/main.js</code></pre>
           </p>
           <h3>Optional policy drafts</h3>
           <p>
-            To draft a rule from a sentence, start the API with
+            This works only in
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#run-it-from-a-checkout"
+              >a checkout</a
+            >. To draft a rule from a sentence, start the API with
             <code>ANTHROPIC_API_KEY</code> and <code>ANTHROPIC_MODEL</code>.
             Keep both in the API process only. The API sends the sentence to
             Anthropic. Omit private data.
@@ -314,52 +311,96 @@ node --env-file=.env apps/api/dist/main.js</code></pre>
             still apply.
           </p>
         </section>
-        <section id="restore">
-          <h2>Restore a client</h2>
+        <section id="services">
+          <h2>Stop and update</h2>
           <p>
-            Close the clients. Use the project directory and key directory from
-            installation. The command works offline.
+            <code>down</code> stops the containers. It keeps your data, your
+            keys and the waiting actions. While it is stopped, only reads can
+            run. <code>up</code> starts everything again.
           </p>
-          <pre><code>pnpm consent:uninstall</code></pre>
+          <pre><code>~/.config/consent-layer/bin/consent-layer status
+~/.config/consent-layer/bin/consent-layer down
+~/.config/consent-layer/bin/consent-layer up</code></pre>
+          <p>
+            To update, run the newest version from your home directory. Before
+            it changes the database, it makes a
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#backups"
+              >backup</a
+            >
+            and checks it.
+          </p>
+          <pre><code>cd ~
+npx consent-layer@latest up</code></pre>
+          <p>
+            If you used v0.1.0, stop it first. <code>up</code> then
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#upgrade-from-v010"
+              >takes over its data</a
+            >.
+          </p>
+        </section>
+        <section id="restore">
+          <h2>Remove it</h2>
+          <p>
+            Close the clients. If a client uses a project file, run the command
+            in that project. It works while the API is stopped.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer uninstall</code></pre>
           <p>
             Review the file paths. Type <code>uninstall</code> to restore the
             original bytes and Unix permissions. Restart the clients. Their
-            servers now run directly.
+            servers now run directly. For Claude Code, use
+            <code>hook uninstall</code>.
           </p>
           <p>
             The original file can contain credentials. Keep it private. Backups
-            and credential files remain in the key directory. Review pending API
-            actions separately.
+            and credential files remain in the key directory. To delete the
+            database with your rules and history too, use
+            <a
+              href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#delete-your-data"
+              ><code>delete-data</code></a
+            >.
           </p>
         </section>
         <section id="help">
           <h2>Troubleshooting</h2>
           <details>
-            <summary>
-              pnpm cannot link the <code>consent-gateway</code> command
-            </summary>
+            <summary>Something does not start</summary>
             <p>
-              The first install can look for
-              <code>packages/gateway/dist/main.js</code> before the build
-              creates it. Run <code>pnpm build</code>. If you need the workspace
-              command, run <code>pnpm install --frozen-lockfile</code> again.
-              The demo and installer use the built files directly.
+              Run <code>~/.config/consent-layer/bin/consent-layer status</code>,
+              then
+              <code>~/.config/consent-layer/bin/consent-layer doctor</code>. The
+              second one checks your keys and settings, and says what to change.
+              You can run <code>up</code> again at any time. It repairs only
+              what is not right.
+            </p>
+          </details>
+          <details>
+            <summary>Port 3000 or 3001 is in use</summary>
+            <p>
+              Set other ports for one <code>up</code>. It saves them. See
+              <a
+                href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#start"
+                >other ports</a
+              >.
             </p>
           </details>
           <details>
             <summary>The installer cannot read the active rules</summary>
             <p>
-              Run <code>pnpm consent:doctor</code>. Make sure that the API runs
-              and the gateway can read its private service key. The default API
-              address is <code>http://127.0.0.1:3001</code>.
+              Run <code>~/.config/consent-layer/bin/consent-layer status</code>.
+              Make sure that the API runs and the gateway can read its private
+              service key. The default API address is
+              <code>http://127.0.0.1:3001</code>.
             </p>
           </details>
           <details>
             <summary>No servers appear in the preview</summary>
             <p>
               Use a file with an existing <code>mcpServers</code> map. For
-              another Cursor project, run the built CLI from that project. See
-              the
+              another Cursor project, run <code>init</code> from that project.
+              See the
               <a
                 href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/installer.md"
                 >supported settings</a
@@ -378,8 +419,9 @@ node --env-file=.env apps/api/dist/main.js</code></pre>
             <summary>The API is offline</summary>
             <p>
               Only eligible reads can run. The gateway refuses other calls until
-              it reconnects. Restart PostgreSQL, Redis and the API, then repeat
-              the request.
+              it reconnects. Run
+              <code>~/.config/consent-layer/bin/consent-layer up</code>, then
+              repeat the request.
             </p>
           </details>
         </section>

@@ -2,7 +2,7 @@
 
 `consent-layer up` starts Postgres, Redis, the API and the approvals app in containers. You need no checkout, only Node.js 24 and Docker or Podman.
 
-**Not published yet.** It comes with v0.2.0. Until then a build has no container images, and `up` says so. To try it from a checkout, run [the tests](../CONTRIBUTING.md#tests-for-up).
+It needs v0.2.0 or newer: `npm view consent-layer version` shows the newest one. A package that you build from a checkout has no container images, and `up` says so. To try it there, run [the tests](../CONTRIBUTING.md#tests-for-up).
 
 |                    | Supported                                                                                                                     |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |

@@ -22,6 +22,9 @@ test("the local guide plays the demo on request and keeps the commands on the pa
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
     .toBeGreaterThan(0);
   await expect(page.locator("#demo pre code")).toContainText("pnpm demo");
+  await expect(page.locator("#quickstart pre code").first()).toHaveText(
+    "cd ~\nnpx consent-layer up",
+  );
 });
 
 test("the mobile guide selects the commands when the clipboard is unavailable", async ({
@@ -32,7 +35,7 @@ test("the mobile guide selects the commands when the clipboard is unavailable", 
     Object.defineProperty(navigator, "clipboard", { value: undefined });
   });
   await page.goto(guide, { waitUntil: "networkidle" });
-  await page.getByRole("link", { name: "Run the demo" }).click();
+  await page.getByRole("link", { name: "Watch the demo" }).click();
   const demo = page.locator("#demo");
   await demo.getByRole("button", { name: /Copy/ }).click();
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(

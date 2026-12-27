@@ -1,6 +1,8 @@
 # consent-layer
 
-Starts Consent Layer on your machine, connects Claude Desktop and Cursor to it, and has the terminal commands.
+Approve your AI agent's risky actions before they run. A local permission layer for MCP tools, with phone approval, delay and an audit log. [Guide](https://consent.shivanshudev.me/).
+
+This package starts Consent Layer on your machine, connects Claude Desktop, Cursor and Claude Code to it, and has the terminal commands.
 
 ## Requirements
 
@@ -26,6 +28,8 @@ This makes your keys in `~/.config/consent-layer`, starts Postgres, Redis, the A
 ~/.config/consent-layer/bin/consent-layer enroll
 ~/.config/consent-layer/bin/consent-layer init
 ```
+
+For Claude Code, use `~/.config/consent-layer/bin/consent-layer hook install` instead of `init`.
 
 The installer shows every file it plans to change, backs up your original config inside `~/.config/consent-layer/clients/`, and asks you to type `install` before writing anything.
 

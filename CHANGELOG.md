@@ -23,6 +23,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- README and the [live guide](https://consent.shivanshudev.me/) now start with `npx consent-layer up`. The steps for a checkout are in [CONTRIBUTING.md](./CONTRIBUTING.md#run-it-from-a-checkout). The npm page has a new description.
 - A test that compares the docs with the code (links, scripts, variables and API routes), and corrections in PLAN.md, PROMPTS.md and the guides. [The list](./docs/design/plans/2026-12-27-m0-docs-match-code.md).
 - [A release workflow](./docs/releasing.md). A tag on `main` runs all tests, pushes the two container images that passed them, tests `up` with the packed npm package, and stages exactly this file on npm. The owner approves the images and the package, and makes the version public on npmjs.com with a second factor. A wrong tag, a version that exists, an older one, and a file that is not the tested one are refused.
 - [SECURITY.md](./SECURITY.md) says how to report a vulnerability in private.
@@ -39,7 +40,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `pnpm consent:audit` checks the audit log in the terminal. It exits 1 and lists every problem if the check fails.
 - A separate [migration step](./docs/api.md#two-database-roles) for the container images that come with v0.2.0. Only this step gets the database owner's URL. In a container the API never migrates, and it refuses the owner's URL, any role but the plain runtime role (also one that can become a superuser, run programs or write files as the database server, or act as the owner of a schema) and a database that still needs a migration. Only one step runs at a time. Outside a container the API migrates at startup as before.
 - The [guide](https://consent.shivanshudev.me/) is published with GitHub Pages. `.github/workflows/pages.yml` deploys `docs/site` on each push to `main` that changes it.
-- Open the [local guide](./docs/site/index.html) to watch the 24-second [demo](./docs/site/injection-demo.mp4), read the transcript and copy the setup commands. The [README](./README.md#try-the-demo) includes the animated preview.
+- Open the [local guide](./docs/site/index.html) to watch the 24-second [demo](./docs/site/injection-demo.mp4), read the transcript and copy the setup commands. The [README](./README.md#run-the-demo) includes the animated preview.
 - The [installer](./docs/installer.md) previews Claude Desktop and Cursor changes before it writes them. `pnpm consent:uninstall` restores the original bytes and permissions. It stops if the settings or backup changed. Run `pnpm consent:init` with the local API and approvals app.
 
 - [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) turns one sentence into a policy draft. Review the JSON and plain-English description before you type `save`. The command needs `--config <path>` to change a file. The usual revision controls still apply.

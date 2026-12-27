@@ -2,7 +2,9 @@
 
 Install the hook to check Claude Code's built-in tools and direct MCP calls. The gateway is optional. If you use both, the gateway checks its own calls once.
 
-## 1. Build, and start the API and the approvals app
+## 1. Start the API and the approvals app
+
+With the npm package, run [`consent-layer up`](./up.md) and go to step 2. From a checkout, build first:
 
 ```bash
 pnpm install
@@ -19,7 +21,7 @@ Use the same trusted `consent.config.json` as the gateway. For the hook alone, a
 
 ### With the installed command
 
-`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [`consent-layer up`](./installer.md#the-commands-in-the-npm-package) puts the command there. It comes with v0.2.0, which is not published yet. The API must run.
+`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [`consent-layer up`](./installer.md#the-commands-in-the-npm-package) puts the command there. The API must run.
 
 1. It shows each line it adds to `~/.claude/settings.json` (or to the file in `CLAUDE_CONFIG_DIR`). It hides credentials it recognises.
 2. Type `install`. Any other answer changes nothing.
