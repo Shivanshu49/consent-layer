@@ -101,7 +101,8 @@ export type PhoneChange =
         | "confirm_revision"
         | "reject_revision"
         | "confirm_gateway"
-        | "revoke_gateway";
+        | "revoke_gateway"
+        | "confirm_tools";
       target: string;
       content_hash: string;
     };
@@ -166,6 +167,13 @@ export async function prepareChange(
             status: z.literal(confirm ? "confirmed" : "superseded"),
             content_hash: z.literal(hash),
           }),
+          { content_hash: hash, step_up },
+        );
+      } else if (op === "confirm_tools") {
+        await api(
+          "POST",
+          `/tools/reviews/${target}/confirm`,
+          z.object({ id: z.literal(target), confirmed: z.literal(true) }),
           { content_hash: hash, step_up },
         );
       } else {

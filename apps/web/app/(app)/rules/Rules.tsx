@@ -10,16 +10,21 @@ import {
   type Gateway,
   type Pending,
   type Section,
+  type ToolReview,
   PAGE_SIZE,
   readPage,
   readRevision,
+  readTools,
   reviewGateway,
 } from "../../../lib/rules";
 import styles from "./Rules.module.css";
 
-type Item = Gateway | Pending;
-type Review = { hash: string } | Awaited<ReturnType<typeof readRevision>>;
-const titles = ["Revisions", "Gateways"] as const;
+type Item = Gateway | Pending | ToolReview;
+type Review =
+  | { hash: string }
+  | Awaited<ReturnType<typeof readRevision>>
+  | Awaited<ReturnType<typeof readTools>>;
+const titles = ["Revisions", "Gateways", "Tools"] as const;
 const idText = (id: string) => plain(id, 26);
 
 export function Rules() {
@@ -60,7 +65,9 @@ export function Rules() {
           ? "Rules"
           : "confirmed" in item
             ? "Review gateway"
-            : "Review revision"}
+            : "server" in item
+              ? "Review tools"
+              : "Review revision"}
       </h1>
       <div className={styles.tabs} role="group" aria-label="Rules">
         {titles.map((title) => (
@@ -134,7 +141,15 @@ function List({
 
   return (
     <>
-      <h2>{section === "Revisions" ? "Pending revisions" : "Gateways"}</h2>
+      <h2>
+        {
+          {
+            Revisions: "Pending revisions",
+            Gateways: "Gateways",
+            Tools: "New and changed tools",
+          }[section]
+        }
+      </h2>
       {rows.length > 0 && (
         <ul className={styles.list}>
           {rows.map((row) => (
@@ -149,6 +164,8 @@ function List({
                   <span>
                     {row.confirmed ? "Shares limits" : "Separate limits"}
                   </span>
+                ) : "server" in row ? (
+                  <span>From server {plain(row.server, 200)}</span>
                 ) : (
                   <span>From gateway {idText(row.proposed_by)}</span>
                 )}
@@ -169,9 +186,13 @@ function List({
       )}
       {!loading && !error && rows.length === 0 && (
         <p>
-          {section === "Revisions"
-            ? "No revisions need your review."
-            : "No gateway has connected yet."}
+          {
+            {
+              Revisions: "No revisions need your review.",
+              Gateways: "No gateway has connected yet.",
+              Tools: "No tools need your review.",
+            }[section]
+          }
         </p>
       )}
       {!loading && (
@@ -199,6 +220,7 @@ const success = {
   reject_revision: "Revision rejected.",
   confirm_gateway: "Gateway confirmed.",
   revoke_gateway: "Gateway revoked.",
+  confirm_tools: "Tools confirmed.",
 };
 type Op = keyof typeof success;
 
@@ -223,7 +245,9 @@ function Details({
     const read =
       "confirmed" in item
         ? reviewGateway(item).then((hash) => ({ hash }))
-        : readRevision(item);
+        : "server" in item
+          ? readTools(item)
+          : readRevision(item);
     void read.then(
       (data) => {
         if (!gone) setReview(data);
@@ -294,6 +318,7 @@ function Details({
           </>
         ) : (
           <>
+            {"server" in item && <p>From server {plain(item.server, 200)}</p>}
             <p>From gateway {idText(item.proposed_by)}</p>
             <p>Created {plain(item.created_at, 40)}</p>
           </>
@@ -321,6 +346,21 @@ function Details({
           </p>
         </>
       )}
+      {review && "tools" in review && (
+        <>
+          <h2>What the server tells your agent</h2>
+          <p className={styles.note}>
+            An agent reads these texts as instructions. A line with + is new, a
+            line with - is gone, and ! is a warning.
+          </p>
+          <pre>{review.tools.join("\n")}</pre>
+          <p>
+            Until you confirm, agents do not see these texts, and each call of
+            these tools waits for you. If something looks wrong, do not confirm:
+            remove the server from your MCP client.
+          </p>
+        </>
+      )}
       {review && "confirmed" in item && (
         <p>
           {item.confirmed
@@ -345,6 +385,8 @@ function Details({
           ) : (
             choice("confirm_gateway", "Confirm gateway")
           )
+        ) : "server" in item ? (
+          choice("confirm_tools", "Confirm tools")
         ) : (
           <div className={styles.choices}>
             {choice("reject_revision", "Reject revision")}
