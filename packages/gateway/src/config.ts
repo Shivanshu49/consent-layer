@@ -46,19 +46,23 @@ export const CLI_FILES = [
   .concat("packages/cli/dist/consent-layer.mjs")
   .map((f) => fileURLToPath(new URL(`../../../${f}`, import.meta.url)));
 
-/** Manifests shipped with the gateway for servers named `filesystem` and `github`. */
+/** Manifests shipped with the gateway for servers named `filesystem`, `github`, `gmail` and `slack`. */
 export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
   new URL("../manifests/", import.meta.url),
 );
 
 /** The bundled defaults, overridden action by action by the user's own manifests. */
-export async function loadAllManifests(
-  userDir?: string,
-): Promise<Map<string, Manifest>> {
+export async function loadAllManifests(userDir?: string): Promise<{
+  manifests: Map<string, Manifest>;
+  /** The actions that still have the bundled manifest. A server may raise the risk of these. */
+  bundled: Set<string>;
+}> {
   const defaults = await loadManifests(DEFAULT_MANIFESTS_DIR);
-  return userDir
-    ? new Map([...defaults, ...(await loadManifests(userDir))])
-    : defaults;
+  const own = userDir ? await loadManifests(userDir) : new Map<string, never>();
+  return {
+    manifests: new Map([...defaults, ...own]),
+    bundled: new Set([...defaults.keys()].filter((a) => !own.has(a))),
+  };
 }
 
 export { ConfigSchema };

@@ -34,6 +34,7 @@ export const ActionSchema = z.looseObject({
   reason: z.string(),
   status: z.string(),
   status_reason: z.nullable(z.string()),
+  summary: z.nullish(z.string()),
   params_preview: z.unknown(),
   created_at: z.nullable(z.string()),
   execute_at: z.nullable(z.string()),

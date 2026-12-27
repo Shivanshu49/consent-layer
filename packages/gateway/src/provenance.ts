@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Provenance } from "@consent-layer/core";
+import { type Provenance, nfkc } from "@consent-layer/core";
 
 /**
  * A value as provenance_detail names it, never quoted: its first three characters, its length and
@@ -62,11 +62,7 @@ interface Session {
 }
 
 const normalize = (text: string) =>
-  text
-    .normalize("NFKC")
-    .replace(ZERO_WIDTH, "")
-    .toLowerCase()
-    .replace(/\s+/g, " ");
+  nfkc(text).replace(ZERO_WIDTH, "").toLowerCase().replace(/\s+/g, " ");
 
 const hostOf = (url: string) => {
   try {

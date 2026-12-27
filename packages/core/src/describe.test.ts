@@ -30,6 +30,16 @@ const action: ActionShown = {
 };
 
 describe("describe: the trusted displays' text, shared by the terminal and the phone", () => {
+  it("starts with the summary line, if there is one", () => {
+    const summary = "Send message to 1 address outside your domain";
+    expect(describeHeader({ ...action, summary })[0]).toBe(
+      `Summary     ${summary}`,
+    );
+    expect(describeHeader({ ...action, summary: null }).join("\n")).not.toMatch(
+      "Summary",
+    );
+  });
+
   it("does not promise automatic execution for a delayed hook", () => {
     expect(
       describeHeader({

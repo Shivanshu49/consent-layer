@@ -99,6 +99,8 @@ export interface GatewayOptions {
   /** What this gateway proposed and the API holds: only these may run. Default: in memory. */
   proposals?: ProposalStore;
   manifests?: ReadonlyMap<string, Manifest>;
+  /** Which of `manifests` are ours, not the user's: a server may raise the risk of these. */
+  bundled?: ReadonlySet<string>;
   aliases?: Readonly<Record<string, string>>;
   kill_switch?: boolean;
   /**
@@ -109,6 +111,8 @@ export interface GatewayOptions {
   policies?: readonly Policy[];
   limits?: readonly Limit[];
   provenance?: ProvenanceOptions;
+  /** For the API's summary line only. */
+  my_domains?: readonly string[];
   log?: Log;
   /** Identifies this process to the API. Default: a fresh ULID. */
   gatewayId?: string;
@@ -220,11 +224,13 @@ export async function startGateway({
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
   manifests = new Map(),
+  bundled = new Set(),
   aliases = {},
   kill_switch = false,
   policies: initialPolicies = [],
   limits: initialLimits = [],
   provenance = {},
+  my_domains = [],
   log = stderrLog,
   gatewayId = ulid(),
   claimWaitMs = 25_000,
@@ -264,6 +270,7 @@ export async function startGateway({
               _meta: tool._meta,
             },
             manifests.get(aliases[key] ?? key),
+            bundled.has(aliases[key] ?? key),
           );
           tools.set(exposed, { server: name, client, tool, manifest, source });
           if (!PORTABLE_TOOL_NAME.test(exposed)) {
@@ -1029,6 +1036,7 @@ export async function startGateway({
         ? { provenance_detail: origin.detail.slice(0, 1000) }
         : {}),
       kill_switch: killSwitch,
+      ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
       protected_paths: protectedPaths,
       ...(holdsForReview(ownVerdict)
         ? { hold_for_review: ownVerdict.reason.slice(0, 1000) }

@@ -63,7 +63,7 @@ async function main() {
       level: "error",
       message: config.secret_warning,
     });
-  const manifests = await loadAllManifests(config.manifests_dir);
+  const { manifests, bundled } = await loadAllManifests(config.manifests_dir);
   const buffer = await openOfflineBuffer(
     join(config.state_dir, "offline-events.jsonl"),
     stderrLog,
@@ -86,11 +86,13 @@ async function main() {
     ),
     upstreams: config.servers.map((server) => upstream(server, cwd)),
     manifests,
+    bundled,
     aliases: config.aliases,
     kill_switch: config.kill_switch,
     policies: config.policies,
     limits: config.limits,
     provenance: config.provenance,
+    my_domains: config.my_domains,
   });
 
   const stopWatching = watchKillSwitch(

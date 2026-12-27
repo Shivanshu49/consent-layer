@@ -51,6 +51,10 @@ export const actions = pgTable(
     statusReason: text(),
     /** Redacted (core redactParams): safe to show and log. */
     paramsPreview: jsonb().$type<Record<string, unknown>>().notNull(),
+    /** One line of counts and flags (core summarize), null if there is nothing to count. */
+    summary: text(),
+    /** Keyed hashes of who gets it, to know later who is new. Null: none, or too many. */
+    recipients: text().array(),
     /** Only the params sum limits read (amounts), so spend limits work across restarts. */
     limitParams: jsonb().$type<Record<string, unknown>>().notNull(),
     paramsCiphertext: bytea(),
@@ -81,6 +85,9 @@ export const actions = pgTable(
     index("actions_held_dedupe_idx")
       .on(t.dedupeKey)
       .where(sql`${t.status} in ('staged', 'pending_approval')`),
+    index("actions_recipients_idx")
+      .using("gin", t.recipients)
+      .where(sql`${t.status} = 'done'`),
   ],
 );
 

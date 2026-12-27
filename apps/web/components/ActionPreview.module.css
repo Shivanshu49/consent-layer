@@ -24,6 +24,10 @@
   overflow-wrap: anywhere;
 }
 
+.summary {
+  font-weight: 600;
+}
+
 .why code {
   white-space: normal;
   overflow-wrap: anywhere;

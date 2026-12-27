@@ -1,0 +1,264 @@
+[
+  {
+    "action": "slack.slack_list_channels",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["limit", "cursor"],
+    "description": "List the channels."
+  },
+  {
+    "action": "slack.slack_get_channel_history",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id", "limit"],
+    "description": "Read the newest messages of a channel."
+  },
+  {
+    "action": "slack.slack_get_thread_replies",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id", "thread_ts"],
+    "description": "Read a thread."
+  },
+  {
+    "action": "slack.slack_get_users",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["limit", "cursor"],
+    "description": "List the members of the workspace."
+  },
+  {
+    "action": "slack.slack_get_user_profile",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["user_id"],
+    "description": "Read the profile of a member."
+  },
+  {
+    "action": "slack.slack_read_channel",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id"],
+    "description": "Read the messages of a channel."
+  },
+  {
+    "action": "slack.slack_read_thread",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id"],
+    "description": "Read a thread."
+  },
+  {
+    "action": "slack.slack_read_canvas",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read a canvas."
+  },
+  {
+    "action": "slack.slack_read_file",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read a file."
+  },
+  {
+    "action": "slack.slack_read_list",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read a list."
+  },
+  {
+    "action": "slack.slack_read_list_comments",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read the comments on a list."
+  },
+  {
+    "action": "slack.slack_read_user_profile",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["user_id"],
+    "description": "Read the profile of a member."
+  },
+  {
+    "action": "slack.slack_get_reactions",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id"],
+    "description": "List the reactions on a message."
+  },
+  {
+    "action": "slack.slack_list_channel_members",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id"],
+    "description": "List the members of a channel."
+  },
+  {
+    "action": "slack.slack_list_user_channels",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List the channels of a member."
+  },
+  {
+    "action": "slack.slack_search_channels",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search channels."
+  },
+  {
+    "action": "slack.slack_search_users",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search members."
+  },
+  {
+    "action": "slack.slack_search_emojis",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search emoji."
+  },
+  {
+    "action": "slack.slack_search_public",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search public messages."
+  },
+  {
+    "action": "slack.slack_search_public_and_private",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search all messages that you can read, also private ones."
+  },
+  {
+    "action": "slack.slack_post_message",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["channel_id"],
+    "description": "Post a message to a channel."
+  },
+  {
+    "action": "slack.slack_reply_to_thread",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["channel_id", "thread_ts"],
+    "description": "Reply in a thread."
+  },
+  {
+    "action": "slack.slack_send_message",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": [
+      "channel_id",
+      "thread_ts",
+      "reply_broadcast",
+      "draft_id"
+    ],
+    "description": "Send a message to a channel or a person."
+  },
+  {
+    "action": "slack.slack_schedule_message",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": [
+      "channel_id",
+      "thread_ts",
+      "post_at",
+      "reply_broadcast",
+      "file_ids"
+    ],
+    "description": "Schedule a message. Slack sends it later, also if Consent Layer is stopped."
+  },
+  {
+    "action": "slack.slack_send_message_draft",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["channel_id", "thread_ts", "file_ids"],
+    "description": "Write a draft in a channel. It is not sent."
+  },
+  {
+    "action": "slack.slack_add_reaction",
+    "risk": 2,
+    "reversible": true,
+    "external": true,
+    "affects": ["people"],
+    "params_preview": ["channel_id", "timestamp", "reaction"],
+    "description": "Add an emoji to a message."
+  },
+  {
+    "action": "slack.slack_create_conversation",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "access"],
+    "description": "Create a channel or a group message, and add people to it."
+  },
+  {
+    "action": "slack.slack_complete_file_upload",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["channel_id"],
+    "description": "Finish an upload, and share the file in a channel."
+  }
+]

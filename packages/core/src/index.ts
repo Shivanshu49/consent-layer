@@ -14,6 +14,7 @@ export * from "./protected-commands.js";
 export * from "./protected-paths.js";
 export * from "./read-bounded.js";
 export * from "./redact.js";
+export * from "./summary.js";
 export * from "./api.js";
 export * from "./lifecycle.js";
 export * from "./secrets.js";

@@ -142,5 +142,23 @@
     "affects": ["data"],
     "params_preview": ["source", "destination"],
     "description": "Move or rename a file."
+  },
+  {
+    "action": "filesystem.delete_file",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Delete a file. There is no undo."
+  },
+  {
+    "action": "filesystem.delete_directory",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Delete an empty directory."
   }
 ]

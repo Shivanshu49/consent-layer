@@ -149,5 +149,282 @@
     "affects": ["data"],
     "params_preview": ["owner", "repo", "pullNumber"],
     "description": "Update a pull request branch from its base."
+  },
+  {
+    "action": "github.actions_run_trigger",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": [
+      "method",
+      "owner",
+      "repo",
+      "workflow_id",
+      "run_id",
+      "ref"
+    ],
+    "description": "Run, rerun or cancel a workflow. A workflow can deploy, and it runs with the secrets of the repository."
+  },
+  {
+    "action": "github.custom_properties_write",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["access"],
+    "params_preview": ["level", "org", "owner", "repo"],
+    "description": "Set custom properties. Rulesets use them to choose what they protect."
+  },
+  {
+    "action": "github.update_code_scanning_alert",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": [
+      "owner",
+      "repo",
+      "alertNumber",
+      "state",
+      "dismissed_reason"
+    ],
+    "description": "Change or dismiss a code scanning alert."
+  },
+  {
+    "action": "github.update_dependabot_alert",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": [
+      "owner",
+      "repo",
+      "alertNumber",
+      "state",
+      "dismissed_reason"
+    ],
+    "description": "Change or dismiss a Dependabot alert."
+  },
+  {
+    "action": "github.update_secret_scanning_alert",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["owner", "repo", "alertNumber", "state", "resolution"],
+    "description": "Change or resolve a secret scanning alert."
+  },
+  {
+    "action": "github.get_secret_scanning_alert",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data", "access"],
+    "params_preview": ["owner", "repo", "alertNumber", "hide_secret"],
+    "description": "Read a secret scanning alert. It can hold the leaked secret itself."
+  },
+  {
+    "action": "github.list_secret_scanning_alerts",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data", "access"],
+    "params_preview": ["owner", "repo", "state", "hide_secret"],
+    "description": "List secret scanning alerts. They can hold the leaked secrets themselves."
+  },
+  {
+    "action": "github.assign_copilot_to_issue",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "issue_number", "base_ref"],
+    "description": "Ask Copilot to work on an issue. It writes code and opens a pull request."
+  },
+  {
+    "action": "github.create_pull_request_with_copilot",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "title", "base_ref"],
+    "description": "Ask Copilot for a pull request."
+  },
+  {
+    "action": "github.add_comment_to_pending_review",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "pullNumber", "path", "line"],
+    "description": "Add a comment to your pending review."
+  },
+  {
+    "action": "github.add_reply_to_pull_request_comment",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "pullNumber", "commentId"],
+    "description": "Reply to a comment on a pull request."
+  },
+  {
+    "action": "github.discussion_comment_write",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["method", "owner", "repo", "discussionNumber"],
+    "description": "Write, change or delete a comment on a discussion."
+  },
+  {
+    "action": "github.create_gist",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["filename", "public"],
+    "description": "Create a gist. Everyone with the link can read it, and a public one is listed."
+  },
+  {
+    "action": "github.update_gist",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["gist_id", "filename"],
+    "description": "Change a gist."
+  },
+  {
+    "action": "github.label_write",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "repo", "name", "new_name"],
+    "description": "Create, change or delete a label."
+  },
+  {
+    "action": "github.sub_issue_write",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": [
+      "method",
+      "owner",
+      "repo",
+      "issue_number",
+      "sub_issue_id"
+    ],
+    "description": "Add, remove or move a sub-issue."
+  },
+  {
+    "action": "github.update_issue_status",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "people"],
+    "params_preview": ["owner", "repo", "issue_number", "status"],
+    "description": "Change the status of an issue."
+  },
+  {
+    "action": "github.projects_write",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "project_number", "title"],
+    "description": "Change a GitHub project."
+  },
+  {
+    "action": "github.request_copilot_review",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["owner", "repo", "pullNumber"],
+    "description": "Ask Copilot to review a pull request."
+  },
+  {
+    "action": "github.issue_read",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "repo", "issue_number"],
+    "description": "Read an issue."
+  },
+  {
+    "action": "github.pull_request_read",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "repo", "pullNumber"],
+    "description": "Read a pull request."
+  },
+  {
+    "action": "github.actions_get",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "repo", "resource_id"],
+    "description": "Read a workflow, a run or a job."
+  },
+  {
+    "action": "github.actions_list",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "repo", "resource_id"],
+    "description": "List workflows, runs, jobs or artifacts."
+  },
+  {
+    "action": "github.projects_get",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner", "project_number"],
+    "description": "Read a GitHub project."
+  },
+  {
+    "action": "github.projects_list",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "owner"],
+    "description": "List GitHub projects."
+  },
+  {
+    "action": "github.custom_properties_read",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["level", "org", "owner", "repo"],
+    "description": "Read custom properties."
+  },
+  {
+    "action": "github.repository_ruleset_read",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["method", "level", "org", "owner", "repo"],
+    "description": "Read rulesets."
+  },
+  {
+    "action": "github.github_support_docs_search",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Search the GitHub documentation."
   }
 ]

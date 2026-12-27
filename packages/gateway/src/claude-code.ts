@@ -136,7 +136,7 @@ async function proposal(
     : server.toLowerCase().replace(/[^a-z0-9_-]/g, "_") +
       "." +
       tokenize(tool).join("_");
-  const manifests = await loadAllManifests(config.manifests_dir);
+  const { manifests } = await loadAllManifests(config.manifests_dir);
   const alias = config.aliases[raw] ?? config.aliases[action];
   const local = manifests.get(alias ?? action);
   if (alias && !local) throw new Error("Unknown tool alias");
@@ -163,6 +163,7 @@ async function proposal(
         }
       : {}),
     kill_switch: config.kill_switch,
+    ...(config.my_domains.length > 0 ? { my_domains: config.my_domains } : {}),
     protected_paths: protectedPathsFor(config, file, env, undefined, event.cwd),
   });
 }

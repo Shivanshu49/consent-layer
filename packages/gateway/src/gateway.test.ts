@@ -162,6 +162,22 @@ const sendArgs = {
   api_key: API_KEY,
 };
 
+describe("gateway: my_domains", () => {
+  it("goes to the API with each proposal, only if it is set", async () => {
+    for (const my_domains of [undefined, [], ["mycompany.com"]]) {
+      const { upstream } = await fakeMail();
+      const { agent, fake } = await connect(
+        [upstream],
+        my_domains && { my_domains },
+      );
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs });
+      expect(fake.calls.propose[0]?.my_domains).toEqual(
+        my_domains?.length ? my_domains : undefined,
+      );
+    }
+  });
+});
+
 describe("gateway: proxying and logging", () => {
   it("exposes upstream tools prefixed by server name, input schemas intact, output schemas dropped", async () => {
     const { upstream } = await fakeMail();
