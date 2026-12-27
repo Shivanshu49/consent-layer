@@ -46,7 +46,7 @@ export const CLI_FILES = [
   .concat("packages/cli/dist/consent-layer.mjs")
   .map((f) => fileURLToPath(new URL(`../../../${f}`, import.meta.url)));
 
-/** Manifests shipped with the gateway for servers named `filesystem` and `github`. */
+/** Manifests shipped with the gateway for servers named `filesystem`, `github`, `gmail` and `slack`. */
 export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
   new URL("../manifests/", import.meta.url),
 );

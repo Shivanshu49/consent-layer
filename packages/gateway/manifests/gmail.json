@@ -1,0 +1,337 @@
+[
+  {
+    "action": "gmail.search_threads",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query"],
+    "description": "Search your email threads."
+  },
+  {
+    "action": "gmail.search_emails",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query", "maxResults"],
+    "description": "Search your email."
+  },
+  {
+    "action": "gmail.get_thread",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["threadId"],
+    "description": "Read an email thread."
+  },
+  {
+    "action": "gmail.get_message",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["messageId"],
+    "description": "Read an email."
+  },
+  {
+    "action": "gmail.read_email",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["messageId"],
+    "description": "Read an email."
+  },
+  {
+    "action": "gmail.get_draft",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read a draft."
+  },
+  {
+    "action": "gmail.list_drafts",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List your drafts."
+  },
+  {
+    "action": "gmail.list_labels",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List your labels."
+  },
+  {
+    "action": "gmail.list_email_labels",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List your labels."
+  },
+  {
+    "action": "gmail.list_filters",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "List your filters."
+  },
+  {
+    "action": "gmail.get_filter",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Read a filter."
+  },
+  {
+    "action": "gmail.send_message",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": [
+      "to",
+      "cc",
+      "bcc",
+      "subject",
+      "draftId",
+      "replyThreadId",
+      "replyToMessageId"
+    ],
+    "description": "Send an email. With a draftId, it sends that draft and ignores the other fields."
+  },
+  {
+    "action": "gmail.send_email",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["to", "cc", "bcc", "subject", "inReplyTo", "threadId"],
+    "description": "Send an email."
+  },
+  {
+    "action": "gmail.reply",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["to", "cc", "bcc", "messageId", "replyAll"],
+    "description": "Reply to an email. Without recipients, it goes to the sender, or to everyone with replyAll."
+  },
+  {
+    "action": "gmail.forward",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["people", "data"],
+    "params_preview": ["to", "cc", "bcc", "messageId"],
+    "description": "Forward an email with its attachments."
+  },
+  {
+    "action": "gmail.create_draft",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["to", "cc", "bcc", "subject"],
+    "description": "Write a draft. It is not sent."
+  },
+  {
+    "action": "gmail.update_draft",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["to", "cc", "bcc", "subject"],
+    "description": "Change a draft. The old text is lost."
+  },
+  {
+    "action": "gmail.draft_email",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["to", "cc", "bcc", "subject"],
+    "description": "Write a draft. It is not sent."
+  },
+  {
+    "action": "gmail.label_message",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Add labels to an email."
+  },
+  {
+    "action": "gmail.unlabel_message",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Remove labels from an email. Without the INBOX label, it is archived."
+  },
+  {
+    "action": "gmail.label_thread",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Add labels to a thread."
+  },
+  {
+    "action": "gmail.unlabel_thread",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Remove labels from a thread. Without the INBOX label, it is archived."
+  },
+  {
+    "action": "gmail.modify_email",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["messageId"],
+    "description": "Change the labels of an email, or archive it."
+  },
+  {
+    "action": "gmail.batch_modify_emails",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Change the labels of many emails."
+  },
+  {
+    "action": "gmail.mark_message_spam",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Mark an email as spam. Later emails from the sender can go to spam too."
+  },
+  {
+    "action": "gmail.mark_thread_spam",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Mark a thread as spam. Later emails from the sender can go to spam too."
+  },
+  {
+    "action": "gmail.unmark_message_spam",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move an email out of spam."
+  },
+  {
+    "action": "gmail.unmark_thread_spam",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move a thread out of spam."
+  },
+  {
+    "action": "gmail.trash_message",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move an email to the trash. Gmail deletes it after 30 days."
+  },
+  {
+    "action": "gmail.trash_thread",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move a thread to the trash. Gmail deletes it after 30 days."
+  },
+  {
+    "action": "gmail.untrash_message",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move an email out of the trash."
+  },
+  {
+    "action": "gmail.untrash_thread",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "description": "Move a thread out of the trash."
+  },
+  {
+    "action": "gmail.delete_email",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["messageId"],
+    "description": "Delete an email for good."
+  },
+  {
+    "action": "gmail.batch_delete_emails",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "description": "Delete many emails for good."
+  },
+  {
+    "action": "gmail.create_filter",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "description": "Create a filter. It works on every later email: it can forward, hide or delete them."
+  },
+  {
+    "action": "gmail.create_filter_from_template",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": ["template"],
+    "description": "Create a filter. It works on every later email: it can hide or delete them."
+  },
+  {
+    "action": "gmail.delete_filter",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["filterId"],
+    "description": "Delete a filter."
+  },
+  {
+    "action": "gmail.download_attachment",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["messageId", "filename", "savePath"],
+    "description": "Save an attachment to a file on this machine."
+  }
+]

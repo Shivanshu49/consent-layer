@@ -188,12 +188,18 @@ If a pending revision you don't recognise tightens too much (say, a forged one t
 
 ## Bundled manifests
 
-The gateway ships manifests for two official servers, used when you give them these names in `servers`:
+The gateway ships manifests for four servers. It uses them when you give the server exactly this name in `servers`:
 
-- `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2.
-- `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, rulesets and pull request reviews are risk 3; other writes risk 2. Tools without a bundled manifest (most reads) fall back to name inference.
+- `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2, deleting risk 3.
+- `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, running workflows, rulesets, pull request reviews and changes to security alerts are risk 3. Other writes are risk 2, and so is reading a secret scanning alert, because it can hold the secret.
+- `gmail` ([Google's server](https://developers.google.com/workspace/gmail/api/reference/mcp) and [Gmail-MCP-Server](https://github.com/GongRzhe/Gmail-MCP-Server)): reads are risk 0. Sending, replying, forwarding, drafts, labels and the trash are risk 2. Deleting for good and creating or deleting a filter are risk 3, because a filter can forward every later email.
+- `slack` ([Slack's server](https://docs.slack.dev/ai/slack-mcp-server/) and [slack-mcp-server](https://github.com/zencoderai/slack-mcp-server)): reads and searches are risk 0, messages, drafts and reactions risk 2. Creating a conversation and sharing an uploaded file are risk 3.
+
+A tool without a manifest gets its risk from its name. A bundled manifest is never below that, except for `filesystem.create_directory` and ten reads whose names start with a noun (such as `issue_read`). Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
 
 A manifest in your own `manifests_dir` with the same `action` replaces the bundled one.
+
+Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
 
 ## Protected paths
 

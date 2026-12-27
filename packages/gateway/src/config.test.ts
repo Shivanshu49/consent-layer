@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkProtectedCommand, findProtectedPath } from "@consent-layer/core";
+import {
+  checkProtectedCommand,
+  findProtectedPath,
+  inferRisk,
+} from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertNoApproverSecret,
@@ -354,9 +358,74 @@ describe("loadAllManifests", () => {
       affects: ["data", "access"],
     });
     for (const [action, manifest] of manifests) {
-      expect(manifest.external).toBe(action.startsWith("github."));
+      if (manifest.risk === 0) expect(manifest.external, action).toBe(false);
+      if (/send_(message|email)$|_repository$/.test(action))
+        expect(manifest.external, action).toBe(true);
       expect(manifest.action).toBe(action);
     }
+  });
+
+  it("covers Gmail and Slack: reads run, messages ask, filters and deletes are risk 3", async () => {
+    const manifests = await loadAllManifests();
+    const risks = (names: string[]) =>
+      names.map((name) => manifests.get(name)?.risk);
+    expect(
+      risks([
+        "gmail.search_threads",
+        "gmail.read_email",
+        "slack.slack_get_channel_history",
+        "slack.slack_search_public",
+      ]),
+    ).toEqual([0, 0, 0, 0]);
+    expect(
+      risks([
+        "gmail.send_message",
+        "gmail.send_email",
+        "gmail.create_draft",
+        "slack.slack_post_message",
+        "slack.slack_schedule_message",
+      ]),
+    ).toEqual([2, 2, 2, 2, 2]);
+    // A filter can forward every later email to someone else.
+    expect(
+      risks([
+        "gmail.create_filter",
+        "gmail.delete_email",
+        "filesystem.delete_file",
+      ]),
+    ).toEqual([3, 3, 3]);
+    // A draft's id says nothing about who gets it, so it must at least be shown.
+    expect(manifests.get("gmail.send_message")?.params_preview).toContain(
+      "draftId",
+    );
+  });
+
+  // A server gets these manifests by its name in the config alone, so none may call a tool
+  // harmless that its name does not.
+  it("is never below the risk that the tool's name gives, but for the ones listed here", async () => {
+    const lower: string[] = [];
+    for (const [action, { risk, params_preview }] of await loadAllManifests()) {
+      const [server = "", tool = ""] = action.split(".");
+      if (risk < inferRisk(tool.replace(`${server}_`, ""))) lower.push(action);
+      // Text that a tool sends or writes is never in a preview.
+      for (const name of ["body", "htmlBody", "text", "message", "content"])
+        if (server !== "github" || name !== "message")
+          expect(params_preview ?? [], action).not.toContain(name);
+    }
+    expect(lower.sort()).toEqual([
+      "filesystem.create_directory",
+      "filesystem.directory_tree",
+      // Their names start with a noun. GitHub marks each as read-only.
+      "github.actions_get",
+      "github.actions_list",
+      "github.custom_properties_read",
+      "github.github_support_docs_search",
+      "github.issue_read",
+      "github.projects_get",
+      "github.projects_list",
+      "github.pull_request_read",
+      "github.repository_ruleset_read",
+    ]);
   });
 
   it("lets the user's manifests override a bundled one", async () => {
