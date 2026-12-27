@@ -163,6 +163,7 @@ async function proposal(
         }
       : {}),
     kill_switch: config.kill_switch,
+    ...(config.my_domains.length > 0 ? { my_domains: config.my_domains } : {}),
     protected_paths: protectedPathsFor(config, file, env, undefined, event.cwd),
   });
 }

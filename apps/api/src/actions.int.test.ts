@@ -424,6 +424,65 @@ describe("proposals", () => {
     ]);
   });
 
+  it("sums the call up in one line, and says who is new until something to them ran", async () => {
+    const my_domains = ["mycompany.com"];
+    const to = (address: string, more = {}) =>
+      t.propose({
+        manifest: { ...proposal().manifest, action: "mail.send_email" },
+        params: { to: address, n: Math.random() },
+        my_domains,
+        ...more,
+      });
+    const summary = async (id: string) =>
+      ((await t.get(id)) as { summary?: string | null }).summary;
+    const NEW =
+      "Send email to 1 address outside your domain, for the first time";
+    const address = `new-${ulid().toLowerCase()}@evil.com`;
+
+    const first = await to(address);
+    expect(await summary(first.id)).toBe(NEW);
+    // The agent never learns what you are told.
+    expect(JSON.stringify(first)).not.toContain("outside");
+    // Asking again, or a call that you denied, does not make the address known.
+    await t.user("POST", `/actions/${first.id}/deny`);
+    expect(await summary((await to(address)).id)).toBe(NEW);
+    // Nor does a call that ran without asking you.
+    const read = await to(address, { manifest: READ_CALL.manifest });
+    expect(read.decision).toBe("ALLOW");
+    await t.call("POST", `/actions/${read.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    const third = await to(address);
+    expect(await summary(third.id)).toBe(NEW);
+
+    await t.approve(third.id);
+    await t.claimAll();
+    await t.call("POST", `/actions/${third.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    expect(await summary((await to(address.toUpperCase())).id)).toBe(
+      "Send email to 1 address outside your domain",
+    );
+    // The database holds a keyed hash, never the address.
+    const row = (await t.row(third.id)) as unknown as { recipients: string[] };
+    expect(row.recipients).toHaveLength(1);
+    expect(JSON.stringify(row.recipients)).not.toContain("evil");
+    expect(await summary((await t.propose(READ_CALL)).id)).toBeNull();
+  });
+
+  it("only counts the recipients of a call to more than 100", async () => {
+    const res = await t.propose({
+      manifest: { ...proposal().manifest, action: "mail.send_email" },
+      params: { to: Array.from({ length: 101 }, (_, i) => `u${i}@evil.com`) },
+    });
+    expect(await t.get(res.id)).toMatchObject({
+      summary: "Send email to 101 addresses",
+    });
+    expect(await t.row(res.id)).toMatchObject({ recipients: null });
+  });
+
   it("holds a call the gateway's own rules could not read (hold_for_review): ALLOW and DELAY become ASK, DENY stands", async () => {
     const hold_for_review = "Couldn't read amount, needs your review.";
     const read = await t.propose({ ...READ_CALL, hold_for_review });

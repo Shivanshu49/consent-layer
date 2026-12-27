@@ -91,6 +91,7 @@ async function main() {
     policies: config.policies,
     limits: config.limits,
     provenance: config.provenance,
+    my_domains: config.my_domains,
   });
 
   const stopWatching = watchKillSwitch(

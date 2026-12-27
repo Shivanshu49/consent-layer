@@ -484,3 +484,11 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
   - No container gets `approver.key`.
 
 **M0, docs match the code:** `packages/cli/src/docs.test.ts` compares the docs with the code: relative links and headings, `pnpm` scripts, `CONSENT_*` variables and the API's routes. If you add a route, a variable or a `consent:` script, name it in the docs. A box in section 8 of PLAN.md is ticked only with its code and its tests beside it.
+
+**M2, manifests and the summary line:** [plan](docs/design/plans/2026-12-27-m2-manifests-and-summary.md).
+
+- A bundled manifest is authoritative. Its risk must not be below the name inference, except for the tools listed in `packages/gateway/src/config.test.ts`. Drafts and labels stay at risk 2.
+- Core `summarize()` writes only counts, fixed words and the tool's name. Never put a param's text into it. A recipient that it cannot read is counted, never left out.
+- The API makes the line in `propose()`. It never decides, and it is not in the reply to the gateway, because the agent could read it there.
+- An address is known only after an ASK or a DELAY to it ran. `recipients` holds HMACs, at most 100 an action.
+- Every regular expression or loop that reads a call's params must take linear time, also in `policy.ts` and `summary.ts`: the API reads them under its global lock.

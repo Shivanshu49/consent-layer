@@ -30,6 +30,14 @@ export function RiskAndSource({ action }: { action: Action }) {
   const untrusted = action.provenance === "untrusted_content";
   return (
     <dl className={styles.facts}>
+      {action.summary && (
+        <div>
+          <dt>Summary</dt>
+          <dd className={styles.summary}>
+            {plain(action.summary, CAP.message)}
+          </dd>
+        </div>
+      )}
       <div>
         <dt>Risk</dt>
         <dd>

@@ -8,6 +8,7 @@ import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, PolicySchema } from "./policy.js";
 import { PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
+import { MyDomains } from "./summary.js";
 
 export const DECISION_KINDS = ["ALLOW", "DELAY", "ASK", "DENY"] as const;
 export const PROVENANCES = [
@@ -51,6 +52,8 @@ export const ProposeRequestSchema = z.strictObject({
    * the API holds the call for approval with this reason. It can only make a decision stricter.
    */
   hold_for_review: z.string().min(1).max(1000).optional(),
+  /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
+  my_domains: MyDomains.optional(),
 });
 export type ProposeRequest = z.infer<typeof ProposeRequestSchema>;
 

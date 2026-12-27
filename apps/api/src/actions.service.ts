@@ -28,8 +28,10 @@ import {
   TOO_LARGE,
   omittedValues,
   secretsFilesIn,
+  recipientsOf,
   redactParams,
   statusesThatCanBecome,
+  summarize,
 } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import {
@@ -57,7 +59,7 @@ import {
   type AuditLog,
   RefusalTally,
 } from "./audit.js";
-import { dedupeKey, openParams, sealParams } from "./crypto.js";
+import { dedupeKey, openParams, recipientKeys, sealParams } from "./crypto.js";
 import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
 import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
@@ -91,6 +93,8 @@ const STATUS_FOR: Record<DecisionKind, ActionStatus> = {
   DENY: "denied",
 };
 const HELD: ActionStatus[] = ["staged", "pending_approval"];
+/** Above this, the summary line only counts recipients: it does not say who is new. */
+const MAX_KNOWN_RECIPIENTS = 100;
 const awaitingHook = (row: ActionRow) =>
   !row.gatewayId && row.dedupeKey?.startsWith("hook:");
 /** GET /agents lists at most this many. */
@@ -204,6 +208,7 @@ export function view(row: ActionRow) {
     reason: row.reason,
     status: row.status,
     status_reason: row.statusReason,
+    summary: row.summary,
     params_preview: row.paramsPreview,
     error: row.error,
     created_at: iso(row.createdAt),
@@ -414,6 +419,11 @@ export class ActionsService {
       req.tool,
       req.params,
     );
+    const { addresses } = recipientsOf(req.params);
+    const recipients =
+      addresses.length > 0 && addresses.length <= MAX_KNOWN_RECIPIENTS
+        ? recipientKeys(this.env.dataKey, addresses)
+        : null;
     // A regular dedupe key is base64url. A hook also binds an exact retry to its session.
     const dedupe = req.hook_key ? `hook:${req.hook_key}:${callHash}` : callHash;
     const { row, duplicate, apiKill, created } = await this.db.transaction(
@@ -521,6 +531,16 @@ export class ActionsService {
             paramsPreview: redactParams(req.params, req.manifest, {
               denied: decision.decision === "DENY",
             }),
+            summary: summarize({
+              action: req.manifest.action,
+              params: req.params,
+              my_domains: req.my_domains ?? [],
+              provenance: req.provenance,
+              first_time: recipients
+                ? await this.newRecipients(tx, recipients)
+                : 0,
+            }),
+            recipients,
             limitParams: limitParams(rules.limits, req.params),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,
@@ -559,6 +579,23 @@ export class ActionsService {
       expires_at: iso(row.expiresAt),
       idempotency_key: row.id,
     };
+  }
+
+  /**
+   * How many of these never got an action that ran after you could stop it. An ALLOW does not
+   * count: an agent could make an address known with a call that only reads.
+   */
+  private async newRecipients(tx: Tx, keys: string[]): Promise<number> {
+    const { rows } = await tx.execute<{ n: number }>(sql`
+      select count(*)::int as n
+      from unnest(${sql.param(keys)}::text[]) as key
+      where not exists (
+        select 1 from ${actions}
+        where ${actions.recipients} @> array[key]
+          and ${actions.status} = 'done'
+          and ${actions.decision} in ('ASK', 'DELAY')
+      )`);
+    return rows[0]!.n;
   }
 
   private schedule(row: ActionRow): void {

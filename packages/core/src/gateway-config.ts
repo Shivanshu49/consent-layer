@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LimitSchema, PolicySchema } from "./policy.js";
 import { CredentialFileName } from "./secrets.js";
+import { MyDomains } from "./summary.js";
 
 const uniqueIds = <T extends { id: string }>(items: T[]) =>
   new Set(items.map((item) => item.id)).size === items.length;
@@ -72,6 +73,8 @@ export const GatewayConfigSchema = z.strictObject({
     .array(LimitSchema)
     .default([])
     .refine(uniqueIds, "limit ids must be unique"),
+  /** Your own email domains: the summary line counts the addresses outside them. */
+  my_domains: MyDomains.default([]),
   /** Provenance tracking (docs/provenance.md). */
   provenance: z
     .strictObject({

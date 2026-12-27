@@ -85,6 +85,7 @@ const ActionShownSchema = z
     reason: z.string(),
     status: z.string(),
     status_reason: z.string().nullable(),
+    summary: z.string().nullish(),
     params_preview: z.unknown(),
     created_at: z.string().nullable(),
     execute_at: z.string().nullable(),

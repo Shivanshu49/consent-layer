@@ -109,6 +109,8 @@ export interface GatewayOptions {
   policies?: readonly Policy[];
   limits?: readonly Limit[];
   provenance?: ProvenanceOptions;
+  /** For the API's summary line only. */
+  my_domains?: readonly string[];
   log?: Log;
   /** Identifies this process to the API. Default: a fresh ULID. */
   gatewayId?: string;
@@ -225,6 +227,7 @@ export async function startGateway({
   policies: initialPolicies = [],
   limits: initialLimits = [],
   provenance = {},
+  my_domains = [],
   log = stderrLog,
   gatewayId = ulid(),
   claimWaitMs = 25_000,
@@ -1029,6 +1032,7 @@ export async function startGateway({
         ? { provenance_detail: origin.detail.slice(0, 1000) }
         : {}),
       kill_switch: killSwitch,
+      ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
       protected_paths: protectedPaths,
       ...(holdsForReview(ownVerdict)
         ? { hold_for_review: ownVerdict.reason.slice(0, 1000) }

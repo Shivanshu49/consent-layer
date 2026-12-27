@@ -201,6 +201,17 @@ A manifest in your own `manifests_dir` with the same `action` replaces the bundl
 
 Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
 
+## The summary line
+
+Each approval starts with one line that says what the call does, for example "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the call's parameters. The agent cannot write it and does not see it.
+
+- It counts recipients (`to`, `cc`, `bcc`, `recipients`, `attendees`, …), attachments and files.
+- "Outside your domain" needs your own domains in `consent.config.json`: `"my_domains": ["mycompany.com"]`. Subdomains count as yours. Do not add a domain that anyone can use, such as `gmail.com`. Restart your MCP client after you change it.
+- "For the first time" means that nothing to this address ran before after a question or a delay. A call to more than 100 addresses has only the count. The API keeps a keyed hash of each address, never the address.
+- "Can't read" means that a recipient is not a plain email address. Look at the parameters below the line.
+
+The line helps you to read. It decides nothing, and it does not know every tool's parameter names. If you want to stop email to other domains, write a [policy](#policies).
+
 ## Protected paths
 
 Built in, before every policy, and not configurable: a tool call is denied if any path-like parameter (`path`, `paths`, `file`, `filename`, `source`, `destination`, `target`, `dir`, …, also nested), or any other value that looks like a path whatever its parameter is called (it starts with `/`, `~/`, `~name/`, `./`, `../`, `file:` or a drive letter, or it is `.env*`, `consent.config.json` or a protected file's name; `uri`, `url` and `name` count; written content does not), points at:

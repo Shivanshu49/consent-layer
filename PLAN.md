@@ -217,7 +217,7 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [ ] Anchor audit checkpoints remotely (send them to the approver's device, or publish them). Today they are anchored in a local file, which an attacker with a shell as the user could edit along with the database.
 - [ ] Core tests under a temp folder whose path contains `consent-layer` (PR 3a review): "does not ask about the workspace itself" fails, once as each gateway, because rule 1c asks about that name in any path. Give the test a workspace path without the name.
 - [ ] Flaky e2e test (seen once, 2026-12-23): `apps/web/e2e/push.spec.ts:565` ("without the device key or the session: the generic text and the inbox") failed once and passed on a rerun. Find the race; do not add a retry.
-- [ ] Approval summary line (real-user feedback on X, 2026-12-16): the gateway builds one line from the params, never the agent, for example "Send 14 PDF attachments to 1 address outside your domain". Counts: recipients, attachments, files. Flags: outside the user's domain, first-time recipient, from untrusted content.
+- [x] Approval summary line (real-user feedback on X, 2026-12-16): one line from the params, never from the agent. Counts: recipients, attachments, files. Flags: outside the user's domain, first-time recipient, from untrusted content. The API makes it, because only the API knows earlier recipients. Code: `packages/core/src/summary.ts`, `apps/api/src/actions.service.ts`. Tests: `summary.test.ts`, "sums the call up in one line" in `actions.int.test.ts`.
 
 > Targets and prices are working estimates; revise after launch data.
 
@@ -283,7 +283,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 
 - [x] M0. Docs match the code
 - [x] M1. README and live guide for the one-command install
-- [ ] M2. Default manifests and the approval summary line
+- [x] M2. Default manifests and the approval summary line
 - [ ] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
 - [ ] M4. The open lines of [section 8](#8-production-must-haves)
 - [ ] M5. The rest of the backlog, security items first

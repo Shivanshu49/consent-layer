@@ -584,6 +584,26 @@ describe("watchKillSwitch", () => {
   });
 });
 
+describe("my_domains", () => {
+  const base = { servers: [{ name: "a", command: "x" }] };
+  it("takes plain lowercase domains, and is empty by default", async () => {
+    const load = async (over: object) =>
+      (await loadConfig(await configFile({ ...base, ...over }))).my_domains;
+    expect(await load({})).toEqual([]);
+    expect(await load({ my_domains: ["my-company.co.uk"] })).toEqual([
+      "my-company.co.uk",
+    ]);
+  });
+  it.each(["@mycompany.com", "*.mycompany.com", "com", "My.com", "a..com", ""])(
+    "refuses %j",
+    async (domain) => {
+      await expect(
+        loadConfig(await configFile({ ...base, my_domains: [domain] })),
+      ).rejects.toThrow("my_domains");
+    },
+  );
+});
+
 describe("provenance config", () => {
   it("loads taint_calls and defaults to an empty object", async () => {
     const base = { servers: [{ name: "a", command: "x" }] };

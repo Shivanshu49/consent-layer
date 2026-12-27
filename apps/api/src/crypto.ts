@@ -81,6 +81,17 @@ export function openParams(
   return params as Record<string, unknown>;
 }
 
+const subkey = (key: Buffer, info: string) =>
+  Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), info, 32));
+
+/** Keyed hashes of addresses, so that nobody can test an address against the database alone. */
+export function recipientKeys(key: Buffer, addresses: string[]): string[] {
+  const own = subkey(key, "consent-layer/recipient/v1");
+  return addresses.map((address) =>
+    createHmac("sha256", own).update(address).digest("base64url"),
+  );
+}
+
 /**
  * Keyed hash identifying identical calls (same server, tool and params) so a retry gets the held
  * action instead of a new one. Keyed, so short params (an address) cannot be guessed from it.
@@ -91,10 +102,7 @@ export function dedupeKey(
   tool: string,
   params: Record<string, unknown>,
 ): string {
-  const subkey = Buffer.from(
-    hkdfSync("sha256", key, Buffer.alloc(0), "consent-layer/dedupe/v1", 32),
-  );
-  return createHmac("sha256", subkey)
+  return createHmac("sha256", subkey(key, "consent-layer/dedupe/v1"))
     .update(`${server}\n${tool}\n${canonicalJson(params)}`)
     .digest("base64url");
 }
