@@ -1,7 +1,7 @@
 {
   "name": "consent-layer",
   "version": "0.2.0-rc.1",
-  "description": "Starts Consent Layer on your machine, connects Claude Desktop and Cursor to it, and has the terminal commands.",
+  "description": "Approve your AI agent's risky actions before they run. A local permission layer for MCP tools, with phone approval, delay and an audit log.",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
@@ -22,7 +22,7 @@
     "build": "node build.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
-    "test:integration": "npm ci --prefix test/tools --no-audit --no-fund && vitest run test/",
+    "test:integration": "npm ci --prefix test/tools --no-audit --no-fund && vitest run test/installed.test.ts && vitest run test/ --exclude test/installed.test.ts",
     "test:up": "node test/up/build.ts && node --test --test-force-exit test/up/dist/flow.mjs test/up/dist/interrupt.mjs test/up/dist/kill.mjs test/up/dist/trouble.mjs",
     "lint": "eslint ."
   },

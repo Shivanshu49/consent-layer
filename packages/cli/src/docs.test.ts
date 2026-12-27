@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { COMMANDS } from "./commands.js";
 
 /** The docs name links, scripts, variables and routes: every one must be in the code, and back. */
 
@@ -70,6 +71,43 @@ describe("the docs match the code", () => {
       (name) => name.startsWith("consent:") && !text.includes(name),
     );
     expect(missing).toEqual([]);
+  });
+
+  it("every command of the npm package in the docs and the live guide exists", () => {
+    const named = [...docs, "docs/site/index.html"].flatMap((file) =>
+      [
+        ...read(file).matchAll(
+          /(?:npx consent-layer(?:@latest)?|bin\/consent-layer) ([a-z][a-z-]*)/g,
+        ),
+      ].map((m) => m[1] ?? ""),
+    );
+    expect(named.length).toBeGreaterThan(20);
+    expect([...new Set(named)].filter((n) => !COMMANDS.includes(n))).toEqual(
+      [],
+    );
+  });
+
+  it("the live guide starts with the one command, and its links to the docs work", () => {
+    const guide = read("docs/site/index.html");
+    const quickstart = guide.slice(
+      guide.indexOf('<section id="quickstart">'),
+      guide.indexOf("</section>"),
+    );
+    for (const command of ["enroll", "init", "hook install", "gateways"])
+      expect(quickstart).toContain(`bin/consent-layer ${command}</code>`);
+    expect(quickstart).toContain("npx consent-layer up</code>");
+    expect(quickstart).not.toContain("pnpm");
+    const links = [
+      ...guide.matchAll(/consent-layer\/blob\/main\/([^"#]+)(?:#([^"]+))?"/g),
+    ];
+    expect(links.length).toBeGreaterThan(5);
+    const broken = links.filter(
+      ([, path = "", anchor]) =>
+        !existsSync(join(ROOT, path)) || (anchor && !anchors(path).has(anchor)),
+    );
+    expect(broken.map((m) => m[0])).toEqual([]);
+    const own = [...guide.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);
+    expect(own.filter((id) => !guide.includes(`id="${id}"`))).toEqual([]);
   });
 
   it("every CONSENT_ variable in the docs is in the code, and every one we read is in the docs", () => {

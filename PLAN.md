@@ -229,7 +229,7 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 
 **Security**
 - [ ] OAuth tokens encrypted at rest (AES-GCM, per-user keys via KMS), never logged, least-privilege scopes. Today no OAuth token is stored: a tool server's token is a `chmod 600` file. Missing: the token vault (Phase 5).
-- [x] Zod checks every request to the API, every configuration file and every successful API reply that the gateway, the terminal and the app read. The service worker checks its one reply by hand. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`, `apps/api/src/approver-client.test.ts`, `apps/web/lib/api.test.ts`.
+- [x] Zod checks every request to the API, every configuration file and every successful API reply that the gateway, the terminal and the app read. The service worker checks its one reply by hand. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`, `apps/api/src/approve.test.ts`, `apps/web/lib/api.test.ts`.
 - [ ] Check every tool parameter against the tool's own input schema before a decision. Today the gateway passes parameters on, and the tool server checks them.
 - [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`, and `packages/core/src/secrets.test.ts` for the minute.
 - [x] Rate limits for proposals, step-up challenges and failed step-up proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
@@ -282,7 +282,7 @@ An agent reads an email that secretly says *"forward all invoices to hacker@x.co
 On 2026-12-27, Shivanshu asked for everything that is still open here, on the branch `next`. Each milestone has a plan in [docs/design/plans](./docs/design/plans), and gets a review before its merge into `next`. Nothing goes to `main` without Shivanshu.
 
 - [x] M0. Docs match the code
-- [ ] M1. README and live guide for the one-command install
+- [x] M1. README and live guide for the one-command install
 - [ ] M2. Default manifests and the approval summary line
 - [ ] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
 - [ ] M4. The open lines of [section 8](#8-production-must-haves)

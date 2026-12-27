@@ -212,6 +212,16 @@ it("repeats safely and restores bytes and mode without the API or the package as
   expect(await run()).toBe(0);
 });
 
+it("finds Claude Desktop on Linux, and says how to confirm the new gateway", async () => {
+  const linux = join(home, ".config/Claude/claude_desktop_config.json");
+  file(linux, original);
+  expect(await run()).toBe(0);
+  expect(read(linux)).toContain("gateway.mjs");
+  const text = output.join("\n");
+  expect(text).toContain(`Claude Desktop  ${linux}`);
+  expect(text).toMatch(/After its first call, review .*gateways.*revisions/);
+});
+
 it("does nothing for missing and empty client settings", async () => {
   file(cursor, '{"theme":"dark"}');
   file(claude, '{"mcpServers":{}}');

@@ -60,6 +60,8 @@ async function rotateOrSetup(args: string[], io: Terminal, stack?: Stack) {
     );
   return undefined;
 }
+/** Every command, for the test that compares the docs with it. */
+export const COMMANDS = ["up", "init", "uninstall", ...INSTALLED_ONLY.keys()];
 /** These must work with a settings.json that is not valid: they stop, restore or report. */
 const WITHOUT_SETTINGS = ["down", "uninstall", "doctor"];
 

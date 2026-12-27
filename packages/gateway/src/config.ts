@@ -300,6 +300,22 @@ export function mcpClientFiles(
             cwd,
           },
         ]),
+    // The Linux app (modelcontextprotocol.io, "Connect to local MCP servers").
+    ...(env.APPDATA && isAbsolute(env.APPDATA)
+      ? []
+      : [
+          {
+            name: "Claude Desktop",
+            path: join(
+              env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+                ? env.XDG_CONFIG_HOME
+                : join(home, ".config"),
+              "Claude",
+              "claude_desktop_config.json",
+            ),
+            cwd: home,
+          },
+        ]),
   ];
 }
 

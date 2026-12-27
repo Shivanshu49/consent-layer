@@ -5,10 +5,9 @@ Each client starts its own gateway when it connects. The installer never starts 
 
 ## Before you start
 
-1. Complete the [source setup](../README.md#quickstart) through the approvals app. Use Node 24 and pnpm 9.
-2. Start PostgreSQL, Redis, the API and the approvals app. The installer needs the existing API. There is no SQLite version. (From v0.2.0, [`consent-layer up`](./up.md) does steps 1 and 2.)
-3. Review your server commands, arguments, URLs and environment variables. Use only projects and servers you trust.
-4. Close Claude Desktop and Cursor. Open a terminal that an agent cannot control.
+1. Start Consent Layer: [`consent-layer up`](./up.md), or [the steps for a checkout](../CONTRIBUTING.md#run-it-from-a-checkout).
+2. Review your server commands, arguments, URLs and environment variables. Use only projects and servers you trust.
+3. Close Claude Desktop and Cursor. Open a terminal that an agent cannot control.
 
 By default, the installer reads the gateway key from `~/.config/consent-layer/service.key`.
 It calls `GET /policies/effective` at `http://127.0.0.1:3001`.
@@ -42,6 +41,7 @@ It skips missing files and files without MCP servers.
 | ------------------------------ | ----------------------------------------------------------------- |
 | Claude Desktop on macOS        | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | Claude Desktop on Windows      | `%APPDATA%\Claude\claude_desktop_config.json`                     |
+| Claude Desktop on Linux (beta) | `~/.config/Claude/claude_desktop_config.json`                     |
 | Cursor for your account        | `~/.cursor/mcp.json`                                              |
 | Cursor for the current project | `./.cursor/mcp.json`                                              |
 
@@ -139,8 +139,7 @@ The installed path is `~/.config/consent-layer/bin/consent-layer` (`bin/consent-
 
 ## Test the local npm package
 
-The registry package is unpublished. Use a local tarball to check the command before publication.
-From the checkout, make the tarball in a private temporary directory.
+Use a local tarball to check the command before a release. From the checkout, make it in a private temporary directory.
 
 ```sh
 dest="$(mktemp -d)"
@@ -151,4 +150,4 @@ npx --offline --yes --package="$package" -- consent-layer uninstall
 ```
 
 The npm flag `--yes` accepts the local package. Both file operations still need your typed confirmation.
-The release commands will be `npx consent-layer init` and `npx consent-layer uninstall`.
+The released ones are `npx consent-layer init` and `npx consent-layer uninstall`.

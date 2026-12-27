@@ -13,6 +13,24 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 Set `DO_NOT_TRACK=1` and `NEXT_TELEMETRY_DISABLED=1` when running tools locally.
 
+## Run it from a checkout
+
+Use Node 24, pnpm 9 and Docker Compose. These steps use the default ports and origin. For custom values, see [the installer configuration](./docs/installer.md#before-you-start). Do not run them while [`consent-layer up`](./docs/up.md) runs: both use the same volumes.
+
+1. Run `pnpm install --frozen-lockfile` and `pnpm build`.
+2. If `.env` does not exist, run `cp .env.example .env`. Keep secrets out of this file.
+3. Run `pnpm consent:setup`. It creates private files in `~/.config/consent-layer`. Resolve any warnings from `pnpm consent:doctor`.
+4. Run `pnpm infra:up` to start PostgreSQL and Redis.
+5. Start [the API](./docs/api.md#run-it) with `node --env-file=.env apps/api/dist/main.js`. It applies the database migrations.
+6. In a second terminal, run `pnpm --filter @consent-layer/web start`. Open `http://localhost:3000`. Passkeys need this hostname, not `127.0.0.1`.
+7. In a third terminal, run `pnpm consent:enroll`. Open the link in a browser that your agent cannot control. Confirm your passkey in the terminal. On Linux, the browser needs a passkey manager or a security key.
+8. Close Claude Desktop and Cursor. Run `pnpm consent:init`. Review the [proposed changes](./docs/installer.md#install-from-the-checkout) before you type `install`.
+9. Restart each client. To restore its original configuration, close the client and run `pnpm consent:uninstall`.
+
+In a checkout, most commands of the npm package are `pnpm` scripts: `consent-layer approve <id>` is `pnpm consent:approve <id>`. For `up` and `down`, use `pnpm infra:up` and `pnpm infra:down`, which start and stop only PostgreSQL and Redis. Install the [Claude Code hook](./docs/claude-code.md#by-hand-from-a-checkout) by hand. [`pnpm consent:compile`](./docs/policies.md#draft-a-policy-from-a-sentence) exists only there.
+
+If `pnpm install` cannot link `consent-gateway`, run `pnpm build` and install again: the first install looks for a file that the build makes.
+
 ## Integration tests
 
 `pnpm test` needs no services. `pnpm test:integration` runs the API's Postgres and Redis tests (`apps/api/src/*.int.test.ts`, including the lifecycle races). [Testcontainers](https://node.testcontainers.org/) starts throwaway `postgres:16-alpine` and `redis:7-alpine` containers, so it needs a container runtime.

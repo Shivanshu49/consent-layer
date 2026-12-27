@@ -2,7 +2,7 @@
 
 `consent-layer up` starts Postgres, Redis, the API and the approvals app in containers. You need no checkout, only Node.js 24 and Docker or Podman.
 
-**Not published yet.** It comes with v0.2.0. Until then a build has no container images, and `up` says so. To try it from a checkout, run [the tests](../CONTRIBUTING.md#tests-for-up).
+It needs v0.2.0 or newer: `npm view consent-layer version` shows the newest one. A package that you build from a checkout has no container images, and `up` says so. To try it there, run [the tests](../CONTRIBUTING.md#tests-for-up).
 
 |                    | Supported                                                                                                                     |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -40,6 +40,22 @@ CONSENT_WEB_ORIGINS=http://localhost:3100 API_PORT=3101 ~/.config/consent-layer/
 With only a phone's address, the app always uses port 3000. If you change the API's port, MCP clients that you connected before still use the old one: run `uninstall`, then `init` (and `hook uninstall`, then `hook install`).
 
 With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`; it saves this too.
+
+## Update
+
+```sh
+cd ~
+npx consent-layer@latest up
+```
+
+This updates the containers and the command in `~/.config/consent-layer/bin`. Each MCP client and the Claude Code hook have a copy of the gateway of their own. To update these copies too:
+
+1. Approve or deny the actions that wait. The new copy cannot run what the old one asked for.
+2. Close the clients.
+3. Run `~/.config/consent-layer/bin/consent-layer uninstall`, then `init`. In a project with its own `.cursor/mcp.json`, do this in that project.
+4. For Claude Code, run `~/.config/consent-layer/bin/consent-layer hook uninstall`, then `hook install`.
+5. Start the clients again. Each new copy starts with the rules that the API uses now, and is a new gateway.
+6. After its first call, confirm it: `~/.config/consent-layer/bin/consent-layer gateways` shows the ID, and `gateways <id> confirm` confirms it. Until then it can make only 20 calls a minute.
 
 ## What it does
 

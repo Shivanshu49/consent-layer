@@ -1,6 +1,6 @@
 # Using Consent Layer with Claude Desktop
 
-Claude Desktop runs on macOS and Windows; on Linux, use [Claude Code](./claude-code.md). Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
+Claude Desktop runs on macOS, Windows and, as a beta, on Ubuntu and Debian. On other Linux systems, use [Claude Code](./claude-code.md). Claude Desktop talks to one MCP server, the Consent Layer gateway. The gateway starts your real MCP servers itself, exposes their tools as `<server>__<tool>` (for example `github__create_issue`), and logs every tool call.
 
 The Consent Layer API decides every call ([how](./policies.md)). Allowed calls run, and denied calls return the reason. Calls that need approval wait until you approve them in your terminal or on a [paired phone](./phone.md). Calls behind an undo window run when it ends, unless you cancel them. The gateway needs the API running ([the API](./api.md)); without it, only reads run.
 
@@ -72,6 +72,7 @@ Open Claude Desktop's config file:
 
 - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+- Linux: `~/.config/Claude/claude_desktop_config.json`
 
 Replace the servers you moved with a single entry:
 

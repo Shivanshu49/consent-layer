@@ -1,6 +1,6 @@
 # Container images
 
-Consent Layer has two images: one for the API (it also holds the migration step) and one for the approvals app. [`consent-layer up`](./up.md) starts them. They are not published yet: v0.2.0 is the first [release](./releasing.md) with images. Today you can build and test them.
+Consent Layer has two images: one for the API (it also holds the migration step) and one for the approvals app. [`consent-layer up`](./up.md) starts them. v0.2.0 is the first [release](./releasing.md) with images.
 
 ## Build and test
 
