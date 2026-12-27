@@ -128,7 +128,7 @@ consent-layer/
 - [x] P1.4b: policies and limits stored in the API, approver-only writes; gateway config becomes a sync source
 - [x] Syscall-style action records + hash-chained audit log
 - **Done when:** a mail via Claude Desktop goes through the undo window, and a prompt-injected email gets blocked
-- **Met:** the undo window is covered by the delay-queue integration tests, and the injected send is held in `examples/injection-demo` (P1.6). Default manifests moved to the backlog.
+- **Met:** the undo window is covered by the delay-queue integration tests, and the injected send is held in `examples/injection-demo` (P1.6). Default manifests came later, in M2.
 
 ### Phase 2: Approvals app + dev launch (Weeks 5–8)
 - [x] PWA: web push, exact previews, "why am I asked?" (P2.1b, P2.1c and P2.1b2b, done 2026-12-12: the phone shows every param as the terminal does, approves with its passkey and device key, and gets empty pushes)
@@ -197,7 +197,7 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [ ] Written content's sha256 in previews and the audit log can be checked against guesses for short content (a password): use an HMAC with a key the API holds instead, if that matters.
 - [x] Rule 1c, L6: resolve paths asynchronously and time-boxed (today up to 200 synchronous realpath calls per call, on paths the agent chooses: a hung network mount stalls the gateway). Same for protected paths (rule 1b). Done in the P2.1b2a fourth review: rules 1b and 1c run in a worker thread under a 50 ms budget per call; a hung mount holds only that worker's thread.
 - [ ] Fourth review, L3: the gateway's `state_dir/proposals.json` keeps a plain sha256 of each held call's params, so short, guessable params (a recipient, an amount) can be checked against guesses by whoever reads it. Key it: an HMAC with a key only the gateway holds.
-- [ ] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1). Today the gateway ships manifests for the filesystem and GitHub servers (`packages/gateway/manifests`). Any other tool gets its risk from name inference or your own manifests.
+- [x] Default manifests for Gmail, Slack, GitHub and filesystem servers (moved from Phase 1): `packages/gateway/manifests`. Any other tool gets its risk from name inference or your own manifests. Tests: "loadAllManifests" in `packages/gateway/src/config.test.ts`.
 - [ ] Tool definition pinning: hash each upstream tool's name + description + schema at startup; on change, warn and treat that tool as unmanifested (risk floor 2) until the user re-approves. Defends against MCP rug-pull attacks.
 - [ ] Tool description scanning: flag upstream descriptions containing instruction-like text ("ignore previous", "always call", URLs to send data to). Defends against tool poisoning.
 - [ ] `tools/list_changed` refresh (today the gateway reads each upstream's tool list once at startup)

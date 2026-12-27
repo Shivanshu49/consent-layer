@@ -131,6 +131,6 @@ it("reads long recipient texts in linear time: an agent chooses them, and the AP
   valuesOf("x@y z@w " + "a".repeat(n));
   valuesOf("a" + " ".repeat(n) + "b@c");
   valuesOf("<" + "@a".repeat(n / 2) + "<");
-  // Quadratic took 30 seconds here.
+  // The old, quadratic readers took a minute here.
   expect(performance.now() - start).toBeLessThan(3000);
 });
