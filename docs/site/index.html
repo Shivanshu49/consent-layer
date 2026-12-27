@@ -117,12 +117,13 @@ npx consent-layer up</code></pre>
           </p>
           <pre><code>~/.config/consent-layer/bin/consent-layer init</code></pre>
           <p>
-            Claude Code 2.1.295 or later needs
+            For Claude Code, install
             <a
               href="https://github.com/Shivanshu49/consent-layer/blob/main/docs/claude-code.md"
               >the hook</a
-            >. It also checks Claude Code's own tools, such as its terminal. The
-            command shows each line that it adds to your settings.
+            >. It needs version 2.1.295 or later. It also checks Claude Code's
+            own tools, such as its terminal. The command shows each line that it
+            adds to your settings.
           </p>
           <pre><code>~/.config/consent-layer/bin/consent-layer hook install</code></pre>
           <p>
@@ -137,14 +138,23 @@ npx consent-layer up</code></pre>
             timeline shows the call.
           </p>
           <p>
-            Each client has its own gateway. Look at its rules, then confirm
-            them with the ID from the list. Until then the client can make only
-            20 calls a minute, and delay rules do not work.
+            Each client has its own gateway. Until you confirm it, it can make
+            only 20 calls a minute. Look at the rules first.
           </p>
           <pre><code>~/.config/consent-layer/bin/consent-layer revisions</code></pre>
+          <p>
+            Then confirm each gateway that says “not confirmed”, with the ID
+            from the list.
+          </p>
+          <pre><code>~/.config/consent-layer/bin/consent-layer gateways</code></pre>
           <pre
             class="json"
-          ><code>~/.config/consent-layer/bin/consent-layer revisions &lt;id&gt; confirm</code></pre>
+          ><code>~/.config/consent-layer/bin/consent-layer gateways &lt;id&gt; confirm</code></pre>
+          <p>
+            A delay rule, or another rule that makes something looser, works
+            only after you confirm it with
+            <code>revisions &lt;id&gt; confirm</code>.
+          </p>
           <p>
             <code>up</code> needs version 0.2.0 or newer.
             <code>npm view consent-layer version</code> shows the newest one. To

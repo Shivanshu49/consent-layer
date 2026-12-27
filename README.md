@@ -49,12 +49,15 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 
 4. Start your client again. Open the approvals app at `http://localhost:3000` (not `127.0.0.1`) and sign in with your passkey.
 
-5. Ask your agent to use a tool. Then look at the new gateway and its rules, and confirm them. Until you do, that client can make only 20 calls a minute, and delay rules do not work.
+5. Ask your agent to use a tool. Each client has its own gateway, and until you confirm it, it can make only 20 calls a minute. Look at the rules (`revisions <id>` shows one set), then confirm each gateway that says "not confirmed".
 
    ```sh
    ~/.config/consent-layer/bin/consent-layer revisions
-   ~/.config/consent-layer/bin/consent-layer revisions <id> confirm
+   ~/.config/consent-layer/bin/consent-layer gateways
+   ~/.config/consent-layer/bin/consent-layer gateways <id> confirm
    ```
+
+   A delay rule, or another rule that makes something looser, works only after you confirm it with `revisions <id> confirm`.
 
 `up` needs version 0.2.0 or newer (`npm view consent-layer version` shows the newest one). To run it from the source, see [CONTRIBUTING.md](./CONTRIBUTING.md#run-it-from-a-checkout).
 
