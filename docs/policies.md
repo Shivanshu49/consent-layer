@@ -167,7 +167,7 @@ Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo
 
 ### Kill switch
 
-`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Other changes to the file need a restart (`config_change_ignored` is logged).
+`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Changes to `policies` and `limits` apply live too (`policies_changed`, see [Where the rules live](#where-the-rules-live)). Other changes to the file need a restart (`config_change_ignored` is logged).
 
 The API has its own switch (`POST /kill-switch`). The kill switch is **on if either is on**. Turning either on cancels every held action (staged or waiting for approval) with the reason `kill switch`, and stops any action whose undo window had ended but that had not started. Turning it off never brings them back. Approval is refused while it is on.
 
@@ -202,7 +202,7 @@ Built in, before every policy, and not configurable: a tool call is denied if an
 - a `.env*` file or directory, anywhere;
 - a `consent.config.json`, anywhere, and the gateway's own config file;
 - the gateway's `state_dir` and your `manifests_dir`;
-- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer` when that is an absolute path) and everything in it, and the key files (by default `approver.key`, `approver.pub`, `service.key`, `audit.key`, `session.key`, `data.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
+- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer` when that is an absolute path) and everything in it, and the key files (by default `approver.key`, `approver.pub`, `service.key`, `audit.key`, `session.key`, `data.key`, `forwarder.key`, `vapid.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
 
 The path is resolved before comparing, both the way Node's `path.resolve()` reads it (`../` collapsed as text, as the official filesystem server does) and the way the kernel opens it (one part at a time, each symlink followed before a `..` after it, as a plain `open()` does: `link/..` is the parent of the link's target): relative to the folder that holds `consent.config.json`, `~` and `~name` expanded (your home, another user's from `/etc/passwd`), symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded.
 

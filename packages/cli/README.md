@@ -7,7 +7,7 @@ Starts Consent Layer on your machine, connects Claude Desktop and Cursor to it, 
 - **Node.js 24 or newer.**
 - **Linux with Docker 28.3.3 or newer, or Podman 4.9 or newer** (as your own user), for `up`. On macOS `up` is not tested. On Windows only `init` and `uninstall` work.
 
-While the API is stopped, the gateway can still allow low-risk reads (when no limit or kill switch applies), and holds or blocks higher-risk actions until the API runs again.
+While the API is stopped, the gateway can still allow reads (when no limit or kill switch applies). It refuses all other actions.
 
 ## Quick start
 

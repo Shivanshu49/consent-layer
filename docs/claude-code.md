@@ -19,7 +19,7 @@ Use the same trusted `consent.config.json` as the gateway. For the hook alone, a
 
 ### With the installed command
 
-`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [The command comes with `consent-layer up`](./installer.md#the-commands-in-the-npm-package), later in v0.2.0. The API must run.
+`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [`consent-layer up`](./installer.md#the-commands-in-the-npm-package) puts the command there. It comes with v0.2.0, which is not published yet. The API must run.
 
 1. It shows each line it adds to `~/.claude/settings.json` (or to the file in `CLAUDE_CONFIG_DIR`). It hides credentials it recognises.
 2. Type `install`. Any other answer changes nothing.
