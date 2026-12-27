@@ -35,13 +35,14 @@ export interface Decision {
 export function withGatewayHold(
   decision: Decision,
   reason: string | undefined,
+  rule_id = "gateway_review",
 ): Decision {
   if (
     !reason ||
     (decision.decision !== "ALLOW" && decision.decision !== "DELAY")
   )
     return decision;
-  return { decision: "ASK", rule_id: "gateway_review", reason };
+  return { decision: "ASK", rule_id, reason };
 }
 
 export interface ProposedAction {

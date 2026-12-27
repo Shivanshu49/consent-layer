@@ -9,6 +9,12 @@ import { LimitSchema, PolicySchema } from "./policy.js";
 import { PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
 import { MyDomains } from "./summary.js";
+import {
+  type ToolDefinition,
+  type ToolReviewContent,
+  toolMessage,
+  toolReviewMessage,
+} from "./tool-review.js";
 
 export const DECISION_KINDS = ["ALLOW", "DELAY", "ASK", "DENY"] as const;
 export const PROVENANCES = [
@@ -52,6 +58,14 @@ export const ProposeRequestSchema = z.strictObject({
    * the API holds the call for approval with this reason. It can only make a decision stricter.
    */
   hold_for_review: z.string().min(1).max(1000).optional(),
+  /**
+   * The definition the agent saw of this tool. The API holds the call if you never confirmed it.
+   * A Claude Code hook has none: it does not see the definitions.
+   */
+  tool_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
   my_domains: MyDomains.optional(),
 });
@@ -205,6 +219,52 @@ export function heldParamsHash(params: unknown): string | null {
     return null;
   }
 }
+
+/** Identifies one definition of a tool: anything the agent sees changes it. */
+export const toolHash = (tool: ToolDefinition): string =>
+  createHash("sha256").update(toolMessage(tool)).digest("hex");
+/** What `consent:tools <id> confirm` and the phone confirm. */
+export const toolReviewHash = (review: ToolReviewContent): string =>
+  createHash("sha256").update(toolReviewMessage(review)).digest("hex");
+
+export const ToolDefinitionSchema = z.looseObject({
+  name: z.string().regex(/^[\x21-\x7e]{1,200}$/),
+});
+/** A gateway's complete list of the tools that one server offers now. */
+export const ToolUploadSchema = z.strictObject({
+  gateway_id: Ulid,
+  server: Name,
+  tools: z
+    .array(ToolDefinitionSchema)
+    .max(1000)
+    .refine(
+      (tools) => new Set(tools.map((t) => t.name)).size === tools.length,
+      "tool names must be unique",
+    ),
+});
+export type ToolUpload = z.infer<typeof ToolUploadSchema>;
+export const ToolUploadResponseSchema = z.strictObject({
+  /** The pending review, null if you know every definition. */
+  review: Ulid.nullable(),
+  /** Tools whose calls wait for you until you confirm that review. */
+  held: z.array(z.string()),
+});
+export type ToolUploadResponse = z.infer<typeof ToolUploadResponseSchema>;
+
+export const ToolReviewViewSchema = z.strictObject({
+  id: Ulid,
+  server: Name,
+  proposed_by: Ulid,
+  created_at: Instant,
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  tools: z.array(
+    z.strictObject({
+      definition: ToolDefinitionSchema,
+      previous: ToolDefinitionSchema.nullable(),
+    }),
+  ),
+});
+export type ToolReviewView = z.infer<typeof ToolReviewViewSchema>;
 
 /** The fields shown by consent:gateways, before local time formatting. */
 export function gatewayHash(
