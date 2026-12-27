@@ -94,7 +94,7 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 
 - The first list of a server is trusted, if the scan finds nothing. The scan knows common tricks only. A well-written lie passes it.
 - A server can also attack with the results of its tools. These count as [untrusted content](./provenance.md).
-- The first list is the first one that the API gets. If the API does not answer when a gateway starts with a new server, the gateway keeps this list and sends it first. If you restart the gateway before the API answers, the list at that later start counts as the first.
+- The first list is the first one that the API gets. If the API does not answer, the gateway offers only the tools that it knows from an earlier answer.
 - One server's text can talk about another server's tools. The scan does not compare servers.
 - Whoever holds the gateway's secret can upload a definition before the first real one, and so make it known. Then the real one waits for your review.
 - The Claude Code hook sees no definitions. Servers that Claude Code connects by itself are not covered.

@@ -230,7 +230,7 @@ Some tools are not offered at all, and the gateway logs `tool_refused`:
 - Its name is longer than 200 characters, or it has a space or a character that is not printable ASCII.
 - It comes after the first 1,000 tools of its server, or after the first 4 MB of definitions.
 
-If the API does not accept a server's list, the gateway logs `tools_refused`. All tools of this server that you do not know then wait. The gateway sends the list again at least every 25 seconds.
+If the API does not accept a server's list, the gateway logs `tools_refused`. All tools of this server that you do not know then wait. The gateway sends the list again within a minute.
 
 If a server changes its tools while it runs, the gateway reads the list again and tells your MCP client. A server that does this all the time is read less and less often, at most once a minute.
 

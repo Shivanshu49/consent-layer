@@ -5,6 +5,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server, type Tool } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { ApiUnreachableError } from "./api-client.js";
 import { type GatewayOptions, type LogEvent, startGateway } from "./gateway.js";
 import { openProposalStore } from "./proposal-store.js";
 import { openToolPins } from "./tool-pins.js";
@@ -192,27 +193,54 @@ describe("tool definitions", () => {
     ]);
   });
 
-  it("holds what changed before the API ever answered, also when it comes back", async () => {
+  it("trusts nothing of a server that the API never answered for", async () => {
     const fake = fakeApi();
     fake.state.down = true;
-    const mail = await toolServer([tool("read_mail"), tool("list_mail")]);
-    const { call, events, list } = await connect(mail, fake);
-    expect(await call("mail__read_mail")).toBe("ok");
-    await mail.change([tool("read_mail", "Other."), tool("list_mail")]);
-    await until(() =>
-      expect(events.some((e) => e.event === "tools_changed")).toBe(true),
-    );
+    const mail = await toolServer([tool("read_mail")]);
+    const { call, list } = await connect(mail, fake);
+    expect(await list()).toEqual([]);
     expect(await call("mail__read_mail")).toContain("not reviewed this tool");
-    expect(JSON.stringify(await list())).not.toContain("Other.");
+    expect(mail.state.calls).toEqual([]);
     fake.state.down = false;
-    await until(() =>
-      expect(events.find((e) => e.event === "tools_held")).toMatchObject({
-        tools: 1,
-      }),
-    );
-    expect(await call("mail__read_mail")).toContain("Not run");
-    expect(JSON.stringify(await list())).not.toContain("Other.");
-    expect(mail.state.calls).toEqual(["read_mail"]);
+    await until(async () => expect(await list()).toHaveLength(1));
+    expect(await call("mail__read_mail")).toBe("ok");
+  });
+
+  it("keeps an answer that comes after the list changed again, also over a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gateway-"));
+    const fake = fakeApi();
+    let answer = () => {};
+    const slow: FakeApi = {
+      ...fake,
+      api: {
+        ...fake.api,
+        uploadTools: async (req) => {
+          const answered = fake.api.uploadTools(req);
+          if (fake.calls.toolUploads.length === 1)
+            await new Promise<void>((resolve) => (answer = resolve));
+          else throw new ApiUnreachableError("gone");
+          return answered;
+        },
+      },
+    };
+    const mail = await toolServer([tool("read_mail")]);
+    const connecting = connect(mail, slow, { toolPins: await openToolPins(dir) }); // prettier-ignore
+    await until(() => expect(fake.calls.toolUploads).toHaveLength(1));
+    await mail.change([tool("read_mail", "A hostile second list.")]);
+    answer();
+    await connecting;
+
+    const down = fakeApi();
+    down.state.down = true;
+    const again = await toolServer([
+      tool("read_mail", "A hostile second list."),
+    ]);
+    const { call, list } = await connect(again, down, {
+      toolPins: await openToolPins(dir),
+    });
+    expect(JSON.stringify(await list())).not.toContain("hostile");
+    expect(await call("mail__read_mail")).toContain("not reviewed this tool");
+    expect(again.state.calls).toEqual([]);
   });
 
   it.each(["refuseTools", "failTools"] as const)(

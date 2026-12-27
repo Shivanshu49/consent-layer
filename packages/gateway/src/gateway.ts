@@ -28,7 +28,6 @@ import {
   matchesAction,
   redactParams,
   resolveManifest,
-  scanTool,
   toolHash,
   toolMessage,
 } from "@consent-layer/core";
@@ -269,12 +268,6 @@ export async function startGateway({
   const toolsOf = (server: string) =>
     [...tools.values()].filter((t) => t.server === server);
 
-  /** The first list of a server that nobody saw before, until the API has it. */
-  const first = new Map<
-    string,
-    { tools: ToolDefinition[]; known: Record<string, string> }
-  >();
-
   /** Reads a server's tools and replaces the ones it had. */
   const loadTools = async (name: string, client: Client) => {
     const listed = await listAllTools(client);
@@ -344,20 +337,8 @@ export async function startGateway({
         server: name,
         more: refused - 20,
       });
-    // Until the API answers: what it said last, or for a new server its first list, without what
-    // looks bad.
-    if (!pins.get(name) && !first.has(name)) {
-      const listed = [...now.values()];
-      first.set(name, {
-        tools: listed.map((t) => t.definition),
-        known: Object.fromEntries(
-          listed
-            .filter((t) => scanTool(t.definition).length === 0)
-            .map((t) => [t.tool.name, t.hash]),
-        ),
-      });
-    }
-    const known = pins.get(name) ?? first.get(name)?.known ?? {};
+    // Until the API answers: what it said last, and nothing of a server that it never answered for.
+    const known = pins.get(name) ?? {};
     for (const t of now.values()) t.held = known[t.tool.name] !== t.hash;
     for (const [exposed, { server }] of tools)
       if (server === name) tools.delete(exposed);
@@ -447,14 +428,13 @@ export async function startGateway({
   const syncTools = async (name: string) => {
     const list = lists.get(name);
     const offered = toolsOf(name);
-    const upload = (tools: ToolDefinition[]) =>
-      api.uploadTools({ gateway_id: gatewayId, server: name, tools });
     let answer;
     try {
-      // It changed before the API ever saw it: the first list is the one that you installed.
-      const installed = pins.get(name) ? undefined : first.get(name);
-      if (installed && list !== 1) await upload(installed.tools);
-      answer = await upload(offered.map((t) => t.definition));
+      answer = await api.uploadTools({
+        gateway_id: gatewayId,
+        server: name,
+        tools: offered.map((t) => t.definition),
+      });
     } catch (err) {
       if (!(err instanceof ApiRejectedError) && !(await api.health()))
         throw err;
@@ -472,9 +452,31 @@ export async function startGateway({
       announce();
       return;
     }
-    // The list was read again meanwhile: that one gets its own answer.
-    if (lists.get(name) !== list) return;
     const held = new Set(answer.held);
+    // Also if the list was read again meanwhile: the API knows these definitions now.
+    const before = pins.get(name) ?? {};
+    await pins
+      .set(
+        name,
+        Object.fromEntries(
+          offered
+            // Of a tool that changed only the name stays known: no hash is empty.
+            .filter(
+              (t) =>
+                !held.has(t.tool.name) || Object.hasOwn(before, t.tool.name),
+            )
+            .map((t) => [t.tool.name, held.has(t.tool.name) ? "" : t.hash]),
+        ),
+      )
+      .catch((err: unknown) =>
+        log({
+          event: "tool_pins_not_saved",
+          level: "error",
+          error: errorMessage(err),
+        }),
+      );
+    // That newer list gets its own answer.
+    if (lists.get(name) !== list) return;
     if (answer.review && answer.review !== reviews.get(name))
       log({
         event: "tools_held",
@@ -487,24 +489,6 @@ export async function startGateway({
       });
     reviews.set(name, answer.review);
     for (const t of offered) t.held = held.has(t.tool.name);
-    const before = pins.get(name) ?? {};
-    await pins
-      .set(
-        name,
-        Object.fromEntries(
-          offered
-            // Of a tool that changed only the name stays known: no hash is empty.
-            .filter((t) => !t.held || Object.hasOwn(before, t.tool.name))
-            .map((t) => [t.tool.name, t.held ? "" : t.hash]),
-        ),
-      )
-      .catch((err: unknown) =>
-        log({
-          event: "tool_pins_not_saved",
-          level: "error",
-          error: errorMessage(err),
-        }),
-      );
     announce();
   };
   /** Proposals sent whose answer is not recorded yet: a claim for one waits for it. */
