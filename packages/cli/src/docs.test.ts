@@ -73,17 +73,35 @@ describe("the docs match the code", () => {
   });
 
   it("every CONSENT_ variable in the docs is in the code, and every one we read is in the docs", () => {
-    const inDocs = names(docs.map(read).join("\n"));
     const inCode = names(code.map(read).join("\n"));
-    expect([...inDocs].filter((name) => !inCode.has(name))).toEqual([]);
-    const used = names(
-      code
-        .filter((f) => /\/src\/.*\.ts$|^infra\/|proxy\.ts$/.test(f))
-        .filter((f) => !/\.test\.ts$/.test(f))
+    expect(
+      [...names(docs.map(read).join("\n"))].filter((n) => !inCode.has(n)),
+    ).toEqual([]);
+    // The agents' and the planning files are not where a user looks.
+    const guides = names(
+      docs
+        .filter((f) => !/^(AGENTS|CLAUDE|PLAN|PROMPTS)\.md$/.test(f))
         .map(read)
         .join("\n"),
     );
-    expect([...used].filter((name) => !inDocs.has(name))).toEqual([]);
+    // Set by our own builds, never by a user.
+    const ours = ["CONSENT_LAYER_PACKAGE", "CONSENT_LAYER_STACK"];
+    const used = names(
+      code
+        .filter((f) => !/\.test\.tsx?$|\/test\/|\/e2e\//.test(f))
+        .map(read)
+        .join("\n"),
+    );
+    expect(
+      [...used].filter((n) => !guides.has(n) && !ours.includes(n)),
+    ).toEqual([]);
+    // The API's own settings have no prefix.
+    const env = [
+      ...read("apps/api/src/env.ts").matchAll(/^ {2}([A-Z][A-Z_]+): /gm),
+    ].map((m) => m[1] ?? "");
+    expect(env.length).toBeGreaterThan(3);
+    const api = read("docs/api.md");
+    expect(env.filter((name) => !api.includes(`\`${name}\``))).toEqual([]);
   });
 
   it("docs/api.md has every route of the API, and no other", () => {
@@ -102,11 +120,12 @@ describe("the docs match the code", () => {
         );
       });
     const text = read("docs/api.md");
-    expect(routes.filter((route) => !text.includes(route))).toEqual([]);
     const known = new Set(routes);
     const named = [
       ...text.matchAll(/`(GET|POST|PUT|PATCH|DELETE) (\/[a-z][\w/:-]*)[?`{ ]/g),
     ].map(([, method, path]) => `${method} ${path}`);
+    // Whole names: "POST /actions" is also the start of another one.
+    expect(routes.filter((route) => !named.includes(route))).toEqual([]);
     expect(
       named.filter((r) => !known.has(r) && !/ \/(auth|api)\//.test(r)),
     ).toEqual([]);

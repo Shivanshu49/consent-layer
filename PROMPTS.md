@@ -184,7 +184,7 @@ Add learned trust to packages/core.
 - Promotion: risk-2 actions with >= 5 approvals and 0 denials in 30 days are offered for promotion. Once the user confirms the promotion on the paired phone or in the terminal, they become DELAY instead of ASK. Never promote risk 3. Never promote if provenance is untrusted_content. Never to ALLOW.
 - Every promotion is visible in the UI with a "reset trust" button. A reset only tightens, so the desktop browser may do it.
 - Decision reason mentions it: "auto-delayed: you approved this 7 times".
-Tests proving no path from untrusted provenance or risk 3 to DELAY or ALLOW, and no path from learned trust to ALLOW.
+Tests proving that learned trust gives no path from untrusted provenance or risk 3 to DELAY or ALLOW, and no path to ALLOW at all.
 ```
 
 ### P3.2: Trust v2 (Python service)
