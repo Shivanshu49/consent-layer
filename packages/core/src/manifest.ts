@@ -5,38 +5,66 @@ import { z } from "zod";
 import { readBoundedAsync } from "./read-bounded.js";
 import { namesAddress } from "./web-address.js";
 
-// Mirrors spec/action-manifest.schema.json. manifest.test.ts checks both accept and reject the same inputs.
+// Mirrors spec/action-manifest-v0.2.schema.json. manifest.test.ts checks both accept and reject the same inputs.
 
 const unique = (items: readonly unknown[]) =>
   new Set(items).size === items.length;
 
-export const ManifestSchema = z.strictObject({
-  manifest_version: z
-    .literal("0.1", {
-      error: 'unsupported manifest_version (supported: "0.1")',
-    })
-    .optional(),
-  action: z
-    .string()
-    .max(128)
-    .regex(
-      /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/,
-      "must be a namespaced id like gmail.send",
-    ),
-  risk: z.literal([0, 1, 2, 3]),
-  reversible: z.boolean(),
-  undo_window_sec: z.int().min(0).max(86400).optional(),
-  external: z.boolean(),
-  affects: z
-    .array(z.enum(["money", "data", "people", "access"]))
-    .refine(unique, "must not contain duplicates"),
-  params_preview: z
-    .array(z.string().min(1).max(64))
-    .refine(unique, "must not contain duplicates")
-    .optional(),
-  description: z.string().min(1).max(500),
+/** Where a parameter of the reverse call comes from: the call, its result, or fixed. */
+const UndoSourceSchema = z.union([
+  z.strictObject({ param: z.string().min(1).max(64) }),
+  z.strictObject({
+    result: z
+      .string()
+      .max(200)
+      .regex(/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/),
+  }),
+  z.strictObject({
+    value: z.union([z.string().max(1000), z.number(), z.boolean()]),
+  }),
+]);
+const UndoSchema = z.strictObject({
+  /** Of the same server. */
+  tool: z.string().regex(/^[\x21-\x7e]{1,200}$/),
+  params: z
+    .record(z.string().min(1).max(64), UndoSourceSchema)
+    .refine((params) => Object.keys(params).length <= 20, "too many params"),
 });
+export type Undo = z.infer<typeof UndoSchema>;
 
+export const ManifestSchema = z
+  .strictObject({
+    manifest_version: z
+      .literal(["0.1", "0.2"], {
+        error: 'unsupported manifest_version (supported: "0.1", "0.2")',
+      })
+      .optional(),
+    action: z
+      .string()
+      .max(128)
+      .regex(
+        /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/,
+        "must be a namespaced id like gmail.send",
+      ),
+    risk: z.literal([0, 1, 2, 3]),
+    reversible: z.boolean(),
+    undo_window_sec: z.int().min(0).max(86400).optional(),
+    external: z.boolean(),
+    affects: z
+      .array(z.enum(["money", "data", "people", "access"]))
+      .refine(unique, "must not contain duplicates"),
+    params_preview: z
+      .array(z.string().min(1).max(64))
+      .refine(unique, "must not contain duplicates")
+      .optional(),
+    description: z.string().min(1).max(500),
+    /** Version 0.2: the call that reverses this one after it ran. */
+    undo: UndoSchema.optional(),
+  })
+  .refine(
+    (m) => !m.undo || (m.manifest_version === "0.2" && m.reversible),
+    '"undo" needs manifest_version "0.2" and reversible: true',
+  );
 export type Manifest = z.infer<typeof ManifestSchema>;
 export type Risk = Manifest["risk"];
 

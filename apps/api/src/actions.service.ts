@@ -3,15 +3,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   ACTION_STATUSES,
   type ActionStatus,
+  type AskedRevert,
   type ClaimRequest,
   type ClaimResponse,
   type ClaimedAction,
   type CountedAction,
   DEFAULT_UNDO_WINDOW_SEC,
+  type Decision,
   type DecisionKind,
   type KillSwitchResponse,
   type Limit,
+  type Manifest,
   type OfflineAction,
+  type OwnManifests,
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
@@ -19,6 +23,7 @@ import {
   WINDOW_MS,
   assertTransition,
   canTransition,
+  canonicalJson,
   checksFor,
   consentCommand,
   DEFAULT_LEASE_MS,
@@ -34,6 +39,8 @@ import {
   sendsDraft,
   CONTENT_KEY,
   derivedKey,
+  manifestOf,
+  undoHash,
   redactParams,
   storable,
   settleManifest,
@@ -61,7 +68,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { PgColumn } from "drizzle-orm/pg-core";
+import { type PgColumn, alias } from "drizzle-orm/pg-core";
 import {
   type Actor,
   type AuditEntry,
@@ -69,7 +76,15 @@ import {
   RefusalTally,
 } from "./audit.js";
 import { dedupeKey, openParams, recipientKeys, sealParams } from "./crypto.js";
-import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
+import {
+  type ActionRow,
+  type Db,
+  type UndoRow,
+  actions,
+  gateways,
+  settings,
+  undoCalls,
+} from "./db.js";
 import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
@@ -121,6 +136,13 @@ const LONGEST_WINDOW_MS = Math.max(...Object.values(WINDOW_MS));
 // ponytail: one global lock makes "count, decide, insert" atomic for limits; per-user when multi-user.
 const PROPOSE_LOCK = 0x434c0001;
 const CLAIM_BATCH = 10;
+/** How long the gateway has to propose a revert that you asked for. Then you can ask again. */
+const REVERT_WAIT_MS = 120_000;
+/** How long you can reverse an action. */
+const UNDO_KEPT_MS = 30 * 86_400_000;
+const undoAad = (actionId: string) => `${actionId}:undo`;
+/** The action that reverses another one. */
+const reverting = alias(actions, "reverting");
 const SWEEP_BATCH = 100;
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -196,6 +218,7 @@ function proposedEntry(
       rule_id: row.ruleId,
       status: row.status,
       ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
+      ...(row.reverts ? { reverts: row.reverts } : {}),
     },
     details: {
       ...(row.provenanceDetail
@@ -207,8 +230,72 @@ function proposedEntry(
   };
 }
 
+type Undo = NonNullable<Manifest["undo"]>;
+const undoOf = (row: ActionRow, own: OwnManifests): Undo | undefined =>
+  manifestOf({ server: row.server, name: row.tool }, own).manifest.undo;
+/** False once you corrected the manifest: the call that it made before does not count any more. */
+const sameRule = (undo: UndoRow, rule: Undo | undefined) =>
+  rule !== undefined && undo.rule === undoHash(rule);
+
+/** A revert that a gateway proposes, and who pressed the button as far as we can prove it. */
+interface Reversal {
+  row: ActionRow;
+  provenance: "user" | "unknown";
+  /** What you have to know before you approve it. */
+  detail?: string;
+}
+/**
+ * An agent can drive a signed-in browser, and a tool server writes its own answer. So the displays
+ * say where the press and each value came from.
+ */
+function reversal(row: ActionRow, byYou: boolean, undo: Undo): Reversal {
+  const answered = Object.entries(undo.params)
+    .filter(([, from]) => "result" in from)
+    .map(([name]) => name);
+  const detail = [
+    ...(byYou
+      ? []
+      : [
+          "Revert was pressed in a signed-in browser. An agent that controls this browser can press it too.",
+        ]),
+    ...(answered.length > 0
+      ? [
+          `The tool server's answer gave ${answered.join(", ")}: make sure that it names the right thing.`,
+        ]
+      : []),
+  ].join(" ");
+  return {
+    row,
+    provenance: byYou ? "user" : "unknown",
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** A revert always asks, whatever a policy says: a browser can request one. A DENY stands. */
+function asRevert(decision: Decision, { row, provenance }: Reversal): Decision {
+  const asked =
+    provenance === "user"
+      ? `You asked to reverse ${row.action} (action ${row.id}).`
+      : `Revert was pressed for ${row.action} (action ${row.id}).`;
+  return decision.decision === "ASK"
+    ? { ...decision, reason: `${asked} ${decision.reason}` }
+    : withGatewayHold(decision, asked, "revert");
+}
+
+/** How far the revert of a finished action is. Only the list and `GET /actions/:id` have it. */
+export interface RevertView {
+  /**
+   * asked: the gateway did not propose it yet. unanswered: nor will it, ask again. proposed: see
+   * the action `id`.
+   */
+  state: "ready" | "asked" | "unanswered" | "proposed";
+  /** The newest action that reverses it, also one that you denied or that failed. */
+  id: string | null;
+  status: ActionStatus | null;
+}
+
 /** What callers may see of an action: never params or ciphertext. */
-export function view(row: ActionRow) {
+export function view(row: ActionRow, revert?: RevertView | null) {
   return {
     id: row.id,
     ...(awaitingHook(row) ? { hook: true } : {}),
@@ -232,6 +319,8 @@ export function view(row: ActionRow) {
     expires_at: iso(row.expiresAt),
     approved_at: iso(row.approvedAt),
     finished_at: iso(row.finishedAt),
+    ...(row.reverts ? { reverts: row.reverts } : {}),
+    ...(revert ? { revert } : {}),
   };
 }
 export type ActionView = ReturnType<typeof view>;
@@ -460,10 +549,11 @@ export class ActionsService {
     const definition =
       req.tool_hash &&
       (await this.tools.definition(req.server, req.tool, req.tool_hash));
+    const own = await this.policies.confirmedManifests();
     const { manifest, unconfirmed, ...named } = settleManifest(
       { server: req.server, name: req.tool, ...(definition || {}) },
       req.manifest,
-      await this.policies.confirmedManifests(),
+      own,
       req.params,
     );
     // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
@@ -508,6 +598,13 @@ export class ActionsService {
         if (same)
           return { row: same, duplicate: false, apiKill, created: false };
 
+        const reversed = req.reverts
+          ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
+          : undefined;
+        const { provenance, detail } = reversed ?? {
+          provenance: req.provenance,
+          detail: req.provenance_detail,
+        };
         const reviewed =
           !req.tool_hash ||
           (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
@@ -550,20 +647,21 @@ export class ActionsService {
               statusReason:
                 "you reviewed the tool, and the call was made again",
             });
-          } else if (held)
+          } else if (held) {
+            if (reversed)
+              await this.revertProposed(tx, reversed.row.id, held.id);
             return { row: held, duplicate: true, apiKill, created: false };
+          }
         }
 
-        const decided = withGatewayHold(
+        const ruled = withGatewayHold(
           await decide(
             {
               manifest,
               ...named,
               params: req.params,
-              provenance: req.provenance,
-              ...(req.provenance_detail
-                ? { provenance_detail: req.provenance_detail }
-                : {}),
+              provenance,
+              ...(detail ? { provenance_detail: detail } : {}),
             },
             {
               kill_switch: killSwitch,
@@ -585,6 +683,7 @@ export class ActionsService {
           ),
           req.hold_for_review,
         );
+        const decided = reversed ? asRevert(ruled, reversed) : ruled;
         if (
           unconfirmed &&
           req.manifest_source === "local" &&
@@ -619,8 +718,8 @@ export class ActionsService {
             tool: req.tool,
             action: manifest.action,
             risk: manifest.risk,
-            provenance: req.provenance,
-            provenanceDetail: storable(req.provenance_detail ?? null),
+            provenance,
+            provenanceDetail: storable(detail ?? null),
             decision: decision.decision,
             ruleId: decision.rule_id,
             reason: storable(decision.reason),
@@ -647,9 +746,11 @@ export class ActionsService {
             leaseExpiresAt:
               status === "executing" ? new Date(now + this.env.leaseMs) : null,
             finishedAt: status === "denied" ? at : null,
+            reverts: reversed?.row.id ?? null,
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
+        if (reversed) await this.revertProposed(tx, reversed.row.id, row.id);
         await this.audit.append(tx, [proposedEntry(row)]);
         return { row, duplicate: false, apiKill, created: true };
       },
@@ -967,6 +1068,9 @@ export class ActionsService {
         ),
       );
     await this.db
+      .delete(undoCalls)
+      .where(lte(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS)));
+    await this.db
       .update(actions)
       .set({ limitParams: {} })
       .where(
@@ -983,16 +1087,22 @@ export class ActionsService {
    * Hands actions whose time has come (undo window over, or approved) to a gateway, each exactly
    * once: the row is locked and stamped with the gateway's id. Long-polls up to `wait_ms`.
    */
-  async claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse> {
+  async claim(
+    req: ClaimRequest,
+    signal?: AbortSignal,
+    /** A gateway of an older version refuses a reply that has fields it does not know. */
+    older = false,
+  ): Promise<ClaimResponse> {
     const deadline = performance.now() + req.wait_ms;
     for (;;) {
       // A gateway that hung up gets nothing: what it was handed would never run.
       if (signal?.aborted || this.closing.signal.aborted)
         return { kill_switch: false, actions: [] };
-      const result = await this.tryClaim(req);
+      const result = await this.tryClaim(req, older);
       const left = deadline - performance.now();
       if (
         result.actions.length > 0 ||
+        result.reverts ||
         result.kill_switch ||
         left <= 0 ||
         signal?.aborted ||
@@ -1022,11 +1132,10 @@ export class ActionsService {
     }
   }
 
-  private async tryClaim({
-    gateway_id,
-    servers,
-    hook,
-  }: ClaimRequest): Promise<ClaimResponse> {
+  private async tryClaim(
+    { gateway_id, servers, hook }: ClaimRequest,
+    older: boolean,
+  ): Promise<ClaimResponse> {
     return this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       if (killSwitch || servers.length === 0)
@@ -1098,10 +1207,13 @@ export class ActionsService {
             payload: { ...actionRef(row), gateway_id },
           })),
       );
+      const reverts =
+        hook || older ? [] : await this.takeReverts(tx, gateway_id, servers);
       return {
         kill_switch: false,
         actions: claimed,
-        ...(this.env.leaseMs === DEFAULT_LEASE_MS
+        ...(reverts.length > 0 ? { reverts } : {}),
+        ...(older || this.env.leaseMs === DEFAULT_LEASE_MS
           ? {}
           : { lease_ms: this.env.leaseMs }),
       };
@@ -1113,6 +1225,8 @@ export class ActionsService {
     id: string,
     req: ReportRequest,
   ): Promise<Omit<ActionView, "summary">> {
+    // Before the transaction: with a second connection for each, many reports would block the API.
+    const own = req.undo ? await this.policies.confirmedManifests() : {};
     const row = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (row.status !== "executing")
@@ -1125,6 +1239,8 @@ export class ActionsService {
           "Cannot report: another gateway holds this action",
           row.status,
         );
+      if (req.undo && req.status === "done")
+        await this.keepUndo(tx, row, req.undo, own);
       return this.move(
         tx,
         row,
@@ -1232,6 +1348,20 @@ export class ActionsService {
       actor,
       via,
     );
+    // Nor a revert that no gateway has proposed yet.
+    await tx
+      .update(undoCalls)
+      .set({ askedAt: null, askedByYou: null, takenAt: null })
+      .where(
+        and(
+          isNotNull(undoCalls.askedAt),
+          where &&
+            inArray(
+              undoCalls.actionId,
+              tx.select({ id: actions.id }).from(actions).where(where),
+            ),
+        ),
+      );
     return {
       counts: { cancelled: cancelled.length, failed: failed.length },
       waitingChanged: cancelled.some((row) => row.decision === "ASK"),
@@ -1337,12 +1467,233 @@ export class ActionsService {
   // --- reads ----------------------------------------------------------------------------------
 
   async get(id: string): Promise<ActionView> {
-    const [row] = await this.db
+    const [row] = await this.withUndo().where(eq(actions.id, id));
+    if (!row) throw new NotFoundError(`No action ${id}`);
+    return view(row.actions, this.revertOf(row));
+  }
+
+  private withUndo() {
+    return this.db
       .select()
       .from(actions)
-      .where(eq(actions.id, id));
-    if (!row) throw new NotFoundError(`No action ${id}`);
-    return view(row);
+      .leftJoin(
+        undoCalls,
+        and(eq(undoCalls.actionId, actions.id), this.undoKept()),
+      )
+      .leftJoin(reverting, eq(reverting.id, undoCalls.revertId))
+      .$dynamic();
+  }
+
+  private revertOf({
+    undo_calls: undo,
+    reverting: by,
+  }: {
+    undo_calls: UndoRow | null;
+    reverting: ActionRow | null;
+  }): RevertView | null {
+    if (!undo) return null;
+    const state = this.isAsked(undo)
+      ? "asked"
+      : undo.askedAt
+        ? "unanswered"
+        : by && (by.status === "done" || !isTerminal(by.status))
+          ? "proposed"
+          : "ready";
+    return { state, id: by?.id ?? null, status: by?.status ?? null };
+  }
+
+  /** SQL: not too old. The sweep deletes the others a little later. */
+  private undoKept() {
+    return gt(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS));
+  }
+
+  /** The reverse call's params. None if data.key was replaced since. */
+  private openUndo(undo: UndoRow): Record<string, unknown> | undefined {
+    try {
+      return openParams(this.env.dataKey, undoAad(undo.actionId), undo);
+    } catch (err) {
+      this.logger.warn({
+        event: "undo_unreadable",
+        id: undo.actionId,
+        error: errorText(err),
+      });
+      return undefined;
+    }
+  }
+
+  private isAsked({ askedAt }: UndoRow): boolean {
+    return askedAt !== null && askedAt.getTime() > this.now() - REVERT_WAIT_MS;
+  }
+
+  /**
+   * Keeps the call that reverses a finished action. Only your confirmed manifests and the bundled
+   * ones name one: neither a tool server nor a program with the gateway's key can add another.
+   */
+  private async keepUndo(
+    tx: Tx,
+    row: ActionRow,
+    undo: NonNullable<ReportRequest["undo"]>,
+    own: OwnManifests,
+  ): Promise<void> {
+    const rule = undoOf(row, own);
+    // Also if you corrected it since: the gateway then made the call from the rule of before.
+    if (rule?.tool !== undo.tool || undoHash(rule) !== undo.rule) {
+      this.logger.warn({ event: "undo_refused", id: row.id });
+      return;
+    }
+    const sealed = sealParams(this.env.dataKey, undoAad(row.id), undo.params);
+    await tx.insert(undoCalls).values({
+      actionId: row.id,
+      tool: undo.tool,
+      rule: undo.rule,
+      ...sealed,
+      createdAt: new Date(this.now()),
+    });
+  }
+
+  /**
+   * You want to reverse an action that is done. This only notes it. The gateway that ran the action
+   * proposes the reverse call, and `propose` lets it wait for your approval.
+   */
+  async revert(id: string, via?: Via): Promise<ActionView> {
+    const own = await this.policies.confirmedManifests();
+    await this.db.transaction(async (tx) => {
+      if (await this.killSwitch(tx, "share"))
+        throw new ConflictError("Cannot revert: the kill switch is on");
+      const row = await this.lock(tx, id);
+      const [undo] = await tx
+        .select()
+        .from(undoCalls)
+        .where(and(eq(undoCalls.actionId, id), this.undoKept()))
+        .for("update");
+      if (!undo)
+        throw new ConflictError(
+          "Cannot revert: Consent Layer has no call that reverses this action",
+          row.status,
+        );
+      if (!sameRule(undo, undoOf(row, own)))
+        throw new ConflictError(
+          "Cannot revert: the tool's manifest names another reverse call now",
+          row.status,
+        );
+      if (!this.openUndo(undo))
+        throw new ConflictError(
+          "Cannot revert: the reverse call was stored with an older data.key",
+          row.status,
+        );
+      if (this.isAsked(undo))
+        throw new ConflictError(
+          "Revert was asked for already. Your gateway proposes it next.",
+          row.status,
+        );
+      const [by] = await tx
+        .select()
+        .from(actions)
+        .where(eq(actions.id, undo.revertId ?? ""));
+      if (by && (by.status === "done" || !isTerminal(by.status)))
+        throw new ConflictError(
+          `Cannot revert: action ${by.id} does it already, and is ${by.status}`,
+          row.status,
+        );
+      await tx
+        .update(undoCalls)
+        .set({
+          askedAt: new Date(this.now()),
+          askedByYou: via !== undefined && via.via !== "session",
+          takenAt: null,
+        })
+        .where(eq(undoCalls.actionId, id));
+      await this.audit.append(tx, [
+        {
+          event_type: "action.revert_asked",
+          actor: "user",
+          action_id: id,
+          agent: row.agent,
+          payload: { ...actionRef(row), undo_tool: undo.tool, ...via },
+        },
+      ]);
+    });
+    this.ready.emit("ready");
+    return this.get(id);
+  }
+
+  /** The reverts that you asked for, of actions that this gateway ran. Each goes out once. */
+  private async takeReverts(
+    tx: Tx,
+    gatewayId: string,
+    servers: string[],
+  ): Promise<AskedRevert[]> {
+    const now = this.now();
+    const rows = await tx
+      .select()
+      .from(undoCalls)
+      .innerJoin(actions, eq(actions.id, undoCalls.actionId))
+      .where(
+        and(
+          gt(undoCalls.askedAt, new Date(now - REVERT_WAIT_MS)),
+          isNull(undoCalls.takenAt),
+          eq(actions.gatewayId, gatewayId),
+          inArray(actions.server, servers),
+        ),
+      )
+      .orderBy(asc(undoCalls.askedAt))
+      .limit(CLAIM_BATCH)
+      .for("update", { of: undoCalls, skipLocked: true });
+    if (rows.length === 0) return [];
+    await tx
+      .update(undoCalls)
+      .set({ takenAt: new Date(now) })
+      .where(
+        inArray(
+          undoCalls.actionId,
+          rows.map((row) => row.undo_calls.actionId),
+        ),
+      );
+    // One that cannot be read must not stop the claim: approved actions wait for it.
+    return rows.flatMap(({ undo_calls: undo, actions: row }) => {
+      const params = this.openUndo(undo);
+      if (!params) return [];
+      const { id, agent, server } = row;
+      return [{ id, agent, server, tool: undo.tool, params }];
+    });
+  }
+
+  /** The action that a proposal reverses, if you asked for exactly this call. */
+  private async askedRevert(
+    tx: Tx,
+    req: ProposeRequest & { reverts: string },
+    own: OwnManifests,
+  ): Promise<Reversal> {
+    const [found] = await tx
+      .select()
+      .from(undoCalls)
+      .innerJoin(actions, eq(actions.id, undoCalls.actionId))
+      .where(eq(undoCalls.actionId, req.reverts))
+      .for("update", { of: undoCalls });
+    const rule = found && undoOf(found.actions, own);
+    if (
+      !rule ||
+      !sameRule(found.undo_calls, rule) ||
+      !this.isAsked(found.undo_calls) ||
+      found.undo_calls.tool !== req.tool ||
+      found.actions.server !== req.server ||
+      found.actions.gatewayId !== req.gateway_id ||
+      canonicalJson(this.openUndo(found.undo_calls) ?? null) !==
+        canonicalJson(req.params)
+    )
+      throw new ConflictError("You did not ask for this revert");
+    return reversal(found.actions, found.undo_calls.askedByYou === true, rule);
+  }
+
+  private async revertProposed(
+    tx: Tx,
+    reverts: string,
+    id: string,
+  ): Promise<void> {
+    await tx
+      .update(undoCalls)
+      .set({ revertId: id, askedAt: null, askedByYou: null, takenAt: null })
+      .where(eq(undoCalls.actionId, reverts));
   }
 
   /**
@@ -1379,6 +1730,18 @@ export class ActionsService {
           .where(inArray(actions.id, batch));
         count = rowCount ?? 0;
       }
+      // By the action's time, like its details: the call itself can have ended after `before`.
+      await tx
+        .delete(undoCalls)
+        .where(
+          inArray(
+            undoCalls.actionId,
+            tx
+              .select({ id: actions.id })
+              .from(actions)
+              .where(lt(actions.createdAt, before)),
+          ),
+        );
       const waiting = await tx.$count(
         actions,
         and(
@@ -1420,9 +1783,7 @@ export class ActionsService {
       if (!row) throw new NotFoundError(`No action ${after}`);
       before = row.seq;
     }
-    const rows = await this.db
-      .select()
-      .from(actions)
+    const rows = await this.withUndo()
       .where(
         and(
           status ? eq(actions.status, status) : undefined,
@@ -1432,7 +1793,7 @@ export class ActionsService {
       )
       .orderBy(desc(actions.seq))
       .limit(limit);
-    return rows.map(view);
+    return rows.map((row) => view(row.actions, this.revertOf(row)));
   }
 
   /** Every agent with an action, sorted, the first 200; `truncated` when there are more. */

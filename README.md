@@ -91,7 +91,7 @@ The API applies your [rules and limits](./docs/policies.md#how-a-decision-is-mad
 - A [new or changed tool description](./docs/policies.md#tool-definitions) waits for your review. Until then, your agent does not see it.
 - [Limits](./docs/policies.md#limits) can restrict the number of emails, the total spend or the number of recipients.
 - The approval view shows the whole request and the reason. Review it in your terminal or on a [paired phone](./docs/phone.md).
-- The timeline shows the history of each agent. You can cancel a delayed action before it runs, and verify the audit log.
+- The timeline shows the history of each agent. You can cancel a delayed action before it runs, [revert](docs/policies.md#revert-a-finished-action) some finished ones, and verify the audit log.
 - The kill switch blocks new calls, and cancels waiting and delayed actions. It cannot reverse a completed action.
 - Write a rule [by hand](./docs/policies.md#where-the-rules-live), or [draft it from a sentence](./docs/policies.md#draft-a-policy-from-a-sentence) in a checkout.
 
@@ -150,7 +150,7 @@ Full spec: [`spec/`](./spec)
 |---|---|---|---|---|
 | What it is | Autonomous assistant | Agent OS kernel | AI-native Linux OS | Trust gateway |
 | Permissions | Broad access | Fixed groups + confirm | User-set | Rules, risk and provenance |
-| Undo | No | File rollback | Inside Tilo | Cancel during the delay |
+| Undo | No | File rollback | Inside Tilo | Cancel during the delay, revert some finished actions |
 | Injection defence | No | No | Sandboxing | **Provenance-based** |
 | Works with your existing apps | Yes | No | No (new OS) | **Yes** |
 

@@ -78,8 +78,22 @@ const limit = z.union([
 const action = z
   .string()
   .check(z.maxLength(128), z.regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/));
+const undoText = (max: number) => z.string().check(z.maxLength(max));
+const undo = z.strictObject({
+  tool: z.string().check(z.regex(/^[\x21-\x7e]{1,200}$/)),
+  params: z.record(
+    param,
+    z.union([
+      z.strictObject({ param }),
+      z.strictObject({ result: undoText(200) }),
+      z.strictObject({
+        value: z.union([undoText(1000), z.number(), z.boolean()]),
+      }),
+    ]),
+  ),
+});
 const manifest = z.strictObject({
-  manifest_version: z.optional(z.literal("0.1")),
+  manifest_version: z.optional(z.literal(["0.1", "0.2"])),
   action,
   risk: z.literal([0, 1, 2, 3]),
   reversible: z.boolean(),
@@ -88,6 +102,7 @@ const manifest = z.strictObject({
   affects: z.array(z.enum(["money", "data", "people", "access"])),
   params_preview: z.optional(z.array(param)),
   description: z.string().check(z.minLength(1), z.maxLength(500)),
+  undo: z.optional(undo),
 });
 const Revision = z.object({
   ...Pending.shape,

@@ -1,6 +1,9 @@
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  type AskedRevert,
+  undoCall,
+  undoHash,
   type ActionStatus,
   type ClaimedAction,
   type Decision,
@@ -767,7 +770,10 @@ export async function startGateway({
         log({ event: "report_refused", id, error: errorMessage(err) });
         return;
       }
-      if (!(await buffer.add({ kind: "result", id, report: req })))
+      // Without the reverse call: params are never written to a disk in clear.
+      const { gateway_id, status, error } = req;
+      const kept = { gateway_id, status, ...(error ? { error } : {}) };
+      if (!(await buffer.add({ kind: "result", id, report: kept })))
         log({
           event: "offline_event_lost",
           level: "error",
@@ -776,6 +782,34 @@ export async function startGateway({
         });
       markDown(err);
     }
+  };
+
+  /**
+   * What the API keeps for the Revert button: the call that reverses one that is done. None if it
+   * cannot run as it is, so that nobody approves a revert that fails.
+   */
+  const undoFor = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    { status, result }: UpstreamRun,
+  ): Pick<ReportRequest, "undo"> => {
+    if (status !== "done" || !result) return {};
+    // Only what the user confirmed, or ours.
+    const { manifest } = manifestOf(
+      { ...proxied.tool, server: proxied.server },
+      effective,
+    );
+    const undo = undoCall(manifest, params, result);
+    const reverse =
+      undo && tools.get(`${proxied.server}${TOOL_SEPARATOR}${undo.tool}`);
+    if (
+      !manifest.undo ||
+      !reverse ||
+      !hasOneForm(undo.params) ||
+      paramsProblem(reverse.tool.inputSchema, undo.params)
+    )
+      return {};
+    return { undo: { ...undo, rule: undoHash(manifest.undo) } };
   };
 
   // --- running actions ------------------------------------------------------------------------
@@ -1059,7 +1093,166 @@ export async function startGateway({
       gateway_id: gatewayId,
       status: run.status,
       ...(run.error ? { error: run.error } : {}),
+      ...undoFor(proxied, claimed.params, run),
     });
+  };
+
+  /**
+   * The user pressed Revert for an action that this gateway ran. It proposes the reverse call like
+   * any other, and never runs it now: the API lets it wait for the user's approval.
+   */
+  const proposeRevert = async (asked: AskedRevert) => {
+    const skip = (reason: string) =>
+      log({
+        event: "revert_not_proposed",
+        level: "error",
+        id: asked.id,
+        server: asked.server,
+        tool: asked.tool,
+        reason,
+      });
+    const proxied = tools.get(`${asked.server}${TOOL_SEPARATOR}${asked.tool}`);
+    if (!proxied) return skip("tool not available on this gateway");
+    const { params } = asked;
+    const proposal: ProposeRequest = {
+      id: ulid(),
+      gateway_id: gatewayId,
+      agent: asked.agent,
+      server: proxied.server,
+      tool: proxied.tool.name,
+      manifest: manifestForCall(proxied, params),
+      manifest_source: proxied.source,
+      params,
+      tool_hash: proxied.hash,
+      // The API knows who pressed Revert.
+      provenance: "unknown",
+      kill_switch: killSwitch,
+      ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
+      protected_paths: protectedPaths,
+      reverts: asked.id,
+    };
+    const proposedAt = Date.now();
+    const done = settling(proposal.id);
+    try {
+      const res = await api.propose(proposal);
+      apiKillSwitch = res.kill_switch;
+      log({
+        event: "action",
+        id: res.id,
+        agent: asked.agent,
+        server: asked.server,
+        tool: asked.tool,
+        reverts: asked.id,
+        status: res.status,
+        decision: res.decision,
+        rule_id: res.rule_id,
+      });
+      // An identical call waits already, with its own record.
+      if (res.duplicate || res.decision === "DENY") return;
+      if (res.status !== "pending_approval") {
+        // Fail closed: a revert only ever runs after an approval.
+        if (res.status === "executing")
+          await report(res.id, {
+            gateway_id: gatewayId,
+            status: "failed",
+            error: "a revert must wait for your approval",
+          });
+        else await api.withdraw(res.id, "not_recorded");
+        return skip(`unexpected status ${res.status}`);
+      }
+      // As for every call: this gateway's own rules can deny what the API lets wait for you.
+      const local = await decide(
+        {
+          manifest: proposal.manifest,
+          manifest_source: proxied.source,
+          params,
+          provenance: "unknown",
+        },
+        {
+          kill_switch: killSwitch,
+          protected_paths: protectedPaths,
+          policies: denyOnly(policies),
+          limits: [],
+        },
+      );
+      if (local.decision === "DENY") {
+        await api.withdraw(res.id, "local_deny");
+        return skip(`this gateway's own rules deny it (${local.rule_id})`);
+      }
+      if (
+        !(await recordHeld(
+          res,
+          res.status,
+          proxied,
+          params,
+          "unknown",
+          undefined,
+          proposedAt,
+        ))
+      )
+        skip("could not record it locally");
+    } catch (err) {
+      skip(errorMessage(err));
+      if (!(err instanceof ApiRejectedError)) {
+        await buffer.add({ kind: "withdraw", id: proposal.id });
+        markDown(err);
+      }
+    } finally {
+      done();
+    }
+  };
+
+  /** Until the returned function is called, a claim of this action waits for its record. */
+  const settling = (id: string) => {
+    let done = () => {};
+    inflight.set(
+      id,
+      new Promise<void>((resolve) => {
+        done = resolve;
+      }),
+    );
+    return () => {
+      inflight.delete(id);
+      done();
+    };
+  };
+
+  /**
+   * Remembers a held action: when it comes due, only what this gateway recorded may run. If it
+   * cannot, it withdraws the action and returns false.
+   */
+  const recordHeld = async (
+    res: ProposeResponse,
+    status: "staged" | "pending_approval",
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    provenance: ProposeRequest["provenance"],
+    detail: string | undefined,
+    proposedAt: number,
+  ): Promise<boolean> => {
+    const until = Math.max(
+      Date.parse(res.execute_at ?? "") || 0,
+      Date.parse(res.expires_at ?? "") || 0,
+      Date.now() + MAX_HOLD_MS,
+    );
+    const recorded = await proposals
+      .put({
+        id: res.id,
+        server: proxied.server,
+        tool: proxied.tool.name,
+        params_hmac: hashParams(params, proposalsKey),
+        tool_hash: proxied.hash,
+        provenance,
+        ...(detail ? { provenance_detail: detail.slice(0, 1000) } : {}),
+        status,
+        proposed_at: proposedAt,
+        keep_until: until + RECORD_MARGIN_MS,
+      })
+      .catch(() => false);
+    if (recorded) return true;
+    log({ event: "proposal_not_recorded", level: "error", id: res.id });
+    void api.withdraw(res.id, "not_recorded").catch(() => undefined);
+    return false;
   };
 
   let toolsAsked = Date.now();
@@ -1093,6 +1286,7 @@ export async function startGateway({
       apiKillSwitch = res.kill_switch;
       leaseMs = res.lease_ms ?? DEFAULT_LEASE_MS;
       for (const action of res.actions) inOrder(action, Date.now());
+      for (const asked of res.reverts ?? []) void track(proposeRevert(asked));
       // Did the user confirm something? At most once in a poll's time.
       if (Date.now() - toolsAsked >= claimWaitMs) {
         toolsAsked = Date.now();
@@ -1327,7 +1521,7 @@ export async function startGateway({
     const runNow = async (
       id: string,
       outcome: ReturnType<typeof logDecision>,
-      after: (status: "done" | "failed", error?: string) => Promise<void>,
+      after: (run: UpstreamRun) => Promise<void>,
     ) => {
       const progressToken = meta?.progressToken;
       const run = await runUpstream(proxied, params, id, {
@@ -1368,7 +1562,7 @@ export async function startGateway({
         duration_ms: run.duration_ms,
         ...(run.error ? { error: run.error } : {}),
       });
-      await after(run.status, run.error);
+      await after(run);
       if (run.result) return run.result;
       if (run.lost) return textResult(run.lost, true);
       throw run.err;
@@ -1400,31 +1594,16 @@ export async function startGateway({
             true,
           );
         }
-        // Remember it: when it comes due, only what this gateway recorded may run.
-        const until = Math.max(
-          Date.parse(res.execute_at ?? "") || 0,
-          Date.parse(res.expires_at ?? "") || 0,
-          Date.now() + MAX_HOLD_MS,
+        const recorded = await recordHeld(
+          res,
+          res.status,
+          proxied,
+          params,
+          origin.provenance,
+          origin.detail,
+          proposedAt,
         );
-        const recorded = await proposals
-          .put({
-            id: res.id,
-            server: proxied.server,
-            tool: proxied.tool.name,
-            params_hmac: hashParams(params, proposalsKey),
-            tool_hash: proxied.hash,
-            provenance: origin.provenance,
-            ...(origin.detail
-              ? { provenance_detail: origin.detail.slice(0, 1000) }
-              : {}),
-            status: res.status,
-            proposed_at: proposedAt,
-            keep_until: until + RECORD_MARGIN_MS,
-          })
-          .catch(() => false);
         if (!recorded) {
-          log({ event: "proposal_not_recorded", level: "error", id: res.id });
-          void api.withdraw(res.id, "not_recorded").catch(() => undefined);
           outcome("failed", { error: "could not record it locally" });
           return textResult(
             "Not run: Consent Layer could not record this action locally, so it was withdrawn.",
@@ -1442,12 +1621,13 @@ export async function startGateway({
           true,
         );
       }
-      return runNow(res.id, outcome, (status, error) => {
+      return runNow(res.id, outcome, (run) => {
         void track(
           report(res.id, {
             gateway_id: gatewayId,
-            status,
-            ...(error ? { error } : {}),
+            status: run.status,
+            ...(run.error ? { error: run.error } : {}),
+            ...undoFor(proxied, params, run),
           }),
         );
         return Promise.resolve();
@@ -1614,7 +1794,7 @@ export async function startGateway({
         return textResult(OFFLINE_LOG_FULL, true);
       }
       try {
-        return await runNow(id, outcome, (status, error) =>
+        return await runNow(id, outcome, ({ status, error }) =>
           room.commit({ kind: "action", action: event(status, error) }),
         );
       } finally {
@@ -1647,17 +1827,10 @@ export async function startGateway({
     };
     let res: ProposeResponse;
     const proposedAt = Date.now();
-    let settled = () => {};
-    inflight.set(
-      proposal.id,
-      new Promise<void>((done) => {
-        settled = done;
-      }),
-    );
+    const settled = settling(proposal.id);
     try {
       res = await api.propose(proposal);
     } catch (err) {
-      inflight.delete(proposal.id);
       settled();
       if (err instanceof ApiRejectedError) {
         log({
@@ -1690,7 +1863,6 @@ export async function startGateway({
         res.decision === "DENY" ? undefined : await localRefusal(res);
       return await (local ? refuseLocally(res, local) : onDecision(res));
     } finally {
-      inflight.delete(proposal.id);
       settled();
     }
   };

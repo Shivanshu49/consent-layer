@@ -22,6 +22,7 @@ export * from "./api.js";
 export * from "./lifecycle.js";
 export * from "./secrets.js";
 export * from "./settle-manifest.js";
+export * from "./undo.js";
 export * from "./terminal.js";
 export * from "./web-address.js";
 export * from "./web-origins.js";

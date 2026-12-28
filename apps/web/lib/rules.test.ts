@@ -70,6 +70,36 @@ describe("the phone review", () => {
     reply(a, b);
     await expect(readRevision(pending)).rejects.toThrow();
   });
+  it("shows the call that a manifest names to undo its action", async () => {
+    const set = {
+      policies: [],
+      limits: [],
+      manifests: [
+        {
+          manifest_version: "0.2" as const,
+          action: "mail.trash",
+          risk: 2 as const,
+          reversible: true,
+          external: false,
+          affects: [],
+          description: "Trash.",
+          undo: {
+            tool: "untrash",
+            params: {
+              id: { param: "id" },
+              draft: { result: "draft.id" },
+              folder: { value: 'IN"BOX' },
+              n: { value: 1 },
+            },
+          },
+        },
+      ],
+    };
+    reply({ ...pending, ...set, content_hash: policySetHash(set) }, confirmed);
+    expect((await readRevision(pending)).changes.join("\n")).toContain(
+      'to undo it: untrash (id = the call\'s id, draft = the answer\'s draft.id, folder = "IN\\"BOX", n = 1)',
+    );
+  });
   it("compares the first upload with no rules", async () => {
     reply({ ...pending, confirmed_revision: null }, confirmed);
     const shown = await readRevision(pending);

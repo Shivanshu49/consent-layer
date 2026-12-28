@@ -68,6 +68,8 @@ export const ProposeRequestSchema = z.strictObject({
     .optional(),
   /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
   my_domains: MyDomains.optional(),
+  /** The user pressed Revert for this action, and this is its stored reverse call. */
+  reverts: Ulid.optional(),
 });
 export type ProposeRequest = z.infer<typeof ProposeRequestSchema>;
 
@@ -109,11 +111,23 @@ export const ClaimedActionSchema = z.strictObject({
 });
 export type ClaimedAction = z.infer<typeof ClaimedActionSchema>;
 
+/** The user pressed Revert: the gateway that ran the action proposes its reverse call. */
+export const AskedRevertSchema = z.strictObject({
+  /** The action to reverse. */
+  id: Ulid,
+  agent: Name,
+  server: Name,
+  tool: Name,
+  params: Params,
+});
+export type AskedRevert = z.infer<typeof AskedRevertSchema>;
+
 /** How long the API waits for the result of an action that it handed out. */
 export const DEFAULT_LEASE_MS = 600_000;
 export const ClaimResponseSchema = z.strictObject({
   kill_switch: z.boolean(),
   actions: z.array(ClaimedActionSchema),
+  reverts: z.array(AskedRevertSchema).optional(),
   /** Only if it is not the default (EXECUTION_LEASE_SEC): older gateways do not know this. */
   lease_ms: z.number().int().positive().optional(),
 });
@@ -123,6 +137,15 @@ export const ReportRequestSchema = z.strictObject({
   gateway_id: Ulid,
   status: z.enum(["done", "failed"]),
   error: z.string().max(300).optional(),
+  /** The call of the same server that reverses this one (core undoCall). Only if it is done. */
+  undo: z
+    .strictObject({
+      tool: Name,
+      params: Params,
+      /** undoHash() of the manifest's `undo` that made it. */
+      rule: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
 });
 export type ReportRequest = z.infer<typeof ReportRequestSchema>;
 

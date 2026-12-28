@@ -1,7 +1,7 @@
 /** Shared by the phone and terminal. Keep Node and the server schemas out of the browser. */
 import { canonicalJson } from "./canonical-json.js";
 import { codePoints, safe } from "./describe.js";
-import type { Manifest } from "./manifest.js";
+import type { Manifest, Undo } from "./manifest.js";
 import type { PolicySet } from "./policy-set.js";
 import type { Policy, Limit } from "./policy.js";
 
@@ -128,8 +128,25 @@ function describeManifest(sign: string, m: Manifest, when?: string): string[] {
     `  ${sign} manifest for ${safe(m.action)}: risk ${m.risk}, ${m.external ? "reaches others" : "stays on this computer or account"}, ${m.reversible ? "can be undone" : "cannot be undone"}${when ? `  (${when})` : ""}`,
     `      affects: ${m.affects.join(", ") || "nothing"}${m.undo_window_sec === undefined ? "" : `; undo window ${m.undo_window_sec} s`}${m.manifest_version ? `; version ${m.manifest_version}` : ""}`,
     `      shows in logs: ${shown.join(", ") || "no parameters"}`,
+    ...(m.undo ? [`      to undo it: ${describeUndo(m.undo)}`] : []),
     `      says: ${ruleText(m.description, 500)}`,
   ];
+}
+
+/** `untrash (id = the call's id, draft = the answer's id, folder = "INBOX")`. */
+function describeUndo({ tool, params }: Undo): string {
+  const from = (source: Undo["params"][string]) =>
+    "param" in source
+      ? `the call's ${ruleText(source.param, 64)}`
+      : "result" in source
+        ? `the answer's ${ruleText(source.result, 200)}`
+        : typeof source.value === "string"
+          ? ruleText(JSON.stringify(source.value), 1000)
+          : String(source.value);
+  const given = Object.entries(params).map(
+    ([name, source]) => `${ruleText(name, 64)} = ${from(source)}`,
+  );
+  return `${ruleText(tool, 200)} (${given.join(", ") || "no parameters"})`;
 }
 
 const describeAlias = (sign: string, { from, to }: Alias, when?: string) =>

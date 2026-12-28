@@ -17,6 +17,7 @@ import {
 import {
   approveWithPhone,
   confirmPendingKey,
+  askRevert,
   denyWithPhone,
   paramsHash,
   prepareApproval,
@@ -165,6 +166,29 @@ describe("with a device key", () => {
     sent = answering(ACTION);
     await denyWithPhone(ID, { store, proof: false });
     expect(header(sent[0]!.init)).toBeNull();
+  });
+
+  it("asks for a revert with the request proof, and without it if the API refuses the key", async () => {
+    const store = await paired();
+    const seen: (string | null)[] = [];
+    let known = true;
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      const proof = header(init);
+      seen.push(proof);
+      return Promise.resolve(
+        proof && !known
+          ? Response.json(
+              { message: "Re-pair this phone", code: "DEVICE_KEY" },
+              { status: 403 },
+            )
+          : Response.json(ACTION),
+      );
+    });
+    await askRevert(ID, store);
+    known = false;
+    await askRevert(ID, store);
+    await askRevert(ID, memoryStore());
+    expect(seen.map((it) => it !== null)).toEqual([true, true, false, false]);
   });
 
   it("refuses an incomplete held response before hashing it", async () => {

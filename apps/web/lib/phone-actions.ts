@@ -1,6 +1,11 @@
 import { DEVICE_HEADER, heldParamsMessage } from "@consent-layer/core/phone";
 import * as z from "zod/mini";
-import { ActionSchema, type Params, ParamsSchema } from "./actions";
+import {
+  type Action,
+  ActionSchema,
+  type Params,
+  ParamsSchema,
+} from "./actions";
 import { ApiError, api } from "./api";
 import {
   type KeyStore,
@@ -235,6 +240,25 @@ export async function denyWithPhone(
 }
 
 /** The API's VAPID public key, as the bytes `pushManager.subscribe` takes. */
+/**
+ * Asks for the revert of `id`. With a device key it carries the proof that it was you: without one,
+ * the displays say that only a signed-in browser asked. A key that the API refuses stops nothing.
+ */
+export async function askRevert(
+  id: string,
+  store: KeyStore = browserStore,
+): Promise<Action> {
+  const path = `/actions/${id}/revert`;
+  const send = (headers: Record<string, string> = {}) =>
+    api("POST", path, ActionSchema, {}, { headers });
+  try {
+    return await send(await proofHeaders("POST", path, {}, store));
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "DEVICE_KEY") return send();
+    throw err;
+  }
+}
+
 export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
   const { key } = await api("GET", "/push/key", z.object({ key: z.string() }));
   const binary = atob(key.replace(/-/g, "+").replace(/_/g, "/"));

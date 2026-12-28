@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ulid } from "ulid";
 import {
   type ActionStatus,
+  type AskedRevert,
   type ClaimedAction,
   type OfflineAction,
   type PolicySet,
@@ -54,6 +55,7 @@ interface Row {
 export function fakeApi() {
   const rows = new Map<string, Row>();
   const due: ClaimedAction[] = [];
+  const reverts: AskedRevert[] = [];
   const calls = {
     propose: [] as ProposeRequest[],
     reports: [] as { id: string; req: ReportRequest }[],
@@ -94,7 +96,7 @@ export function fakeApi() {
     /** Fail reads of the effective rules (the re-check then uses its last copy). */
     failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
-    decideNext: undefined as "DELAY" | "ALLOW" | undefined,
+    decideNext: undefined as "DELAY" | "ALLOW" | "ASK" | undefined,
   };
   const check = () => {
     if (state.down) throw new ApiUnreachableError("fake API is down");
@@ -168,7 +170,8 @@ export function fakeApi() {
             history,
           },
         ),
-        req.hold_for_review ??
+        (req.reverts && `You asked to reverse ${req.reverts}.`) ??
+          req.hold_for_review ??
           (req.tool_hash &&
           !pins.get(req.server)?.has(`${req.tool} ${req.tool_hash}`)
             ? "You have not reviewed this tool."
@@ -210,9 +213,13 @@ export function fakeApi() {
         // Like the API: a claimer that has gone away is handed nothing.
         if (signal?.aborted) return { kill_switch: false, actions: [] };
         if (state.killSwitch) return { kill_switch: true, actions: [] };
-        if (due.length > 0) {
+        if (due.length > 0 || reverts.length > 0) {
           state.beforeHandOut?.();
-          return { kill_switch: false, actions: due.splice(0) };
+          return {
+            kill_switch: false,
+            actions: due.splice(0),
+            ...(reverts.length > 0 ? { reverts: reverts.splice(0) } : {}),
+          };
         }
         if (Date.now() >= deadline || signal?.aborted)
           return { kill_switch: false, actions: [] };
@@ -331,6 +338,13 @@ export function fakeApi() {
       if (rows.get(id)?.status !== "pending_approval")
         throw new Error(`cannot approve ${id}`);
       release(id, "approval");
+    },
+    /** The user presses Revert: the gateway gets the call that it sent with the result. */
+    revert(id: string, over: Partial<AskedRevert> = {}) {
+      const undo = calls.reports.find((r) => r.id === id)?.req.undo;
+      if (!undo) throw new Error(`no undo for ${id}`);
+      const { server, agent } = rows.get(id)!.req;
+      reverts.push({ id, server, agent, ...undo, ...over });
     },
     /** The approver confirms the tool definitions that wait. */
     confirmTools(server: string) {

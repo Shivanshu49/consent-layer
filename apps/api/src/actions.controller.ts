@@ -119,10 +119,15 @@ export class ActionsController {
   claim(
     @Body() body: unknown,
     @Res({ passthrough: true }) res: ClosableResponse,
+    @Req() req: ScopedRequest,
   ) {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
-    return this.actions.claim(parse(ClaimRequestSchema, body), gone.signal);
+    return this.actions.claim(
+      parse(ClaimRequestSchema, body),
+      gone.signal,
+      req.consentOlder,
+    );
   }
 
   // --- the user (approver) --------------------------------------------------------------------
@@ -170,6 +175,19 @@ export class ActionsController {
   @Effect("tightens")
   cancel(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.actions.cancel(parse(Ulid, id), req.consentVia);
+  }
+
+  /**
+   * Asks for the reverse of an action that is done. It runs nothing and loosens nothing: the
+   * gateway proposes the call, and that action waits for your approval.
+   */
+  @Post("actions/:id/revert")
+  @HttpCode(200)
+  @Scopes("approver")
+  @Effect("none")
+  @DeviceProof("optional")
+  revert(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.revert(parse(Ulid, id), req.consentVia);
   }
 
   @Post("actions/:id/approve")

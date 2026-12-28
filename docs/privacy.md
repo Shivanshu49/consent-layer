@@ -9,6 +9,7 @@ You run Consent Layer on your own computer. We have no server that gets your dat
 | Each tool call: the agent, the tool, the time, the decision and who approved it                                   | PostgreSQL: `actions` and the audit log    | Until you delete the database                                  |
 | Its details: a preview of the parameters that the manifest lists (addresses, subjects, paths), reasons and errors | The same                                   | Until you [erase](#erase-details) them                         |
 | All parameters of a call that waits for you                                                                       | PostgreSQL, encrypted with your `data.key` | Until the call ends                                            |
+| The call that reverses a finished one, for the **Revert** button                                                  | PostgreSQL, encrypted with your `data.key` | 30 days, or until you erase the details                        |
 | Keyed hashes of the addresses that a call reached, to know who is new                                             | PostgreSQL                                 | Until you erase the details                                    |
 | Your rules, gateways and known tool definitions                                                                   | PostgreSQL                                 | Until you delete the database                                  |
 | Public keys of your passkeys and phones, sessions, and the push address of a phone                                | PostgreSQL                                 | Until you remove the passkey. A session ends after 7 days      |
@@ -51,6 +52,7 @@ This erases the details in the table above, for finished actions and for the aud
 - What stays: which agent called which tool, when, what was decided and by which rule, and who approved it.
 - The audit log stays whole, and its check still works. The log itself records that you erased details, up to where, and when. [How this works](./api.md#details-that-you-can-erase).
 - An action that still waits keeps its details, so that you can decide. Its events in the audit log lose them. Run the command again after it ended.
+- You can no longer [revert](./policies.md#revert-a-finished-action) an action whose details you erased.
 - After this, an address that you used before counts as new again in the [summary line](./policies.md#the-summary-line).
 
 It does not reach:

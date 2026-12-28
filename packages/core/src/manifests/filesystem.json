@@ -135,13 +135,25 @@
     "description": "Copy a file to a new path."
   },
   {
+    "manifest_version": "0.2",
     "action": "filesystem.move_file",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
     "params_preview": ["source", "destination"],
-    "description": "Move or rename a file."
+    "description": "Move or rename a file.",
+    "undo": {
+      "tool": "move_file",
+      "params": {
+        "source": {
+          "param": "destination"
+        },
+        "destination": {
+          "param": "source"
+        }
+      }
+    }
   },
   {
     "action": "filesystem.delete_file",
