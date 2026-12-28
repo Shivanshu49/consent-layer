@@ -384,6 +384,11 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /audit/head",
+    call: () => ["GET", "/audit/head?seen=1"],
+    session: "allowed",
+  },
+  {
     route: "GET /push/key",
     call: () => ["GET", "/push/key"],
     session: "allowed",
@@ -394,6 +399,16 @@ const CASES: Case[] = [
       "POST",
       "/push/subscriptions",
       { endpoint: "https://fcm.googleapis.com/fcm/send/session-routes" },
+    ],
+    session: "allowed",
+    device: true,
+  },
+  {
+    route: "POST /push/subscriptions/remove",
+    call: () => [
+      "POST",
+      "/push/subscriptions/remove",
+      { endpoint: "https://fcm.googleapis.com/fcm/send/x" },
     ],
     session: "allowed",
     device: true,

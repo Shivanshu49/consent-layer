@@ -4,7 +4,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { mkdir, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Logger } from "@nestjs/common";
 import { canonicalJson, fileReason, shownPath } from "@consent-layer/core";
@@ -23,6 +23,7 @@ import {
 } from "drizzle-orm";
 import { ulid } from "ulid";
 import { type Db, auditCheckpoints, auditDetails, auditEvents } from "./db.js";
+import { ConflictError } from "./errors.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Reader = Db | Tx;
@@ -111,9 +112,18 @@ export interface VerifyReport {
   first_broken: { seq: number; id: string | null; problem: string } | null;
   /** Checkpoint findings: forged signatures, truncation, rewrites, missing checkpoints. */
   problems: string[];
+  /** Those of `problems` that are about the anchor file: you can acknowledge them. */
+  anchor_problems: AnchorProblem[];
   /** Worth knowing, not proof of tampering. */
   warnings: string[];
 }
+
+export interface AnchorProblem {
+  id: string;
+  problem: string;
+}
+const idOf = (about: unknown) =>
+  createHash("sha256").update(JSON.stringify(about)).digest("hex");
 
 interface Checkpoint {
   seq: number;
@@ -262,6 +272,13 @@ export class AuditLog {
       );
   }
 
+  /** Signs the head now. */
+  private async checkpoint(): Promise<void> {
+    const signed = this.signing.then(() => this.signIf(() => true));
+    this.signing = signed.catch(() => undefined);
+    await signed;
+  }
+
   /** Signs the committed head if `due`; then appends the checkpoint to the anchor file. */
   private async signIf(
     due: (
@@ -314,7 +331,16 @@ export class AuditLog {
     })}\n`;
     try {
       await mkdir(dirname(this.anchorFile), { recursive: true, mode: 0o700 });
-      await appendFile(this.anchorFile, line, { mode: 0o600, flag: "a" });
+      const file = await open(this.anchorFile, "a+", 0o600);
+      try {
+        // A crash can leave half a line: this one must not become part of it.
+        const { size } = await file.stat();
+        const last = Buffer.from("\n");
+        if (size > 0) await file.read(last, 0, 1, size - 1);
+        await file.appendFile(last.toString() === "\n" ? line : `\n${line}`);
+      } finally {
+        await file.close();
+      }
     } catch (err) {
       this.logger.error(
         `Checkpoint at seq ${c.seq} not written to the anchor file ${shownPath(this.anchorFile)}: ${fileReason(err)}`,
@@ -324,19 +350,20 @@ export class AuditLog {
 
   private async readAnchors(): Promise<{
     entries: Checkpoint[];
-    unreadable: number;
+    unreadable: { line: number; text: string }[];
     present: boolean;
   }> {
-    if (!this.anchorFile) return { entries: [], unreadable: 0, present: false };
+    if (!this.anchorFile)
+      return { entries: [], unreadable: [], present: false };
     let text: string;
     try {
       text = await readFile(this.anchorFile, "utf8");
     } catch {
-      return { entries: [], unreadable: 0, present: false };
+      return { entries: [], unreadable: [], present: false };
     }
     const entries: Checkpoint[] = [];
-    let unreadable = 0;
-    for (const line of text.split("\n")) {
+    const unreadable: { line: number; text: string }[] = [];
+    for (const [i, line] of text.split("\n").entries()) {
       if (!line.trim()) continue;
       try {
         const e = JSON.parse(line) as Record<string, unknown>;
@@ -354,7 +381,7 @@ export class AuditLog {
           createdAt: new Date(e.created_at),
         });
       } catch {
-        unreadable += 1;
+        unreadable.push({ line: i + 1, text: line });
       }
     }
     return { entries, unreadable, present: true };
@@ -428,6 +455,76 @@ export class AuditLog {
    * or a checkpoint was written without the key) and deleted checkpoints.
    */
   async verify(): Promise<VerifyReport> {
+    const { anchorProblems, acknowledged, ...report } = await this.check();
+    const open: AnchorProblem[] = [];
+    for (const it of anchorProblems) {
+      const at = acknowledged.get(it.id)?.at;
+      if (at) report.warnings.push(`you acknowledged on ${at}: ${it.problem}`);
+      else open.push(it);
+    }
+    report.problems.push(...open.map((it) => it.problem));
+    return {
+      ...report,
+      anchor_problems: open,
+      valid: !report.first_broken && report.problems.length === 0,
+    };
+  }
+
+  /**
+   * Records that the user knows about these problems of the anchor file: a crash can leave one, and
+   * the file cannot be repaired without its key. The chain's own problems cannot be acknowledged.
+   * The key signs it, so that whoever can write to the database cannot do it for the user. A new
+   * checkpoint follows at once, so that the file has a line after it. The acknowledgement counts
+   * only while a signed checkpoint covers it: without that one, somebody cut the log after it.
+   */
+  async acknowledge(ids: string[], via: Record<string, unknown> = {}) {
+    const known = (await this.verify()).anchor_problems.filter((it) =>
+      ids.includes(it.id),
+    );
+    if (new Set(known.map((it) => it.id)).size !== new Set(ids).size)
+      throw new ConflictError("The problems changed. Check the log again.");
+    await this.appendNow([
+      {
+        event_type: "audit.acknowledged",
+        actor: "user",
+        occurred_at: new Date(this.now()),
+        payload: { ids, mac: this.acknowledgement(ids), ...via },
+      },
+    ]);
+    await this.checkpoint();
+    return this.verify();
+  }
+
+  private acknowledgement(ids: unknown): string {
+    return createHmac("sha256", this.key)
+      .update(`consent-layer/acknowledged/v1\n${canonicalJson(ids)}`)
+      .digest("hex");
+  }
+
+  /**
+   * The newest event, and the hash of the one that a phone or a browser saw last (null: it is not
+   * there). So a log that somebody cut or wrote again is found, also with a new anchor file.
+   */
+  async heads(seen?: number) {
+    const hashAt = async (seq: number) =>
+      (
+        await this.db
+          .select({ hash: auditEvents.hash })
+          .from(auditEvents)
+          .where(eq(auditEvents.seq, seq))
+      )[0]?.hash ?? null;
+    const [head] = await this.db
+      .select({ seq: auditEvents.seq, hash: auditEvents.hash })
+      .from(auditEvents)
+      .orderBy(desc(auditEvents.seq))
+      .limit(1);
+    return {
+      head: head ?? null,
+      seen: seen === undefined ? null : await hashAt(seen),
+    };
+  }
+
+  private async check() {
     await this.settled();
     const checkpoints = await this.db
       .select()
@@ -448,6 +545,8 @@ export class AuditLog {
     /** The newest event without its details, and the newest erasure. */
     let missing = 0;
     let erased: { through: number; at: Date } | undefined;
+    /** Problems of the anchor file (their ids) that the user knows about, and since when. */
+    const acknowledged = new Map<string, { seq: number; at: string }>();
 
     for (let after = 0; ;) {
       const batch = await this.db
@@ -494,6 +593,17 @@ export class AuditLog {
           };
         }
         if (!details && row.payload.details_hash) missing = row.seq;
+        const { ids: known, mac } = row.payload;
+        if (
+          row.eventType === "audit.acknowledged" &&
+          Array.isArray(known) &&
+          mac === this.acknowledgement(known)
+        )
+          for (const id of known)
+            acknowledged.set(String(id), {
+              seq: row.seq,
+              at: row.occurredAt.toISOString(),
+            });
         if (row.eventType === "data.erased")
           erased = {
             through: Math.max(
@@ -520,6 +630,7 @@ export class AuditLog {
         `the log says that the details of the events up to ${erased.through} were erased, the last time on ${erased.at.toISOString()}. If you did not do that, somebody else can write to the database`,
       );
     let lastSigned = 0;
+    let covered = 0;
     for (const c of checkpoints) {
       if (!this.validMac(c)) {
         problems.push(
@@ -536,14 +647,20 @@ export class AuditLog {
         problems.push(
           `rewritten: the chain at seq ${c.seq} differs from what was signed there`,
         );
-      }
+      } else covered = Math.max(covered, c.seq);
     }
     // The anchor file outside the DB: a checkpoint there but gone from the DB means the newest
     // events were cut off together with their checkpoints.
     const inDb = new Set(checkpoints.map((c) => `${c.seq}:${c.headHash}`));
+    const anchorProblems: AnchorProblem[] = [];
+    // Each is about one line, or about a file that is gone: so what you acknowledge once never
+    // covers what somebody does later.
+    const found = (about: unknown, problem: string) =>
+      anchorProblems.push({ id: idOf(about), problem });
     for (const a of anchors.entries) {
       if (!this.validMac(a)) {
-        problems.push(
+        found(
+          a,
           `anchor file entry at seq ${a.seq} has an invalid signature (not written with the audit key)`,
         );
         continue;
@@ -551,29 +668,44 @@ export class AuditLog {
       lastSigned = Math.max(lastSigned, a.seq);
       if (inDb.has(`${a.seq}:${a.headHash}`)) continue;
       if (!head || a.seq > head.seq)
-        problems.push(
+        found(
+          a,
           `truncated: the checkpoint at seq ${a.seq} in the anchor file is missing from the database, and the chain ends at seq ${head?.seq ?? 0}`,
         );
       else if (hashAt.get(a.seq) !== a.headHash)
-        problems.push(
+        found(
+          a,
           `rewritten: the chain at seq ${a.seq} differs from the checkpoint in the anchor file`,
         );
       else
-        problems.push(
+        found(
+          a,
           `truncated: the checkpoint at seq ${a.seq} in the anchor file is missing from the database (checkpoints deleted)`,
         );
     }
     // Problems, not warnings: cutting off the newest events and checkpoints and then deleting the
     // anchor file, or emptying it, or garbling its lines, leaves exactly this behind.
-    if (anchors.unreadable > 0)
-      problems.push(
-        `${anchors.unreadable} unreadable line(s) in the anchor file`,
+    for (const { line, text } of anchors.unreadable)
+      found({ line, text }, `line ${line} of the anchor file cannot be read`);
+    // Also once the next checkpoint made the file again: only you say that this is fine.
+    const inFile = new Set(
+      anchors.entries.map((a) => `${a.seq}:${a.headHash}`),
+    );
+    const unanchored = checkpoints
+      .filter((c) => this.validMac(c))
+      .map((c) => `${c.seq}:${c.headHash}`)
+      .filter((it) => !inFile.has(it));
+    if (this.anchorFile && unanchored.length > 0) {
+      const lines = anchors.entries.length + anchors.unreadable.length;
+      const [first] = unanchored[0]!.split(":");
+      const [last] = unanchored.at(-1)!.split(":");
+      found(
+        { unanchored },
+        lines === 0
+          ? `the anchor file is ${anchors.present ? "empty" : "missing"} although the database has checkpoints`
+          : `the anchor file does not have ${unanchored.length} of the database's ${checkpoints.length} checkpoints (seq ${first} to ${last}): lines were removed, or could not be written`,
       );
-    const lines = anchors.entries.length + anchors.unreadable;
-    if (this.anchorFile && !lines && checkpoints.length > 0)
-      problems.push(
-        `the anchor file is ${anchors.present ? "empty" : "missing"} although the database has checkpoints`,
-      );
+    }
     if (head && head.seq - lastSigned >= CHECKPOINT_EVERY_EVENTS)
       problems.push(
         `checkpoints missing: ${head.seq - lastSigned} events since the last signed checkpoint (one is written every ${CHECKPOINT_EVERY_EVENTS})`,
@@ -588,14 +720,18 @@ export class AuditLog {
         `the last ${head.seq - lastSigned} events are not covered by a signed checkpoint yet; one should have been written within ${CHECKPOINT_EVERY_MS / 60_000} minutes (was the API stopped?)`,
       );
 
+    for (const [id, { seq }] of acknowledged)
+      if (seq > covered) acknowledged.delete(id);
+
     return {
-      valid: !firstBroken && problems.length === 0,
       events: count,
       head,
       checkpoints: checkpoints.length,
       first_broken: firstBroken,
       problems,
       warnings,
+      anchorProblems,
+      acknowledged,
     };
   }
 }

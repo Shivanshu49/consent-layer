@@ -242,12 +242,17 @@ export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /** Gives the API this phone's push endpoint, and nothing else, with its request proof. */
-export async function subscribeToPush(
+export const subscribeToPush = (endpoint: string, store?: KeyStore) =>
+  sendEndpoint("/push/subscriptions", endpoint, store);
+export const unsubscribeFromPush = (endpoint: string, store?: KeyStore) =>
+  sendEndpoint("/push/subscriptions/remove", endpoint, store);
+
+async function sendEndpoint(
+  path: string,
   endpoint: string,
   store: KeyStore = browserStore,
 ): Promise<void> {
   if (!(await deviceKey(store))) throw noKey();
-  const path = "/push/subscriptions";
   const body = { endpoint };
   await api("POST", path, z.object({ ok: z.literal(true) }), body, {
     headers: await proofHeaders("POST", path, body, store),

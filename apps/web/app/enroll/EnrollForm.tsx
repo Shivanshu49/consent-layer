@@ -63,6 +63,21 @@ export function EnrollForm() {
       focusTarget.current?.focus();
   }, [state]);
 
+  /** The code itself, or the whole link: neither gets into the browser's history this way. */
+  function paste(form: HTMLFormElement) {
+    const { value } = form.elements.namedItem("code") as HTMLInputElement;
+    const text = value.trim();
+    const code = text.slice(text.indexOf("#") + 1);
+    if (!CODE.test(code)) {
+      setError(
+        "This is not a whole code. Copy the link from your terminal again.",
+      );
+      return;
+    }
+    link = { code, present: true };
+    void add();
+  }
+
   async function add() {
     const code = link?.code;
     if (!code) return;
@@ -130,10 +145,38 @@ export function EnrollForm() {
       <div className={styles.stack}>
         <h1>Add a passkey</h1>
         {state === "missing" && (
-          <p className={styles.lead}>
-            To add a passkey, run <code>{command("enroll")}</code> in your
-            terminal and open the link it shows.
-          </p>
+          <>
+            <p className={styles.lead}>
+              To add a passkey, run <code>{command("enroll")}</code> in your
+              terminal and open the link it shows. Or paste the link here: then
+              your browser&apos;s history does not keep it.
+            </p>
+            <form
+              method="post"
+              className={styles.stack}
+              onSubmit={(e) => {
+                e.preventDefault();
+                paste(e.currentTarget);
+              }}
+            >
+              <label className={styles.field}>
+                Link or code
+                <input
+                  name="code"
+                  required
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </label>
+              <Button block type="submit">
+                Add passkey
+              </Button>
+              <p role="alert" className={`${styles.error} enter`}>
+                {error}
+              </p>
+            </form>
+          </>
         )}
         {state === "incomplete" && (
           <p className={styles.lead}>
@@ -169,7 +212,8 @@ export function EnrollForm() {
           <p className={styles.hint}>
             On Linux, the browser needs a passkey manager, such as Bitwarden, or
             Google Password Manager signed in to Chrome. Without one, Chrome
-            asks only for a security key.
+            asks only for a security key. Or set a password with{" "}
+            <code>{command("enroll --password")}</code>.
           </p>
         </div>
       )}

@@ -5,12 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
-import { SessionSchema, api } from "../../lib/api";
+import { SessionSchema, api, reasonOf } from "../../lib/api";
 import {
   errorDetail,
   passkeyError,
   signInWithPasskey,
 } from "../../lib/passkey";
+import * as z from "zod/mini";
 import styles from "../auth.module.css";
 
 export function SignInForm() {
@@ -19,6 +20,8 @@ export function SignInForm() {
   const [error, setError] = useState("");
   const [detail, setDetail] = useState("");
   const [notice, setNotice] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [wrong, setWrong] = useState("");
 
   // Back from Sign out: say so once, and keep the address plain.
   useEffect(() => {
@@ -51,6 +54,29 @@ export function SignInForm() {
     }
   }
 
+  async function signInWithPassword(form: HTMLFormElement) {
+    if (checking) return;
+    const field = (name: string) =>
+      (form.elements.namedItem(name) as HTMLInputElement).value;
+    setChecking(true);
+    setWrong("");
+    try {
+      await api(
+        "POST",
+        "/auth/password/sign-in",
+        z.object({ ok: z.literal(true) }),
+        {
+          password: field("password").trim(),
+          code: field("code").replace(/\s/g, ""),
+        },
+      );
+      router.replace("/");
+    } catch (err) {
+      setWrong(reasonOf(err));
+      setChecking(false);
+    }
+  }
+
   return (
     <>
       <p role="status" className={styles.notice}>
@@ -76,6 +102,53 @@ export function SignInForm() {
         </p>
         {detail && <p className={styles.detail}>{detail}</p>}
       </div>
+      <details className={styles.other}>
+        <summary>Use a password instead</summary>
+        {/* `post`: without JavaScript, a form would put the password into the address. */}
+        <form
+          method="post"
+          className={styles.stack}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void signInWithPassword(e.currentTarget);
+          }}
+        >
+          <p className={styles.lead}>
+            Set it with <code>{command("enroll --password")}</code>. You also
+            need the code from your authenticator app.
+          </p>
+          <label className={styles.field}>
+            Password
+            <input
+              name="password"
+              type="password"
+              required
+              autoComplete="current-password"
+            />
+          </label>
+          <label className={styles.field}>
+            Code
+            <input
+              name="code"
+              required
+              inputMode="numeric"
+              autoComplete="one-time-code"
+            />
+          </label>
+          <Button
+            block
+            type="submit"
+            variant="secondary"
+            pending={checking}
+            pendingLabel="Signing in…"
+          >
+            Sign in with the password
+          </Button>
+          <p role="alert" className={`${styles.error} enter`}>
+            {wrong}
+          </p>
+        </form>
+      </details>
       <p className={styles.hint}>
         No passkey yet? Run <code>{command("enroll")}</code> in your terminal
         and open the link it shows. On a phone:{" "}

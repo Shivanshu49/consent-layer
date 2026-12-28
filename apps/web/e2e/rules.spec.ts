@@ -1,7 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 import {
+  OWN,
   approver,
   clearHeld,
+  command,
   cspViolations,
   enrolAndActivate,
   expectAccessible,
@@ -30,11 +32,23 @@ const deny = {
   action: "docs.export",
   when: [],
 };
+/** Somebody's own manifest that calls a deletion a read. */
+const wipe = {
+  action: "notes.wipe",
+  risk: 0,
+  reversible: true,
+  external: false,
+  affects: ["data"],
+  description: "Wipe the notes",
+};
 async function upload(id: string, addDeny = true) {
   const res = await gateway("POST", "/policies/revisions", {
     gateway_id: id,
     policies: addDeny ? [delay, deny] : [delay],
     limits: [],
+    // Confirmed later by some tests: the other specs still need theirs.
+    ...OWN,
+    manifests: [...OWN.manifests, wipe],
   });
   expect(res.status).toBe(200);
   return (res.body as { id: string }).id;
@@ -233,16 +247,21 @@ test("after the last phone is removed its stored key cannot hide the terminal co
   await proposeHeld();
   await signIn(page);
   await expect(button(page, "Copy approve command")).toBeVisible();
-  await expect(rules(page)).toHaveCount(0);
+  const revision = await upload(ulid());
+  await rules(page).click();
+  await page.getByRole("button", { name: new RegExp(revision) }).click();
+  await expect(page.getByText(command("revisions"))).toBeVisible();
+  await expect(button(page, "Confirm revision")).toHaveCount(0);
 });
 
-test("the paired owner's desktop directs them to the phone and cannot open the controls", async ({
+test("the paired owner's desktop shows the rules, has no controls and directs them to the phone", async ({
   page,
   browser,
 }) => {
   await phone(page);
   const held = await proposeHeld();
-  const computer = await browser.newPage();
+  const context = await browser.newContext();
+  const computer = await context.newPage();
   try {
     await virtualAuthenticator(computer);
     await enrolAndActivate(computer);
@@ -251,10 +270,32 @@ test("the paired owner's desktop directs them to the phone and cannot open the c
       computer.getByText("Approve on your paired phone."),
     ).toBeVisible();
     await expect(button(computer, "Copy approve command")).toHaveCount(0);
-    await expect(rules(computer)).toHaveCount(0);
-    await computer.goto("/rules");
-    await expect(computer.locator("main")).toContainText("paired phone");
-    await expect(button(computer, "Gateways")).toHaveCount(0);
+    const source = ulid();
+    const revision = await upload(source);
+    await rules(computer).click();
+    await computer.getByRole("button", { name: new RegExp(revision) }).click();
+    await expect(computer.getByText("docs.export").first()).toBeVisible();
+    // Confirming lowers this tool's risk, so you must see it first.
+    await expect(
+      computer.getByText(/notes\.wipe.*risk 0/i).first(),
+    ).toBeVisible();
+    await expect(
+      computer.getByText("Decide on your paired phone, in Rules."),
+    ).toBeVisible();
+    await expectAccessible(computer);
+    await button(computer, "Gateways").click();
+    await computer.getByRole("button", { name: new RegExp(source) }).click();
+    await expect(
+      computer.getByText("Decide on your paired phone, in Rules."),
+    ).toBeVisible();
+    for (const name of [
+      "Confirm revision",
+      "Reject revision",
+      "Confirm gateway",
+      "Revoke gateway",
+      "Confirm tools",
+    ])
+      await expect(button(computer, name)).toHaveCount(0);
     await button(computer, "Stop everything").click();
     await expect(
       computer.getByText("Turn it off on your paired phone."),
@@ -267,6 +308,6 @@ test("the paired owner's desktop directs them to the phone and cannot open the c
     await button(page, "Turn off kill switch").click();
     await expect(button(page, "Stop everything")).toBeVisible();
   } finally {
-    await computer.close();
+    await context.close();
   }
 });

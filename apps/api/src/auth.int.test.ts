@@ -6,7 +6,7 @@ import { SoftAuthenticator } from "../test/webauthn.js";
 import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { confirmPasskey, enroll } from "./enroll.js";
 import { formatPasskeys, listPasskeys, revokePasskey } from "./passkeys.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { MAX_AUTH_CHALLENGES } from "./auth.js";
 
 let t: TestApi;
@@ -654,6 +654,30 @@ describe("signing in and out", () => {
     expect((await browser.fetch("GET", "/actions")).status).toBe(401);
     expect((await new Browser(t.base).signIn(key)).status).not.toBe(200);
     expect(await audit("auth.reset")).toHaveLength(1);
+  });
+
+  // Re-review of M5: 21 of 25 sign-ins that overlapped a reset kept their session.
+  it("a passkey that goes while somebody signs in leaves no session", async () => {
+    const remove = async () => {
+      const [passkey] = await listPasskeys({
+        apiUrl: t.base,
+        approverSecret: t.approverSecret,
+        serviceSecret: t.env.serviceSecret,
+      });
+      return t.user("POST", `/passkeys/${passkey!.id}/revoke`);
+    };
+    for (const end of [() => t.user("POST", "/enrollments/reset"), remove]) {
+      for (let i = 0; i < 10; i += 1) {
+        const { key } = await enrolled();
+        const signed = new Browser(t.base).signIn(key);
+        await new Promise((done) => setTimeout(done, i * 3));
+        expect((await end()).status).toBe(200);
+        await signed;
+        const { rowCount } = await t.sql.query("select 1 from auth_session");
+        expect(rowCount).toBe(0);
+        await t.reset();
+      }
+    }
   });
 });
 

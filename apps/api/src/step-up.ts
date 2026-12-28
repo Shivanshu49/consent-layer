@@ -22,7 +22,7 @@ import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
 import { type Db, authPasskey, stepUps } from "./db.js";
 import { deviceKeyRefused, verifyDeviceSignature } from "./device.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
 import { FAILURES_PER_MIN, FailureTally } from "./failures.js";

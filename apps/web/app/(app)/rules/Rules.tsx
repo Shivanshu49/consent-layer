@@ -1,9 +1,10 @@
 "use client";
 
 import { use, useEffect, useRef, useState } from "react";
-import { DisplayContext } from "../../../components/AppShell";
+import { type Display, DisplayContext } from "../../../components/AppShell";
 import { Button } from "../../../components/Button";
 import { ApiError, plain, reasonOf } from "../../../lib/api";
+import { command } from "../../../lib/command";
 import { type Prepared, passkeyError, runPrepared } from "../../../lib/passkey";
 import { type PhoneChange, prepareChange } from "../../../lib/phone-actions";
 import {
@@ -46,15 +47,11 @@ export function Rules() {
     if (!message) heading.current?.focus();
   }
 
-  if (display !== "phone")
+  if (display === "checking")
     return (
       <>
         <h1>Rules</h1>
-        <p>
-          {display === "checking"
-            ? "Checking this device…"
-            : "Open Rules on your paired phone."}
-        </p>
+        <p>Checking this device…</p>
       </>
     );
 
@@ -91,7 +88,13 @@ export function Rules() {
         </p>
       )}
       {item ? (
-        <Details key={item.id} item={item} onBusy={setBusy} close={close} />
+        <Details
+          key={item.id}
+          item={item}
+          display={display}
+          onBusy={setBusy}
+          close={close}
+        />
       ) : (
         <List
           key={section}
@@ -226,10 +229,12 @@ type Op = keyof typeof success;
 
 function Details({
   item,
+  display,
   close,
   onBusy,
 }: {
   item: Item;
+  display: Display;
   close: (message?: string) => void;
   onBusy: (busy: boolean) => void;
 }) {
@@ -378,7 +383,28 @@ function Details({
           {error}
         </p>
       )}
+      {review && display !== "phone" && (
+        <p className={styles.note}>
+          {display === "terminal" ? (
+            <>
+              This browser only shows it. Decide in your terminal:{" "}
+              <code>
+                {command(
+                  "confirmed" in item
+                    ? "gateways"
+                    : "server" in item
+                      ? "tools"
+                      : "revisions",
+                )}
+              </code>
+            </>
+          ) : (
+            "This browser only shows it. Decide on your paired phone, in Rules."
+          )}
+        </p>
+      )}
       {review &&
+        display === "phone" &&
         ("confirmed" in item ? (
           item.confirmed ? (
             choice("revoke_gateway", "Revoke gateway")

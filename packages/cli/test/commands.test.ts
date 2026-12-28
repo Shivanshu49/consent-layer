@@ -144,6 +144,7 @@ const replies: Record<string, (body: string) => unknown> = {
     first_broken: null,
     problems: [],
     warnings: [],
+    anchor_problems: [],
   }),
   "GET /policies/effective": () => ({
     confirmed_revision: null,

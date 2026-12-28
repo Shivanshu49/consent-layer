@@ -16,7 +16,7 @@ import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { GATEWAY, type TestApi, startTestApi } from "../test/harness.js";
 import type { AuthenticationOptions } from "../test/webauthn.js";
 import { CONTROLLERS } from "./app.module.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { ROUTE_METADATA, type StepUpSpec } from "./http.js";
 import { LOOSENING_OPS, type LooseningOp } from "./step-up.js";
 

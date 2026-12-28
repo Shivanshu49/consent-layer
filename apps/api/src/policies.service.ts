@@ -15,7 +15,7 @@ import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditLog } from "./audit.js";
 import { ConflictError, NotFoundError } from "./errors.js";
-import { type Db, gateways, policyRevisions } from "./db.js";
+import { type Db, gateways, policyRevisions, rateCounters } from "./db.js";
 import { requireTrustedDisplay } from "./enrollments.js";
 import type { Via } from "./step-up.js";
 
@@ -414,15 +414,14 @@ export class PoliciesService {
 
 /**
  * Proposals per minute per gateway. Unconfirmed ids get a tight per-id budget and share a small
- * global one, so rotating ids buys nothing.
- * ponytail: fixed one-minute windows in memory, per API process; move to Redis for several APIs.
+ * global one, so rotating ids buys nothing. Fixed one-minute windows in Postgres, so several API
+ * processes share them.
  */
 export class ProposalRateLimiter {
-  private window = 0;
-  private readonly counts = new Map<string, number>();
-  private unconfirmedTotal = 0;
-
   constructor(
+    private readonly db: Db,
+    /** What it counts: each limiter has its own counters. */
+    private readonly name: string,
     private readonly rates: {
       confirmedPerMin: number;
       unconfirmedPerMin: number;
@@ -431,26 +430,37 @@ export class ProposalRateLimiter {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Counts one proposal; false if over budget (then nothing is counted). */
-  take(gatewayId: string, confirmed: boolean): boolean {
-    const window = Math.floor(this.now() / 60_000);
-    if (window !== this.window) {
-      this.window = window;
-      this.counts.clear();
-      this.unconfirmedTotal = 0;
-    }
-    const used = this.counts.get(gatewayId) ?? 0;
-    const cap = confirmed
-      ? this.rates.confirmedPerMin
-      : this.rates.unconfirmedPerMin;
-    if (used >= cap) return false;
-    if (
-      !confirmed &&
-      this.unconfirmedTotal >= this.rates.unconfirmedGlobalPerMin
-    )
-      return false;
-    this.counts.set(gatewayId, used + 1);
-    if (!confirmed) this.unconfirmedTotal += 1;
-    return true;
+  /** Counts one proposal; false if over budget. */
+  async take(gatewayId: string, confirmed: boolean): Promise<boolean> {
+    const minute = Math.floor(this.now() / 60_000);
+    const add = async (key: string, cap: number) => {
+      const rows = await this.db
+        .insert(rateCounters)
+        .values({ key: `${this.name}:${key}`, minute, count: 1 })
+        .onConflictDoUpdate({
+          target: [rateCounters.key, rateCounters.minute],
+          set: { count: sql`${rateCounters.count} + 1` },
+          setWhere: lt(rateCounters.count, cap),
+        })
+        .returning({ count: rateCounters.count });
+      return rows.length > 0;
+    };
+    if (confirmed) return add(gatewayId, this.rates.confirmedPerMin);
+    const all = this.rates.unconfirmedGlobalPerMin;
+    const [used] = await this.db
+      .select({ count: rateCounters.count })
+      .from(rateCounters)
+      .where(
+        and(
+          eq(rateCounters.key, `${this.name}:unconfirmed`),
+          eq(rateCounters.minute, minute),
+        ),
+      );
+    // First, or each new id would add a row.
+    if ((used?.count ?? 0) >= all) return false;
+    return (
+      (await add(gatewayId, this.rates.unconfirmedPerMin)) &&
+      (await add("unconfirmed", all))
+    );
   }
 }

@@ -256,6 +256,7 @@ describe("consent:approve prints nothing an action can use against the terminal"
       });
       await run(["revisions"], list.io);
       assertSafe(list.lines);
+      expect(list.lines).toHaveLength(1);
       const gws = fake({ "GET /gateways": [gateway({ id: hostile })] });
       await run(["gateways"], gws.io);
       assertSafe(gws.lines);
@@ -1213,6 +1214,7 @@ describe("consent:audit", () => {
     checkpoints: 2,
     first_broken: null,
     problems: [],
+    anchor_problems: [],
     warnings: [],
     ...over,
   });
@@ -1262,7 +1264,34 @@ describe("consent:audit", () => {
     expect((await audit({ valid: true })).code).toBe(1);
   });
 
-  it("takes no arguments", async () => {
+  it("acknowledges problems of the checkpoint log, only after the typed word", async () => {
+    const problem = `the anchor file is ${ESC}[2Kempty`;
+    const failed = report({
+      valid: false,
+      problems: [problem],
+      anchor_problems: [{ id: "a1", problem }],
+    });
+    expect((await audit(failed)).lines.at(-1)).toMatch(/audit acknowledge$/);
+    const replies = {
+      "GET /audit/verify": failed,
+      "POST /audit/acknowledge": report(),
+    };
+    const no = fake(replies, ["yes"]);
+    expect(await run(["audit", "acknowledge"], no.io)).toBe(1);
+    expect(no.calls).toHaveLength(1);
+    expect(no.lines.join("\n")).not.toContain(ESC);
+    const yes = fake(replies, ["acknowledge"]);
+    expect(await run(["audit", "acknowledge"], yes.io)).toBe(0);
+    expect(yes.calls.at(-1)).toEqual([
+      "POST",
+      "/audit/acknowledge",
+      { ids: ["a1"] },
+    ]);
+    const none = fake({ "GET /audit/verify": report() });
+    expect(await run(["audit", "acknowledge"], none.io)).toBe(0);
+  });
+
+  it("takes no other arguments", async () => {
     expect(await audit(report(), ["audit", "verify"])).toMatchObject({
       code: 2,
       calls: [],

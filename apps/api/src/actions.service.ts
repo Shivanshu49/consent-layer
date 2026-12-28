@@ -438,7 +438,7 @@ export class ActionsService {
     const confirmedGateway = await this.policies.isConfirmedGateway(
       req.gateway_id,
     );
-    if (!this.limiter.take(req.gateway_id, confirmedGateway)) {
+    if (!(await this.limiter.take(req.gateway_id, confirmedGateway))) {
       this.refusals.record(req.gateway_id, confirmedGateway, this.now());
       this.logger.warn(
         `Proposal refused: gateway ${req.gateway_id} (${confirmedGateway ? "confirmed" : "unconfirmed"}) is over its rate limit`,
@@ -1411,6 +1411,15 @@ export class ActionsService {
     after?: string,
     agent?: string,
   ): Promise<ActionView[]> {
+    let before: number | undefined;
+    if (after) {
+      const [row] = await this.db
+        .select({ seq: actions.seq })
+        .from(actions)
+        .where(eq(actions.id, after));
+      if (!row) throw new NotFoundError(`No action ${after}`);
+      before = row.seq;
+    }
     const rows = await this.db
       .select()
       .from(actions)
@@ -1418,10 +1427,10 @@ export class ActionsService {
         and(
           status ? eq(actions.status, status) : undefined,
           agent ? eq(actions.agent, agent) : undefined,
-          after ? lt(actions.id, after) : undefined,
+          before === undefined ? undefined : lt(actions.seq, before),
         ),
       )
-      .orderBy(desc(actions.id))
+      .orderBy(desc(actions.seq))
       .limit(limit);
     return rows.map(view);
   }

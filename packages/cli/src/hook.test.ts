@@ -461,3 +461,42 @@ it("takes install or uninstall only", async () => {
       }),
     ).toBe(2);
 });
+
+it("says it when writing the file again changes how values are written", async () => {
+  const clean = "No other value changes.";
+  const changed = "That changes how some values are written";
+  for (const [text, said] of [
+    ['{ "a": "x  y\\" ",\n"b": [1, {"c": null}] }', clean],
+    ['{ "a": 1.0 }', changed],
+    ['{ "a": 12345678901234567890 }', changed],
+    ['{ "a": "\\u0041" }', changed],
+    ['{ "a": 1, "a": 2 }', changed],
+  ] as const) {
+    file(settings, text);
+    output = [];
+    expect(await run("install", { ask: () => Promise.resolve("no") })).toBe(1);
+    expect(output.join("\n"), text).toContain(said);
+    expect(read()).toBe(text);
+  }
+});
+
+it("says that no hook runs while disableAllHooks is on", async () => {
+  const warning = "Claude Code runs no hook";
+  for (const [disableAllHooks, warned] of [
+    [true, true],
+    [false, false],
+  ] as const) {
+    file(settings, JSON.stringify({ disableAllHooks }));
+    output = [];
+    await run("install", { ask: () => Promise.resolve("no") });
+    expect(output.join("\n").includes(warning)).toBe(warned);
+  }
+});
+
+it("leaves no copy of the settings behind if the installation fails", async () => {
+  file(settings, JSON.stringify({ env: { TOKEN: "secret" } }));
+  rmSync(join(assets, "protected-checks.mjs"));
+  expect(await run("install")).toBe(1);
+  expect(clients()).toEqual([]);
+  expect(parsed()).toEqual({ env: { TOKEN: "secret" } });
+});

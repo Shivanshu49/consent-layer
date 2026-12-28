@@ -329,6 +329,9 @@ async function killSwitch(
   return 0;
 }
 
+/** What the API sends without a `limit`. */
+const REVISIONS_SHOWN = 50;
+
 async function revisions(
   io: Io,
   id?: string,
@@ -342,6 +345,10 @@ async function revisions(
     for (const r of rows)
       io.print(
         `${safe(r.id)}  ${safe(r.status)}  from gateway ${safe(r.proposed_by, 64)}  ${when(r.created_at)}`,
+      );
+    if (rows.length === REVISIONS_SHOWN)
+      io.print(
+        `These are the ${REVISIONS_SHOWN} newest. To see an older one, name its id.`,
       );
     return 0;
   }
@@ -530,6 +537,7 @@ const AuditReportSchema = z.object({
   checkpoints: z.int(),
   first_broken: z.object({ seq: z.int(), problem: z.string() }).nullable(),
   problems: z.array(z.string()),
+  anchor_problems: z.array(z.object({ id: z.string(), problem: z.string() })),
   warnings: z.array(z.string()),
 });
 
@@ -560,7 +568,55 @@ async function audit(io: Io): Promise<Exit> {
     io.print(
       "Something outside Consent Layer changed or removed events or checkpoints. Leave the database and the checkpoint log as they are (they are the evidence) and check who else can reach them.",
     );
+  if (r.anchor_problems.length > 0)
+    io.print(
+      `If you know what happened to the checkpoint log (a crash, a full disk, a restored backup), run: ${consentCommand("audit")} acknowledge`,
+    );
   return intact ? 0 : 1;
+}
+
+/** The most problems in one request. */
+const ACKNOWLEDGE_MAX = 100;
+
+/** Problems of the checkpoint log only. The audit log keeps that you saw them. */
+async function acknowledge(io: Io): Promise<Exit> {
+  const { anchor_problems: all } = AuditReportSchema.parse(
+    await io.call("GET", "/audit/verify"),
+  );
+  if (all.length === 0) {
+    io.print("The checkpoint log has no problem that you can acknowledge.");
+    return 0;
+  }
+  const problems = all.slice(0, ACKNOWLEDGE_MAX);
+  io.print("Problems of the checkpoint log:");
+  for (const { problem } of problems) io.print(`  ${safe(problem, 600)}`);
+  if (all.length > problems.length)
+    io.print(
+      `  and ${all.length - problems.length} more. Run this again for them.`,
+    );
+  io.print(
+    "Somebody who removes events from the database leaves the same signs. Go on only if you know why they are there. The audit log then keeps them as known, and the check no longer fails because of them.",
+  );
+  if (
+    !(await typed(
+      io,
+      "acknowledge",
+      'Type "acknowledge": ',
+      "Nothing was changed.",
+    ))
+  )
+    return 1;
+  const after = AuditReportSchema.parse(
+    await io.call("POST", "/audit/acknowledge", {
+      ids: problems.map((it) => it.id),
+    }),
+  );
+  io.print(
+    after.valid
+      ? "Recorded. The audit log passes its check now."
+      : `Recorded. The audit log still has other problems: run ${consentCommand("audit")}.`,
+  );
+  return after.valid ? 0 : 1;
 }
 
 const ErasedSchema = z.object({
@@ -682,7 +738,7 @@ const USAGE = [
   `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
   `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
-  `  ${consentCommand("audit")}`,
+  `  ${consentCommand("audit")} [acknowledge]`,
   `  ${consentCommand("export")} <new file>`,
   `  ${consentCommand("erase")} <first day to keep, such as 2026-06-01> | all`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
@@ -704,7 +760,11 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   if (full && !(onAction && isId(a) && !b)) return undefined;
   switch (name) {
     case "audit":
-      return a === undefined ? audit : undefined;
+      return a === undefined
+        ? audit
+        : a === "acknowledge" && b === undefined
+          ? acknowledge
+          : undefined;
     case "export":
       return a && b === undefined ? (io) => exportData(io, a) : undefined;
     case "erase":

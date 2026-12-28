@@ -28,12 +28,14 @@ Rule 4 of [the decision rules](./policies.md): an `untrusted_content` action at 
 ## Configuration
 
 ```json
-{ "provenance": { "taint_calls": 3 } }
+{ "provenance": { "taint_calls": 3, "taint_minutes": 30 } }
 ```
 
 - Omitted (default): the session taint lasts until the client signals a new user turn.
 - A number: the taint covers the next that many tool calls; every new tool result starts the count again.
 - `0`: no session taint, only copy detection.
+
+`taint_minutes` ends the session taint when no tool result arrived for that many minutes. Omitted (default): the time never ends it. If you set both, the first one that is reached counts. Copy detection goes on in each case.
 
 ### Signalling a new user turn
 
@@ -52,7 +54,7 @@ MCP has no standard way for a client to say "the user just sent a new message". 
 
 When the id changes, the session taint is cleared. Copy detection is not: a copied address is caught in any later turn.
 
-Claude Desktop does not send this. With Claude Desktop and the default setting, the taint lasts until the gateway restarts, so every risk-2 action after the first read is asked about with the provenance reason, and delay policies stop applying. Set `taint_calls` if that is too strict for you.
+Claude Desktop does not send this. With Claude Desktop and the default setting, the taint lasts until the gateway restarts, so every risk-2 action after the first read is asked about with the provenance reason, and delay policies stop applying. If that is too strict for you, set `taint_minutes`. A pause of 30 minutes usually means that you started something new, and a hostile text must then wait that long without one tool call. This is weaker than a real signal: the text is still in the model's context. `taint_calls` is weaker again, because an agent can make harmless calls until the count ends.
 
 ## Limits
 

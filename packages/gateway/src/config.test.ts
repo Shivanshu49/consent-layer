@@ -607,14 +607,18 @@ describe("provenance config", () => {
     const base = { servers: [{ name: "a", command: "x" }] };
     expect((await loadConfig(await configFile(base))).provenance).toEqual({});
     const config = await loadConfig(
-      await configFile({ ...base, provenance: { taint_calls: 3 } }),
+      await configFile({
+        ...base,
+        provenance: { taint_calls: 3, taint_minutes: 30 },
+      }),
     );
-    expect(config.provenance).toEqual({ taint_calls: 3 });
+    expect(config.provenance).toEqual({ taint_calls: 3, taint_minutes: 30 });
   });
 
   it.each([
     ["a negative taint_calls", { taint_calls: -1 }],
     ["a fractional taint_calls", { taint_calls: 1.5 }],
+    ["taint_minutes of 0", { taint_minutes: 0 }],
     ["an unknown field", { taint_cals: 3 }],
   ])("rejects %s", async (_name, provenance) => {
     const file = await configFile({

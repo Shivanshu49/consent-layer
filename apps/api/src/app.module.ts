@@ -8,7 +8,7 @@ import {
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { toNodeHandler } from "better-auth/node";
-import { lte } from "drizzle-orm";
+import { lt, lte } from "drizzle-orm";
 import { ActionsController } from "./actions.controller.js";
 import { AuditController } from "./audit.controller.js";
 import { AuthController, WEB_ORIGIN } from "./auth.controller.js";
@@ -22,6 +22,7 @@ import {
 } from "./auth.js";
 import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
+import { Passwords } from "./password.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
 import {
@@ -29,6 +30,7 @@ import {
   approverTokensSeen,
   authSession,
   authVerification,
+  rateCounters,
   openDb,
   openRuntimeDb,
 } from "./db.js";
@@ -77,6 +79,7 @@ export class AppModule {
       sessions: SessionLookup;
       webOrigins: readonly string[];
       enrollments: Enrollments;
+      passwords: Passwords;
       stepUps: StepUps;
       devices: DeviceKeys;
       push: Push;
@@ -95,6 +98,7 @@ export class AppModule {
         { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
+        { provide: Passwords, useValue: browser?.passwords },
         { provide: StepUps, useValue: browser?.stepUps },
         { provide: Push, useValue: browser?.push },
         { provide: WEB_ORIGIN, useValue: browser?.webOrigins[0] },
@@ -158,7 +162,7 @@ export async function createApi(
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
   const tools = new ToolsService(db, audit, policies, now);
-  const limiter = new ProposalRateLimiter(env.rates, now);
+  const limiter = new ProposalRateLimiter(db, "proposals", env.rates, now);
   const push = new Push(
     db,
     audit,
@@ -180,7 +184,15 @@ export async function createApi(
   );
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
-  const auth = createAuth(db, env, enrollments, audit, signInFailures);
+  const passwords = new Passwords(db, audit, env.dataKey, now);
+  const auth = createAuth(
+    db,
+    env,
+    enrollments,
+    audit,
+    passwords,
+    signInFailures,
+  );
   const stepUps = new StepUps(db, audit, env, now);
   const devices = new DeviceKeys(db, now);
   const logger = new Logger("Sweep");
@@ -211,6 +223,15 @@ export async function createApi(
         .delete(approverTokensSeen)
         .where(lte(approverTokensSeen.expiresAt, new Date()))
         .catch(warn),
+      db
+        .delete(rateCounters)
+        .where(
+          lt(
+            rateCounters.minute,
+            Math.floor((now?.() ?? Date.now()) / 60_000) - 1,
+          ),
+        )
+        .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
       // Expired owner sessions no longer authenticate anything.
@@ -237,6 +258,7 @@ export async function createApi(
         sessions: (headers) => getSession(auth, headers),
         webOrigins: env.webOrigins,
         enrollments,
+        passwords,
         stepUps,
         devices,
         push,

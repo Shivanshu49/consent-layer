@@ -52,6 +52,11 @@ export interface ProvenanceOptions {
    * the client signals a new user turn. 0: no session taint, only copy detection.
    */
   taint_calls?: number;
+  /**
+   * For a client that never signals a turn: how long after the newest result the session taint
+   * ends. Undefined (default): never. Copies stay untrusted either way.
+   */
+  taint_minutes?: number;
   /** Characters of one tool result that are scanned. */
   max_result_chars?: number;
   /** Characters of untrusted text remembered per session for copy detection (oldest go first). */
@@ -71,7 +76,7 @@ interface Remembered {
 }
 
 interface Session {
-  taint?: { source: string; remaining: number; turn?: string };
+  taint?: { source: string; remaining: number; at: number; turn?: string };
   turn?: string;
   results: Remembered[];
   /** The latest result with this run of characters. */
@@ -206,11 +211,15 @@ function paramStrings(params: Record<string, unknown>) {
  * or 21+ character run of text from earlier results is untrusted on its own. A heuristic, not a
  * guarantee: see docs/provenance.md.
  */
-export function createProvenanceTracker({
-  taint_calls,
-  max_result_chars = 32_000,
-  max_session_chars = 256_000,
-}: ProvenanceOptions = {}) {
+export function createProvenanceTracker(
+  {
+    taint_calls,
+    taint_minutes = Number.POSITIVE_INFINITY,
+    max_result_chars = 32_000,
+    max_session_chars = 256_000,
+  }: ProvenanceOptions = {},
+  now: () => number = Date.now,
+) {
   const sessions = new Map<string, Session>();
   const sessionFor = (key: string) => {
     let session = sessions.get(key);
@@ -287,6 +296,8 @@ export function createProvenanceTracker({
         }
         session.turn = turn;
       }
+      if (session.taint && now() - session.taint.at > taint_minutes * 60_000)
+        session.taint = undefined;
       const copied = copiedFrom(session, params);
       let tainted: string | undefined;
       if (session.taint) {
@@ -322,6 +333,7 @@ export function createProvenanceTracker({
         session.taint = {
           source,
           remaining: calls,
+          at: now(),
           turn: turn ?? session.turn,
         };
 

@@ -8,6 +8,7 @@ import {
   renameSync,
   statSync,
   writeFileSync,
+  rmSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import {
@@ -341,32 +342,41 @@ export function stage(
   privateDirectory(root);
   for (const { before, after, servers, credentials, dir, saved } of changes) {
     const temp = mkdtempSync(join(root, ".install-"));
-    mkdirSync(join(temp, "dist"));
-    copyFileSync(join(assets, program), join(temp, "dist", program));
-    copyFileSync(
-      join(assets, "protected-checks.mjs"),
-      join(temp, "dist/protected-checks.mjs"),
-    );
-    write(join(temp, "original"), before.bytes);
-    write(
-      join(temp, "receipt.json"),
-      encode({
-        version: 1,
-        original: hash(before.bytes),
-        installed: hash(after),
-        mode: before.mode,
-      }),
-    );
-    write(join(temp, "consent.config.json"), encode({ servers, ...settings }));
-    const tokens = join(keys, "tools");
-    if (credentials.size) {
-      mkdirSync(tokens, { recursive: true, mode: 0o700 });
-      privateDirectory(tokens);
+    try {
+      mkdirSync(join(temp, "dist"));
+      copyFileSync(join(assets, program), join(temp, "dist", program));
+      copyFileSync(
+        join(assets, "protected-checks.mjs"),
+        join(temp, "dist/protected-checks.mjs"),
+      );
+      write(join(temp, "original"), before.bytes);
+      write(
+        join(temp, "receipt.json"),
+        encode({
+          version: 1,
+          original: hash(before.bytes),
+          installed: hash(after),
+          mode: before.mode,
+        }),
+      );
+      write(
+        join(temp, "consent.config.json"),
+        encode({ servers, ...settings }),
+      );
+      const tokens = join(keys, "tools");
+      if (credentials.size) {
+        mkdirSync(tokens, { recursive: true, mode: 0o700 });
+        privateDirectory(tokens);
+      }
+      for (const [file, value] of credentials) write(join(tokens, file), value);
+      // A previous interrupted run may have saved this same original before replacing it.
+      if (saved) renameSync(dir, `${dir}.previous-${randomUUID()}`);
+      renameSync(temp, dir);
+    } catch (error) {
+      // It has a copy of the original file, which can hold a secret.
+      rmSync(temp, { recursive: true, force: true });
+      throw error;
     }
-    for (const [file, value] of credentials) write(join(tokens, file), value);
-    // A previous interrupted run may have saved this same original before replacing it.
-    if (saved) renameSync(dir, `${dir}.previous-${randomUUID()}`);
-    renameSync(temp, dir);
   }
 }
 

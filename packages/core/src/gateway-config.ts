@@ -115,6 +115,8 @@ export const GatewayConfigSchema = z.strictObject({
     .strictObject({
       /** Calls after a read that stay tainted. Omit: until a new user turn. 0: copy detection only. */
       taint_calls: z.int().min(0).max(10_000).optional(),
+      /** Minutes without a tool result after which the taint ends. Omit: never. */
+      taint_minutes: z.int().min(1).max(10_000).optional(),
     })
     .default({}),
 });

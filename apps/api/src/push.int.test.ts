@@ -22,7 +22,7 @@ import {
   startTestApi,
 } from "../test/harness.js";
 import { createApi } from "./app.module.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { type PushTransport, type Waiting, fetchTransport } from "./push.js";
 import { vapidPublicKey } from "./web-push.js";
 
@@ -590,6 +590,35 @@ describe("is this browser's subscription kept", () => {
     expect((await subscribe(phone, `${FCM}-5`)).status).toBe(200);
     expect(await subscribedOf(phone)).toBe(false);
     expect(await subscribedOf(phone, `${FCM}-5`)).toBe(true);
+  });
+
+  it("no after the phone turned it off, once in the audit log, and never for another phone", async () => {
+    const phone = await pairPhone(t);
+    const other = await pairPhone(t);
+    await subscribe(phone);
+    const off = (from: Phone, endpoint = FCM) =>
+      from.request("POST", "/push/subscriptions/remove", { endpoint });
+    expect((await off(other)).status).toBe(200);
+    expect((await off(phone, `${FCM}-other`)).status).toBe(200);
+    expect(await subscribedOf(phone)).toBe(true);
+    expect((await off(phone)).status).toBe(200);
+    expect((await off(phone)).status).toBe(200);
+    expect(await subscribedOf(phone)).toBe(false);
+    const { rows } = await t.sql.query<{ payload: Record<string, unknown> }>(
+      "select payload from audit_events where event_type = 'push.unsubscribed' order by seq desc limit 1",
+    );
+    expect(rows[0]?.payload).toMatchObject({ reason: "user", via: "device" });
+    await t.proposeRaw({ params: fresh() });
+    await settle();
+    expect(sent).toEqual([]);
+    const { browser } = await signedInBrowser(t);
+    expect(
+      (
+        await browser.fetch("POST", "/push/subscriptions/remove", {
+          endpoint: FCM,
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it("only a paired phone, only a sha256", async () => {
