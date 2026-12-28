@@ -10,7 +10,7 @@ it("answers every call under load, and keeps the audit chain whole", async () =>
     old: 1000,
   });
   expect(rows).toHaveLength(5);
-  for (const row of rows) expect(row, row.call).toMatchObject({ wrong: 0 });
+  for (const row of rows) expect(row.wrong, row.call).toEqual([]);
   expect(audit.valid).toBe(true);
   // Four rows of 100 through the gateway: a read is proposed and done, a send only proposed.
   expect(audit.events).toBeGreaterThanOrEqual(600);
