@@ -7,7 +7,7 @@ import {
   verifyServiceToken,
 } from "@consent-layer/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { proves } from "../../../packages/core/test/proves.js";
+import { proves } from "../../../packages/gateway/test/proves.js";
 import { ApiError, approverClient } from "./approver-client.js";
 
 // An error the API sends back can quote stored data (an id, a name): the terminal prints it.

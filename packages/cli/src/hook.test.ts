@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { keyDirectory, PromptAborted } from "@consent-layer/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { provenResponse } from "../../core/test/proves.js";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runHook } from "./hook.js";
 import type { Terminal } from "./install.js";
 
