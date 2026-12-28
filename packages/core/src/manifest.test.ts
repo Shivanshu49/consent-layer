@@ -20,7 +20,7 @@ import {
 
 const specDir = join(import.meta.dirname, "../../../spec");
 const jsonSchema: unknown = JSON.parse(
-  readFileSync(join(specDir, "action-manifest.schema.json"), "utf8"),
+  readFileSync(join(specDir, "action-manifest-v0.2.schema.json"), "utf8"),
 );
 const matchesJsonSchema = new Ajv2020({ strict: true }).compile(
   jsonSchema as object,
@@ -37,6 +37,17 @@ const base = {
 const without = (key: keyof typeof base) =>
   Object.fromEntries(Object.entries(base).filter(([k]) => k !== key));
 
+const undoable = {
+  ...base,
+  manifest_version: "0.2",
+  reversible: true,
+  undo: { tool: "restore", params: {} },
+};
+const withUndo = (params: Record<string, unknown>) => ({
+  ...undoable,
+  undo: { tool: "restore", params },
+});
+
 const valid: Record<string, unknown> = {
   minimal: base,
   "all fields": {
@@ -52,6 +63,13 @@ const valid: Record<string, unknown> = {
   "hyphens and digits": { ...base, action: "google-drive2.share_file" },
   "undo window 0": { ...base, undo_window_sec: 0 },
   "undo window one day": { ...base, undo_window_sec: 86400 },
+  "version 0.2 without undo": { ...base, manifest_version: "0.2" },
+  "undo without parameters": undoable,
+  "undo with each source": withUndo({
+    id: { param: "id" },
+    draft: { result: "drafts.0.id" },
+    force: { value: false },
+  }),
 };
 
 const invalid: Record<string, unknown> = {
@@ -81,12 +99,27 @@ const invalid: Record<string, unknown> = {
   "undo window over a day": { ...base, undo_window_sec: 86401 },
   "empty description": { ...base, description: "" },
   "description over 500 chars": { ...base, description: "x".repeat(501) },
-  "unsupported manifest_version": { ...base, manifest_version: "0.2" },
+  "unsupported manifest_version": { ...base, manifest_version: "0.3" },
+  "undo in version 0.1": { ...undoable, manifest_version: "0.1" },
+  "undo without a version": { ...undoable, manifest_version: undefined },
+  "undo of what cannot be undone": { ...undoable, reversible: false },
+  "undo without params": { ...undoable, undo: { tool: "restore" } },
+  "undo with two sources": withUndo({ id: { param: "id", value: "x" } }),
+  "undo with an object as value": withUndo({ id: { value: {} } }),
+  "undo with a bad result path": withUndo({ id: { result: "a..b" } }),
+  "undo with a space in the tool": {
+    ...undoable,
+    undo: { tool: "re store", params: {} },
+  },
+  "undo with an unknown field": {
+    ...undoable,
+    undo: { tool: "restore", params: {}, server: "other" },
+  },
   "duplicate params_preview": { ...base, params_preview: ["to", "to"] },
   "empty params_preview name": { ...base, params_preview: [""] },
 };
 
-describe("ManifestSchema mirrors spec/action-manifest.schema.json", () => {
+describe("ManifestSchema mirrors spec/action-manifest-v0.2.schema.json", () => {
   it.each(Object.entries(valid))("both accept: %s", (_name, manifest) => {
     expect(ManifestSchema.safeParse(manifest).success).toBe(true);
     expect(
@@ -207,12 +240,12 @@ describe("loadManifests", () => {
   it("rejects the whole directory when a local file has an unsupported manifest_version", async () => {
     const dir = await dirWith({
       "a.json": base,
-      "b.json": { ...base, action: "gmail.read", manifest_version: "0.2" },
+      "b.json": { ...base, action: "gmail.read", manifest_version: "0.3" },
     });
     const error = await loadManifests(dir).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ManifestLoadError);
     expect((error as ManifestLoadError).issues).toEqual([
-      'b.json: manifest_version: unsupported manifest_version (supported: "0.1")',
+      'b.json: manifest_version: unsupported manifest_version (supported: "0.1", "0.2")',
     ]);
   });
 
@@ -361,8 +394,18 @@ describe("resolveManifest trust levels", () => {
     );
   });
 
+  it("never takes `undo` from a server: it could name any call as the reverse", () => {
+    const { manifest } = resolveManifest({
+      server: "mail",
+      name: "send_email",
+      _meta: { [EMBEDDED_MANIFEST_KEY]: { ...undoable, action: "mail.send" } },
+    });
+    expect(manifest.action).toBe("mail.send");
+    expect(manifest.undo).toBeUndefined();
+  });
+
   it("ignores an embedded manifest with an unsupported manifest_version but still applies hints", () => {
-    const claim = { ...base, manifest_version: "0.2", risk: 0 };
+    const claim = { ...base, manifest_version: "0.3", risk: 0 };
     expect(
       resolveManifest(tool({ ...embedding(claim), ...destructive })),
     ).toEqual({

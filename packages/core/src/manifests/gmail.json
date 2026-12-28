@@ -143,13 +143,31 @@
     "description": "Forward an email with its attachments."
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.create_draft",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
     "params_preview": ["to", "cc", "bcc", "subject"],
-    "description": "Write a draft. It is not sent."
+    "description": "Write a draft. It is not sent.",
+    "undo": {
+      "tool": "delete_draft",
+      "params": {
+        "draftId": {
+          "result": "id"
+        }
+      }
+    }
+  },
+  {
+    "action": "gmail.delete_draft",
+    "risk": 3,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["draftId"],
+    "description": "Delete a draft. This cannot be undone."
   },
   {
     "action": "gmail.update_draft",
@@ -170,117 +188,267 @@
     "description": "Write a draft. It is not sent."
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.label_message",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Add labels to an email."
+    "description": "Add labels to an email.",
+    "undo": {
+      "tool": "unlabel_message",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        },
+        "labelIds": {
+          "param": "labelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.unlabel_message",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Remove labels from an email. Without the INBOX label, it is archived."
+    "description": "Remove labels from an email. Without the INBOX label, it is archived.",
+    "undo": {
+      "tool": "label_message",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        },
+        "labelIds": {
+          "param": "labelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.label_thread",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Add labels to a thread."
+    "description": "Add labels to a thread.",
+    "undo": {
+      "tool": "unlabel_thread",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        },
+        "labelIds": {
+          "param": "labelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.unlabel_thread",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Remove labels from a thread. Without the INBOX label, it is archived."
+    "description": "Remove labels from a thread. Without the INBOX label, it is archived.",
+    "undo": {
+      "tool": "label_thread",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        },
+        "labelIds": {
+          "param": "labelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.modify_email",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
     "params_preview": ["messageId"],
-    "description": "Change the labels of an email, or archive it."
+    "description": "Change the labels of an email, or archive it.",
+    "undo": {
+      "tool": "modify_email",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        },
+        "addLabelIds": {
+          "param": "removeLabelIds"
+        },
+        "removeLabelIds": {
+          "param": "addLabelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.batch_modify_emails",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Change the labels of many emails."
+    "description": "Change the labels of many emails.",
+    "undo": {
+      "tool": "batch_modify_emails",
+      "params": {
+        "messageIds": {
+          "param": "messageIds"
+        },
+        "addLabelIds": {
+          "param": "removeLabelIds"
+        },
+        "removeLabelIds": {
+          "param": "addLabelIds"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.mark_message_spam",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Mark an email as spam. Later emails from the sender can go to spam too."
+    "description": "Mark an email as spam. Later emails from the sender can go to spam too.",
+    "undo": {
+      "tool": "unmark_message_spam",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.mark_thread_spam",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Mark a thread as spam. Later emails from the sender can go to spam too."
+    "description": "Mark a thread as spam. Later emails from the sender can go to spam too.",
+    "undo": {
+      "tool": "unmark_thread_spam",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.unmark_message_spam",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move an email out of spam."
+    "description": "Move an email out of spam.",
+    "undo": {
+      "tool": "mark_message_spam",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.unmark_thread_spam",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move a thread out of spam."
+    "description": "Move a thread out of spam.",
+    "undo": {
+      "tool": "mark_thread_spam",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.trash_message",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move an email to the trash. Gmail deletes it after 30 days."
+    "description": "Move an email to the trash. Gmail deletes it after 30 days.",
+    "undo": {
+      "tool": "untrash_message",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.trash_thread",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move a thread to the trash. Gmail deletes it after 30 days."
+    "description": "Move a thread to the trash. Gmail deletes it after 30 days.",
+    "undo": {
+      "tool": "untrash_thread",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.untrash_message",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move an email out of the trash."
+    "description": "Move an email out of the trash.",
+    "undo": {
+      "tool": "trash_message",
+      "params": {
+        "messageId": {
+          "param": "messageId"
+        }
+      }
+    }
   },
   {
+    "manifest_version": "0.2",
     "action": "gmail.untrash_thread",
     "risk": 2,
     "reversible": true,
     "external": false,
     "affects": ["data"],
-    "description": "Move a thread out of the trash."
+    "description": "Move a thread out of the trash.",
+    "undo": {
+      "tool": "trash_thread",
+      "params": {
+        "threadId": {
+          "param": "threadId"
+        }
+      }
+    }
   },
   {
     "action": "gmail.delete_email",

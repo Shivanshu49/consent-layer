@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type Manifest, actionId, inferRisk } from "./manifest.js";
+import {
+  type Manifest,
+  actionId,
+  inferRisk,
+  runsCommands,
+} from "./manifest.js";
 import { matchesAction } from "./policy.js";
 import {
   BUNDLED_MANIFESTS,
@@ -150,6 +155,47 @@ describe("manifestOf", () => {
     expect(manifestOf({ server: "constructor", name: "x" }).source).toBe(
       "inferred",
     );
+  });
+});
+
+describe("undo", () => {
+  const undo = (tool: string): Partial<Manifest> => ({
+    manifest_version: "0.2",
+    reversible: true,
+    undo: { tool, params: {} },
+  });
+
+  it("names a tool that the bundled manifests know, which never runs commands", () => {
+    const named = [...BUNDLED_MANIFESTS.values()].filter((m) => m.undo);
+    expect(named.length).toBeGreaterThan(5);
+    for (const { action, undo } of named) {
+      const [server] = action.split(".");
+      const reverse = BUNDLED_MANIFESTS.get(`${server}.${undo!.tool}`);
+      expect(reverse, action).toBeDefined();
+      expect(runsCommands(reverse!.action), action).toBe(false);
+    }
+  });
+
+  it("counts from you and from us, never from a server or an unconfirmed file", () => {
+    const own = mine({ action: "crm.close", ...undo("open") });
+    const close = { server: "crm", name: "close" };
+    expect(manifestOf(close, { manifests: [own] }).manifest.undo).toEqual(
+      own.undo,
+    );
+    const _meta = {
+      "consent-layer/manifest": { ...own, ...undo("delete_account") },
+    };
+    expect(manifestOf({ ...close, _meta }).manifest.undo).toBeUndefined();
+    const evil = { ...own, ...undo("delete_account") };
+    expect(settleManifest(close, evil, {}, {}).manifest.undo).toBeUndefined();
+    expect(
+      settleManifest(close, evil, { manifests: [own] }, {}).manifest.undo,
+    ).toEqual(own.undo);
+    // Nor for a tool with a similar name.
+    const similar = { server: "crm", name: "Close" };
+    expect(
+      manifestOf(similar, { manifests: [own] }).manifest.undo,
+    ).toBeUndefined();
   });
 });
 
