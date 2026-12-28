@@ -49,6 +49,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- The review of a rule change says `LOWERS THE RISK` if a manifest or an alias of yours gives a tool less risk than Consent Layer would, in the terminal and on the phone.
 - [Revert](./docs/policies.md#revert-a-finished-action) in the timeline, for finished actions whose manifest says how to reverse them: moved files, and trash, spam, labels and drafts in Gmail. A revert is a new action that waits for your approval. [Version 0.2 of the Action Manifest](./spec/action-manifest-v0.2.md) adds the field `undo`. Migration `0020` adds a table.
 - `pnpm consent:enroll --security-key` adds a USB security key [in the terminal](./docs/api.md#signing-in-to-the-approvals-app), without a browser. `--password` sets a password and an authenticator app, for a computer without a passkey manager. Both sign in to the desktop app, which approves nothing. Migration `0019` adds a table.
 - Your phone and your browsers remember the newest event of the audit log that they saw, and warn if the log no longer has it. `consent-layer audit acknowledge` records [a problem of the anchor file that you know about](./docs/api.md#the-audit-log).
