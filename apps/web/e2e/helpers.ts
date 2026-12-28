@@ -601,7 +601,7 @@ export async function auditOf(agent: string): Promise<AuditEvent[]> {
   return (res.body as { events: AuditEvent[] }).events;
 }
 
-async function propose(
+export async function propose(
   server: "mail" | "gmail",
   over: HeldOptions,
 ): Promise<{ id: string; execute_at?: string }> {

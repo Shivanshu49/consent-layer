@@ -18,6 +18,7 @@ Rules run in this order; the first that applies wins.
 | 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address, an encoded blob, a bare `consent-layer` or anything rule 1c could not check; a write that would reach Consent Layer), or the params are too large to show in full | ASK                                                               | `needs_review`      |
 | 6b  | The tool's [definition](#tool-definitions) is new or changed, and you have not reviewed it. Rules 1 to 4 still win                                                                                                                                 | ASK                                                               | `tool_review`       |
 | 7   | Risk tier: 0 or 1                                                                                                                                                                                                                                  | ALLOW                                                             | `risk_tier`         |
+| 7b  | The tier says ASK, the risk is 2, and you [confirmed](#learned-trust) that this kind of call needs no question                                                                                                                                     | DELAY                                                             | `trust`             |
 |     | Risk tier: 2 or 3                                                                                                                                                                                                                                  | ASK                                                               | `risk_tier`         |
 | –   | Anything goes wrong while deciding                                                                                                                                                                                                                 | ASK                                                               | `fail_closed`       |
 
@@ -253,6 +254,47 @@ There is no **Revert** in these cases:
 If you changed the `undo` in the manifest after the action ran, or replaced `data.key`, **Revert** only tells you that it cannot reverse the action any more.
 
 A revert is only the reverse call. It does not know what was there before the action, or what happened since. If an email already had a label, reverting "add the label" removes it. If you moved a file and something else took its old place, the reverse call can fail, or replace that. Read the parameters before you approve.
+
+## Learned trust
+
+You approve the same kind of call again and again. After five approvals in 30 days without a denial, Consent Layer offers to stop asking about it. The approval page on your phone and `consent:approve` then show where to read more. Nothing changes until you confirm.
+
+```bash
+pnpm consent:trust                # kinds of calls that you always approve
+pnpm consent:trust <id>           # what counts as this kind, in full
+pnpm consent:trust <id> confirm   # do not ask me about these calls
+pnpm consent:trust <id> reset     # ask me again
+```
+
+On the phone, open Rules, then Trust. While a phone is paired, only the phone can confirm. Every signed-in browser can reset.
+
+After you confirm, such a call is delayed, not allowed. It waits for its undo window (two minutes, if the manifest says nothing else), and you can cancel it in the timeline.
+
+A kind of call is narrow on purpose. These parts must all be the same:
+
+- The agent, the server, the tool, and the tool's [definition](#tool-definitions).
+- Everybody who gets it: each address, or the channel, or the repository, and the parameter that names them.
+- Every parameter and its value. Another branch, file or operation is another kind, and so is an email with an attachment.
+
+Only the parameters that hold text for people can be different: subject, body, text, message, content, title, description, comment, note, caption, and their HTML versions.
+
+**The text can be different each time.** If you trust emails from your agent to Sam, you are not asked what the next email to Sam says. Confirm only if you accept that.
+
+You are still asked in all of these cases:
+
+- The risk is 3.
+- The agent read content that can be behind the call.
+- Another rule asks, or a rule could not read a value.
+- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, an address with a name beside it, and a parameter such as `phone` or `webhook`.
+- Two parameters name people, such as `to` and `bcc`.
+- A subject, a title or a caption has a line break. Some mail servers write it into the header of the email, where a line break can add a recipient.
+- The call comes from the [Claude Code hook](./claude-code.md). It sees only names, not the tool's definition, and another server can have the same name. Use a delay policy there, or connect the server through the gateway.
+- The preview does not show who gets it, or one of the values, because the manifest does not list that parameter. A value that is long or has special characters counts as not shown.
+- Your gateway is not confirmed, or is older than the API.
+
+Deny policies, limits, protected paths and the kill switch come first, as always.
+
+If you deny or cancel one of these calls, Consent Layer asks about all of them again, and the count starts at zero. It also cancels the calls that wait only because of this trust. `reset` does the same.
 
 ## Tool definitions
 

@@ -22,6 +22,7 @@ import {
   requestBinding,
   approverPublicKey,
   signServiceToken,
+  toolHash,
 } from "@consent-layer/core";
 import pg from "pg";
 import { ulid } from "ulid";
@@ -355,6 +356,14 @@ export async function startTestApi({
       return proposeRaw(over);
     },
     proposeRaw,
+    /** The definition of send_email as a gateway uploads it: the first one is known at once. */
+    define: async (description = "Sends.", server = "mail") => {
+      const tool = { name: "send_email", description };
+      const { review } = (await ok("POST", "/tools/definitions", {
+        ...{ gateway_id: OTHER_GATEWAY, server, tools: [tool] },
+      })) as { review: string | null };
+      return { review, tool_hash: toolHash(tool) };
+    },
     get: async (id: string) =>
       (await ok("GET", `/actions/${id}`, undefined, "approver")) as ActionView,
     claim: async (gateway_id = GATEWAY, wait_ms = 0): Promise<ClaimResponse> =>
@@ -439,7 +448,7 @@ export async function startTestApi({
     },
     reset: async () => {
       await sql.query(
-        "truncate actions, undo_calls, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
+        "truncate actions, undo_calls, trust, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
       );
       await sql.query(
         "truncate push_subscriptions, auth_session, auth_passkey, auth_password, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",

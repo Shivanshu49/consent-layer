@@ -166,6 +166,9 @@ UPDATE actions
     dedupe_key = NULL, lease_expires_at = NULL
   WHERE status IN ('staged', 'pending_approval', 'approved', 'executing');
 DELETE FROM auth_session;
+DO $$ BEGIN
+  IF to_regclass('public.trust') IS NOT NULL THEN DELETE FROM trust; END IF;
+END $$;
 SQL
 
   $engine exec --interactive "$postgres" psql --username "$owner" --dbname postgres \
@@ -189,7 +192,7 @@ Then look before agents may act again:
 
 1. Run `consent-layer audit`. It must say that the log is valid: always restore the database and the log together.
 2. Run `consent-layer passkeys list`. A phone or passkey that you removed after the backup works again. Remove it again.
-3. Run `consent-layer revisions` and `consent-layer gateways`: these are the rules of that time. Restart your MCP clients, so that they send their rules again.
+3. Run `consent-layer revisions` and `consent-layer gateways`: these are the rules of that time. Restart your MCP clients, so that they send their rules again. The restore removes your [learned trust](./policies.md#learned-trust), because you can have ended some of it since.
 4. Turn the kill switch off: `consent-layer kill-switch off`, or on your paired phone.
 
 The database of before is still in the volume as `before-…`, and its log is next to the new one.

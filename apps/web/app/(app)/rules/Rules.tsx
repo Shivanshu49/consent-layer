@@ -1,5 +1,6 @@
 "use client";
 
+import { TRUST_APPROVALS } from "@consent-layer/core/trust-review";
 import { use, useEffect, useRef, useState } from "react";
 import { type Display, DisplayContext } from "../../../components/AppShell";
 import { Button } from "../../../components/Button";
@@ -12,26 +13,36 @@ import {
   type Pending,
   type Section,
   type ToolReview,
+  type Trust,
   PAGE_SIZE,
   readPage,
   readRevision,
   readTools,
+  readTrust,
+  resetTrust,
   reviewGateway,
 } from "../../../lib/rules";
 import styles from "./Rules.module.css";
 
-type Item = Gateway | Pending | ToolReview;
+type Row = Gateway | Pending | ToolReview | Trust;
+/** A kind of call opened by a link has no targets yet: Details reads it by its id. */
+type Item = Row | Pick<Trust, "id" | "targets">;
 type Review =
   | { hash: string }
   | Awaited<ReturnType<typeof readRevision>>
-  | Awaited<ReturnType<typeof readTools>>;
-const titles = ["Revisions", "Gateways", "Tools"] as const;
+  | Awaited<ReturnType<typeof readTools>>
+  | Awaited<ReturnType<typeof readTrust>>;
+const titles = ["Revisions", "Gateways", "Tools", "Trust"] as const;
 const idText = (id: string) => plain(id, 26);
 
-export function Rules() {
+export function Rules({ trust }: { trust?: string | undefined }) {
   const display = use(DisplayContext);
-  const [section, setSection] = useState<Section>("Revisions");
-  const [item, setItem] = useState<Item | null>(null);
+  const [section, setSection] = useState<Section>(
+    trust ? "Trust" : "Revisions",
+  );
+  const [item, setItem] = useState<Item | null>(
+    trust ? { id: trust, targets: [] } : null,
+  );
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -60,11 +71,13 @@ export function Rules() {
       <h1 ref={heading} tabIndex={-1}>
         {!item
           ? "Rules"
-          : "confirmed" in item
-            ? "Review gateway"
-            : "server" in item
-              ? "Review tools"
-              : "Review revision"}
+          : "targets" in item
+            ? "Review trust"
+            : "confirmed" in item
+              ? "Review gateway"
+              : "server" in item
+                ? "Review tools"
+                : "Review revision"}
       </h1>
       <div className={styles.tabs} role="group" aria-label="Rules">
         {titles.map((title) => (
@@ -116,7 +129,7 @@ function List({
   section: Section;
   open: (item: Item) => void;
 }) {
-  const [rows, setRows] = useState<Item[]>([]);
+  const [rows, setRows] = useState<Row[]>([]);
   const [after, setAfter] = useState<string>();
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -150,6 +163,7 @@ function List({
             Revisions: "Pending revisions",
             Gateways: "Gateways",
             Tools: "New and changed tools",
+            Trust: "Calls that you always approve",
           }[section]
         }
       </h2>
@@ -163,7 +177,18 @@ function List({
                 onClick={() => open(row)}
               >
                 <span className={styles.id}>{idText(row.id)}</span>
-                {"confirmed" in row ? (
+                {"targets" in row ? (
+                  <>
+                    <span>
+                      {plain(row.tool, 200)} of the server{" "}
+                      {plain(row.server, 200)}, to{" "}
+                      {plain(row.targets.join(", "), 300)}
+                    </span>
+                    <span>
+                      {row.confirmed_at ? "Does not ask you" : "Asks you"}
+                    </span>
+                  </>
+                ) : "confirmed" in row ? (
                   <span>
                     {row.confirmed ? "Shares limits" : "Separate limits"}
                   </span>
@@ -194,6 +219,7 @@ function List({
               Revisions: "No revisions need your review.",
               Gateways: "No gateway has connected yet.",
               Tools: "No tools need your review.",
+              Trust: `Nothing yet. After you approve the same kind of call ${TRUST_APPROVALS} times, it is here.`,
             }[section]
           }
         </p>
@@ -224,6 +250,7 @@ const success = {
   confirm_gateway: "Gateway confirmed.",
   revoke_gateway: "Gateway revoked.",
   confirm_tools: "Tools confirmed.",
+  confirm_trust: "Confirmed. These calls do not ask you any more.",
 };
 type Op = keyof typeof success;
 
@@ -240,7 +267,7 @@ function Details({
 }) {
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<Op>();
+  const [pending, setPending] = useState<Op | "reset_trust">();
   const busy = useRef(false);
   const alert = useRef<HTMLParagraphElement>(null);
   const prepared = useRef<Prepared | null>(null);
@@ -248,11 +275,13 @@ function Details({
   useEffect(() => {
     let gone = false;
     const read =
-      "confirmed" in item
-        ? reviewGateway(item).then((hash) => ({ hash }))
-        : "server" in item
-          ? readTools(item)
-          : readRevision(item);
+      "targets" in item
+        ? readTrust(item.id)
+        : "confirmed" in item
+          ? reviewGateway(item).then((hash) => ({ hash }))
+          : "server" in item
+            ? readTools(item)
+            : readRevision(item);
     void read.then(
       (data) => {
         if (!gone) setReview(data);
@@ -299,6 +328,26 @@ function Details({
       setPending(undefined);
     }
   }
+  /** Asks again: every browser that you signed in may do that. */
+  async function reset() {
+    if (busy.current) return;
+    busy.current = true;
+    onBusy(true);
+    setPending("reset_trust");
+    setError("");
+    try {
+      const stopped = await resetTrust(item.id);
+      close(
+        `You are asked about these calls again. ${stopped} waiting ${stopped === 1 ? "call" : "calls"} stopped.`,
+      );
+    } catch (err) {
+      setError(reasonOf(err));
+    } finally {
+      busy.current = false;
+      onBusy(false);
+      setPending(undefined);
+    }
+  }
   const choice = (op: Op, label: string) => (
     <Button
       variant={op === "reject_revision" ? "secondary" : "primary"}
@@ -312,6 +361,8 @@ function Details({
     </Button>
   );
 
+  const trusted = review && "trust" in review && review.confirmed;
+
   return (
     <>
       <div className={styles.facts}>
@@ -321,7 +372,7 @@ function Details({
             <p>First seen {plain(item.first_seen_at, 40)}</p>
             <p>Last seen {plain(item.last_seen_at, 40)}</p>
           </>
-        ) : (
+        ) : "targets" in item ? null : (
           <>
             {"server" in item && <p>From server {plain(item.server, 200)}</p>}
             <p>From gateway {idText(item.proposed_by)}</p>
@@ -366,6 +417,7 @@ function Details({
           </p>
         </>
       )}
+      {review && "trust" in review && <pre>{review.trust.join("\n")}</pre>}
       {review && "confirmed" in item && (
         <p>
           {item.confirmed
@@ -383,18 +435,31 @@ function Details({
           {error}
         </p>
       )}
-      {review && display !== "phone" && (
+      {trusted && (
+        <Button
+          variant="secondary"
+          block
+          pending={pending === "reset_trust"}
+          pendingLabel="Resetting…"
+          onClick={() => void reset()}
+        >
+          Ask me again
+        </Button>
+      )}
+      {review && !trusted && display !== "phone" && (
         <p className={styles.note}>
           {display === "terminal" ? (
             <>
               This browser only shows it. Decide in your terminal:{" "}
               <code>
                 {command(
-                  "confirmed" in item
-                    ? "gateways"
-                    : "server" in item
-                      ? "tools"
-                      : "revisions",
+                  "targets" in item
+                    ? "trust"
+                    : "confirmed" in item
+                      ? "gateways"
+                      : "server" in item
+                        ? "tools"
+                        : "revisions",
                 )}
               </code>
             </>
@@ -404,8 +469,11 @@ function Details({
         </p>
       )}
       {review &&
+        !trusted &&
         display === "phone" &&
-        ("confirmed" in item ? (
+        ("targets" in item ? (
+          choice("confirm_trust", "Do not ask me about these calls")
+        ) : "confirmed" in item ? (
           item.confirmed ? (
             choice("revoke_gateway", "Revoke gateway")
           ) : (

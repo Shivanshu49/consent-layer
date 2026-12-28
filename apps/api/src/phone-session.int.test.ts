@@ -124,6 +124,11 @@ describe("a desktop session cannot approve or loosen on any path", () => {
     await t.call("POST", "/tools/definitions", tools("A."));
     const { review } = (await t.call("POST", "/tools/definitions", tools("B.")))
       .body as { review: string };
+    const trust = ulid();
+    await t.sql.query(
+      "insert into trust (id, key, subject, approvals, approved_at, offer_until) values ($1, 'k', '{}', '[]', now(), now() + interval '9 days')",
+      [trust],
+    );
     await t.sql.query("update settings set kill_switch = true");
     // Each op: the route the controller declares, the concrete request, what step-up names.
     const requests: Record<
@@ -179,6 +184,13 @@ describe("a desktop session cannot approve or loosen on any path", () => {
         body: {},
         target: review,
       },
+      confirm_trust: {
+        route: "POST /trust/:id/confirm",
+        path: `/trust/${trust}/confirm`,
+        body: { content_hash: "0".repeat(64) },
+        target: trust,
+        hash: "0".repeat(64),
+      },
     };
     const routes = stepUpRoutes();
     expect(new Set(routes.map((r) => r.op))).toEqual(new Set(LOOSENING_OPS));
@@ -233,6 +245,10 @@ describe("a desktop session cannot approve or loosen on any path", () => {
       .body as { status: string };
     expect(after.status).toBe("pending");
     expect((await t.user("GET", `/tools/reviews/${review}`)).status).toBe(200);
+    const { rows: confirmed } = await t.sql.query(
+      "select 1 from trust where confirmed_at is not null",
+    );
+    expect(confirmed).toEqual([]);
     const { rows: gateways } = await t.sql.query<{
       id: string;
       confirmed: boolean;

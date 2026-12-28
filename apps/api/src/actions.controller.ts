@@ -68,8 +68,11 @@ export class ActionsController {
   @Post("actions")
   @HttpCode(200)
   @Scopes("gateway")
-  propose(@Body() body: unknown) {
-    return this.actions.propose(parse(ProposeRequestSchema, body));
+  propose(@Body() body: unknown, @Req() req: ScopedRequest) {
+    return this.actions.propose(
+      parse(ProposeRequestSchema, body),
+      req.consentOlder,
+    );
   }
 
   /** The gateway's config-file kill switch turned on. */

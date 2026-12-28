@@ -4,6 +4,7 @@ import {
   ACTION_STATUSES,
   DECISION_KINDS,
   type PolicySet,
+  type TrustSubject,
 } from "@consent-layer/core";
 import { DrizzleQueryError, max, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -87,6 +88,10 @@ export const actions = pgTable(
     finishedAt: instant(),
     /** The action that this one reverses. */
     reverts: text(),
+    /** trustKey() of its kind (core), if you could stop being asked about it. */
+    trustKey: text(),
+    /** The tool's definition as the agent saw it. Not sent by v0.2 or by the hook. */
+    toolHash: text(),
   },
   (t) => [
     index("actions_status_idx").on(t.status),
@@ -96,6 +101,9 @@ export const actions = pgTable(
     index("actions_held_dedupe_idx")
       .on(t.dedupeKey)
       .where(sql`${t.status} in ('staged', 'pending_approval')`),
+    index("actions_trust_idx")
+      .on(t.trustKey)
+      .where(sql`${t.ruleId} = 'trust' and ${t.finishedAt} is null`),
     index("actions_recipients_idx")
       .using("gin", t.recipients)
       .where(sql`${t.status} = 'done'`),
@@ -384,6 +392,26 @@ export const undoCalls = pgTable(
   (t) => [index("undo_calls_created_at_idx").on(t.createdAt)],
 );
 
+/** Kinds of calls that you approve again and again (core TrustSubject): one row for each. */
+export const trust = pgTable(
+  "trust",
+  {
+    id: text().primaryKey(),
+    /** trustKey(): what the actions of this kind have. */
+    key: text().notNull(),
+    /** With the targets in clear, as in the previews. */
+    subject: jsonb().$type<TrustSubject>().notNull(),
+    /** When you approved one, in ms. Only the last TRUST_WINDOW_DAYS count. */
+    approvals: jsonb().$type<number[]>().notNull(),
+    approvedAt: instant().notNull(),
+    /** Until then you can confirm it. Null: too few approvals. */
+    offerUntil: instant(),
+    /** You confirmed that these calls wait for the undo window and not for you. */
+    confirmedAt: instant(),
+  },
+  (t) => [uniqueIndex("trust_key_idx").on(t.key)],
+);
+
 /** How many proposals each gateway made in this minute, for all processes of the API. */
 export const rateCounters = pgTable(
   "rate_counters",
@@ -557,7 +585,7 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, update, delete on push_subscriptions, rate_counters, undo_calls to ${r}`,
+    sql`grant select, insert, update, delete on push_subscriptions, rate_counters, undo_calls, trust to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

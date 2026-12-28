@@ -8,7 +8,7 @@ import { plain } from "./api";
 export { plain };
 
 /** The API's ids: a command the person pastes into their shell carries only one of these. */
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /** Longest text shown, in characters, for each kind of field the API sends. */
 export const CAP = {

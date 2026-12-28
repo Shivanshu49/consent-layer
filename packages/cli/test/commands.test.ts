@@ -128,6 +128,7 @@ const replies: Record<string, (body: string) => unknown> = {
   "GET /policies/revisions": () => [],
   "GET /gateways": () => [],
   "GET /tools/reviews?limit=100": () => [],
+  "GET /trust?limit=100": () => [],
   "GET /passkeys": () => [],
   "GET /actions?limit=200": () => [waiting],
   "GET /audit?limit=500&after=0": () => ({
@@ -219,6 +220,7 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     ["revisions", "GET /policies/revisions", "No policy revisions."],
     ["gateways", "GET /gateways", "No gateways"],
     ["tools", "GET /tools/reviews?limit=100", "No tools need your review."],
+    ["trust", "GET /trust?limit=100", "Nothing yet."],
     ["audit", "GET /audit/verify", "Audit log intact: 3 events"],
     ["passkeys list", "GET /passkeys", "No passkeys"],
   ])("%s asks the API and prints its answer", async (args, call, says) => {

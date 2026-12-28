@@ -54,6 +54,8 @@ import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, closeSoon, startTimerWorker } from "./timers.js";
 import { ToolsController } from "./tools.controller.js";
 import { ToolsService } from "./tools.service.js";
+import { TrustController } from "./trust.controller.js";
+import { TrustService } from "./trust.service.js";
 
 const SWEEP_MS = 60_000;
 
@@ -63,6 +65,7 @@ export const CONTROLLERS = [
   ActionsController,
   PoliciesController,
   ToolsController,
+  TrustController,
   AuditController,
   AuthController,
   PushController,
@@ -87,6 +90,7 @@ export class AppModule {
     db?: Db,
     compiler = new PolicyCompiler(),
     tools?: ToolsService,
+    trust?: TrustService,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -95,6 +99,7 @@ export class AppModule {
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
         { provide: ToolsService, useValue: tools },
+        { provide: TrustService, useValue: trust },
         { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
@@ -162,6 +167,7 @@ export async function createApi(
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
   const tools = new ToolsService(db, audit, policies, now);
+  const trust = new TrustService(db, audit, env.serviceSecret, now);
   const limiter = new ProposalRateLimiter(db, "proposals", env.rates, now);
   const push = new Push(
     db,
@@ -177,6 +183,7 @@ export async function createApi(
     timers ?? bull!,
     policies,
     tools,
+    trust,
     limiter,
     audit,
     now,
@@ -266,6 +273,7 @@ export async function createApi(
       db,
       new PolicyCompiler(llm, now),
       tools,
+      trust,
     ),
     { logger: new JsonLog(logLevels) },
   );

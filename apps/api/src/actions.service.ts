@@ -89,6 +89,11 @@ import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
 import type { ToolsService } from "./tools.service.js";
+import {
+  PROPOSE_LOCK,
+  type TrustRow,
+  type TrustService,
+} from "./trust.service.js";
 
 import {
   ConflictError,
@@ -133,8 +138,6 @@ const ERASED = "You erased the details of this action.";
 /** Rows for each statement: one statement for all of them could take longer than it may. */
 const ERASE_BATCH = 5000;
 const LONGEST_WINDOW_MS = Math.max(...Object.values(WINDOW_MS));
-// ponytail: one global lock makes "count, decide, insert" atomic for limits; per-user when multi-user.
-const PROPOSE_LOCK = 0x434c0001;
 const CLAIM_BATCH = 10;
 /** How long the gateway has to propose a revert that you asked for. Then you can ask again. */
 const REVERT_WAIT_MS = 120_000;
@@ -358,6 +361,7 @@ export class ActionsService {
     private readonly timers: Timers,
     private readonly policies: PoliciesService,
     private readonly tools: ToolsService,
+    private readonly trust: TrustService,
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
@@ -523,7 +527,11 @@ export class ActionsService {
    * Decides one tools/call with the API's own rules (core decide, limits counted from Postgres)
    * and records it. Rate-limited per gateway; unconfirmed gateways tightly.
    */
-  async propose(req: ProposeRequest): Promise<ProposeResponse> {
+  async propose(
+    req: ProposeRequest,
+    /** An older gateway does not know learned trust: it would refuse what that let through. */
+    older = false,
+  ): Promise<ProposeResponse> {
     const confirmedGateway = await this.policies.isConfirmedGateway(
       req.gateway_id,
     );
@@ -572,6 +580,16 @@ export class ActionsService {
     // Only a call that can reach these people makes them known.
     const reaches =
       manifest.external && !sendsDraft(req.server, req.tool, req.params);
+    const previewOf = (denied: boolean) =>
+      redactParams(req.params, manifest, {
+        key: derivedKey(this.env.serviceSecret, CONTENT_KEY),
+        denied,
+      });
+    // Only a call that you could stop to be asked about has a kind.
+    const kind =
+      confirmedGateway && !older && manifest.risk === 2 && !req.reverts
+        ? this.trust.keyOf(req, previewOf(false))
+        : undefined;
     const summary = summarize({
       server: req.server,
       tool: req.tool,
@@ -601,6 +619,12 @@ export class ActionsService {
         const reversed = req.reverts
           ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
           : undefined;
+        // Again under the lock: you can have revoked the gateway since.
+        const trustKey =
+          kind && (await this.policies.isConfirmedGateway(req.gateway_id, tx))
+            ? kind
+            : undefined;
+        const trusted = trustKey && (await this.trust.promoted(tx, trustKey));
         const { provenance, detail } = reversed ?? {
           provenance: req.provenance,
           detail: req.provenance_detail,
@@ -669,6 +693,7 @@ export class ActionsService {
               limits: rules.limits,
               protected_paths: req.protected_paths,
               checks,
+              ...(trusted ? { trusted } : {}),
               history:
                 rules.limits.length > 0
                   ? await this.history(
@@ -724,10 +749,7 @@ export class ActionsService {
             ruleId: decision.rule_id,
             reason: storable(decision.reason),
             status,
-            paramsPreview: redactParams(req.params, manifest, {
-              key: derivedKey(this.env.serviceSecret, CONTENT_KEY),
-              denied: decision.decision === "DENY",
-            }),
+            paramsPreview: previewOf(decision.decision === "DENY"),
             summary,
             recipients: reaches ? keys : null,
             limitParams: storable(limitParams(rules.limits, req.params)),
@@ -747,6 +769,8 @@ export class ActionsService {
               status === "executing" ? new Date(now + this.env.leaseMs) : null,
             finishedAt: status === "denied" ? at : null,
             reverts: reversed?.row.id ?? null,
+            trustKey: trustKey ?? null,
+            toolHash: req.tool_hash ?? null,
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
@@ -819,13 +843,15 @@ export class ActionsService {
   /** Undo a staged action (or withdraw a pending one) before it runs. */
   async cancel(id: string, via?: Via): Promise<ActionView> {
     const row = await this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
       const row = await this.lock(tx, id);
       if (!canTransition(row.status, "cancelled"))
         throw new ConflictError(
           `Cannot cancel: the action is ${row.status}`,
           row.status,
         );
-      return this.move(
+      const dropped = await this.trust.drop(tx, row.trustKey);
+      const cancelled = await this.move(
         tx,
         row,
         "cancelled",
@@ -833,6 +859,8 @@ export class ActionsService {
         "user",
         via,
       );
+      await this.untrusted(tx, dropped, "cancelled", via);
+      return cancelled;
     });
     if (row.decision === "ASK") this.notify();
     return view(row);
@@ -848,6 +876,7 @@ export class ActionsService {
     reason: WithdrawReason = "lost_reply",
   ): Promise<Omit<ActionView, "summary">> {
     const row = await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (!HELD.includes(row.status))
         throw new ConflictError(
@@ -875,8 +904,8 @@ export class ActionsService {
     via?: Via,
     shown?: string,
     passkeyId?: string,
-  ): Promise<ActionView> {
-    const { row, conflict, expired } = await this.db.transaction(async (tx) => {
+  ): Promise<ActionView & { trust_offer?: string }> {
+    const result = await this.db.transaction(async (tx) => {
       await requireTrustedDisplay(tx, via);
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
@@ -910,6 +939,9 @@ export class ActionsService {
           row,
           conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
         };
+      const offer = await this.trust.approved(tx, row, () =>
+        openParams(this.env.dataKey, row.id, row),
+      );
       const approved = await this.move(
         tx,
         row,
@@ -926,18 +958,72 @@ export class ActionsService {
           { leaseExpiresAt: new Date(this.now() + this.env.leaseMs) },
           "user",
         ),
-        conflict: undefined,
+        offer,
       };
     });
-    if (expired) this.notify();
+    const { row, conflict, offer } = result;
+    if (result.expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
     this.notify(passkeyId);
     this.ready.emit("ready");
-    return view(row);
+    return { ...view(row), ...(offer ? { trust_offer: offer } : {}) };
+  }
+
+  /**
+   * Before the row of an action that you deny or cancel: that can end your trust in its kind, and
+   * no proposal may count on it meanwhile. The same order everywhere: settings, this lock, rows.
+   */
+  private async lockTrust(tx: Tx): Promise<void> {
+    // No timer and no claim beside it: they lock an action, then the audit log. One denial locks
+    // the audit log, and then more actions.
+    await this.killSwitch(tx, "update");
+    await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
+  }
+
+  /** After trust.drop(): what waits only because you trusted its kind never runs. */
+  private async untrusted(
+    tx: Tx,
+    dropped: TrustRow | undefined,
+    reason: "reset" | "denied" | "cancelled",
+    via?: Via,
+  ) {
+    if (!dropped?.confirmedAt) return { cancelled: 0, failed: 0 };
+    const mine = and(
+      eq(actions.trustKey, dropped.key),
+      eq(actions.ruleId, "trust"),
+      isNull(actions.finishedAt),
+    );
+    const set = { statusReason: "you do not trust such calls any more" };
+    const stop = (from: ActionStatus, to: ActionStatus, where = mine) =>
+      this.moveAll(tx, [from], to, where, set, "user", via);
+    const cancelled = await stop("staged", "cancelled");
+    const failed = await stop(
+      "executing",
+      "failed",
+      and(mine, isNull(actions.gatewayId)),
+    );
+    const counts = { cancelled: cancelled.length, failed: failed.length };
+    await this.trust.record(tx, "trust.reset", dropped, {
+      reason,
+      ...counts,
+      ...via,
+    });
+    return counts;
+  }
+
+  /** Tightens: you want to be asked again. */
+  async resetTrust(id: string, via?: Via) {
+    return this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
+      const { key } = await this.trust.row(id, tx);
+      const dropped = await this.trust.drop(tx, key);
+      return { id, ...(await this.untrusted(tx, dropped, "reset", via)) };
+    });
   }
 
   async deny(id: string, via?: Via, passkeyId?: string): Promise<ActionView> {
     const { row, conflict, expired } = await this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
         return { row, conflict: `Cannot deny: the action is ${row.status}` };
@@ -947,17 +1033,17 @@ export class ActionsService {
           expired: true,
           conflict: "Cannot deny: the approval window has closed",
         };
-      return {
-        row: await this.move(
-          tx,
-          row,
-          "denied",
-          { statusReason: "denied by the user" },
-          "user",
-          via,
-        ),
-        conflict: undefined,
-      };
+      const dropped = await this.trust.drop(tx, row.trustKey);
+      const denied = await this.move(
+        tx,
+        row,
+        "denied",
+        { statusReason: "denied by the user" },
+        "user",
+        via,
+      );
+      await this.untrusted(tx, dropped, "denied", via);
+      return { row: denied, conflict: undefined };
     });
     if (expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
@@ -1010,6 +1096,7 @@ export class ActionsService {
 
   private async failLapsed(id: string): Promise<void> {
     await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (row.status !== "executing" || !this.isPast(row.leaseExpiresAt))
         return;
@@ -1070,6 +1157,7 @@ export class ActionsService {
     await this.db
       .delete(undoCalls)
       .where(lte(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS)));
+    await this.trust.sweep();
     await this.db
       .update(actions)
       .set({ limitParams: {} })
@@ -1725,11 +1813,13 @@ export class ActionsService {
             provenanceDetail: null,
             summary: null,
             recipients: null,
+            trustKey: null,
             error: null,
           })
           .where(inArray(actions.id, batch));
         count = rowCount ?? 0;
       }
+      await this.trust.erase(tx, before);
       // By the action's time, like its details: the call itself can have ended after `before`.
       await tx
         .delete(undoCalls)

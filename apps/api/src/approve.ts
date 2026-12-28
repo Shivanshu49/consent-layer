@@ -1,6 +1,6 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways | tools | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | tools | trust | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
@@ -50,6 +50,10 @@ import {
   toolReviewHash,
   when,
   words,
+  TRUST_APPROVALS,
+  TrustViewSchema,
+  describeTrust,
+  trustHash,
 } from "@consent-layer/core";
 import { reviewLines } from "@consent-layer/core/policy-review";
 import { z } from "zod";
@@ -278,7 +282,7 @@ async function decideAction(
     }[op],
   );
   if (!ok) return 1;
-  await io.call(
+  const reply = await io.call(
     "POST",
     `/actions/${id}/${op}`,
     hash ? { content_hash: hash } : undefined,
@@ -290,6 +294,11 @@ async function decideAction(
       cancel: "Cancelled: it will not run.",
     }[op],
   );
+  const offer = z.object({ trust_offer: Ulid }).safeParse(reply);
+  if (offer.success)
+    io.print(
+      `You always approve such calls. If you do not want to be asked about them, read this: ${consentCommand("trust")} ${offer.data.trust_offer}`,
+    );
   return 0;
 }
 
@@ -478,6 +487,85 @@ async function tools(
     content_hash: r.content_hash,
   });
   io.print("Confirmed: your rules decide on calls of these tools now.");
+  return 0;
+}
+
+const TRUST_PAGE = 100;
+
+/** Kinds of calls that you always approve: the list, one in full, and your confirmation or reset. */
+async function trust(
+  io: Io,
+  id?: string,
+  op?: "confirm" | "reset",
+  after?: string,
+): Promise<Exit> {
+  if (!id) {
+    const rows = z
+      .array(TrustViewSchema)
+      .parse(
+        await io.call(
+          "GET",
+          `/trust?limit=${TRUST_PAGE}${after ? `&after=${after}` : ""}`,
+        ),
+      );
+    if (rows.length === 0)
+      io.print(
+        `Nothing yet. After you approve the same kind of call ${TRUST_APPROVALS} times, it is here.`,
+      );
+    for (const r of rows)
+      io.print(
+        `${r.id}  ${r.confirmed_at ? "does not ask" : "asks"}  ${safe(r.server)}.${safe(r.tool)} for "${safe(r.agent)}" to ${safe(r.targets.join(", "))}  approved ${r.approvals} times`,
+      );
+    if (rows.length > 0)
+      io.print(`Read one with ${consentCommand("trust")} <id>.`);
+    if (rows.length === TRUST_PAGE)
+      io.print(
+        `Showing ${TRUST_PAGE}; there may be more: ${consentCommand("trust")} --after ${rows.at(-1)!.id}`,
+      );
+    return 0;
+  }
+  const r = TrustViewSchema.parse(await io.call("GET", `/trust/${id}`));
+  if (r.id !== id || trustHash(r) !== r.content_hash) {
+    io.print("This does not match its hash: nothing shown, nothing sent.");
+    return 1;
+  }
+  for (const line of describeTrust(r)) io.print(line);
+  if (!op) {
+    io.print("");
+    io.print(
+      r.confirmed_at
+        ? `To be asked again, run ${consentCommand("trust")} ${id} reset.`
+        : `To not be asked, run ${consentCommand("trust")} ${id} confirm.`,
+    );
+    return 0;
+  }
+  if (op === "confirm") {
+    const ok = await typed(
+      io,
+      "confirm",
+      'Type "confirm" to not be asked about exactly these calls; anything else changes nothing: ',
+      "Not confirmed. Nothing was sent.",
+    );
+    if (!ok) return 1;
+    await io.call("POST", `/trust/${id}/confirm`, {
+      content_hash: r.content_hash,
+    });
+    io.print("Confirmed: such calls wait for their undo window, not for you.");
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "reset",
+    'Type "reset" to be asked about these calls again: ',
+    "Not reset. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  const { cancelled, failed } = z
+    .object({ cancelled: z.int(), failed: z.int() })
+    .parse(await io.call("POST", `/trust/${id}/reset`));
+  io.print(
+    `Reset: you are asked again. ${cancelled + failed} waiting call(s) stopped.`,
+  );
   return 0;
 }
 
@@ -738,6 +826,7 @@ const USAGE = [
   `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
   `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
+  `  ${consentCommand("trust")} [<id> [confirm|reset] | --after <id>]`,
   `  ${consentCommand("audit")} [acknowledge]`,
   `  ${consentCommand("export")} <new file>`,
   `  ${consentCommand("erase")} <first day to keep, such as 2026-06-01> | all`,
@@ -807,6 +896,13 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
       return isId(a) && (b === undefined || b === "confirm")
         ? (io) => tools(io, a, b)
         : undefined;
+    case "trust":
+      if (a === undefined) return (io) => trust(io);
+      if (a === "--after")
+        return isId(b) ? (io) => trust(io, undefined, undefined, b) : undefined;
+      return isId(a) && (b === undefined || b === "confirm" || b === "reset")
+        ? (io) => trust(io, a, b)
+        : undefined;
     default:
       return undefined;
   }
@@ -819,10 +915,11 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
 export async function run(argv: string[], io: Io): Promise<Exit> {
   // The last guard: every line and every question goes through forTerminal once more, so no
   // print path can skip it (each field was already made safe, with its own length cap). With
-  // --full, a schema-bounded policy draft or a tool's definition no line is cut: the terminal
+  // --full, a schema-bounded policy draft, a tool's definition or a kind of call no line is cut: the terminal
   // wraps it.
   const max =
-    argv.includes("--full") || argv[0] === "compile" || argv[0] === "tools"
+    argv.includes("--full") ||
+    ["compile", "tools", "trust"].includes(argv[0] ?? "")
       ? Number.POSITIVE_INFINITY
       : LINE_MAX;
   const guarded: Io = {

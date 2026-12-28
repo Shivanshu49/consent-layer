@@ -28,6 +28,7 @@ const INSTALLED_ONLY = new Map<string, Command>([
     "revisions",
     "gateways",
     "tools",
+    "trust",
     "audit",
     "export",
     "erase",

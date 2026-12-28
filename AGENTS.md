@@ -534,6 +534,16 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - A bundled `undo` names a tool that has a bundled manifest too.
 - A new kind of undo (more steps, or a copy of the old state) needs a new version of the spec.
 
+**M7, learned trust:** [plan](docs/design/plans/2026-12-28-m7-trust.md).
+
+- `decide()` takes `trusted` only at the last step, where the risk tier would ask, for risk 2, and it gives DELAY. Every other reason to ask comes before it or is applied after it. Never move it up.
+- A kind of call (core `trustSubject()`) is bound to the agent, the tool's definition, all targets, and every parameter with its value. Only the names in `TEXT` can have another value. Never add a name there that can say who gets it, where it goes or what is done. What nobody can read, or what the preview does not show, has no kind. Neither has a call without a definition (the Claude Code hook), one with two parameters for people, or a header text with a line break (`LINE`). If you teach `trustSubject()` a new kind of target, the display must show it.
+- The API and the gateway each work out the key (`trustKey()`), and the gateway compares it again before it runs a staged call. A reset must stop calls that wait already.
+- Only approvals of a confirmed gateway count, only those that were asked because of the risk tier, and never those of a revert.
+- `confirm_trust` is the eighth loosening operation, bound to `trustHash()`. A reset only tightens.
+- Whatever ends a trust (deny, cancel, reset) takes the kill switch row `for update` first (`lockTrust()`), so no timer, claim or withdrawal runs beside it. It locks more actions after the audit log, which nothing else does. So whatever locks a `staged` or `executing` action and then writes to the audit log takes that row `for share` first.
+- A restore of a backup deletes the table `trust` (docs/up.md): the user can have ended some of it since.
+
 **M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
 
 - A tool call is never sent twice. A call without an answer is `failed`, and the agent is told that it may have run. Every error counts as "may have run", except the ones in `neverRan()`.

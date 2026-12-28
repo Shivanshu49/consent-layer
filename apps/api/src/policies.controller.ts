@@ -1,4 +1,5 @@
 import {
+  type EffectivePolicies,
   type OwnManifests,
   ReviewedContentSchema,
   RevisionUploadSchema,
@@ -28,6 +29,7 @@ import {
 } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
 import { PolicyCompiler } from "./policy-compiler.js";
+import { TrustService } from "./trust.service.js";
 
 export const Page = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -39,9 +41,12 @@ const Pending = Page.extend({ status: z.literal("pending") });
  * An older gateway refuses a whole reply that has your manifests, and would have no rules at all.
  * It does not need them: the API decides each call with them.
  */
-const forGateway = (req: ScopedRequest, reply: OwnManifests): object =>
+const forGateway = (
+  req: ScopedRequest,
+  reply: OwnManifests & Partial<Pick<EffectivePolicies, "trusted">>,
+): object =>
   req.consentOlder
-    ? { ...reply, manifests: undefined, aliases: undefined }
+    ? { ...reply, manifests: undefined, aliases: undefined, trusted: undefined }
     : reply;
 
 /**
@@ -54,6 +59,7 @@ export class PoliciesController {
     private readonly policies: PoliciesService,
     private readonly actions: ActionsService,
     private readonly compiler: PolicyCompiler,
+    private readonly trust: TrustService,
   ) {}
 
   @Post("policies/compile")
@@ -77,7 +83,10 @@ export class PoliciesController {
   @Scopes("gateway", "approver")
   @Effect("none")
   async effective(@Req() req: ScopedRequest) {
-    return forGateway(req, await this.policies.effective());
+    return forGateway(req, {
+      ...(await this.policies.effective()),
+      trusted: await this.trust.keys(),
+    });
   }
 
   @Get("policies/revisions")

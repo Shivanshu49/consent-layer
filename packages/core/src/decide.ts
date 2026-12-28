@@ -91,6 +91,11 @@ export interface DecisionContext {
    * protectedChecks()), e.g. before taking a lock. Absent: decide() runs them itself.
    */
   checks?: ProtectedChecks;
+  /**
+   * You confirmed that this kind of call needs no question (core trustKey), and why, such as "you
+   * approved this 7 times". It turns only the ASK of risk 2 into DELAY.
+   */
+  trusted?: string;
 }
 
 const READ_FROM =
@@ -144,7 +149,8 @@ export const checksFor = (
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
  * 4c. a value a rule could not read, or params too large for the trusted displays to show in
  *     full (REVIEW_LIMITS) -> ASK (needs_review): never ALLOW, never a silent DENY.
- * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never rejects.
+ * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 5b. risk 2, not untrusted, and you confirmed this kind of
+ *     call (`trusted`): DELAY. 6. any error -> ASK (fail closed). Never rejects.
  * Rules 1b and 1c run in a worker under CHECK_BUDGET_MS: past it, a read still in rule 1b is
  * denied and anything else asked about ("check took too long"). The event loop never waits on them.
  */
@@ -191,6 +197,7 @@ function evaluate(
     limits = [],
     history = [],
     now = Date.now(),
+    trusted,
   }: DecisionContext,
   { path: hit, command }: ProtectedChecks,
 ): Decision {
@@ -328,6 +335,14 @@ function evaluate(
       reason: `${text.charAt(0).toUpperCase()}${text.slice(1)}.`,
     };
   }
+
+  // Untrusted content never gets here with risk 2. It is said again, because this loosens.
+  if (trusted && risk === 2 && provenance !== "untrusted_content")
+    return {
+      decision: "DELAY",
+      rule_id: "trust",
+      reason: `Runs after an undo window: ${trusted}.`,
+    };
 
   const [decision, reason] = TIERS[risk];
   return {

@@ -233,8 +233,28 @@ export const EffectivePoliciesSchema = z.strictObject({
   pending_revisions: z.array(Ulid),
   /** Only those that you confirmed. */
   ...OwnManifestsShape,
+  /** trustKey() of each kind of call that you confirmed needs no question. */
+  trusted: z.array(z.string().regex(/^[\w-]{43}$/)).default([]),
 });
 export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
+
+/** `GET /trust`: a kind of call that you can stop to ask about, or did. */
+export const TrustViewSchema = z.strictObject({
+  id: Ulid,
+  agent: z.string(),
+  server: z.string(),
+  tool: z.string(),
+  tool_hash: z.string(),
+  targets: z.array(z.string()),
+  parameters: z.array(z.string()),
+  /** How often you approved one in TRUST_WINDOW_DAYS. */
+  approvals: z.int(),
+  approved_at: Instant,
+  confirmed_at: Instant.nullable(),
+  /** trustHash(): what a confirmation names. */
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type TrustView = z.infer<typeof TrustViewSchema>;
 
 /** Approver scope: name exactly the content reviewed. */
 export const ReviewedContentSchema = z.strictObject({

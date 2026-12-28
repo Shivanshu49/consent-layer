@@ -149,7 +149,7 @@ consent-layer/
 - **Done when:** ~500 GitHub stars, 50 real installs
 
 ### Phase 3: Learned trust + Python + adapters (Months 3–4)
-- [ ] Trust v1: approval counters. You confirm each promotion, which changes ASK to DELAY for risk 2 only.
+- [x] Trust v1: approval counters. You confirm each promotion, which changes ASK to DELAY for risk 2 only.
 - [ ] Trust v2: preference model that asks only when uncertain
 - [ ] Python SDK
 - [ ] TypeScript SDK

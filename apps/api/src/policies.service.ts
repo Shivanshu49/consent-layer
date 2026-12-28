@@ -98,8 +98,8 @@ export class PoliciesService {
     return Boolean(row?.confirmedAt);
   }
 
-  async isConfirmedGateway(id: string): Promise<boolean> {
-    const [row] = await this.db
+  async isConfirmedGateway(id: string, db: Reader = this.db): Promise<boolean> {
+    const [row] = await db
       .select({ confirmedAt: gateways.confirmedAt })
       .from(gateways)
       .where(eq(gateways.id, id));
@@ -119,7 +119,9 @@ export class PoliciesService {
   }
 
   /** The rules in force: the latest confirmed revision, tightened by every pending one. */
-  async effective(db: Reader = this.db): Promise<EffectivePolicies> {
+  async effective(
+    db: Reader = this.db,
+  ): Promise<Omit<EffectivePolicies, "trusted">> {
     const confirmed = await this.latest(db, "confirmed");
     const pending = await this.pendingRevisions(db);
     return {

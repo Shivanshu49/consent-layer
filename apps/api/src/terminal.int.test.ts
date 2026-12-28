@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { TRUST_APPROVALS } from "@consent-layer/core";
 import {
   afterAll,
   afterEach,
@@ -131,6 +132,45 @@ describe("consent:approve in a terminal", () => {
     cli.end("approve\napprove\n");
     expect(await cli.code, cli.said()).not.toBe(0);
     expect(await statusOf(id)).toBe("pending_approval");
+  });
+});
+
+describe("consent:trust in a terminal", () => {
+  it("confirms and resets on the typed word only", async () => {
+    await t.rules({ policies: [], limits: [] });
+    const { tool_hash } = await t.define();
+    const send = (subject: string) =>
+      t.proposeRaw({ tool_hash, params: { to: "bob@example.com", subject } });
+    let id = "";
+    for (let i = 0; i < TRUST_APPROVALS; i += 1) {
+      const reply = await t.approve((await send(`Report ${i}`)).id);
+      id = (reply.body as { trust_offer?: string }).trust_offer ?? "";
+    }
+    const answer = async (op: string, typed: string, terminal = true) => {
+      const cli = start(APPROVE, ["trust", id, op], terminal);
+      if (terminal) await cli.sees(`"${op}"`);
+      if (terminal) cli.type(typed);
+      else cli.end(typed);
+      return cli.code;
+    };
+    const asks = async (typed: string) =>
+      (await send(`After ${typed}`)).decision === "ASK";
+    for (const [typed, code] of [
+      ["yes\n", 1],
+      ["\x03", 130],
+      ["\x04", 130],
+    ] as const) {
+      expect(await answer("confirm", typed)).toBe(code);
+      expect(await asks(typed)).toBe(true);
+    }
+    expect(await answer("confirm", "confirm\n", false)).not.toBe(0);
+    expect(await asks("piped input")).toBe(true);
+    expect(await answer("confirm", "confirm\n")).toBe(0);
+    expect(await asks("confirm")).toBe(false);
+    expect(await answer("reset", "\x03")).toBe(130);
+    expect(await asks("Ctrl-C at reset")).toBe(false);
+    expect(await answer("reset", "reset\n")).toBe(0);
+    expect(await asks("reset")).toBe(true);
   });
 });
 
