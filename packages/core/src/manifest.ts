@@ -206,16 +206,35 @@ export function inferRisk(toolName: string): Risk {
   return readOnly ? 0 : 2;
 }
 
+/**
+ * The action of a tool that no manifest names: `<server>.<tool>`, which a policy can match. Many
+ * servers have names with capitals or a slash (`getPage`), and an action has neither.
+ */
+export function actionId(server: string, tool: string): string {
+  const id = `${server}.${tool}`;
+  if (ManifestSchema.shape.action.safeParse(id).success) return id;
+  const part = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^[^a-z]+/, "");
+  // Two tools can get the same action (`getPage`, `get_page`): a rule for it then counts for both.
+  return `${part(server).slice(0, 60) || "server"}.${tokenize(tool).map(part).filter(Boolean).join("_").slice(0, 60) || "tool"}`;
+}
+
 function inferManifest(server: string, tool: string): Manifest {
   // A server named for a shell ("terminal", "shell") runs commands whatever its tools are called.
   const risk = runsCommands(server) ? 3 : inferRisk(tool);
   return {
-    action: `${server}.${tool}`,
+    action: actionId(server, tool),
     risk,
     reversible: false,
     external: true,
     affects: ["data"],
-    description: `No manifest for ${server}.${tool}; risk ${risk} inferred from its name.`,
+    description:
+      `No manifest for ${server}.${tool}; risk ${risk} inferred from its name.`.slice(
+        -500,
+      ),
   };
 }
 

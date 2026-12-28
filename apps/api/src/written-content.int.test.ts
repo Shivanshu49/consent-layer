@@ -12,6 +12,7 @@ beforeAll(async () => {
 afterAll(() => t.close());
 beforeEach(async () => {
   await t.reset();
+  await t.rules({ policies: [], limits: [], manifests: [WRITE] });
   const { rows } = await t.sql.query<{ seq: string | null }>(
     "select max(seq) as seq from audit_events",
   );

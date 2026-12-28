@@ -7,6 +7,7 @@ import {
   IDEMPOTENCY_META_KEY,
   type Limit,
   type Manifest,
+  type OwnManifests,
   type OfflineAction,
   type Policy,
   type ProposeRequest,
@@ -34,6 +35,8 @@ import {
   canonicalJson,
   resolveManifest,
   storable,
+  manifestOf,
+  settleManifest,
   toolHash,
   toolMessage,
 } from "@consent-layer/core";
@@ -136,10 +139,9 @@ export interface GatewayOptions {
   proposals?: ProposalStore;
   /** Which tool definitions the user knows, for when the API is down. Default: in memory. */
   toolPins?: ToolPins;
-  manifests?: ReadonlyMap<string, Manifest>;
-  /** Which of `manifests` are ours, not the user's: a server may raise the risk of these. */
-  bundled?: ReadonlySet<string>;
-  aliases?: Readonly<Record<string, string>>;
+  /** The user's own manifests, uploaded with the rules. Absent: this gateway has none to name. */
+  manifests?: OwnManifests["manifests"];
+  aliases?: OwnManifests["aliases"];
   kill_switch?: boolean;
   /**
    * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
@@ -313,9 +315,8 @@ export async function startGateway({
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
   toolPins,
-  manifests = new Map(),
-  bundled = new Set(),
-  aliases = {},
+  manifests,
+  aliases,
   kill_switch = false,
   policies: initialPolicies = [],
   limits: initialLimits = [],
@@ -338,16 +339,26 @@ export async function startGateway({
 }: GatewayOptions): Promise<Gateway> {
   const contentKey = derivedKey(secret, CONTENT_KEY);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
-  // A typo here would silently drop a local manifest, which may have declared a higher risk.
-  for (const [from, to] of Object.entries(aliases)) {
-    if (!manifests.has(to))
-      throw new Error(`Alias "${from}" -> "${to}": no local manifest "${to}"`);
-  }
-
+  const own: OwnManifests = {
+    ...(manifests ? { manifests } : {}),
+    ...(aliases ? { aliases } : {}),
+  };
   const pins = toolPins ?? (await openToolPins());
   const tools = new Map<string, ProxiedTool>();
   /** Counts the lists read from each server: an API answer about an older one is ignored. */
   const lists = new Map<string, number>();
+  /** What counts for a call here, as the API works it out (core settleManifest). */
+  const counted = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    confirmed: OwnManifests = {},
+  ) =>
+    settleManifest(
+      { ...proxied.tool, server: proxied.server },
+      manifestForCall(proxied, params),
+      confirmed,
+      params,
+    );
   const toolsOf = (server: string) =>
     [...tools.values()].filter((t) => t.server === server);
 
@@ -359,7 +370,6 @@ export async function startGateway({
     let refused = 0;
     for (const tool of listed) {
       const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
-      const key = `${name}.${tool.name}`;
       let definition: ToolDefinition;
       let hash: string;
       try {
@@ -386,16 +396,7 @@ export async function startGateway({
         });
         continue;
       }
-      const { manifest, source } = resolveManifest(
-        {
-          server: name,
-          name: tool.name,
-          annotations: tool.annotations,
-          _meta: tool._meta,
-        },
-        manifests.get(aliases[key] ?? key),
-        bundled.has(aliases[key] ?? key),
-      );
+      const { manifest, source } = manifestOf({ ...tool, server: name }, own);
       now.set(exposed, {
         server: name,
         client,
@@ -544,6 +545,7 @@ export async function startGateway({
       gateway_id: gatewayId,
       policies: [...policies],
       limits: [...limits],
+      ...own,
     });
     effective = await api.effectivePolicies();
     log({
@@ -955,8 +957,7 @@ export async function startGateway({
       );
     if (!rules) return forged("the confirmed rules could not be read");
     const proposed = {
-      manifest: manifestForCall(proxied, claimed.params),
-      manifest_source: proxied.source,
+      ...counted(proxied, claimed.params, rules),
       params: claimed.params,
       provenance: record.provenance,
       ...(record.provenance_detail
@@ -1004,7 +1005,7 @@ export async function startGateway({
       if (local.decision !== "DELAY")
         return forged("no confirmed delay policy lets it run without approval");
       const undoMs =
-        (proxied.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+        (proposed.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
         return forged("its undo window has not ended");
     } else if (claimed.via !== "approval") {
@@ -1470,10 +1471,11 @@ export async function startGateway({
     /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
     const decideOffline = async (): Promise<CallToolResult> => {
       const id = ulid();
+      const counts = counted(proxied, params, effective);
+      const { manifest } = counts;
       const local = await decide(
         {
-          manifest,
-          manifest_source: source,
+          ...counts,
           params,
           provenance: origin.provenance,
           ...(origin.detail ? { provenance_detail: origin.detail } : {}),
@@ -1488,7 +1490,9 @@ export async function startGateway({
       );
       // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
       const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
-        matchesAction(l.action, manifest.action),
+        [manifest.action, counts.also_named ?? ""].some((name) =>
+          matchesAction(l.action, name),
+        ),
       );
       const read =
         local.decision === "ALLOW" && manifest.risk === 0 && !limited;
@@ -1507,6 +1511,7 @@ export async function startGateway({
         error?: string,
       ): OfflineAction => ({
         ...base(id),
+        action: manifest.action,
         risk: manifest.risk,
         ...(origin.detail
           ? { provenance_detail: origin.detail.slice(0, 1000) }

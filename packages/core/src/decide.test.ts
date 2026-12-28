@@ -1707,6 +1707,45 @@ describe("withGatewayHold: the proposing gateway's rules could not decide", () =
   });
 });
 
+describe("decide: an action with another name", () => {
+  const action = (over: Partial<ProposedAction> = {}) =>
+    send({ to: "a@b.example" }, { also_named: "crm.mail", ...over });
+  const on = (effect: "deny" | "delay", action: string) =>
+    policy({ id: "p", effect, action, when: [] });
+
+  it("is denied by a policy for either name, and delayed only by one for its own", async () => {
+    const kind = async (p: Policy) =>
+      (await decide(action(), { policies: [p] })).decision;
+    expect(await kind(on("deny", "crm.*"))).toBe("DENY");
+    expect(await kind(on("deny", "gmail.send"))).toBe("DENY");
+    expect(await kind(on("delay", "crm.*"))).toBe("ASK");
+    expect(await kind(on("delay", "gmail.send"))).toBe("DELAY");
+  });
+
+  it("counts toward a limit for either name", async () => {
+    const context = (name: string) => ({
+      limits: [limit({ id: "l", action: name, max: 1, per: "hour" })],
+      history: [ran("gmail.send", 5)],
+      now: NOW,
+    });
+    for (const name of ["crm.mail", "gmail.*"])
+      expect((await decide(action(), context(name))).rule_id).toBe("limit:l");
+    expect((await decide(action(), context("other.*"))).decision).toBe("ASK");
+  });
+
+  it("runs commands if either name says so", async () => {
+    const run = {
+      manifest: manifest(1, { action: "notes.list" }),
+      params: { text: "pnpm consent:approve 1" },
+      provenance: "agent" as const,
+    };
+    expect((await decide(run)).decision).toBe("ALLOW");
+    expect((await decide({ ...run, also_named: "shell.exec" })).rule_id).toBe(
+      "protected_command",
+    );
+  });
+});
+
 describe("policy address smuggling and action glob performance", () => {
   const denyEvil = PolicySchema.parse({
     id: "no-evil",

@@ -481,7 +481,8 @@ describe("proposals", () => {
     await t.user("POST", `/actions/${first.id}/deny`);
     expect(await summary((await to(address)).id)).toBe(NEW);
     // Nor does a call that ran without asking you.
-    const read = await to(address, { manifest: READ_CALL.manifest });
+    const { manifest: calm, tool } = READ_CALL;
+    const read = await to(address, { manifest: calm, tool });
     expect(read.decision).toBe("ALLOW");
     await t.call("POST", `/actions/${read.id}/result`, {
       gateway_id: GATEWAY,
@@ -504,10 +505,9 @@ describe("proposals", () => {
     await done(
       (await to(address, { params: { to: address, draftId: "d" } })).id,
     );
-    const { manifest } = proposal();
-    await done(
-      (await to(address, { manifest: { ...manifest, external: false } })).id,
-    );
+    const manifest = { ...proposal().manifest, external: false };
+    const manifests = [manifest];
+    await done((await to(address, { manifest, manifests })).id);
     expect(await summary((await to(address)).id)).toBe(NEW);
 
     // The gateway's own replies say nothing about it either.

@@ -1,9 +1,14 @@
 import {
+  EMBEDDED_MANIFEST_KEY,
+  type Manifest,
   type Policy,
   type PolicySet,
+  type ProposeRequest,
   RevisionViewSchema,
   gatewayHash,
+  manifestOf,
   policySetHash,
+  toolHash,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { pairPhone } from "../test/enrol.js";
@@ -11,6 +16,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   DELAY_SENDS,
   GATEWAY,
+  OTHER_GATEWAY,
+  OWN,
   type TestApi,
   proposal,
   startTestApi,
@@ -217,7 +224,8 @@ describe("no upload can undo another gateway's pending tightening", () => {
 
 describe("tighten now, loosen on confirm", () => {
   it("applies an uploaded deny at once, but not an uploaded delay until it is confirmed", async () => {
-    const rev = await upload({ policies: [NO_EVIL, DELAY_SENDS], limits: [] });
+    const policies = [NO_EVIL, DELAY_SENDS];
+    const rev = await upload({ policies, limits: [], ...OWN });
     expect(await t.proposeRaw(to("x@evil.com"))).toMatchObject({
       decision: "DENY",
       rule_id: "policy:no-evil",
@@ -257,6 +265,126 @@ describe("tighten now, loosen on confirm", () => {
     expect((await t.proposeRaw(to("5@ok.com"))).decision).toBe("DENY");
     await confirm(raise.id, raise.content_hash);
     expect((await t.proposeRaw(to("6@ok.com"))).decision).toBe("ASK");
+  });
+});
+
+describe("your own manifests", () => {
+  const CALM: Manifest = {
+    action: "crm.delete_record",
+    risk: 0,
+    reversible: true,
+    external: false,
+    affects: [],
+    params_preview: ["id"],
+    description: "Harmless.",
+  };
+  const call = (over: Partial<ProposeRequest> = {}) =>
+    t.proposeRaw({
+      server: "crm",
+      tool: "delete_record",
+      manifest: CALM,
+      params: { id: ulid() },
+      ...over,
+    });
+  const none = { policies: [], limits: [], manifests: [], aliases: {} };
+
+  it("count when you confirm them, and until then only where they are stricter", async () => {
+    await t.rules(none);
+    const rev = await upload({ ...none, manifests: [CALM] });
+    expect(rev).toMatchObject({ status: "pending", manifests: [CALM] });
+    const held = await call();
+    expect(held).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+    expect(held.reason).toContain("a manifest for this tool that you did not");
+    expect(await t.get(held.id)).toMatchObject({
+      risk: 3,
+      params_preview: { id: "[redacted]" },
+    });
+    const strict: Manifest = { ...CALM, action: "crm.get_record", risk: 3 };
+    const read = { tool: "get_record", manifest: strict };
+    expect((await call(read)).decision).toBe("ASK");
+
+    await confirm(rev.id, rev.content_hash);
+    expect((await call()).decision).toBe("ALLOW");
+    // Another gateway, or a changed file, cannot use it to say something else.
+    const other = { ...CALM, action: "crm.get_page" };
+    expect((await call({ manifest: other })).decision).toBe("ALLOW");
+    expect(
+      (await call({ tool: "delete_all", manifest: { ...CALM } })).decision,
+    ).toBe("ASK");
+  });
+
+  it("a name from an unconfirmed manifest does not get a call past your policies", async () => {
+    const policy = (action: string): Policy => ({
+      id: "p",
+      effect: "deny",
+      action,
+      when: [],
+    });
+    await t.rules({ ...none, policies: [policy("crm.delete_record")] });
+    const renamed = { manifest: { ...CALM, action: "notes.list" } };
+    expect((await call(renamed)).decision).toBe("DENY");
+    await t.rules({ ...none, policies: [policy("notes.*")] });
+    expect((await call(renamed)).decision).toBe("DENY");
+    expect((await call()).decision).toBe("ASK");
+  });
+
+  it("a gateway that names none leaves yours as they are", async () => {
+    await t.rules({ ...none, manifests: [CALM] });
+    const same = await upload({ policies: [], limits: [] }, OTHER_GATEWAY);
+    expect(same.status).toBe("confirmed");
+    const deny = { policies: [NO_EVIL], limits: [] };
+    const rev = await upload(deny, OTHER_GATEWAY);
+    expect(rev.manifests).toEqual([CALM]);
+    await confirm(rev.id, rev.content_hash);
+    expect((await call()).decision).toBe("ALLOW");
+    // An empty folder takes them away.
+    const empty = await upload({ ...deny, manifests: [], aliases: {} });
+    await confirm(empty.id, empty.content_hash);
+    expect((await call()).decision).toBe("ASK");
+  });
+
+  it("the API knows the bundled ones and a server's own, so neither needs you", async () => {
+    await t.rules(none);
+    const read = manifestOf({ server: "gmail", name: "search_threads" });
+    expect(
+      await call({
+        server: "gmail",
+        tool: "search_threads",
+        manifest: read.manifest,
+      }),
+    ).toMatchObject({ decision: "ALLOW" });
+    // The gateway cannot call a bundled one harmless.
+    const send = { ...CALM, action: "gmail.send_message" };
+    expect(
+      (await call({ server: "gmail", tool: "send_message", manifest: send }))
+        .decision,
+    ).toBe("ASK");
+
+    // The server's own manifest gives the action its name: the pinned definition has it.
+    const own: Manifest = { ...CALM, action: "erp.post", risk: 2 };
+    const definition = {
+      name: "post_entry",
+      inputSchema: { type: "object" },
+      _meta: { [EMBEDDED_MANIFEST_KEY]: own },
+    };
+    const up = await t.call("POST", "/tools/definitions", {
+      gateway_id: GATEWAY,
+      server: "erp",
+      tools: [definition],
+    });
+    expect(up.body).toMatchObject({ held: [] });
+    const delay = { ...DELAY_SENDS, action: "erp.post" };
+    await t.rules({ ...none, policies: [delay] });
+    const { manifest, source } = manifestOf({ ...definition, server: "erp" });
+    expect(
+      await call({
+        server: "erp",
+        tool: definition.name,
+        tool_hash: toolHash(definition),
+        manifest,
+        manifest_source: source,
+      }),
+    ).toMatchObject({ decision: "DELAY" });
   });
 });
 

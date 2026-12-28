@@ -6,7 +6,6 @@ import { parseArgs } from "node:util";
 import {
   DEFAULT_UNDO_WINDOW_SEC,
   EffectivePoliciesSchema,
-  ManifestSchema,
   OfflineActionSchema,
   ProposeRequestSchema,
   Ulid,
@@ -20,10 +19,11 @@ import {
   derivedKey,
   redactParams,
   manifestForCall,
-  resolveManifest,
-  tokenize,
+  manifestOf,
+  settleManifest,
   type OfflineAction,
   type ProposeRequest,
+  type OwnManifests,
   type ProposeResponse,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
@@ -36,7 +36,7 @@ import {
 } from "./api-client.js";
 import {
   assertNoApproverSecret,
-  loadAllManifests,
+  loadOwnManifests,
   loadConfig,
   protectedPathsFor,
   type Config,
@@ -134,23 +134,8 @@ async function proposal(
     throw new Error("Invalid MCP tool");
   const server = mcp?.[1] ?? "claude";
   const tool = mcp?.[2] ?? event.tool_name;
-  const raw = server + "." + tool;
-  const action = ManifestSchema.shape.action.safeParse(raw).success
-    ? raw
-    : server.toLowerCase().replace(/[^a-z0-9_-]/g, "_") +
-      "." +
-      tokenize(tool).join("_");
-  const { manifests } = await loadAllManifests(config.manifests_dir);
-  const alias = config.aliases[raw] ?? config.aliases[action];
-  const local = manifests.get(alias ?? action);
-  if (alias && !local) throw new Error("Unknown tool alias");
-  const resolved = resolveManifest({ server, name: tool }, local);
-  const manifest =
-    local ??
-    ManifestSchema.parse({
-      ...manifestForCall(resolved, event.tool_input),
-      action,
-    });
+  const own = await loadOwnManifests(config);
+  const resolved = manifestOf({ server, name: tool }, own);
   if (Object.hasOwn(event.tool_input, "_consent_cwd"))
     throw new Error("Reserved parameter");
   return ProposeRequestSchema.parse({
@@ -160,7 +145,7 @@ async function proposal(
     agent: "claude-code",
     server,
     tool,
-    manifest,
+    manifest: manifestForCall(resolved, event.tool_input),
     manifest_source: resolved.source,
     params: { ...event.tool_input, _consent_cwd: event.cwd },
     provenance: tainted ? "untrusted_content" : "agent",
@@ -233,6 +218,17 @@ async function finish(
   state.forget(runKey);
 }
 
+/** What counts for this call, as the API works it out. */
+const settle = (req: ProposeRequest, confirmed: OwnManifests = {}) => ({
+  ...req,
+  ...settleManifest(
+    { server: req.server, name: req.tool },
+    req.manifest,
+    confirmed,
+    req.params,
+  ),
+});
+
 async function offline(
   req: ProposeRequest,
   config: Config,
@@ -241,7 +237,9 @@ async function offline(
   contentKey: Buffer,
 ) {
   const cached = state.get("rules", EffectivePoliciesSchema);
-  const verdict = await decide(req, {
+  const settled = settle(req, cached);
+  const { manifest } = settled;
+  const verdict = await decide(settled, {
     kill_switch: req.kill_switch || state.get("kill", z.boolean()),
     protected_paths: req.protected_paths,
     policies: [...config.policies, ...(cached?.policies ?? [])].filter(
@@ -249,22 +247,24 @@ async function offline(
     ),
   });
   const limited = [...config.limits, ...(cached?.limits ?? [])].some((l) =>
-    matchesAction(l.action, req.manifest.action),
+    [manifest.action, settled.also_named ?? ""].some((name) =>
+      matchesAction(l.action, name),
+    ),
   );
   const allowed =
-    verdict.decision === "ALLOW" && req.manifest.risk === 0 && !limited;
+    verdict.decision === "ALLOW" && manifest.risk === 0 && !limited;
   const now = new Date().toISOString();
   const event: OfflineAction = {
     id: req.id,
     agent: req.agent,
     server: req.server,
     tool: req.tool,
-    action: req.manifest.action,
-    risk: req.manifest.risk,
+    action: manifest.action,
+    risk: manifest.risk,
     provenance: req.provenance,
     created_at: now,
     finished_at: now,
-    params_preview: redactParams(req.params, req.manifest, {
+    params_preview: redactParams(req.params, manifest, {
       key: contentKey,
       denied: !allowed,
     }),
@@ -296,6 +296,7 @@ async function before(call: HookCall, config: Config, runKey: string) {
       gateway_id: state.gatewayId,
       policies: config.policies,
       limits: config.limits,
+      ...(await loadOwnManifests(config)),
     });
     state.set("rules", await api.effectivePolicies());
   } catch (error) {
@@ -371,7 +372,9 @@ async function claimHeld(
         via,
         earliest: delay
           ? Date.now() +
-            (req.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000
+            (settle(req, state.get("rules", EffectivePoliciesSchema)).manifest
+              .undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) *
+              1000
           : 0,
       },
       Date.now() + 8 * DAY,
@@ -427,8 +430,9 @@ async function claimHeld(
     if (canonicalJson(latest.manifest) !== canonicalJson(req.manifest))
       throw new Error("Manifest changed");
     const fresh = await api.effectivePolicies();
-    const checks = await checksFor(latest, latest.protected_paths);
-    const check = await decide(latest, {
+    const settled = settle(latest, fresh);
+    const checks = await checksFor(settled, latest.protected_paths);
+    const check = await decide(settled, {
       checks,
       policies: [
         ...fresh.policies,

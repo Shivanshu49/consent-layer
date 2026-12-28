@@ -7,6 +7,7 @@ import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import {
   DELAY_SENDS,
   GATEWAY,
+  OWN,
   type TestApi,
   startTestApi,
 } from "../test/harness.js";
@@ -136,6 +137,7 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
     (
       await t.call("POST", "/policies/revisions", {
         gateway_id: GATEWAY,
+        ...OWN,
         policies,
         limits,
       })

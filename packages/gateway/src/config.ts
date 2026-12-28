@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import {
   GatewayConfigSchema as ConfigSchema,
   HookConfigSchema,
-  type Manifest,
+  type OwnManifests,
+  BUNDLED_MANIFESTS,
   type PolicySet,
   type ProtectedPaths,
   CREDENTIAL_FILES,
@@ -48,22 +49,24 @@ export const CLI_FILES = [
   .concat("packages/cli/dist/consent-layer.mjs")
   .map((f) => fileURLToPath(new URL(`../../../${f}`, import.meta.url)));
 
-/** Manifests shipped with the gateway for servers named `filesystem`, `github`, `gmail` and `slack`. */
-export const DEFAULT_MANIFESTS_DIR = fileURLToPath(
-  new URL("../manifests/", import.meta.url),
-);
-
-/** The bundled defaults, overridden action by action by the user's own manifests. */
-export async function loadAllManifests(userDir?: string): Promise<{
-  manifests: Map<string, Manifest>;
-  /** The actions that still have the bundled manifest. A server may raise the risk of these. */
-  bundled: Set<string>;
-}> {
-  const defaults = await loadManifests(DEFAULT_MANIFESTS_DIR);
-  const own = userDir ? await loadManifests(userDir) : new Map<string, never>();
+/**
+ * The user's own manifests and aliases, as they are uploaded with the rules. Absent if the config
+ * names none: then the gateway has nothing to say about the ones that another gateway uploaded.
+ */
+export async function loadOwnManifests({
+  manifests_dir,
+  aliases,
+}: Pick<Config, "manifests_dir" | "aliases">): Promise<OwnManifests> {
+  const manifests = manifests_dir
+    ? [...(await loadManifests(manifests_dir)).values()]
+    : undefined;
+  // A typo here would silently drop a manifest that may have declared a higher risk.
+  for (const [from, to] of Object.entries(aliases))
+    if (!BUNDLED_MANIFESTS.has(to) && !manifests?.some((m) => m.action === to))
+      throw new Error(`Alias "${from}" -> "${to}": no manifest "${to}"`);
   return {
-    manifests: new Map([...defaults, ...own]),
-    bundled: new Set([...defaults.keys()].filter((a) => !own.has(a))),
+    ...(manifests ? { manifests } : {}),
+    ...(manifests || Object.keys(aliases).length > 0 ? { aliases } : {}),
   };
 }
 

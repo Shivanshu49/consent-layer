@@ -95,7 +95,6 @@ beforeEach(() => {
   file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "gateway.mjs"), "gateway");
   file(join(assets, "protected-checks.mjs"), "checks");
-  file(join(assets, "manifests", "test.json"), "{}");
   [claude, cursor, project] = mcpClientFiles(env, home, cwd).map(
     (f) => f.path,
   ) as [string, string, string];
@@ -171,7 +170,6 @@ it("installs isolated gateways, keeps settings, copies rules and moves credentia
     expect(read(join(dirname(gateway!), "protected-checks.mjs"))).toBe(
       "checks",
     );
-    expect(read(join(dirname(config!), "manifests/test.json"))).toBe("{}");
     expect(read(config!)).not.toContain("private test value");
     const parsed = await loadConfig(config!, env);
     expect(parsed.servers.map((s) => s.name)).toEqual([name]);

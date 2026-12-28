@@ -2,12 +2,30 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { policyMessage } from "./policy-review.js";
 import { canonicalJson } from "./canonical-json.js";
+import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, type Policy, PolicySchema } from "./policy.js";
 
 const uniqueIds = <T extends { id: string }>(items: T[]) =>
   new Set(items.map((item) => item.id)).size === items.length;
 
-/** A revision's content: the user's deny/delay policies and blast-radius limits. */
+const ToolName = z.string().min(1).max(400);
+/** Your own manifests and aliases. Both are absent for a gateway without `manifests_dir`. */
+export const OwnManifestsShape = {
+  manifests: z
+    .array(ManifestSchema)
+    .max(1000)
+    .refine(
+      (items) => new Set(items.map((m) => m.action)).size === items.length,
+      "a manifest's action must be unique",
+    )
+    .optional(),
+  aliases: z
+    .record(ToolName, ManifestSchema.shape.action)
+    .refine((names) => Object.keys(names).length <= 1000, "too many aliases")
+    .optional(),
+};
+
+/** A revision's content: the user's deny/delay policies, limits and manifests. */
 export const PolicySetSchema = z.strictObject({
   policies: z
     .array(PolicySchema)
@@ -17,8 +35,11 @@ export const PolicySetSchema = z.strictObject({
     .array(LimitSchema)
     .max(1000)
     .refine(uniqueIds, "limit ids must be unique"),
+  ...OwnManifestsShape,
 });
 export type PolicySet = z.infer<typeof PolicySetSchema>;
+/** Your own manifests, and the tools that they stand for under another name. */
+export type OwnManifests = Pick<PolicySet, "manifests" | "aliases">;
 
 export const EMPTY_POLICY_SET: PolicySet = { policies: [], limits: [] };
 
@@ -41,6 +62,9 @@ const isDelay = (p: Policy) => p.effect === "delay";
  * So adding a deny or a limit, lowering a limit or dropping a delay works immediately; removing a
  * deny or a limit, raising a limit or adding a delay waits for the approver. No upload can undo
  * another's tightening. With nothing confirmed yet, pending revisions count as stricter-only.
+ *
+ * Manifests are only the confirmed ones. What a gateway's own files say beyond them comes with
+ * each call, and counts where it is stricter (settleManifest).
  */
 export function effectivePolicySet(
   confirmed: PolicySet | undefined,
@@ -48,6 +72,7 @@ export function effectivePolicySet(
 ): PolicySet {
   const base = confirmed ?? EMPTY_POLICY_SET;
   if (pending.length === 0) return base;
+  const { manifests, aliases } = base;
   const keptBy = pending.map(
     (set) => new Set(set.policies.filter(isDelay).map(key)),
   );
@@ -60,6 +85,8 @@ export function effectivePolicySet(
       ),
     ]),
     limits: unique([...base.limits, ...pending.flatMap((set) => set.limits)]),
+    ...(manifests ? { manifests } : {}),
+    ...(aliases ? { aliases } : {}),
   };
 }
 

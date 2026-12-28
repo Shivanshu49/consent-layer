@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
-  cpSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -348,9 +347,6 @@ export function stage(
       join(assets, "protected-checks.mjs"),
       join(temp, "dist/protected-checks.mjs"),
     );
-    cpSync(join(assets, "manifests"), join(temp, "manifests"), {
-      recursive: true,
-    });
     write(join(temp, "original"), before.bytes);
     write(
       join(temp, "receipt.json"),

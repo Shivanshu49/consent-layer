@@ -7,7 +7,7 @@ import { loadServiceSecret } from "@consent-layer/core";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
   assertNoApproverSecret,
-  loadAllManifests,
+  loadOwnManifests,
   loadConfig,
   protectedPathsFor,
   watchKillSwitch,
@@ -46,7 +46,7 @@ async function main() {
       level: "error",
       message: config.secret_warning,
     });
-  const { manifests, bundled } = await loadAllManifests(config.manifests_dir);
+  const own = await loadOwnManifests(config);
   const buffer = await openOfflineBuffer(
     join(config.state_dir, "offline-events.jsonl"),
     stderrLog,
@@ -70,9 +70,7 @@ async function main() {
       cwd,
     ),
     upstreams: config.servers.map((server) => upstream(server, cwd)),
-    manifests,
-    bundled,
-    aliases: config.aliases,
+    ...own,
     kill_switch: config.kill_switch,
     policies: config.policies,
     limits: config.limits,

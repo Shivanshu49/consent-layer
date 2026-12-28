@@ -75,6 +75,20 @@ const limit = z.union([
     items: z.array(param).check(z.minLength(1), z.maxLength(10)),
   }),
 ]);
+const action = z
+  .string()
+  .check(z.maxLength(128), z.regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/));
+const manifest = z.strictObject({
+  manifest_version: z.optional(z.literal("0.1")),
+  action,
+  risk: z.literal([0, 1, 2, 3]),
+  reversible: z.boolean(),
+  undo_window_sec: z.optional(z.int().check(z.nonnegative())),
+  external: z.boolean(),
+  affects: z.array(z.enum(["money", "data", "people", "access"])),
+  params_preview: z.optional(z.array(param)),
+  description: z.string().check(z.minLength(1), z.maxLength(500)),
+});
 const Revision = z.object({
   ...Pending.shape,
   status: z.enum(["pending", "confirmed", "superseded"]),
@@ -82,6 +96,10 @@ const Revision = z.object({
   confirmed_revision: z.nullable(Id),
   policies: z.array(policy).check(z.maxLength(1000)),
   limits: z.array(limit).check(z.maxLength(1000)),
+  manifests: z.optional(z.array(manifest).check(z.maxLength(1000))),
+  aliases: z.optional(
+    z.record(z.string().check(z.minLength(1), z.maxLength(400)), action),
+  ),
 });
 
 export const PAGE_SIZE = 20;

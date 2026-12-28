@@ -1,7 +1,6 @@
 import {
   chmodSync,
   copyFileSync,
-  cpSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -40,7 +39,7 @@ if (testing && dist === "dist") throw new Error("A test build needs a folder");
 // The package ships everything in dist: leave nothing from an older build there.
 rmSync(dist, { recursive: true, force: true });
 
-// npx can evict the package after it exits. Each gateway must run with only Node and its manifests.
+// npx can evict the package after it exits. Each gateway must run with only Node.
 const { metafile } = await build({
   metafile: true,
   entryPoints: {
@@ -73,7 +72,6 @@ writeFileSync(
   `${JSON.stringify({ name: "consent-layer", type: "module" })}\n`,
 );
 copyFileSync("../../LICENSE", `${dist}/LICENSE`);
-cpSync("../gateway/manifests", `${dist}/manifests`, { recursive: true });
 
 // esbuild's legal comments alone can omit a package's licence.
 writeFileSync(

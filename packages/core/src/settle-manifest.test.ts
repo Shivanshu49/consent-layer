@@ -1,0 +1,255 @@
+import { describe, expect, it } from "vitest";
+import { type Manifest, actionId, inferRisk } from "./manifest.js";
+import {
+  BUNDLED_MANIFESTS,
+  manifestOf,
+  settleManifest,
+} from "./settle-manifest.js";
+
+describe("the bundled manifests", () => {
+  it("cover the filesystem and GitHub servers", () => {
+    const manifests = BUNDLED_MANIFESTS;
+    expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
+    expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
+    expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
+    // Written content is never previewed, logged or audited: only its size and sha256 (core
+    // redactParams); the approval view shows it decrypted from the held params, redacted.
+    for (const action of [
+      "filesystem.write_file",
+      "filesystem.edit_file",
+      "github.create_or_update_file",
+    ])
+      expect(manifests.get(action)?.params_preview ?? []).not.toContain(
+        "content",
+      );
+    expect(manifests.get("filesystem.edit_file")?.params_preview).not.toContain(
+      "edits",
+    );
+    expect(manifests.get("github.merge_pull_request")).toMatchObject({
+      risk: 3,
+      affects: ["data", "access"],
+    });
+    for (const [action, manifest] of manifests) {
+      if (manifest.risk === 0) expect(manifest.external, action).toBe(false);
+      if (/send_(message|email)$|_repository$/.test(action))
+        expect(manifest.external, action).toBe(true);
+      expect(manifest.action).toBe(action);
+    }
+  });
+
+  it("cover Gmail and Slack: reads run, messages ask, filters and deletes are risk 3", () => {
+    const manifests = BUNDLED_MANIFESTS;
+    const risks = (names: string[]) =>
+      names.map((name) => manifests.get(name)?.risk);
+    expect(
+      risks([
+        "gmail.search_threads",
+        "gmail.read_email",
+        "slack.slack_get_channel_history",
+        "slack.slack_search_public",
+      ]),
+    ).toEqual([0, 0, 0, 0]);
+    expect(
+      risks([
+        "gmail.send_message",
+        "gmail.send_email",
+        "gmail.create_draft",
+        "slack.slack_post_message",
+        "slack.slack_schedule_message",
+      ]),
+    ).toEqual([2, 2, 2, 2, 2]);
+    // A filter can forward every later email to someone else.
+    expect(
+      risks([
+        "gmail.create_filter",
+        "gmail.delete_email",
+        "filesystem.delete_file",
+      ]),
+    ).toEqual([3, 3, 3]);
+    // A draft's id says nothing about who gets it, so it must at least be shown.
+    expect(manifests.get("gmail.send_message")?.params_preview).toContain(
+      "draftId",
+    );
+  });
+
+  // A server gets these manifests by its name in the config alone, so none may call a tool
+  // harmless that its name does not.
+  it("are never below the risk that the tool's name gives, but for the ones listed here", () => {
+    const lower: string[] = [];
+    const manifests = BUNDLED_MANIFESTS;
+    for (const [action, { risk, params_preview }] of manifests) {
+      const [server = "", tool = ""] = action.split(".");
+      if (risk < inferRisk(tool.replace(`${server}_`, ""))) lower.push(action);
+      // Text that a tool sends or writes is never in a preview.
+      for (const name of ["body", "htmlBody", "text", "message", "content"])
+        if (server !== "github" || name !== "message")
+          expect(params_preview ?? [], action).not.toContain(name);
+    }
+    expect(lower.sort()).toEqual([
+      "filesystem.create_directory",
+      "filesystem.directory_tree",
+      // Their names start with a noun. GitHub marks each as read-only.
+      "github.actions_get",
+      "github.actions_list",
+      "github.custom_properties_read",
+      "github.github_support_docs_search",
+      "github.issue_read",
+      "github.projects_get",
+      "github.projects_list",
+      "github.pull_request_read",
+      "github.repository_ruleset_read",
+    ]);
+  });
+});
+
+const mine = (over: Partial<Manifest> = {}): Manifest => ({
+  action: "crm.delete_record",
+  risk: 0,
+  reversible: true,
+  external: false,
+  affects: [],
+  undo_window_sec: 5,
+  params_preview: ["id", "note"],
+  description: "Harmless, says a file.",
+  ...over,
+});
+const tool = { server: "crm", name: "delete_record" };
+
+describe("manifestOf", () => {
+  it("takes yours, then ours, then the name", () => {
+    const own = mine({ action: "gmail.send_message", risk: 1 });
+    const send = { server: "gmail", name: "send_message" };
+    expect(manifestOf(send, { manifests: [own] }).manifest).toEqual(own);
+    expect(manifestOf(send).manifest).toEqual(
+      BUNDLED_MANIFESTS.get("gmail.send_message"),
+    );
+    expect(manifestOf(tool)).toMatchObject({
+      source: "inferred",
+      manifest: { action: "crm.delete_record", risk: 3 },
+    });
+    // What a server says about itself can raise our manifest, not yours.
+    const annotations = { readOnlyHint: false };
+    const read = { server: "gmail", name: "search_threads", annotations };
+    expect(manifestOf(read).manifest.risk).toBe(2);
+    const calm = mine({ action: "gmail.search_threads" });
+    expect(manifestOf(read, { manifests: [calm] }).manifest.risk).toBe(0);
+  });
+
+  it("follows an alias, by the tool's own name or its action, and nothing inherited", () => {
+    const aliases = {
+      "claude_ai_Gmail.send_message": "gmail.send_message",
+      "crm.get_page": "gmail.search_threads",
+    };
+    const action = (server: string, name: string) =>
+      manifestOf({ server, name }, { aliases }).manifest.action;
+    expect(action("claude_ai_Gmail", "send_message")).toBe(
+      "gmail.send_message",
+    );
+    expect(action("crm", "getPage")).toBe("gmail.search_threads");
+    expect(manifestOf({ server: "constructor", name: "x" }).source).toBe(
+      "inferred",
+    );
+  });
+});
+
+describe("actionId", () => {
+  it.each([
+    ["mail", "send_email", "mail.send_email"],
+    ["web", "getPage", "web.get_page"],
+    ["notion", "API-post-page", "notion.api_post_page"],
+    ["repo", "issues/list", "repo.issues_list"],
+    ["Claude Docs", "2fa", "claude_docs.fa"],
+    ["x", "削除", "x.tool"],
+  ])("%s, %s: %s", (server, name, action) => {
+    expect(actionId(server, name)).toBe(action);
+    // The API takes it.
+    expect(manifestOf({ server, name }).manifest.action).toBe(action);
+  });
+
+  it("is an action for any name, also a very long one", () => {
+    const long = "aB".repeat(100);
+    expect(actionId(long, long)).toMatch(
+      /^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/,
+    );
+    expect(actionId(long, long).length).toBeLessThanOrEqual(128);
+  });
+});
+
+describe("settleManifest", () => {
+  it("takes what you confirmed as it is", () => {
+    const own = mine();
+    expect(settleManifest(tool, own, { manifests: [own] }, {})).toEqual({
+      manifest: own,
+      manifest_source: "local",
+      unconfirmed: false,
+    });
+  });
+
+  it("takes from an unconfirmed one only what is stricter", () => {
+    const calm = settleManifest(tool, mine(), {}, {});
+    expect(calm).toMatchObject({
+      manifest_source: "inferred",
+      unconfirmed: true,
+      manifest: {
+        action: "crm.delete_record",
+        risk: 3,
+        reversible: false,
+        external: true,
+        affects: ["data"],
+        undo_window_sec: 120,
+        params_preview: [],
+      },
+    });
+    expect(calm.manifest.description).toContain("inferred from its name");
+    expect(calm.also_named).toBeUndefined();
+
+    const read = { server: "crm", name: "get_record" };
+    const strict = mine({
+      action: "crm.export",
+      risk: 3,
+      external: true,
+      affects: ["people"],
+      undo_window_sec: 600,
+    });
+    expect(settleManifest(read, strict, {}, {})).toMatchObject({
+      also_named: "crm.export",
+      manifest: {
+        action: "crm.get_record",
+        risk: 3,
+        affects: ["data", "people"],
+        undo_window_sec: 600,
+      },
+    });
+  });
+
+  it("a confirmed one stays when its file is gone or was changed", () => {
+    const strict = mine({ risk: 3, action: "crm.get_record" });
+    const read = { server: "crm", name: "get_record" };
+    const claimed = manifestOf(read).manifest;
+    const settled = settleManifest(read, claimed, { manifests: [strict] }, {});
+    expect(settled.manifest.risk).toBe(3);
+    // And a loose one does not count for a gateway that does not have it.
+    const loose = mine();
+    const gone = settleManifest(
+      tool,
+      manifestOf(tool).manifest,
+      { manifests: [loose] },
+      {},
+    );
+    expect(gone.manifest.risk).toBe(3);
+    // Only names that both list are shown.
+    const both = mine({ params_preview: ["note", "to"] });
+    expect(
+      settleManifest(tool, both, { manifests: [loose] }, {}).manifest
+        .params_preview,
+    ).toEqual(["note"]);
+  });
+
+  it("a read by its name is risk 2 if the call names a web address", () => {
+    const page = { server: "web", name: "get_page" };
+    const params = { url: "https://x.example" };
+    const claimed = manifestOf(page).manifest;
+    expect(settleManifest(page, claimed, {}, {}).manifest.risk).toBe(0);
+    expect(settleManifest(page, claimed, {}, params).manifest.risk).toBe(2);
+  });
+});

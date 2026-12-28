@@ -3,6 +3,7 @@ import {
   DEFAULT_UNDO_WINDOW_SEC,
   type Manifest,
   type ResolvedManifest,
+  runsCommands,
 } from "./manifest.js";
 import { type ProtectedChecks, protectedChecks } from "./protected-checks.js";
 import type { ProtectedPaths } from "./protected-paths.js";
@@ -48,6 +49,8 @@ export function withGatewayHold(
 export interface ProposedAction {
   manifest: Manifest;
   manifest_source?: ResolvedManifest["source"];
+  /** Another name of the action (settleManifest). Deny policies and limits count for both. */
+  also_named?: string;
   params: Record<string, unknown>;
   provenance: Provenance;
   /**
@@ -113,11 +116,16 @@ const withNotes = (reason: string, notes: readonly string[]) =>
  * the result to decide() as `checks` to run them outside a lock or transaction.
  */
 export const checksFor = (
-  { manifest, params }: Pick<ProposedAction, "manifest" | "params">,
+  {
+    manifest,
+    params,
+    also_named,
+  }: Pick<ProposedAction, "manifest" | "params" | "also_named">,
   protected_paths?: ProtectedPaths,
 ): Promise<ProtectedChecks> =>
   protectedChecks({
-    action: manifest.action,
+    action:
+      also_named && runsCommands(also_named) ? also_named : manifest.action,
     params,
     protected_paths,
     risk: manifest.risk,
@@ -169,6 +177,7 @@ function evaluate(
   {
     manifest,
     manifest_source = "local",
+    also_named,
     params,
     provenance,
     provenance_detail,
@@ -182,6 +191,7 @@ function evaluate(
   { path: hit, command }: ProtectedChecks,
 ): Decision {
   const { action, risk } = manifest;
+  const names = also_named ? [action, also_named] : [action];
   if (hit) {
     const param = hit.param.slice(0, 64);
     return {
@@ -216,20 +226,30 @@ function evaluate(
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;
-    const { result, notes } = evaluatePolicy(policy, action, params);
-    if (result === "yes") {
-      return {
-        decision: "DENY",
-        rule_id: `policy:${policy.id}`,
-        reason: policy.reason ?? `Blocked by your policy "${policy.id}".`,
-      };
+    for (const name of names) {
+      const { result, notes } = evaluatePolicy(policy, name, params);
+      if (result === "yes") {
+        return {
+          decision: "DENY",
+          rule_id: `policy:${policy.id}`,
+          reason: policy.reason ?? `Blocked by your policy "${policy.id}".`,
+        };
+      }
+      review.push(...notes);
     }
-    review.push(...notes);
   }
 
   for (const limit of limits) {
-    if (!matchesAction(limit.action, action)) continue;
-    const check = checkLimit(limit, params, history, now);
+    if (!names.some((name) => matchesAction(limit.action, name))) continue;
+    const check = checkLimit(
+      limit,
+      params,
+      // A limit for the other name counts the calls that are recorded under this one.
+      history.filter(
+        (h) => h.action === action || matchesAction(limit.action, h.action),
+      ),
+      now,
+    );
     if (check.exceeded) {
       return {
         decision: "DENY",
@@ -334,9 +354,7 @@ function checkLimit(
 
   // ponytail: linear scan of in-memory history; fine for one user, Postgres takes over in P1.4.
   const since = now - WINDOW_MS[limit.per];
-  const recent = history.filter(
-    (h) => h.at > since && matchesAction(limit.action, h.action),
-  );
+  const recent = history.filter((h) => h.at > since);
 
   if ("sum" in limit) {
     // An amount that cannot be read must never pass a spend limit: it needs review instead.

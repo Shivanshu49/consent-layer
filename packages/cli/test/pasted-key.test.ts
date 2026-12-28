@@ -93,12 +93,8 @@ describe.skipIf(process.platform === "win32")(
         '{"mcpServers":{"notes":{"command":"notes"}}}',
         { mode: 0o600 },
       );
-      // As `init` lays them out: the program in dist, the manifests beside it.
       const bin = join(home, "client", "dist");
       cpSync(join(command, ".."), bin, { recursive: true });
-      cpSync(join(bin, "manifests"), join(home, "client", "manifests"), {
-        recursive: true,
-      });
       programs = [
         ...[
           ["approve"],

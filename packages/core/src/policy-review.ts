@@ -1,11 +1,23 @@
 /** Shared by the phone and terminal. Keep Node and the server schemas out of the browser. */
 import { canonicalJson } from "./canonical-json.js";
 import { codePoints, safe } from "./describe.js";
+import type { Manifest } from "./manifest.js";
 import type { PolicySet } from "./policy-set.js";
 import type { Policy, Limit } from "./policy.js";
 
-export const policyMessage = ({ policies, limits }: PolicySet) =>
-  canonicalJson({ policies, limits });
+export const policyMessage = ({
+  policies,
+  limits,
+  manifests = [],
+  aliases = {},
+}: PolicySet) =>
+  canonicalJson({
+    policies,
+    limits,
+    // Only if there are any: a set without them has the hash that it always had.
+    ...(manifests.length > 0 ? { manifests } : {}),
+    ...(Object.keys(aliases).length > 0 ? { aliases } : {}),
+  });
 
 export function gatewayMessage({
   id,
@@ -32,7 +44,18 @@ export interface PolicySetDiff {
   removed_policies: PolicyChange<Policy>[];
   added_limits: PolicyChange<Limit>[];
   removed_limits: PolicyChange<Limit>[];
+  added_manifests: PolicyChange<Manifest>[];
+  removed_manifests: PolicyChange<Manifest>[];
+  added_aliases: PolicyChange<Alias>[];
+  removed_aliases: PolicyChange<Alias>[];
 }
+/** The tool `from` gets the manifest `to`. */
+export interface Alias {
+  from: string;
+  to: string;
+}
+const aliasesOf = ({ aliases = {} }: PolicySet): Alias[] =>
+  Object.entries(aliases).map(([from, to]) => ({ from, to }));
 
 /** What confirming `next` would change relative to `active`, for review. A changed item is removed + added. */
 export function diffPolicySets(
@@ -43,7 +66,15 @@ export function diffPolicySets(
     const keys = new Set(to.map(canonicalJson));
     return from.filter((item) => !keys.has(canonicalJson(item)));
   };
+  const onConfirm = <T>(items: T[]) =>
+    items.map((item) => ({ item, applies: "on_confirm" as const }));
+  const [had, has] = [active.manifests ?? [], next.manifests ?? []];
+  const [hadNames, hasNames] = [aliasesOf(active), aliasesOf(next)];
   return {
+    added_manifests: onConfirm(missing(has, had)),
+    removed_manifests: onConfirm(missing(had, has)),
+    added_aliases: onConfirm(missing(hasNames, hadNames)),
+    removed_aliases: onConfirm(missing(hadNames, hasNames)),
     added_policies: missing(next.policies, active.policies).map((item) => ({
       item,
       applies: item.effect === "deny" ? "now" : "on_confirm",
@@ -91,10 +122,27 @@ function describeLimit(sign: string, l: Limit, when?: string): string {
   return `  ${sign} limit "${safe(l.id, 64)}" on ${safe(l.action)}: ${what}${when ? `  (${when})` : ""}`;
 }
 
+function describeManifest(sign: string, m: Manifest, when?: string): string[] {
+  const shown = (m.params_preview ?? []).map((name) => ruleText(name, 64));
+  return [
+    `  ${sign} manifest for ${safe(m.action)}: risk ${m.risk}, ${m.external ? "reaches others" : "stays on this computer or account"}, ${m.reversible ? "can be undone" : "cannot be undone"}${when ? `  (${when})` : ""}`,
+    `      affects: ${m.affects.join(", ") || "nothing"}${m.undo_window_sec === undefined ? "" : `; undo window ${m.undo_window_sec} s`}${m.manifest_version ? `; version ${m.manifest_version}` : ""}`,
+    `      shows in logs: ${shown.join(", ") || "no parameters"}`,
+    `      says: ${ruleText(m.description, 500)}`,
+  ];
+}
+
+const describeAlias = (sign: string, { from, to }: Alias, when?: string) =>
+  `  ${sign} the tool ${ruleText(from, 400)} uses the manifest for ${safe(to)}${when ? `  (${when})` : ""}`;
+
+const STRICTER = "applies on confirm, until then only where it is stricter";
+
 export function reviewLines(r: PolicySet, diff: PolicySetDiff) {
   const rules = [
     ...r.policies.flatMap((p) => describePolicy("·", p)),
     ...r.limits.map((l) => describeLimit("·", l)),
+    ...(r.manifests ?? []).flatMap((m) => describeManifest("·", m)),
+    ...aliasesOf(r).map((a) => describeAlias("·", a)),
   ];
   const items = [
     ...diff.added_policies.flatMap((c) =>
@@ -109,6 +157,16 @@ export function reviewLines(r: PolicySet, diff: PolicySetDiff) {
     ...diff.removed_limits.map((c) =>
       describeLimit("-", c.item, applies(c.applies)),
     ),
+    ...diff.removed_manifests.flatMap((c) =>
+      describeManifest("-", c.item, applies(c.applies)),
+    ),
+    ...diff.added_manifests.flatMap((c) =>
+      describeManifest("+", c.item, STRICTER),
+    ),
+    ...diff.removed_aliases.map((c) =>
+      describeAlias("-", c.item, applies(c.applies)),
+    ),
+    ...diff.added_aliases.map((c) => describeAlias("+", c.item, STRICTER)),
   ];
   return { rules, changes: items };
 }

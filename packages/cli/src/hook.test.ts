@@ -106,7 +106,6 @@ beforeEach(() => {
   file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "claude-code.mjs"), "hook");
   file(join(assets, "protected-checks.mjs"), "checks");
-  file(join(assets, "manifests", "test.json"), "{}");
   vi.stubGlobal("fetch", fetchApi);
 });
 afterEach(() => {
@@ -176,7 +175,6 @@ it("adds the hook after the others, keeps every setting and its order, and saves
   expect(read(join(runtime, "original"))).toBe(text);
   expect(read(join(runtime, "dist", "claude-code.mjs"))).toBe("hook");
   expect(existsSync(join(runtime, "dist", "protected-checks.mjs"))).toBe(true);
-  expect(existsSync(join(runtime, "manifests", "test.json"))).toBe(true);
   expect(JSON.parse(read(join(runtime, "consent.config.json")))).toMatchObject({
     servers: [],
     api_url: "http://127.0.0.1:3001",
