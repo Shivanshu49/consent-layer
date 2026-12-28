@@ -661,7 +661,13 @@ describe("consent:setup", () => {
       ".settings.json.7.0badc0de.tmp",
       "data.key.99.tmp",
     ];
-    const others = ["github.token.1.tmp", "notes.tmp", ".data.key.1.xyz.tmp"];
+    const others = [
+      "github.token.1.tmp",
+      "notes.tmp",
+      ".data.key.1.xyz.tmp",
+      // Another setup that runs now.
+      `.data.key.${process.ppid}.0badc0de.tmp`,
+    ];
     for (const name of [...stale, ...others]) put(t, name, "x");
     symlinkSync(
       join(t.dir, "notes.tmp"),
@@ -815,6 +821,44 @@ describe.skipIf(!compose)(
       const unknown = check(t, { PS: "fail" });
       expect(unknown.status).toBe(1);
       expect(unknown.stderr).toContain("nothing was started");
+    });
+
+    it("pnpm infra:up ignores a relative XDG_CONFIG_HOME, as setup does", () => {
+      const t = sandbox();
+      const root = new URL("../../../", import.meta.url);
+      const { scripts } = JSON.parse(
+        readFileSync(new URL("package.json", root), "utf8"),
+      ) as { scripts: Record<string, string> };
+      const bin = join(t.home, "bin");
+      mkdirSync(bin, { recursive: true });
+      const password = join(t.home, "password");
+      writeFileSync(password, "x");
+      const config = JSON.stringify({
+        services: {
+          x: {
+            volumes: [
+              { type: "bind", source: password, target: "/run/secrets/x" },
+            ],
+          },
+        },
+      });
+      writeFileSync(
+        join(bin, "docker"),
+        `#!/bin/sh\ncase "$*" in *" config "*) echo '${config}' ;; *" up "*) echo "up:$XDG_CONFIG_HOME" ;; esac\n`,
+        { mode: 0o755 },
+      );
+      const up = (XDG_CONFIG_HOME: string) =>
+        spawnSync("sh", ["-c", scripts["infra:up"]!], {
+          cwd: fileURLToPath(root),
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            HOME: t.home,
+            XDG_CONFIG_HOME,
+          },
+          encoding: "utf8",
+        }).stdout.trim();
+      expect(up("settings")).toBe("up:");
+      expect(up("/x/settings")).toBe("up:/x/settings");
     });
 
     it("fails before setup, naming the file it checked and where setup writes it", () => {

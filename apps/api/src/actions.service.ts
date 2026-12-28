@@ -32,6 +32,8 @@ import {
   secretsFilesIn,
   recipientsOf,
   sendsDraft,
+  CONTENT_KEY,
+  derivedKey,
   redactParams,
   storable,
   statusesThatCanBecome,
@@ -600,6 +602,7 @@ export class ActionsService {
             reason: storable(decision.reason),
             status,
             paramsPreview: redactParams(req.params, req.manifest, {
+              key: derivedKey(this.env.serviceSecret, CONTENT_KEY),
               denied: decision.decision === "DENY",
             }),
             summary,

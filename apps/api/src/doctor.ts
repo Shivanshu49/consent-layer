@@ -71,7 +71,11 @@ const ServersSchema = z.object({
         args: z.array(z.string()).default([]),
         env: z.record(z.string(), z.unknown()).optional(),
       }),
-      z.object({ name: z.string(), url: z.string() }),
+      z.object({
+        name: z.string(),
+        url: z.string(),
+        headers: z.record(z.string(), z.unknown()).optional(),
+      }),
     ]),
   ),
 });
@@ -332,7 +336,7 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
       secrets.length
         ? {
             level: "warn",
-            text: `consent.config.json ${path}: holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDir} and name it: "env": { "GITHUB_TOKEN": { "file": "github.token" } }`,
+            text: `consent.config.json ${path}: holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${join(keyDir, "tools")} and name it: "env": { "GITHUB_TOKEN": { "file": "github.token" } }`,
           }
         : {
             level: "ok",
@@ -353,9 +357,9 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
         level: "info",
         text: `server "${server.name}": remote (${hostOf(server.url)}); it runs wherever it is hosted`,
       });
-      continue;
     }
-    for (const [name, value] of Object.entries(server.env ?? {})) {
+    const values = "url" in server ? server.headers : server.env;
+    for (const [name, value] of Object.entries(values ?? {})) {
       if (!value || typeof value !== "object" || !("file" in value)) continue;
       const file = CredentialFileName.safeParse(value.file);
       if (!file.success)
@@ -367,11 +371,12 @@ function checkServers(input: DoctorInput, keyDir: string): Finding[] {
         findings.push(
           checkPrivate(
             `server "${server.name}" ${name}`,
-            join(keyDir, file.data),
+            join(keyDir, "tools", file.data),
             { uid: input.uid, dir: false },
           ),
         );
     }
+    if ("url" in server) continue;
     const as = runsAs(server.command, server.args, input.user);
     findings.push(
       as === "you"

@@ -135,6 +135,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams,
     api: fake.api,
     claimWaitMs: 50,
@@ -367,6 +368,7 @@ describe("gateway: proxying and logging", () => {
   it("refuses to start when an alias points to a missing local manifest", async () => {
     await expect(
       startGateway({
+        secret: Buffer.alloc(32, 7),
         upstreams: [],
         api: fakeApi().api,
         aliases: { "mail.send_email": "gmail.sned" },
@@ -1457,7 +1459,7 @@ describe("gateway: protected paths (built-in deny)", () => {
     const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
     const { agent, events, fake } = await connect([files.upstream], {
       protectedPaths: files.protectedPaths,
-      // A local manifest that lists content in its preview: still only size and sha256.
+      // A local manifest that lists content in its preview: still only size and a keyed hash.
       manifests: new Map([
         [
           "files.write_file",
@@ -1491,7 +1493,7 @@ describe("gateway: protected paths (built-in deny)", () => {
     expect(config.isError).toBe(true);
     const logged = JSON.stringify(events);
     expect(logged).not.toContain("sk-live");
-    expect(logged).toContain("sha256"); // the held write's preview
+    expect(logged).toContain(" bytes, hmac "); // the held write's preview
     const deniedLines = events.filter(
       (e) =>
         e.event === "action" &&

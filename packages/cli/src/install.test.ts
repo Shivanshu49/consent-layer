@@ -25,6 +25,7 @@ import {
   mcpClientFiles,
   protectedPathsFor,
   serverEnv,
+  serverHeaders,
 } from "@consent-layer/gateway";
 import { z } from "zod";
 import { runInstaller, type Terminal } from "./install.js";
@@ -189,6 +190,25 @@ it("installs isolated gateways, keeps settings, copies rules and moves credentia
   }
 });
 
+it("moves a remote server's token into a private file, and passes it on", async () => {
+  file(
+    cursor,
+    '{"mcpServers":{"notes":{"url":"https://notes.example/mcp","headers":{"Authorization":"Bearer private-test-value","Cookie":"a=private-test-value; b=2","X-Empty":""}}}}',
+  );
+  expect(await run()).toBe(0);
+  const config = entry(cursor, "consent-layer").args[2]!;
+  expect(read(cursor) + read(config)).not.toContain("private-test-value");
+  const [server] = (await loadConfig(config, env)).servers;
+  expect(serverHeaders(server!, env, home)).toEqual({
+    Authorization: "Bearer private-test-value",
+    Cookie: "a=private-test-value; b=2",
+    "X-Empty": "",
+  });
+  expect(readdirSync(join(keys, "tools"))).toHaveLength(2);
+  if (process.platform !== "win32")
+    expect(lstatSync(join(keys, "tools")).mode & 0o777).toBe(0o700);
+});
+
 it("repeats safely and restores bytes and mode without the API or the package assets", async () => {
   file(cursor, original);
   chmodSync(cursor, 0o640);
@@ -246,7 +266,9 @@ it.each(["init", "uninstall"])(
 it.each([
   '{"mcpServers": "private test value"',
   '{"mcpServers":{"notes":{"command":"notes","args":["--token","private test value"]}}}',
-  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"authorization":"private test value"}}}}',
+  '{"mcpServers":{"notes":{"url":"http://example.org","headers":{"authorization":"private test value"}}}}',
+  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"authorization":"Bearer ${env:TOKEN}"}}}}',
+  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"mcp-session-id":"x"}}}}',
   '{"mcpServers":{"notes":{"command":"notes","env":{"TOKEN":{"file":"any"}}}}}',
   '{"mcpServers":{"notes":{"command":"notes","args":["${workspaceFolder}"]}}}',
   '{"mcpServers":{"consent-layer":{"command":"other"}}}',

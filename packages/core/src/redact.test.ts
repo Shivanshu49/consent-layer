@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   REDACTED,
@@ -10,6 +10,9 @@ import {
   redactParams,
   secretsFilesIn,
 } from "./redact.js";
+
+const key = Buffer.alloc(32, 9);
+const hmac = (s: string) => createHmac("sha256", key).update(s).digest("hex");
 
 describe("looksSecret", () => {
   it.each([
@@ -118,10 +121,9 @@ describe("redactParams", () => {
 });
 
 describe("written content never reaches a preview, a log or the audit log", () => {
-  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
   const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
 
-  it("summarises content keys as bytes and sha256, even when a manifest lists them", () => {
+  it("summarises content keys as bytes and a keyed hash, even when a manifest lists them", () => {
     const manifest = {
       risk: 0 as const,
       params_preview: ["path", "content", "edits", "files"],
@@ -134,26 +136,31 @@ describe("written content never reaches a preview, a log or the audit log", () =
         files: [{ path: "a.js", content: secret }],
       },
       manifest,
+      { key },
     );
     expect(JSON.stringify(out)).not.toContain("sk-live");
     expect(out.path).toBe(".env");
     expect(out.content).toBe(
-      `[content: ${Buffer.byteLength(secret)} bytes, sha256 ${sha(secret)}]`,
+      `[content: ${Buffer.byteLength(secret)} bytes, hmac ${hmac(secret)}]`,
     );
-    expect(out.edits).toMatch(/^\[content: \d+ bytes, sha256 [0-9a-f]{64}\]$/);
+    expect(out.edits).toMatch(/^\[content: \d+ bytes, hmac [0-9a-f]{64}\]$/);
     expect(out.files).toEqual([
       {
         path: "a.js",
-        content: `[content: ${Buffer.byteLength(secret)} bytes, sha256 ${sha(secret)}]`,
+        content: `[content: ${Buffer.byteLength(secret)} bytes, hmac ${hmac(secret)}]`,
       },
     ]);
   });
 
   it("summarises content params that are not in the preview too", () => {
     expect(
-      redactParams({ content: "x" }, { risk: 0 as const, params_preview: [] }),
+      redactParams(
+        { content: "x" },
+        { risk: 0 as const, params_preview: [] },
+        { key },
+      ),
     ).toEqual({
-      content: `[content: 1 bytes, sha256 ${sha("x")}]`,
+      content: `[content: 1 bytes, hmac ${hmac("x")}]`,
     });
   });
 
@@ -279,9 +286,8 @@ describe("isSecretPath: files a write previews nothing of, and the approval view
 });
 
 describe("a write's preview shows its paths and a little metadata, nothing it could write", () => {
-  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
   const summary = (s: string) =>
-    `[content: ${Buffer.byteLength(s)} bytes, sha256 ${sha(s)}]`;
+    `[content: ${Buffer.byteLength(s)} bytes, hmac ${hmac(s)}]`;
   const secret = "sk-live-abc123SECRETVALUE";
 
   it("summarises every other text param of a write, whatever the manifest lists", () => {
@@ -315,6 +321,7 @@ describe("a write's preview shows its paths and a little metadata, nothing it co
           "body",
         ],
       },
+      { key },
     );
     expect(JSON.stringify(out)).not.toContain("sk-live");
     expect(out).toEqual({
@@ -337,6 +344,7 @@ describe("a write's preview shows its paths and a little metadata, nothing it co
       redactParams(
         { files: [{ path: "a.txt", text: secret, mode: "0644" }] },
         { risk: 2, params_preview: ["files"] },
+        { key },
       ),
     ).toEqual({
       files: [{ path: "a.txt", text: summary(secret), mode: "0644" }],
@@ -376,16 +384,16 @@ describe("a write's preview shows its paths and a little metadata, nothing it co
 });
 
 describe("a denied call carries no summary of its content (fifth review, L3)", () => {
-  it("is [redacted] where a held one has size and sha256", () => {
+  it("is [redacted] where a held one has size and a keyed hash", () => {
     const params = { path: "consent.config.json", content: "x", text: "y" };
     const manifest = {
       risk: 2 as const,
       params_preview: ["path", "content", "text"],
     };
-    expect(String(redactParams(params, manifest).content)).toMatch(
-      /^\[content: 1 bytes, sha256 /,
+    expect(String(redactParams(params, manifest, { key }).content)).toMatch(
+      /^\[content: 1 bytes, hmac /,
     );
-    expect(redactParams(params, manifest, { denied: true })).toEqual({
+    expect(redactParams(params, manifest, { denied: true, key })).toEqual({
       path: "consent.config.json",
       content: REDACTED,
       text: REDACTED,
@@ -394,8 +402,9 @@ describe("a denied call carries no summary of its content (fifth review, L3)", (
       redactParams(
         { files: [{ path: "a", content: "x" }] },
         { risk: 2, params_preview: ["files"] },
-        { denied: true },
+        { denied: true, key },
       ),
     ).toEqual({ files: [{ path: "a", content: REDACTED }] });
+    expect(redactParams(params, manifest).content).toBe("[content: 1 bytes]");
   });
 });

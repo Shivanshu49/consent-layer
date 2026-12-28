@@ -74,6 +74,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams,
     api: fake.api,
     claimWaitMs: 20,
@@ -408,9 +409,11 @@ describe("approved actions", () => {
     const second = await held("slow__send_email", { n: 2 });
     const other = await held("mail__send_email");
     for (const id of [first, second, other]) fake.approve(id);
-    await until(() => expect(mail.state.calls).toHaveLength(1));
-    // In their order, one at a time.
-    expect(slow.state.calls).toHaveLength(1);
+    await until(() => {
+      expect(mail.state.calls).toHaveLength(1);
+      // In their order, one at a time: the second one waits.
+      expect(slow.state.calls).toHaveLength(1);
+    });
   });
 
   it("never run after the API gave up on them", async () => {

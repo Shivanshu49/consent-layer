@@ -62,6 +62,7 @@ const Server = z.union([
     url: text
       .pipe(z.url({ protocol: /^https?$/ }))
       .refine((url) => !new URL(url).username),
+    headers: z.record(z.string(), text).optional(),
   }),
 ]);
 const Client = z.looseObject({
@@ -127,21 +128,29 @@ function convert(bytes: Buffer, name: string) {
       throw new InstallerError(
         `Check the existing Consent Layer entry or server name in ${name}.`,
       );
-    if (!("env" in server) || !server.env) return { name: id, ...server };
-    const env = Object.fromEntries<string | { file: string }>(
-      Object.entries(server.env).map(([key, value]) => {
+    const field = "url" in server ? "headers" : "env";
+    const values = "url" in server ? server.headers : server.env;
+    if (!values) return { name: id, ...server };
+    const moved = Object.fromEntries<
+      string | { file: string; prefix?: string }
+    >(
+      Object.entries(values).map(([key, value]) => {
         if (!value) return [key, ""] as const;
         const file = `mcp-${randomUUID()}`;
-        credentials.set(file, value);
-        return [key, { file }] as const;
+        // Only the scheme of "Bearer <token>" may be read. Anything else can hold a secret.
+        const prefix =
+          field === "headers" &&
+          /^(?:Bearer|Basic|Token) (?=[^ ]+$)/i.exec(value)?.[0];
+        credentials.set(file, prefix ? value.slice(prefix.length) : value);
+        return [key, prefix ? { file, prefix } : { file }] as const;
       }),
     );
-    return { name: id, ...server, env };
+    return { name: id, ...server, [field]: moved };
   });
   const config = GatewayConfigSchema.parse({ servers });
   if (secretsInConfig(config).length)
     throw new InstallerError(
-      `Move credentials in ${name} arguments or URLs to a local server's environment.`,
+      `Move credentials in ${name} arguments or URLs to the server's environment or headers.`,
     );
   return { client, servers: config.servers, credentials };
 }
@@ -353,7 +362,12 @@ export function stage(
       }),
     );
     write(join(temp, "consent.config.json"), encode({ servers, ...settings }));
-    for (const [file, value] of credentials) write(join(keys, file), value);
+    const tokens = join(keys, "tools");
+    if (credentials.size) {
+      mkdirSync(tokens, { recursive: true, mode: 0o700 });
+      privateDirectory(tokens);
+    }
+    for (const [file, value] of credentials) write(join(tokens, file), value);
     // A previous interrupted run may have saved this same original before replacing it.
     if (saved) renameSync(dir, `${dir}.previous-${randomUUID()}`);
     renameSync(temp, dir);

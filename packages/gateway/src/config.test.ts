@@ -16,6 +16,7 @@ import {
   loadConfig,
   protectedPathsFor,
   serverEnv,
+  serverHeaders,
   watchKillSwitch,
 } from "./config.js";
 import { KEY_CLIS, cliFile } from "../../core/test/cli-spellings.js";
@@ -233,28 +234,61 @@ describe("loadConfig: no secret as text in consent.config.json", () => {
     expect(config.secret_warning).not.toContain("ghp_");
   });
 
-  it("says plainly that a remote server cannot take a credential yet", async () => {
+  const remote = async (server: object) =>
+    loadConfig(
+      await configFile({
+        servers: [{ name: "r", url: "https://mcp.example/mcp", ...server }],
+      }),
+      {},
+    );
+
+  it("takes a remote server's token in a header, from a file only", async () => {
+    const headers = {
+      Authorization: { file: "r.token", prefix: "Bearer " },
+      "X-Region": "eu",
+    };
+    expect((await remote({ headers })).servers[0]).toMatchObject({ headers });
+    for (const value of ["Bearer abc123", "ghp_abcdefghijklmnopqrstuvwxyz0123"])
+      await expect(
+        remote({ headers: { Authorization: value } }),
+      ).rejects.toThrow(/a secret at servers\[0\]\.headers\.Authorization/);
     await expect(
-      loadConfig(
-        await configFile({
-          servers: [
-            {
-              name: "r",
-              url: "https://mcp.example/mcp",
-              headers: { Authorization: { file: "r.token" } },
-            },
-          ],
-        }),
-      ),
-    ).rejects.toThrow(/not supported for remote servers yet/);
+      remote({ headers: { "X-Region": "ghp_abcdefghijklmnopqrstuvwxyz0123" } }),
+    ).rejects.toThrow(/servers\[0\]\.headers\.X-Region/);
     await expect(
-      loadConfig(
-        await configFile({
-          servers: [{ name: "r", url: "https://mcp.example/mcp?token=abc123" }],
-        }),
-        {},
-      ),
-    ).rejects.toThrow(/A remote \(url\) server cannot take a credential yet/);
+      remote({ url: "https://mcp.example/mcp?token=abc123" }),
+    ).rejects.toThrow(/A remote \(url\) server takes it in a header/);
+    await expect(remote({ env: { T: { file: "r.token" } } })).rejects.toThrow(
+      /takes only "name", "url", "headers" and "timeout_sec"/,
+    );
+  });
+
+  it("sends a token over https only, or to this computer", async () => {
+    const headers = { Authorization: { file: "r.token" } };
+    for (const url of ["http://mcp.example/mcp", "http://127.0.0.1.example/"])
+      await expect(remote({ url, headers })).rejects.toThrow(/only over https/);
+    for (const url of ["http://127.0.0.1:9/mcp", "http://localhost:9/mcp"])
+      expect((await remote({ url, headers })).servers).toHaveLength(1);
+    expect((await remote({ url: "http://mcp.example/mcp" })).servers).toHaveLength(1); // prettier-ignore
+  });
+
+  it.each([
+    [{ Host: "x" }],
+    [{ "Mcp-Session-Id": "x" }],
+    [{ "Content-Type": "x" }],
+    [{ "a b": "x" }],
+    [{ "X-A": "x\r\nY: z" }],
+    [{ Cookie: { file: "r.token", prefix: "a=secret; " } }],
+    [
+      {
+        Authorization: {
+          file: "r.token",
+          prefix: "ghp_abcdefghijklmnopqrstuvwxyz ",
+        },
+      },
+    ],
+  ])("refuses the header %j", async (headers) => {
+    await expect(remote({ headers })).rejects.toThrow(/^Invalid /);
   });
 
   it("refuses a file name that is a path", async () => {
@@ -272,9 +306,10 @@ describe("loadConfig: no secret as text in consent.config.json", () => {
 describe("serverEnv: credential files from the key directory", () => {
   const home = mkdtempSync(join(tmpdir(), "consent-home-"));
   const keys = join(home, ".config", "consent-layer");
-  mkdirSync(keys, { recursive: true });
-  writeFileSync(join(keys, "github.token"), "ghp_secret\n", { mode: 0o600 });
-  writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+  const tools = join(keys, "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, "github.token"), "ghp_secret\n", { mode: 0o600 });
+  writeFileSync(join(tools, "open.token"), "x", { mode: 0o644 });
   const server = (env: Record<string, string | { file: string }>) => ({
     name: "github",
     command: "npx",
@@ -311,16 +346,55 @@ describe("serverEnv: credential files from the key directory", () => {
         }),
       ),
     ).rejects.toThrow(/one of Consent Layer's own keys or credentials/);
-    writeFileSync(join(keys, "moved.key"), "k\n", { mode: 0o600 });
-    symlinkSync(join(keys, "moved.key"), join(keys, "link.token"));
+    writeFileSync(join(tools, "moved.key"), "k\n", { mode: 0o600 });
+    symlinkSync(join(tools, "moved.key"), join(tools, "link.token"));
     for (const file of ["moved.key", "link.token"])
       expect(() =>
         serverEnv(
           server({ T: { file } }),
-          { CONSENT_APPROVER_SECRET_FILE: join(keys, "moved.key") },
+          { CONSENT_APPROVER_SECRET_FILE: join(tools, "moved.key") },
           home,
         ),
       ).toThrow(/one of Consent Layer's own keys or credentials/);
+  });
+
+  it("never hands one a file from beside the keys, and says how to move a token", () => {
+    writeFileSync(join(keys, "backup1"), "a copy of a key", { mode: 0o600 });
+    expect(() => serverEnv(server({ T: { file: "backup1" } }), {}, home)).toThrow(
+      "backup1 has to be in " + tools + " now. Move it: mkdir -p -m 700 ",
+    ); // prettier-ignore
+    const other = mkdtempSync(join(tmpdir(), "consent-home-"));
+    dirs.push(other);
+    const own = join(other, "consent-layer");
+    mkdirSync(own);
+    writeFileSync(join(own, "backup1"), "a copy of a key", { mode: 0o600 });
+    symlinkSync(own, join(own, "tools"));
+    expect(
+      () =>
+      serverEnv(server({ T: { file: "backup1" } }), { XDG_CONFIG_HOME: other }, home), // prettier-ignore
+    ).toThrow(/is a link/);
+  });
+
+  it("reads a header's token the same way, on one line", () => {
+    writeFileSync(join(tools, "two.token"), "a\nb", { mode: 0o600 });
+    const headers = (file: string) =>
+      serverHeaders(
+        {
+          name: "r",
+          url: "https://x.example",
+          headers: { Authorization: { file, prefix: "Bearer " }, "X-A": "b" },
+        },
+        {},
+        home,
+      );
+    expect(headers("github.token")).toEqual({
+      Authorization: "Bearer ghp_secret",
+      "X-A": "b",
+    });
+    expect(() => headers("two.token")).toThrow(
+      'server "r" header Authorization: two.token is not a token on one line',
+    );
+    expect(() => headers("open.token")).toThrow(/run chmod 600/);
   });
 
   it("follows XDG_CONFIG_HOME, like the keys", () => {

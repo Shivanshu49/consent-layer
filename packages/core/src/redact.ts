@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { basename } from "node:path";
 import { type Manifest, tokenize } from "./manifest.js";
 import { REDACTED } from "./describe.js";
@@ -42,13 +42,17 @@ const textOf = (value: unknown) =>
 
 /**
  * What previews, logs, the actions table and the audit log hold instead of written content: its
- * size and sha256. The content itself is only in the held (encrypted) params, shown decrypted and
- * redacted to the approver.
+ * size, and its HMAC with `key`, which tells two contents apart. A plain hash would let whoever
+ * reads it test guesses for a short one (a password). The content itself is only in the held
+ * (encrypted) params, shown decrypted and redacted to the approver.
  */
-export function contentSummary(value: unknown): string {
+export function contentSummary(value: unknown, key?: Buffer): string {
   const text = textOf(value);
-  return `[content: ${Buffer.byteLength(text)} bytes, sha256 ${createHash("sha256").update(text).digest("hex")}]`;
+  const hmac = key && createHmac("sha256", key).update(text).digest("hex");
+  return `[content: ${Buffer.byteLength(text)} bytes${hmac ? `, hmac ${hmac}` : ""}]`;
 }
+/** `derivedKey(service secret, CONTENT_KEY)`: the same in the gateway, the hook and the API. */
+export const CONTENT_KEY = "content/v1";
 
 /** On a write, the only text params a preview shows as text, besides its paths. */
 const WRITE_METADATA = new Set([
@@ -139,7 +143,7 @@ export function secretsFilesIn(params: unknown): {
  * Copy of tool-call params safe to log or show: only names in the manifest's params_preview keep
  * their value (clipped), credential-like names never do, and everything else is "[redacted]".
  * Written content (`content`, `edits`, `oldText`, ... at any depth) is always only its size and
- * sha256, whatever the manifest lists. On a write (risk >= 1 with a path param) so is every
+ * keyed hash (`key`), whatever the manifest lists. On a write (risk >= 1 with a path param) so is every
  * other text but its paths and a little metadata (`message`, `branch`, `owner`, `repo`,
  * `encoding`, `mode`), and a write to a secrets file shows nothing at all. A denied call
  * (`denied`) carries no summary either: its content is "[redacted]", since it never runs and
@@ -148,9 +152,11 @@ export function secretsFilesIn(params: unknown): {
 export function redactParams(
   params: unknown,
   manifest?: Pick<Manifest, "params_preview" | "risk">,
-  { denied = false }: { denied?: boolean } = {},
+  { denied = false, key }: { denied?: boolean; key?: Buffer } = {},
 ): Record<string, unknown> {
-  const summary: Summary = denied ? () => REDACTED : contentSummary;
+  const summary: Summary = denied
+    ? () => REDACTED
+    : (value) => contentSummary(value, key);
   if (params === undefined) return {};
   if (params === null || typeof params !== "object" || Array.isArray(params)) {
     return { "(params)": REDACTED };

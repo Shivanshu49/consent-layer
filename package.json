@@ -17,7 +17,7 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && eslint eslint.config.js && prettier --check .",
     "format": "prettier --write .",
-    "infra:up": "sh infra/check-secrets.sh --env-file .env -f infra/docker-compose.yml && docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
+    "infra:up": "case \"${XDG_CONFIG_HOME:-/}\" in /*) ;; *) unset XDG_CONFIG_HOME ;; esac; sh infra/check-secrets.sh --env-file .env -f infra/docker-compose.yml && docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down",
     "demo": "pnpm --filter @consent-layer/injection-demo demo",
     "load-test": "pnpm --filter @consent-layer/injection-demo load-test",

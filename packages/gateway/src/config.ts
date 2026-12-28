@@ -1,4 +1,4 @@
-import { unwatchFile, watchFile } from "node:fs";
+import { existsSync, lstatSync, unwatchFile, watchFile } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,8 @@ import {
   serviceSecretFile,
   sessionSecretFile,
   loadManifests,
+  shellPath,
+  toolKeyDirectory,
 } from "@consent-layer/core";
 import { z } from "zod";
 
@@ -104,7 +106,7 @@ export async function loadConfig(
   const secrets = secretsInConfig(result.data);
   let secret_warning: string | undefined;
   if (secrets.length > 0) {
-    const message = `${file} holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${keyDirectory(env)} and name it in env, e.g. "env": { "GITHUB_TOKEN": { "file": "github.token" } }; a token in args has no file form, pass it through env instead. A remote (url) server cannot take a credential yet (no headers or token files): run that server locally instead.`;
+    const message = `${file} holds what looks like a secret at ${secrets.join(", ")} (values not shown). Put each in a chmod 600 file in ${toolKeyDirectory(env)} and name it in env, e.g. "env": { "GITHUB_TOKEN": { "file": "github.token" } }; a token in args has no file form, pass it through env instead. A remote (url) server takes it in a header: "headers": { "Authorization": { "file": "docs.token", "prefix": "Bearer " } }.`;
     if (env[DEV_SECRETS_FLAG] !== "1")
       throw new Error(
         `${message} (${DEV_SECRETS_FLAG}=1 starts anyway, for development only.)`,
@@ -212,28 +214,71 @@ export function watchKillSwitch(
 }
 
 /**
- * A stdio server's environment with every `{ "file": name }` read from the key directory, under
- * the same rules as the keys (a regular, non-empty file nobody else can read). Never logged.
+ * A token of a tool server, from its file in toolKeyDirectory, under the same rules as the keys (a
+ * regular, non-empty file nobody else can read). Never logged.
  */
+function toolToken(
+  what: string,
+  name: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string {
+  const dir = toolKeyDirectory(env, home);
+  const path = join(dir, name);
+  const before = join(keyDirectory(env, home), name);
+  if (!existsSync(path) && existsSync(before))
+    throw new Error(
+      `${what}: ${before} has to be in ${dir} now. Move it: mkdir -p -m 700 ${shellPath(dir, home)} && mv ${shellPath(before, home)} ${shellPath(dir, home)}/`,
+    );
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Error(`${what}: ${dir} is a link. Use a real directory.`);
+  // The schema refuses their default names; this catches one moved by its variable or linked.
+  const id = fileId(path);
+  if (id && ownSecretFiles(env, home).some((own) => fileId(own.path) === id))
+    throw new Error(
+      `${what}: ${path} is one of Consent Layer's own keys or credentials, which no tool server gets`,
+    );
+  return readSecretFile(what, path);
+}
+
+/** A stdio server's environment with every `{ "file": name }` read. */
 export function serverEnv(
   server: ServerConfig,
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): Record<string, string> | undefined {
   if ("url" in server || !server.env) return undefined;
-  const own = ownSecretFiles(env, home).map(({ path }) => fileId(path));
   return Object.fromEntries(
-    Object.entries(server.env).map(([name, value]) => {
+    Object.entries(server.env).map(([name, value]) => [
+      name,
+      typeof value === "string"
+        ? value
+        : toolToken(
+            `server "${server.name}" env ${name}`,
+            value.file,
+            env,
+            home,
+          ),
+    ]),
+  );
+}
+
+/** A remote server's headers, the same way. */
+export function serverHeaders(
+  server: ServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): Record<string, string> | undefined {
+  if (!("url" in server) || !server.headers) return undefined;
+  return Object.fromEntries(
+    Object.entries(server.headers).map(([name, value]) => {
       if (typeof value === "string") return [name, value];
-      const what = `server "${server.name}" env ${name}`;
-      const path = join(keyDirectory(env, home), value.file);
-      // The schema refuses their default names; this catches one moved by its variable or linked.
-      const id = fileId(path);
-      if (id && own.includes(id))
-        throw new Error(
-          `${what}: ${path} is one of Consent Layer's own keys or credentials, which no tool server gets`,
-        );
-      return [name, readSecretFile(what, path)];
+      const what = `server "${server.name}" header ${name}`;
+      const token = toolToken(what, value.file, env, home);
+      // Said here by its name: fetch would quote the value in its error.
+      if (!/^[\x20-\x7e]+$/.test(token))
+        throw new Error(`${what}: ${value.file} is not a token on one line`);
+      return [name, `${value.prefix ?? ""}${token}`];
     }),
   );
 }

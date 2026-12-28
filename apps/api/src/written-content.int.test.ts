@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Manifest } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -79,12 +80,16 @@ describe("written content never reaches the actions table or the audit log", () 
     );
   });
 
-  it("a held write keeps its content only encrypted: the preview has its size and sha256", async () => {
+  it("a held write keeps its content only encrypted: the preview has its size and a keyed hash", async () => {
     const res = await write("notes.txt", SECRET);
     expect(res.status).toBe("pending_approval");
     const kept = await stored();
     expect(kept).not.toContain("sk-live");
-    expect(kept).toMatch(/\[content: \d+ bytes, sha256 [0-9a-f]{64}\]/);
+    expect(kept).toMatch(/\[content: \d+ bytes, hmac [0-9a-f]{64}\]/);
+    // A plain hash would let a reader of the database test guesses.
+    expect(kept).not.toContain(
+      createHash("sha256").update(SECRET).digest("hex"),
+    );
   });
 });
 

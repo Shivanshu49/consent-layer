@@ -16,6 +16,8 @@ import {
   decide,
   loadServiceSecret,
   matchesAction,
+  CONTENT_KEY,
+  derivedKey,
   redactParams,
   manifestForCall,
   resolveManifest,
@@ -118,6 +120,7 @@ interface HookCall {
   api: Api;
   key: string;
   taintKey: string;
+  contentKey: Buffer;
 }
 
 async function proposal(
@@ -235,6 +238,7 @@ async function offline(
   config: Config,
   state: HookState,
   runKey: string,
+  contentKey: Buffer,
 ) {
   const cached = state.get("rules", EffectivePoliciesSchema);
   const verdict = await decide(req, {
@@ -261,6 +265,7 @@ async function offline(
     created_at: now,
     finished_at: now,
     params_preview: redactParams(req.params, req.manifest, {
+      key: contentKey,
       denied: !allowed,
     }),
     decision: allowed ? "ALLOW" : "DENY",
@@ -295,7 +300,7 @@ async function before(call: HookCall, config: Config, runKey: string) {
     state.set("rules", await api.effectivePolicies());
   } catch (error) {
     if (error instanceof ApiUnreachableError)
-      return offline(req, config, state, runKey);
+      return offline(req, config, state, runKey, call.contentKey);
     throw error;
   }
   await flush(api, state);
@@ -510,7 +515,16 @@ export async function runHook(
       event.tool_input,
     );
     return await before(
-      { event, file, env, api: client, state, key, taintKey: taint },
+      {
+        event,
+        file,
+        env,
+        api: client,
+        state,
+        key,
+        taintKey: taint,
+        contentKey: derivedKey(secret, CONTENT_KEY),
+      },
       config,
       runKey,
     );

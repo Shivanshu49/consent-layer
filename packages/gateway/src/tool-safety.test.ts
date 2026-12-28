@@ -58,6 +58,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams: [upstream.upstream],
     api: fake.api,
     claimWaitMs: 50,

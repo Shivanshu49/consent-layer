@@ -25,7 +25,7 @@ const StdioServer = z.strictObject({
   args: z.array(z.string()).default([]),
   /**
    * Added to the server's minimal environment. A token never goes here as text: `{ "file":
-   * "github.token" }` names a chmod 600 file in the key directory (`~/.config/consent-layer`).
+   * "github.token" }` names a chmod 600 file in `~/.config/consent-layer/tools`.
    */
   env: z
     .record(
@@ -35,20 +35,50 @@ const StdioServer = z.strictObject({
     .optional(),
 });
 
-/** No credentials yet: no headers, env or token files (PLAN.md backlog, remote server auth). */
-const HttpServer = z.strictObject(
-  {
-    name: ServerName,
-    timeout_sec: TimeoutSec,
-    url: z.url({ protocol: /^https?$/ }),
-  },
-  {
-    error: (issue) =>
-      issue.code === "unrecognized_keys"
-        ? `a remote (url) server takes only "name", "url" and "timeout_sec": headers, env and credential files are not supported for remote servers yet. Use one that needs no credential, or run the server locally (command) with its token in a file ({ "file": "<name>" } in env)`
-        : undefined,
-  },
-);
+/** The MCP client and HTTP itself set these. */
+const OWN_HEADER = /^(?:host|connection|content-.*|transfer-encoding|accept|mcp-.*|last-event-id)$/i; // prettier-ignore
+const HeaderText = z.string().max(4096).regex(/^[\x20-\x7e]*$/); // prettier-ignore
+const HttpServer = z
+  .strictObject(
+    {
+      name: ServerName,
+      timeout_sec: TimeoutSec,
+      url: z.url({ protocol: /^https?$/ }),
+      /** Sent with each request. A token is `{ "file": "docs.token", "prefix": "Bearer " }`. */
+      headers: z
+        .record(
+          z
+            .string()
+            .regex(/^[A-Za-z0-9-]{1,64}$/)
+            .refine((name) => !OWN_HEADER.test(name), "set by the MCP client"),
+          z.union([
+            HeaderText,
+            z.strictObject({
+              file: CredentialFileName,
+              /** The scheme only: anything else before a token belongs in the file. */
+              prefix: z
+                .string()
+                .regex(/^[A-Za-z][A-Za-z0-9-]{0,19} $/, 'such as "Bearer "')
+                .optional(),
+            }),
+          ]),
+        )
+        .optional(),
+    },
+    {
+      error: (issue) =>
+        issue.code === "unrecognized_keys"
+          ? `a remote (url) server takes only "name", "url", "headers" and "timeout_sec". Put its token into a file and name it: "headers": { "Authorization": { "file": "<name>", "prefix": "Bearer " } }`
+          : undefined,
+    },
+  )
+  .refine(
+    ({ url, headers }) =>
+      !Object.values(headers ?? {}).some((v) => typeof v !== "string") ||
+      url.startsWith("https:") ||
+      /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(url).hostname),
+    "a token goes to another computer only over https",
+  );
 
 const Servers = z
   .array(z.union([StdioServer, HttpServer]))

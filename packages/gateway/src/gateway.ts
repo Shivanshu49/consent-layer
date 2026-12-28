@@ -18,6 +18,7 @@ import {
   type ReportRequest,
   type ResolvedManifest,
   type ToolDefinition,
+  CONTENT_KEY,
   DEFAULT_LEASE_MS,
   DEFAULT_UNDO_WINDOW_SEC,
   MAX_TOOLS,
@@ -28,6 +29,7 @@ import {
   heldDefinition,
   matchesAction,
   redactParams,
+  derivedKey,
   manifestForCall,
   canonicalJson,
   resolveManifest,
@@ -66,6 +68,8 @@ import { paramsProblem } from "./params.js";
 import {
   type ProposalStore,
   hashParams,
+  PROPOSALS_KEY,
+  sameParams,
   memoryProposalStore,
 } from "./proposal-store.js";
 import {
@@ -121,6 +125,8 @@ export interface Upstream {
 }
 
 export interface GatewayOptions {
+  /** The one it shares with the API. Keys for its records and for content hashes come from it. */
+  secret: Buffer;
   upstreams: Upstream[];
   /** The Consent Layer API: decides, holds and schedules actions. */
   api: ConsentApi;
@@ -302,6 +308,7 @@ const blocked = (reason: string) =>
  */
 export async function startGateway({
   upstreams,
+  secret,
   api,
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
@@ -329,6 +336,8 @@ export async function startGateway({
     checks: recheckChecks = checksFor,
   } = {},
 }: GatewayOptions): Promise<Gateway> {
+  const contentKey = derivedKey(secret, CONTENT_KEY);
+  const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   // A typo here would silently drop a local manifest, which may have declared a higher risk.
   for (const [from, to] of Object.entries(aliases)) {
     if (!manifests.has(to))
@@ -924,7 +933,7 @@ export async function startGateway({
     if (
       record.server !== claimed.server ||
       record.tool !== claimed.tool ||
-      record.params_sha256 !== hashParams(claimed.params)
+      !sameParams(record, claimed.params, proposalsKey)
     )
       return forged("it differs from what this gateway proposed");
     const proxied = tools.get(
@@ -1264,6 +1273,7 @@ export async function startGateway({
         rule_id: decision.rule_id,
         reason: decision.reason,
         params: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         ...extra,
@@ -1347,7 +1357,7 @@ export async function startGateway({
             id: res.id,
             server: proxied.server,
             tool: proxied.tool.name,
-            params_sha256: hashParams(params),
+            params_hmac: hashParams(params, proposalsKey),
             tool_hash: proxied.hash,
             provenance: origin.provenance,
             ...(origin.detail
@@ -1506,6 +1516,7 @@ export async function startGateway({
         reason: decision.reason.slice(0, 2000),
         status,
         params_preview: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         finished_at: new Date().toISOString(),
