@@ -206,7 +206,7 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [ ] Session taint UX: clients without a user-turn signal (Claude Desktop) stay tainted all session. Explore heuristics (idle gap, request patterns) and per-client defaults; revisit with learned trust in Phase 3.
 - [ ] Move manifests into the API like policies: proposals still carry the manifest that sets an action's risk. The gateway's re-check uses its own local manifests, but the API should decide with approver-confirmed manifests, not ones sent per request.
 - [ ] Rate limits in Redis for a multi-instance API (today: in memory, per API process).
-- [ ] GDPR delete vs append-only: crypto-shredding with per-user keys (encrypt each user's audit payloads with their own key; erasure destroys the key, the chain stays verifiable).
+- [x] GDPR delete vs append-only: the chain has a salted hash of the private details, which stand beside it and can go. This does the same as crypto-shredding, without a key ([M4](./docs/design/plans/2026-12-27-m4-production.md)).
 - [ ] Allow-list for upstream tool tokens (P2.1b2a sixth review): tool credential files may come only from a folder of their own (e.g. `~/.config/consent-layer/tools/`), so a copy of a key under an unrelated name (`backup1`) can never be handed to a tool server. Today `CredentialFileName` is a deny-list (Consent Layer's own names, any case, any suffix) plus a same-file check in `serverEnv`.
 - [ ] `pnpm consent:setup` run twice at once (P2.1b2a sixth review): each removes stale temp files at start, so one can delete the other's temp file mid-write. The loser reports a problem and nothing is half-written; a lock file in the key directory would end it.
 - [ ] Compose resolves a relative `XDG_CONFIG_HOME` against `infra/` (P2.1b2a sixth review): its interpolation cannot ignore one, as core and setup do. `infra/check-secrets.sh` reports the mismatch (the path it checked and where setup writes) before compose starts.
@@ -230,31 +230,33 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 **Security**
 - [ ] OAuth tokens encrypted at rest (AES-GCM, per-user keys via KMS), never logged, least-privilege scopes. Today no OAuth token is stored: a tool server's token is a `chmod 600` file. Missing: the token vault (Phase 5).
 - [x] Zod checks every request to the API, every configuration file and every successful API reply that the gateway, the terminal and the app read. The service worker checks its one reply by hand. Code: `packages/core/src/api.ts`, `apps/api/src/http.ts`, `packages/gateway/src/api-client.ts`. Tests: "HTTP boundary" in `apps/api/src/actions.int.test.ts`, `packages/gateway/src/api-client.test.ts` and `config.test.ts`, `apps/api/src/approve.test.ts`, `apps/web/lib/api.test.ts`.
-- [ ] Check every tool parameter against the tool's own input schema before a decision. Today the gateway passes parameters on, and the tool server checks them.
+- [x] Check every tool parameter against the tool's own input schema before a decision: missing ones and wrong types. The tool server checks the rest. Code: `packages/gateway/src/params.ts`. Tests: `params.test.ts`, `reliability.test.ts`.
 - [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`, and `packages/core/src/secrets.test.ts` for the minute.
 - [x] Rate limits for proposals, step-up challenges and failed step-up proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
 - [ ] Signed webhooks. There are no webhooks yet (they come with the chat bots).
 - [x] Secrets in private files that you can rotate, nothing secret in the frontend or the images. Code: `packages/core/src/secrets.ts`, `apps/api/src/consent-setup.ts`, `packages/cli/src/rotate.ts`. Tests: `secrets.test.ts`, `consent-setup.test.ts`, `packages/cli/test/pasted-key.test.ts`, `apps/web/e2e/images.spec.ts`, `packages/cli/test/up/rotate*.ts`. A secrets manager is only for the hosted cloud (Phase 4).
 - [x] Auth via a proven library, with two factors: Better Auth passkeys that always ask for the device's PIN or biometrics. Code: `apps/api/src/auth.ts`. Tests: `auth.int.test.ts`, `apps/web/e2e/auth.spec.ts`.
-- [ ] Red-team the prompt-injection defence before launch. Today: single cases in `packages/gateway/src/gateway.test.ts` ("provenance, the injected-email case"). Missing: an automatic suite.
+- [x] Red-team the prompt-injection defence before launch: about 3,000 attacks in CI, and an exact list of the known gaps. Code: `packages/gateway/src/provenance.ts`. Tests: `packages/gateway/src/red-team.test.ts`.
 
 **Correctness**
 - [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races). Code: `packages/core/src/lifecycle.ts`, `apps/api/src/actions.service.ts`. Tests: `lifecycle.test.ts`, `apps/api/src/races.int.test.ts`.
 - [x] Idempotency keys on every action that the gateway runs. Claude Code runs its own tools, and gets one permission for each call. Code: `runUpstream` in `packages/gateway/src/gateway.ts`. Tests: "refuses to run the same idempotency key twice" in `gateway.test.ts`, "race: double execution" in `races.int.test.ts`.
-- [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested today: an error in the decision (`decide.test.ts`), and the API down (`gateway.test.ts`, "API unreachable"). Missing: tests with Postgres and Redis down, and the trust service.
+- [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested: an error in the decision (`decide.test.ts`), the API down (`gateway.test.ts`, "API unreachable"), and PostgreSQL and Redis gone or silent (`apps/api/src/outage.int.test.ts`). Missing: the trust service, which comes in M7.
 - [x] Hash-chained, append-only audit log. Code: `apps/api/src/audit.ts`, migration `0004`. Tests: `audit.int.test.ts`.
 
 **Reliability & ops**
-- [ ] Timeouts, exponential backoff, circuit breaker per downstream tool. Today a tool call has only the MCP client's default timeout of 60 seconds, which we do not set or test. Only the connection to the API has backoff.
+- [x] Timeouts, exponential backoff, circuit breaker per downstream tool. A tool call is never repeated, because it may have run. Code: `packages/gateway/src/gateway.ts`, `circuits.ts`. Tests: `reliability.test.ts`, `circuits.test.ts`.
 - [x] Health checks, and database migrations. `consent-layer up` makes a checked backup before each one that changes a database with data. A checkout migrates when the API starts, without a backup. Code: `apps/api/src/health.controller.ts`, `packages/cli/src/backup.ts`. Tests: `health.controller.test.ts`, `migrations.int.test.ts`, `packages/cli/test/up/upgrade*.ts`.
-- [ ] Graceful shutdown. The gateway and the API close on SIGTERM. Missing: a time limit when Redis is unreachable, and a wait for running tool calls.
-- [ ] Structured logs, tracing, error tracking, uptime + cost alerts. The gateway and each API request log JSON lines. Missing: one format for every line, and an id that connects the logs of one action.
-- [ ] Load test the gateway (it sits in every agent's hot path)
+- [x] Graceful shutdown: the gateway waits for running calls, and the API stops within 20 seconds, also if Redis does not answer. Code: `close` in `packages/gateway/src/gateway.ts`, `apps/api/src/timers.ts`, `main.ts`. Tests: `reliability.test.ts`, `outage.int.test.ts`.
+- [x] [Structured logs](./docs/operations.md#logs) with one id for each action. Code: `apps/api/src/log.ts`. Tests: `log.test.ts`.
+- [ ] Error tracking, uptime + cost alerts. Only a hosted version needs these: see the design document of M15.
+- [x] Load test the gateway ([results](./docs/performance.md)). Code: `examples/injection-demo/src/load.ts`. Tests: `load.int.test.ts`.
 - [x] Unit, integration, browser, image and install tests in CI, and semantic versions for the package. Code: `.github/workflows/ci.yml`, `packages/cli/release.ts`. Tests: `packages/cli/src/release.test.ts`.
-- [ ] API versioning. The API, the gateway and the app come from one version, and nothing checks that yet.
+- [x] API versioning: a program from another version gets a clear error. Code: `API_VERSION` in `packages/core/src/secrets.ts`. Tests: `secrets.test.ts`.
 
 **Compliance**
-- [ ] GDPR / DPDP: data export + delete, privacy policy, T&C. Today `consent-layer delete-data` deletes the database and Redis (tests: `packages/cli/test/up/delete-data*.ts`). Keys, settings, backups and the renamed checkpoint log stay, and the backups hold private data. Missing: an export, deletion of one user's data while the audit chain stays valid, and the two texts.
+- [x] Data export, erasure of private details while the audit chain stays whole, deletion of everything, and [a privacy page](./docs/privacy.md). Code: `apps/api/src/export-data.ts`, `erase` in `actions.service.ts` and `audit.ts`, `packages/cli/src/delete-data.ts`. Tests: `audit.int.test.ts`, `approve.int.test.ts`, `packages/cli/test/up/delete-data*.ts`.
+- [ ] Erase the data of one person among several (M14), and a privacy policy and terms for a hosted version (M15).
 
 ---
 
@@ -285,7 +287,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M1. README and live guide for the one-command install
 - [x] M2. Default manifests and the approval summary line
 - [x] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
-- [ ] M4. The open lines of [section 8](#8-production-must-haves)
+- [x] M4. The open lines of [section 8](#8-production-must-haves)
 - [ ] M5. The rest of the backlog, security items first
 - [ ] M6. The manifest undo spec, then Revert in the timeline
 - [ ] M7. Trust v1 and trust v2

@@ -21,14 +21,28 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `pnpm infra:up` stops if a container of another project uses the database volumes, for example one of `consent-layer up`. Two servers on the same data destroy it.
 - The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
 
+### Security
+
+- Copy detection finds an address or a host after any number of others, after a very long text, deep in nested values, in wide letters, with invisible characters, in quotes, with another scheme or no slashes, and in HTML. Before, it did not look at more than 200 values, five levels or 10,000 characters, so a delay policy could apply to a call that a hostile text wanted. What it cannot compare now counts as untrusted.
+- A tool that is a read only by its name (`get_page`, `read_url`) is now risk 2 when the call names a web address, also one without `https://`. An agent can carry data out in one. To let it run without a question, write [your own manifest](./docs/policies.md#bundled-manifests) for it.
+- An error message of a tool server now counts as untrusted content, like its other answers.
+- An approved action that waits behind another one does not start after the kill switch went on, also if the gateway lost the API in between.
+
 ### Fixed
 
+- A tool error with a NUL character no longer blocks the gateway until you delete its buffer. Before, the API could not store it and the gateway sent it again for ever. Parameters that nobody can hash (half an emoji, very deep nesting) are refused at once.
 - `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`). Before, it skipped it without a word.
 - Very long parameter values no longer slow down policies on addresses. Before, 300,000 characters took about a minute, and the API answered nobody else in that time. A long run of accents had the same effect.
 - If a gateway that you did not confirm makes too many calls in a minute, the Claude Code hook now says so, and how to confirm it. `init` says how to confirm the new gateways too.
 
 ### Added
 
+- `consent-layer export` writes [everything about you](./docs/privacy.md#export) to a file. `consent-layer erase` [erases private details](./docs/privacy.md#erase-details) of old actions and of the audit log, and the check of the log still works.
+- [Time limits](./docs/operations.md#if-a-tool-server-does-not-answer) for tool calls (`timeout_sec`, 60 seconds by default), and a pause for a tool that does not answer five times in a row. The gateway starts a tool server again when it stops, and waits for running calls when it stops itself.
+- A call that does not fit the tool's input schema goes back to the agent, and you are not asked.
+- [Logs](./docs/operations.md#logs) of the gateway, the API and the app have one format, and one id for each action.
+- `pnpm load-test`, with [results](./docs/performance.md): one call at a time gets about 30 ms slower.
+- The API refuses a gateway, a terminal command or an app from another version, and says so.
 - [Tool definitions](./docs/policies.md#tool-definitions) are pinned. If a tool server adds or changes a tool after its first use, or if a definition looks like an attack, your agent does not see what the server says about it, and each call of the tool asks you. You review it with `consent-layer tools`, or under Rules on your phone. Migration `0016` adds the tables. After this update, the gateway trusts the tools that your servers have at its next start.
 - The gateway follows `tools/list_changed`: a server can change its tools while it runs, and your MCP client hears about it.
 - An approval of a call with recipients, attachments or files starts with [one line that sums the call up](./docs/policies.md#the-summary-line), for example "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the parameters, never from the agent's words. Set `my_domains` in `consent.config.json` for "outside your domain". The terminal, the phone, the inbox and the timeline show it. Migration `0015` adds it to the database.

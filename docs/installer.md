@@ -73,7 +73,7 @@ Use a JSON object with a `mcpServers` map. Server names start with a lowercase l
 Use up to 32 lowercase letters, digits and hyphens. The two gateway names are reserved.
 
 - A local server takes `command`, optional string `args` in an array and optional string values in `env`.
-- An HTTP server takes only `url`. Use a Streamable HTTP server without credentials.
+- An HTTP server takes only `url` here. You can add `timeout_sec` to the gateway's configuration later. Use a Streamable HTTP server without credentials.
 - The installer rejects unsupported fields, variable substitutions such as `${workspaceFolder}` and detected credentials in arguments or URLs.
 - Each nonempty environment value goes into a private file. Leading or trailing spaces in those values are unsupported.
 
@@ -111,6 +111,7 @@ The package also has the terminal commands of the checkout. They have the same n
 | `uninstall`                                                                  | `npx`, or anywhere | none                                                                                        |
 | `approve`, `deny`, `cancel`, `kill-switch`, `revisions`, `gateways`, `tools` | the installed path | `approver.key`                                                                              |
 | `audit` (checks the audit log: exit 0 if it is intact), `enroll`, `passkeys` | the installed path | `approver.key`                                                                              |
+| [`export`, `erase`](./privacy.md#export)                                     | the installed path | `approver.key`                                                                              |
 | [`up`](./up.md)                                                              | `npx`, or anywhere | makes the missing ones, checks all of them, and gives each container its own                |
 | `down`, `status`                                                             | the installed path | none                                                                                        |
 | `setup --rotate` with a password of Postgres or Redis                        | the installed path | [as `up`](./up.md#change-a-password)                                                        |
