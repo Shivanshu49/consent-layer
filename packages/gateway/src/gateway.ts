@@ -1122,7 +1122,8 @@ export async function startGateway({
       manifest_source: proxied.source,
       params,
       tool_hash: proxied.hash,
-      provenance: "user",
+      // The API knows who pressed Revert.
+      provenance: "unknown",
       kill_switch: killSwitch,
       ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
       protected_paths: protectedPaths,
@@ -1157,13 +1158,32 @@ export async function startGateway({
         else await api.withdraw(res.id, "not_recorded");
         return skip(`unexpected status ${res.status}`);
       }
+      // As for every call: this gateway's own rules can deny what the API lets wait for you.
+      const local = await decide(
+        {
+          manifest: proposal.manifest,
+          manifest_source: proxied.source,
+          params,
+          provenance: "unknown",
+        },
+        {
+          kill_switch: killSwitch,
+          protected_paths: protectedPaths,
+          policies: denyOnly(policies),
+          limits: [],
+        },
+      );
+      if (local.decision === "DENY") {
+        await api.withdraw(res.id, "local_deny");
+        return skip(`this gateway's own rules deny it (${local.rule_id})`);
+      }
       if (
         !(await recordHeld(
           res,
           res.status,
           proxied,
           params,
-          "user",
+          "unknown",
           undefined,
           proposedAt,
         ))

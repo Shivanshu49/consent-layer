@@ -180,6 +180,7 @@ export class ActionsController {
   @HttpCode(200)
   @Scopes("approver")
   @Effect("none")
+  @DeviceProof("optional")
   revert(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.actions.revert(parse(Ulid, id), req.consentVia);
   }

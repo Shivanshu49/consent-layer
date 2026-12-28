@@ -175,7 +175,8 @@ describe("Revert", () => {
       agent: "test-agent",
       tool: "untrash_message",
       params: { messageId: "m1" },
-      provenance: "user",
+      // Whoever pressed Revert: only the API can tell.
+      provenance: "unknown",
     });
     expect(asked.id).not.toBe(id);
     await new Promise((done) => setTimeout(done, 60));
@@ -213,6 +214,35 @@ describe("Revert", () => {
       expect(ran).toHaveLength(1);
     },
   );
+
+  it("is withdrawn if the gateway's own file denies it, before you can approve it", async () => {
+    const { run, fake, ran, events } = await setup({
+      policies: [
+        {
+          id: "stay",
+          effect: "deny",
+          action: "gmail.untrash_message",
+          when: [],
+        },
+      ],
+    });
+    const { id } = await run("trash_message", { messageId: "m1" });
+    // The API's rules do not have this deny, for example because you rejected the revision.
+    fake.state.decideNext = "ASK";
+    fake.revert(id);
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "revert_not_proposed",
+          reason: "this gateway's own rules deny it (policy:stay)",
+        }),
+      ),
+    );
+    const asked = fake.calls.propose.at(-1)!;
+    expect(asked.reverts).toBe(id);
+    expect(fake.calls.withdrawals).toContain(asked.id);
+    expect(ran).toHaveLength(1);
+  });
 
   it("proposes nothing for a tool that it does not have", async () => {
     const { run, fake, events } = await setup();

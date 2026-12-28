@@ -543,14 +543,17 @@ test("Revert asks for a new action that waits in the inbox; nothing is reversed 
   await expect(row).toContainText("done");
   await expectAccessible(page);
   await row.getByRole("button", { name: "Revert mail.trash" }).click();
-  const waiting = row.getByRole("link", {
-    name: "Revert waiting in the inbox",
-  });
-  await expect(waiting).toBeFocused();
+  // Nothing is in the inbox before a gateway proposes it.
+  const state = page.locator(`#revert-${id}`);
+  await expect(state).toHaveText("Asked. Waiting for your gateway.");
+  await expect(state).toBeFocused();
   await expect(
-    page.getByText("You asked to revert mail.trash. It waits in the inbox."),
+    page.getByText(
+      "You asked to revert mail.trash. Your gateway proposes it next.",
+    ),
   ).toBeAttached();
   await expect(row.getByRole("button", { name: /Revert/ })).toHaveCount(0);
+  await expectAccessible(page);
 
   // The gateway proposes the call that it reported.
   const [asked] = (await claimWork()).reverts ?? [];
@@ -570,20 +573,31 @@ test("Revert asks for a new action that waits in the inbox; nothing is reversed 
   const first = await revert({});
   // The page reads again every 5 seconds.
   await expect(rowOf(page, agent)).toHaveCount(2, { timeout: 15_000 });
+  const waiting = row.getByRole("link", {
+    name: "Revert waiting in the inbox",
+  });
+  await expect(waiting).toBeVisible();
+  await expect(
+    page.getByText("The revert of mail.trash waits in the inbox."),
+  ).toBeAttached();
+  await expect(state).toBeFocused();
   await expect(rowOf(page, agent).first()).toContainText(
     "reverts an earlier action",
   );
   await expectAccessible(page);
   await waiting.click();
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
-  await expect(page.getByText(`It reverses action ${id}.`)).toBeVisible();
+  await expect(page.getByText(`It reverses action ${id}.`)).toContainText(
+    "Revert was pressed in a signed-in browser.",
+  );
+  await expect(page.getByText("You asked for this.")).toHaveCount(0);
 
   // Denied: you can ask again, and then it runs.
   expect((await approver("POST", `/actions/${first}/deny`)).status).toBe(200);
   await page.goto("/timeline");
   await expect(row).toContainText("Last revert: denied");
   await row.getByRole("button", { name: "Revert mail.trash" }).click();
-  await expect(waiting).toBeVisible();
+  await expect(state).toHaveText("Asked. Waiting for your gateway.");
   await claimWork();
   const second = await revert({});
   await approve(second);
@@ -591,6 +605,61 @@ test("Revert asks for a new action that waits in the inbox; nothing is reversed 
   await expect(row).toContainText("Reverted", { timeout: 15_000 });
   await expect(row.getByRole("button", { name: /Revert/ })).toHaveCount(0);
   expect(await cspViolations(page)).toEqual([]);
+});
+
+test("a revert that no gateway proposes says so, also on an older page", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const id = (n: number) => `01K${String(n).padStart(23, "0")}`;
+  const real = (
+    await approver(
+      "GET",
+      `/actions/${await proposeHeld({ agent: agentName("silent") })}`,
+    )
+  ).body as Record<string, unknown>;
+  const done = { ...real, status: "done", expires_at: null };
+  const old = (state: string, status: string | null = null) => ({
+    ...{ ...done, id: id(1), action: "mail.trash" },
+    revert: { state, id: null, status },
+  });
+  let now = old("ready");
+  await page.route(
+    (url) => url.pathname.startsWith("/api/actions"),
+    (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname !== "/api/actions") return route.fulfill({ json: now });
+      return route.fulfill({
+        json: searchParams.has("after")
+          ? [now]
+          : Array.from({ length: 50 }, (_, i) => ({ ...done, id: id(99 - i) })),
+      });
+    },
+  );
+  await page.goto("/timeline");
+  await page.getByRole("button", { name: "Show older" }).click();
+  now = old("asked");
+  const button = page.getByRole("button", { name: "Revert mail.trash" });
+  await button.click();
+  const state = page.locator(`#revert-${id(1)}`);
+  await expect(state).toHaveText("Asked. Waiting for your gateway.");
+  await expect(state).toBeFocused();
+
+  now = old("unanswered");
+  await page.clock.runFor(5_000);
+  const silent =
+    "Your gateway did not propose it. Start your MCP client, then try again.";
+  await expect(state).toContainText(silent);
+  await expect(page.getByText(`Revert mail.trash. ${silent}`)).toBeAttached();
+  await expect(state).toBeFocused();
+  await expectAccessible(page);
+
+  now = old("proposed", "pending_approval");
+  await button.click();
+  await expect(state).toHaveText("Revert waiting in the inbox");
+  now = old("proposed", "done");
+  await page.clock.runFor(5_000);
+  await expect(state).toHaveText("Reverted");
 });
 
 test("a Revert that the API refuses says why", async ({ page }) => {

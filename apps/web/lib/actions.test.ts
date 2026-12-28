@@ -249,18 +249,24 @@ describe("ActionSchema", () => {
 });
 
 describe("denyFirst", () => {
+  const first = (provenance: string, rule_id: string, more = {}) =>
+    denyFirst({ provenance, rule_id, provenance_detail: null, ...more });
+
   it("is true for content the agent read and for values that need review", () => {
-    expect(denyFirst({ provenance: "untrusted_content", rule_id: "x" })).toBe(
+    expect(first("untrusted_content", "x")).toBe(true);
+    for (const rule_id of ["needs_review", "gateway_review", "tool_review"])
+      expect(first("agent", rule_id)).toBe(true);
+    expect(first("agent", "risk_tier")).toBe(false);
+  });
+
+  it("is true for a revert with something that you did not choose", () => {
+    const reverts = "01JZ0000000000000000000000";
+    const provenance_detail = "The tool server's answer gave id.";
+    expect(first("user", "risk_tier", { reverts, provenance_detail })).toBe(
       true,
     );
-    expect(denyFirst({ provenance: "agent", rule_id: "needs_review" })).toBe(
-      true,
-    );
-    for (const rule_id of ["gateway_review", "tool_review"])
-      expect(denyFirst({ provenance: "agent", rule_id })).toBe(true);
-    expect(denyFirst({ provenance: "agent", rule_id: "risk_tier" })).toBe(
-      false,
-    );
+    expect(first("user", "risk_tier", { reverts })).toBe(false);
+    expect(first("agent", "risk_tier", { provenance_detail })).toBe(false);
   });
 });
 

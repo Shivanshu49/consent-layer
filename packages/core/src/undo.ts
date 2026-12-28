@@ -61,7 +61,9 @@ export function undoCall(
         (typeof value === "string" &&
           value !== "" &&
           value.length <= MAX_VALUE) ||
-        typeof value === "number" ||
+        // A larger number was rounded when the answer was parsed: it names another thing.
+        (typeof value === "number" &&
+          Math.abs(value) <= Number.MAX_SAFE_INTEGER) ||
         typeof value === "boolean";
       if (!plain) return undefined;
       made.push([name, value]);

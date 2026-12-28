@@ -96,7 +96,7 @@ export function fakeApi() {
     /** Fail reads of the effective rules (the re-check then uses its last copy). */
     failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
-    decideNext: undefined as "DELAY" | "ALLOW" | undefined,
+    decideNext: undefined as "DELAY" | "ALLOW" | "ASK" | undefined,
   };
   const check = () => {
     if (state.down) throw new ApiUnreachableError("fake API is down");

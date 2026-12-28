@@ -24,8 +24,10 @@ import {
   VerifyReportSchema,
   mergeFirstPage,
   plain,
+  revertOpen,
 } from "../../../lib/actions";
 import { ApiError, api } from "../../../lib/api";
+import { askRevert } from "../../../lib/phone-actions";
 import { usePolling } from "../../../lib/use-polling";
 import styles from "./Timeline.module.css";
 
@@ -34,6 +36,10 @@ const CANCELLED = "Cancelled before it ran.";
 const RELOADED = "Newer actions arrived. Older rows were reloaded.";
 /** An agent's name in the filter: short enough that one long name cannot stretch the control. */
 const OPTION_MAX = 60;
+const NO_ANSWER =
+  "Your gateway did not propose it. Start your MCP client, then try again.";
+/** Older rows with an open revert that are read again each time. */
+const MAX_OPEN = 10;
 /** Audit problems and warnings listed; the rest are counted. */
 const MAX_LISTED = 20;
 
@@ -51,6 +57,25 @@ function whenOf(iso: string | null): string {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const statusWords = (status: string) =>
+  STATUS_WORDS.get(status) ?? plain(status, CAP.name);
+
+/** What to say when a gateway took up the revert of a row that was `asked` before, or did not. */
+function revertNews(before: Action[], now: Action[]): string {
+  const asked = new Set(
+    before.filter((a) => a.revert?.state === "asked").map((a) => a.id),
+  );
+  return now
+    .filter((a) => asked.has(a.id) && a.revert?.state !== "asked")
+    .map(({ action, revert }) => {
+      const name = plain(action, CAP.name);
+      if (revert?.state === "unanswered") return `Revert ${name}. ${NO_ANSWER}`;
+      return revert?.status === "pending_approval"
+        ? `The revert of ${name} waits in the inbox.`
+        : `The revert of ${name}: ${statusWords(revert?.status ?? "cancelled")}.`;
+    })
+    .join(" ");
+}
 
 const CheckIcon = () => (
   <svg className={styles.icon} viewBox="0 0 20 20" aria-hidden="true">
@@ -165,7 +190,25 @@ export function Timeline() {
       const page = await api("GET", query(), ActionListSchema);
       if (mine !== generation.current || revertsBefore !== reverts.current)
         return;
+      const loaded = rowsRef.current ?? [];
+      const first = new Set(page.map((a) => a.id));
+      const open = loaded.filter((a) => revertOpen(a) && !first.has(a.id));
+      const again = await Promise.all(
+        open
+          .slice(0, MAX_OPEN)
+          .map((a) =>
+            api("GET", `/actions/${a.id}`, ActionSchema).catch(() => a),
+          ),
+      );
+      if (mine !== generation.current || revertsBefore !== reverts.current)
+        return;
       const merged = mergeFirstPage(overlay(page), rowsRef.current ?? [], PAGE);
+      for (const read of again) {
+        const at = merged.rows.findIndex((a) => a.id === read.id);
+        if (at >= 0) merged.rows[at] = read;
+      }
+      const news = revertNews(loaded, merged.rows);
+      if (news) announce(news);
       if (merged.reloaded) {
         reloads.current += 1;
         if (listRef.current?.contains(document.activeElement) && !focus.current)
@@ -320,17 +363,13 @@ export function Timeline() {
     setActionError("");
     const name = plain(action.action, CAP.name);
     try {
-      const reply = await api(
-        "POST",
-        `/actions/${action.id}/revert`,
-        ActionSchema,
-      );
+      const reply = await askRevert(action.id);
       reverts.current += 1;
       focus.current = { to: "revert", id: reply.id };
       commit(
         rowsRef.current?.map((a) => (a.id === reply.id ? reply : a)) ?? null,
       );
-      announce(`You asked to revert ${name}. It waits in the inbox.`);
+      announce(`You asked to revert ${name}. Your gateway proposes it next.`);
     } catch (err) {
       setActionError(`Couldn't revert ${name}. ${reasonOf(err)}`);
       focus.current = { to: "alert" };
@@ -484,7 +523,7 @@ function Row({
   const words =
     action.hook && action.status === "executing"
       ? HOOK_WAITING
-      : (STATUS_WORDS.get(action.status) ?? plain(action.status, CAP.name));
+      : statusWords(action.status);
   return (
     <li className={styles.row}>
       <p ref={statusRef} tabIndex={-1} className={styles.status}>
@@ -535,9 +574,9 @@ function Row({
         </div>
       )}
       {action.revert && (
-        <div className={styles.side}>
+        // It takes the focus after a press: what is in it changes, and it stays.
+        <div id={`revert-${action.id}`} tabIndex={-1} className={styles.side}>
           <RevertState
-            id={action.id}
             name={name}
             revert={action.revert}
             pending={reverting}
@@ -565,50 +604,43 @@ function Row({
 
 /** "Revert" on a finished action, or how far its revert is. */
 function RevertState({
-  id,
   name,
-  revert,
+  revert: { state, status },
   pending,
   onRevert,
 }: {
-  id: string;
   name: string;
   revert: NonNullable<Action["revert"]>;
   pending: boolean;
   onRevert: () => void;
 }) {
-  const words =
-    revert.status &&
-    (STATUS_WORDS.get(revert.status) ?? plain(revert.status, CAP.name));
-  if (revert.state === "ready")
-    return (
-      <>
-        {words && <span className={styles.meta}>Last revert: {words}</span>}
-        <Button
-          variant="secondary"
-          pending={pending}
-          pendingLabel="Asking…"
-          onClick={onRevert}
-        >
-          Revert<span className="sr-only"> {name}</span>
-        </Button>
-      </>
+  if (state === "asked") return "Asked. Waiting for your gateway.";
+  if (state === "proposed") {
+    if (status === "done") return "Reverted";
+    return status === "pending_approval" ? (
+      <Link href="/" className={styles.inboxLink}>
+        Revert waiting in the inbox
+      </Link>
+    ) : (
+      `Revert: ${statusWords(status ?? "")}`
     );
-  // Its id takes the focus after a press: the button is gone then.
-  if (revert.status === "done")
-    return (
-      <span id={`revert-${id}`} tabIndex={-1}>
-        Reverted
+  }
+  return (
+    <>
+      <span className={styles.meta}>
+        {state === "unanswered"
+          ? NO_ANSWER
+          : status && `Last revert: ${statusWords(status)}`}
       </span>
-    );
-  return !revert.status || revert.status === "pending_approval" ? (
-    <Link id={`revert-${id}`} href="/" className={styles.inboxLink}>
-      Revert waiting in the inbox
-    </Link>
-  ) : (
-    <span id={`revert-${id}`} tabIndex={-1}>
-      Revert: {words}
-    </span>
+      <Button
+        variant="secondary"
+        pending={pending}
+        pendingLabel="Asking…"
+        onClick={onRevert}
+      >
+        Revert<span className="sr-only"> {name}</span>
+      </Button>
+    </>
   );
 }
 

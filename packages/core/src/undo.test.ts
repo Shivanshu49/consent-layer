@@ -50,6 +50,11 @@ describe("undoCall", () => {
     ["an empty value", text({ id: "" })],
     ["an object", text({ id: { a: 1 } })],
     ["a very long value", text({ id: "x".repeat(1001) })],
+    // JSON.parse makes 1234567890123456800 of it: the id of something else.
+    [
+      "a number that was rounded",
+      { content: [{ type: "text", text: '{"id":1234567890123456789}' }] },
+    ],
     ["a very long result", text({ id: "d1", more: "x".repeat(1_000_001) })],
     ["no content list", { content: "d1" }],
   ])("makes none if the value is missing: %s", (_name, result) => {

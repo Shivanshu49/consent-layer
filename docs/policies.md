@@ -231,7 +231,11 @@ A manifest can say which tool call reverses its action ([spec, version 0.2](../s
 }
 ```
 
-The timeline of the approvals app then shows **Revert** on that action after it ran. If you press it, nothing runs yet. The gateway proposes the reverse call as a new action. Your rules decide it, but a rule never lets it run by itself: it waits in the inbox, and you approve it on your phone or in the terminal. The audit log records your wish and both actions. If you deny the new action, or if it fails, you can ask again.
+The timeline of the approvals app then shows **Revert** on that action after it ran. If you press it, nothing runs yet. The gateway proposes the reverse call as a new action. Your rules decide it, but a rule never lets it run by itself: it waits in the inbox, and you approve it on your phone or in the terminal. The audit log records your wish and both actions.
+
+The action says who pressed the button. "You asked" is there only if you pressed it on your paired phone. In any other browser it says "Revert was pressed", because an agent that controls the browser can press it too. It also names each value that came from the tool server's answer, for example the ID of a draft. Make sure that these values name the right thing. Deny is then the filled button.
+
+The gateway that ran the action must be running, so your MCP client must be open. If it proposes nothing within two minutes, the timeline says so. You can then ask again, also after you denied the new action or it failed.
 
 These bundled manifests have an `undo`:
 
@@ -243,6 +247,7 @@ There is no **Revert** in these cases:
 - Your own manifest has an `undo`, but you did not [confirm](#your-own-manifests) it. What a server says about its own tools never counts.
 - The action failed, or its answer does not have a value that the reverse call needs.
 - The API was down when the action ended. The gateway does not write parameters to your disk.
+- You changed the `undo` in the manifest after the action ran, or replaced `data.key`.
 - The action ran more than 30 days ago, or you [erased its details](./privacy.md#erase-details).
 - Claude Code ran the tool itself (the [hook](./claude-code.md)).
 

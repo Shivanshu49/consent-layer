@@ -34,8 +34,10 @@ export function RiskAndSource({ action }: { action: Action }) {
         <div>
           <dt>Revert</dt>
           <dd>
-            You asked for this. It reverses action <code>{action.reverts}</code>
-            .
+            {action.provenance === "user" && "You asked for this. "}
+            It reverses action <code>{action.reverts}</code>.{" "}
+            {action.provenance_detail &&
+              plain(action.provenance_detail, CAP.reason)}
           </dd>
         </div>
       )}

@@ -358,7 +358,6 @@ export const authPassword = pgTable(
   (t) => [check("auth_password_one_row", sql`${t.id} = 1`)],
 );
 
-/** How many proposals each gateway made in this minute, for all processes of the API. */
 /** How to reverse an action that is done: the call that the gateway made from its manifest. */
 export const undoCalls = pgTable(
   "undo_calls",
@@ -366,6 +365,8 @@ export const undoCalls = pgTable(
     /** The action to reverse. */
     actionId: text().primaryKey(),
     tool: text().notNull(),
+    /** undoHash() of the manifest's `undo` that made it: another one now, and it does not count. */
+    rule: text().notNull(),
     /** AES-256-GCM like held params. */
     paramsCiphertext: bytea().notNull(),
     paramsNonce: bytea().notNull(),
@@ -373,6 +374,8 @@ export const undoCalls = pgTable(
     createdAt: instant().notNull(),
     /** When you asked for the revert, until a gateway proposed it. */
     askedAt: instant(),
+    /** You asked with the approver key or a device proof, not only in a signed-in browser. */
+    askedByYou: boolean(),
     /** When the gateway got it: each request goes out once. */
     takenAt: instant(),
     /** The newest action that reverses it. */
@@ -380,6 +383,8 @@ export const undoCalls = pgTable(
   },
   (t) => [index("undo_calls_created_at_idx").on(t.createdAt)],
 );
+
+/** How many proposals each gateway made in this minute, for all processes of the API. */
 export const rateCounters = pgTable(
   "rate_counters",
   {

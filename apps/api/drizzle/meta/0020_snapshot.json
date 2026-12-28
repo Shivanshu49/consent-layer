@@ -1,5 +1,5 @@
 {
-  "id": "315f2012-9dcb-4447-8d66-75c4a425ffee",
+  "id": "cd1f1d55-9c8e-438a-8e15-4cf93d9adde1",
   "prevId": "38352304-3e6a-4898-8e78-ba622b57bf06",
   "version": "7",
   "dialect": "postgresql",
@@ -1842,6 +1842,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "rule": {
+          "name": "rule",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "params_ciphertext": {
           "name": "params_ciphertext",
           "type": "bytea",
@@ -1869,6 +1875,12 @@
         "asked_at": {
           "name": "asked_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asked_by_you": {
+          "name": "asked_by_you",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         },

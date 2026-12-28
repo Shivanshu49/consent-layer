@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -13,7 +14,9 @@ import {
   type DecisionKind,
   type KillSwitchResponse,
   type Limit,
+  type Manifest,
   type OfflineAction,
+  type OwnManifests,
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
@@ -227,9 +230,56 @@ function proposedEntry(
   };
 }
 
+type Undo = NonNullable<Manifest["undo"]>;
+const undoHash = (undo: Undo) =>
+  createHash("sha256").update(canonicalJson(undo)).digest("hex");
+
+const undoOf = (row: ActionRow, own: OwnManifests): Undo | undefined =>
+  manifestOf({ server: row.server, name: row.tool }, own).manifest.undo;
+/** False once you corrected the manifest: the call that it made before does not count any more. */
+const sameRule = (undo: UndoRow, rule: Undo | undefined) =>
+  rule !== undefined && undo.rule === undoHash(rule);
+
+/** A revert that a gateway proposes, and who pressed the button as far as we can prove it. */
+interface Reversal {
+  row: ActionRow;
+  provenance: "user" | "unknown";
+  /** What you have to know before you approve it. */
+  detail?: string;
+}
+/**
+ * An agent can drive a signed-in browser, and a tool server writes its own answer. So the displays
+ * say where the press and each value came from.
+ */
+function reversal(row: ActionRow, byYou: boolean, undo: Undo): Reversal {
+  const answered = Object.entries(undo.params)
+    .filter(([, from]) => "result" in from)
+    .map(([name]) => name);
+  const detail = [
+    ...(byYou
+      ? []
+      : [
+          "Revert was pressed in a signed-in browser. An agent that controls this browser can press it too.",
+        ]),
+    ...(answered.length > 0
+      ? [
+          `The tool server's answer gave ${answered.join(", ")}: make sure that it names the right thing.`,
+        ]
+      : []),
+  ].join(" ");
+  return {
+    row,
+    provenance: byYou ? "user" : "unknown",
+    ...(detail ? { detail } : {}),
+  };
+}
+
 /** A revert always asks, whatever a policy says: a browser can request one. A DENY stands. */
-function asRevert(decision: Decision, reversed: ActionRow): Decision {
-  const asked = `You asked to reverse ${reversed.action} (action ${reversed.id}).`;
+function asRevert(decision: Decision, { row, provenance }: Reversal): Decision {
+  const asked =
+    provenance === "user"
+      ? `You asked to reverse ${row.action} (action ${row.id}).`
+      : `Revert was pressed for ${row.action} (action ${row.id}).`;
   return decision.decision === "ASK"
     ? { ...decision, reason: `${asked} ${decision.reason}` }
     : withGatewayHold(decision, asked, "revert");
@@ -237,8 +287,11 @@ function asRevert(decision: Decision, reversed: ActionRow): Decision {
 
 /** How far the revert of a finished action is. Only the list and `GET /actions/:id` have it. */
 export interface RevertView {
-  /** asked: the gateway did not propose it yet. proposed: see the action `id`. */
-  state: "ready" | "asked" | "proposed";
+  /**
+   * asked: the gateway did not propose it yet. unanswered: nor will it, ask again. proposed: see
+   * the action `id`.
+   */
+  state: "ready" | "asked" | "unanswered" | "proposed";
   /** The newest action that reverses it, also one that you denied or that failed. */
   id: string | null;
   status: ActionStatus | null;
@@ -499,10 +552,11 @@ export class ActionsService {
     const definition =
       req.tool_hash &&
       (await this.tools.definition(req.server, req.tool, req.tool_hash));
+    const own = await this.policies.confirmedManifests();
     const { manifest, unconfirmed, ...named } = settleManifest(
       { server: req.server, name: req.tool, ...(definition || {}) },
       req.manifest,
-      await this.policies.confirmedManifests(),
+      own,
       req.params,
     );
     // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
@@ -548,8 +602,12 @@ export class ActionsService {
           return { row: same, duplicate: false, apiKill, created: false };
 
         const reversed = req.reverts
-          ? await this.askedRevert(tx, { ...req, reverts: req.reverts })
+          ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
           : undefined;
+        const { provenance, detail } = reversed ?? {
+          provenance: req.provenance,
+          detail: req.provenance_detail,
+        };
         const reviewed =
           !req.tool_hash ||
           (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
@@ -593,21 +651,20 @@ export class ActionsService {
                 "you reviewed the tool, and the call was made again",
             });
           } else if (held) {
-            if (reversed) await this.revertProposed(tx, reversed.id, held.id);
+            if (reversed)
+              await this.revertProposed(tx, reversed.row.id, held.id);
             return { row: held, duplicate: true, apiKill, created: false };
           }
         }
 
-        const own = withGatewayHold(
+        const ruled = withGatewayHold(
           await decide(
             {
               manifest,
               ...named,
               params: req.params,
-              provenance: req.provenance,
-              ...(req.provenance_detail
-                ? { provenance_detail: req.provenance_detail }
-                : {}),
+              provenance,
+              ...(detail ? { provenance_detail: detail } : {}),
             },
             {
               kill_switch: killSwitch,
@@ -629,7 +686,7 @@ export class ActionsService {
           ),
           req.hold_for_review,
         );
-        const decided = reversed ? asRevert(own, reversed) : own;
+        const decided = reversed ? asRevert(ruled, reversed) : ruled;
         if (
           unconfirmed &&
           req.manifest_source === "local" &&
@@ -664,8 +721,8 @@ export class ActionsService {
             tool: req.tool,
             action: manifest.action,
             risk: manifest.risk,
-            provenance: req.provenance,
-            provenanceDetail: storable(req.provenance_detail ?? null),
+            provenance,
+            provenanceDetail: storable(detail ?? null),
             decision: decision.decision,
             ruleId: decision.rule_id,
             reason: storable(decision.reason),
@@ -692,11 +749,11 @@ export class ActionsService {
             leaseExpiresAt:
               status === "executing" ? new Date(now + this.env.leaseMs) : null,
             finishedAt: status === "denied" ? at : null,
-            reverts: reversed?.id ?? null,
+            reverts: reversed?.row.id ?? null,
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
-        if (reversed) await this.revertProposed(tx, reversed.id, row.id);
+        if (reversed) await this.revertProposed(tx, reversed.row.id, row.id);
         await this.audit.append(tx, [proposedEntry(row)]);
         return { row, duplicate: false, apiKill, created: true };
       },
@@ -1168,6 +1225,8 @@ export class ActionsService {
     id: string,
     req: ReportRequest,
   ): Promise<Omit<ActionView, "summary">> {
+    // Before the transaction: with a second connection for each, many reports would block the API.
+    const own = req.undo ? await this.policies.confirmedManifests() : {};
     const row = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (row.status !== "executing")
@@ -1181,7 +1240,7 @@ export class ActionsService {
           row.status,
         );
       if (req.undo && req.status === "done")
-        await this.keepUndo(tx, row, req.undo);
+        await this.keepUndo(tx, row, req.undo, own);
       return this.move(
         tx,
         row,
@@ -1292,8 +1351,17 @@ export class ActionsService {
     // Nor a revert that no gateway has proposed yet.
     await tx
       .update(undoCalls)
-      .set({ askedAt: null, takenAt: null })
-      .where(isNotNull(undoCalls.askedAt));
+      .set({ askedAt: null, askedByYou: null, takenAt: null })
+      .where(
+        and(
+          isNotNull(undoCalls.askedAt),
+          where &&
+            inArray(
+              undoCalls.actionId,
+              tx.select({ id: actions.id }).from(actions).where(where),
+            ),
+        ),
+      );
     return {
       counts: { cancelled: cancelled.length, failed: failed.length },
       waitingChanged: cancelled.some((row) => row.decision === "ASK"),
@@ -1408,7 +1476,10 @@ export class ActionsService {
     return this.db
       .select()
       .from(actions)
-      .leftJoin(undoCalls, eq(undoCalls.actionId, actions.id))
+      .leftJoin(
+        undoCalls,
+        and(eq(undoCalls.actionId, actions.id), this.undoKept()),
+      )
       .leftJoin(reverting, eq(reverting.id, undoCalls.revertId))
       .$dynamic();
   }
@@ -1423,10 +1494,31 @@ export class ActionsService {
     if (!undo) return null;
     const state = this.isAsked(undo)
       ? "asked"
-      : by && (by.status === "done" || !isTerminal(by.status))
-        ? "proposed"
-        : "ready";
+      : undo.askedAt
+        ? "unanswered"
+        : by && (by.status === "done" || !isTerminal(by.status))
+          ? "proposed"
+          : "ready";
     return { state, id: by?.id ?? null, status: by?.status ?? null };
+  }
+
+  /** SQL: not too old. The sweep deletes the others a little later. */
+  private undoKept() {
+    return gt(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS));
+  }
+
+  /** The reverse call's params. None if data.key was replaced since. */
+  private openUndo(undo: UndoRow): Record<string, unknown> | undefined {
+    try {
+      return openParams(this.env.dataKey, undoAad(undo.actionId), undo);
+    } catch (err) {
+      this.logger.warn({
+        event: "undo_unreadable",
+        id: undo.actionId,
+        error: errorText(err),
+      });
+      return undefined;
+    }
   }
 
   private isAsked({ askedAt }: UndoRow): boolean {
@@ -1441,12 +1533,10 @@ export class ActionsService {
     tx: Tx,
     row: ActionRow,
     undo: NonNullable<ReportRequest["undo"]>,
+    own: OwnManifests,
   ): Promise<void> {
-    const { manifest } = manifestOf(
-      { server: row.server, name: row.tool },
-      await this.policies.confirmedManifests(),
-    );
-    if (manifest.undo?.tool !== undo.tool) {
+    const rule = undoOf(row, own);
+    if (rule?.tool !== undo.tool) {
       this.logger.warn({ event: "undo_refused", id: row.id });
       return;
     }
@@ -1454,6 +1544,7 @@ export class ActionsService {
     await tx.insert(undoCalls).values({
       actionId: row.id,
       tool: undo.tool,
+      rule: undoHash(rule),
       ...sealed,
       createdAt: new Date(this.now()),
     });
@@ -1464,6 +1555,7 @@ export class ActionsService {
    * proposes the reverse call, and `propose` lets it wait for your approval.
    */
   async revert(id: string, via?: Via): Promise<ActionView> {
+    const own = await this.policies.confirmedManifests();
     await this.db.transaction(async (tx) => {
       if (await this.killSwitch(tx, "share"))
         throw new ConflictError("Cannot revert: the kill switch is on");
@@ -1471,11 +1563,21 @@ export class ActionsService {
       const [undo] = await tx
         .select()
         .from(undoCalls)
-        .where(eq(undoCalls.actionId, id))
+        .where(and(eq(undoCalls.actionId, id), this.undoKept()))
         .for("update");
       if (!undo)
         throw new ConflictError(
           "Cannot revert: Consent Layer has no call that reverses this action",
+          row.status,
+        );
+      if (!sameRule(undo, undoOf(row, own)))
+        throw new ConflictError(
+          "Cannot revert: the tool's manifest names another reverse call now",
+          row.status,
+        );
+      if (!this.openUndo(undo))
+        throw new ConflictError(
+          "Cannot revert: the reverse call was stored with an older data.key",
           row.status,
         );
       if (this.isAsked(undo))
@@ -1491,7 +1593,11 @@ export class ActionsService {
         );
       await tx
         .update(undoCalls)
-        .set({ askedAt: new Date(this.now()), takenAt: null })
+        .set({
+          askedAt: new Date(this.now()),
+          askedByYou: via !== undefined && via.via !== "session",
+          takenAt: null,
+        })
         .where(eq(undoCalls.actionId, id));
       await this.audit.append(tx, [
         {
@@ -1539,38 +1645,40 @@ export class ActionsService {
           rows.map((row) => row.undo_calls.actionId),
         ),
       );
-    return rows.map(({ undo_calls: undo, actions: row }) => ({
-      id: row.id,
-      agent: row.agent,
-      server: row.server,
-      tool: undo.tool,
-      params: openParams(this.env.dataKey, undoAad(row.id), undo),
-    }));
+    // One that cannot be read must not stop the claim: approved actions wait for it.
+    return rows.flatMap(({ undo_calls: undo, actions: row }) => {
+      const params = this.openUndo(undo);
+      if (!params) return [];
+      const { id, agent, server } = row;
+      return [{ id, agent, server, tool: undo.tool, params }];
+    });
   }
 
   /** The action that a proposal reverses, if you asked for exactly this call. */
   private async askedRevert(
     tx: Tx,
     req: ProposeRequest & { reverts: string },
-  ): Promise<ActionRow> {
+    own: OwnManifests,
+  ): Promise<Reversal> {
     const [found] = await tx
       .select()
       .from(undoCalls)
       .innerJoin(actions, eq(actions.id, undoCalls.actionId))
       .where(eq(undoCalls.actionId, req.reverts))
       .for("update", { of: undoCalls });
+    const rule = found && undoOf(found.actions, own);
     if (
-      !found ||
+      !rule ||
+      !sameRule(found.undo_calls, rule) ||
       !this.isAsked(found.undo_calls) ||
       found.undo_calls.tool !== req.tool ||
       found.actions.server !== req.server ||
       found.actions.gatewayId !== req.gateway_id ||
-      canonicalJson(
-        openParams(this.env.dataKey, undoAad(req.reverts), found.undo_calls),
-      ) !== canonicalJson(req.params)
+      canonicalJson(this.openUndo(found.undo_calls) ?? null) !==
+        canonicalJson(req.params)
     )
       throw new ConflictError("You did not ask for this revert");
-    return found.actions;
+    return reversal(found.actions, found.undo_calls.askedByYou === true, rule);
   }
 
   private async revertProposed(
@@ -1580,7 +1688,7 @@ export class ActionsService {
   ): Promise<void> {
     await tx
       .update(undoCalls)
-      .set({ revertId: id, askedAt: null, takenAt: null })
+      .set({ revertId: id, askedAt: null, askedByYou: null, takenAt: null })
       .where(eq(undoCalls.actionId, reverts));
   }
 
@@ -1618,7 +1726,18 @@ export class ActionsService {
           .where(inArray(actions.id, batch));
         count = rowCount ?? 0;
       }
-      await tx.delete(undoCalls).where(lt(undoCalls.createdAt, before));
+      // By the action's time, like its details: the call itself can have ended after `before`.
+      await tx
+        .delete(undoCalls)
+        .where(
+          inArray(
+            undoCalls.actionId,
+            tx
+              .select({ id: actions.id })
+              .from(actions)
+              .where(lt(actions.createdAt, before)),
+          ),
+        );
       const waiting = await tx.$count(
         actions,
         and(

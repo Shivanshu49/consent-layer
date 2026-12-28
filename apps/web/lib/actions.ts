@@ -41,7 +41,10 @@ export const ActionSchema = z.looseObject({
   expires_at: z.nullable(z.string()),
   /** The action that this one reverses. */
   reverts: z.optional(z.string().check(z.regex(ULID))),
-  /** How far the revert of this one is (`ready`, `asked`, `proposed`), and the last one's status. */
+  /**
+   * How far the revert of this one is (`ready`, `asked`, `unanswered`, `proposed`), and the last
+   * one's status.
+   */
   revert: z.optional(
     z.object({ state: z.string(), status: z.nullable(z.string()) }),
   ),
@@ -243,9 +246,20 @@ export function outcome(now: Action): string {
   return `It is now ${words}${why}.`;
 }
 
-/** Deny is the standout when content the agent read asked, or a value needs review. */
-export const denyFirst = (a: Pick<Action, "provenance" | "rule_id">) =>
+/** The revert of this action is under way: it can change without a new action. */
+export const revertOpen = ({ revert }: Pick<Action, "revert">) =>
+  revert?.state === "asked" ||
+  (revert?.state === "proposed" && revert.status !== "done");
+
+/**
+ * Deny is the standout when content the agent read asked, a value needs review, or a revert has
+ * something that you did not press or choose yourself (its detail says what).
+ */
+export const denyFirst = (
+  a: Pick<Action, "provenance" | "rule_id" | "reverts" | "provenance_detail">,
+) =>
   a.provenance === "untrusted_content" ||
+  Boolean(a.reverts && a.provenance_detail) ||
   a.rule_id === "needs_review" ||
   a.rule_id === "gateway_review" ||
   a.rule_id === "tool_review";

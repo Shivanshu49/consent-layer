@@ -527,6 +527,8 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **M6, Revert:** [plan](docs/design/plans/2026-12-28-m6-revert.md) and the [spec, version 0.2](spec/action-manifest-v0.2.md).
 
 - `POST /actions/:id/revert` only notes a wish, so a browser session can call it. The gateway proposes the call, the API compares it with the stored one (`askedRevert()`), and `asRevert()` turns ALLOW and DELAY into ASK. Never let a revert run without its own approval.
+- The displays must not say that the user asked if only a session did. `reversal()` in the API sets the provenance (`user` only with a device proof or the approver key) and the detail (the browser, and each value from the server's answer). What the gateway sends as provenance does not count.
+- A stored reverse call belongs to the `undo` that made it (`undoHash()`). If the user corrects the manifest, it is over.
 - Only a confirmed or bundled manifest can name an undo (`manifestOf()` without the server's claims). Both the gateway and the API check that.
 - The reverse call has the parameters in clear: `undo_calls` holds it encrypted, and the gateway never writes it to a disk or a log.
 - A bundled `undo` names a tool that has a bundled manifest too.

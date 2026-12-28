@@ -5,9 +5,12 @@ import {
   DELAY_SENDS,
   GATEWAY,
   OTHER_GATEWAY,
+  type Reply,
   type TestApi,
+  proposal,
   startTestApi,
 } from "../test/harness.js";
+import { pairPhone } from "../test/enrol.js";
 
 let t: TestApi;
 beforeAll(async () => {
@@ -63,7 +66,7 @@ const undoing = (over: Parameters<TestApi["proposeRaw"]>[0] = {}) => ({
   tool: "untrash",
   manifest: UNTRASH,
   params: { id: "m1" },
-  provenance: "user" as const,
+  provenance: "unknown" as const,
   ...over,
 });
 const events = async (id: string) =>
@@ -103,9 +106,11 @@ describe("a revert", () => {
     expect(res.reason).toContain(
       `You asked to reverse mail.trash (action ${id})`,
     );
+    // The approver key asked: that is you.
     expect(await t.get(res.id)).toMatchObject({
       reverts: id,
       provenance: "user",
+      provenance_detail: null,
     });
     expect((await t.get(id)).revert).toEqual({
       state: "proposed",
@@ -198,7 +203,126 @@ describe("a revert", () => {
     t.clock.advance(121_000);
     await refused({}); // too late
     expect((await t.claim()).reverts).toBeUndefined();
+    // The page says that no gateway answered, and offers it again.
+    expect((await t.get(id)).revert).toMatchObject({ state: "unanswered" });
+    expect((await press(id)).status).toBe(200);
+  });
+
+  it("says who pressed it, and which values the tool server gave", async () => {
+    const draft = trash({
+      action: "mail.draft",
+      undo: {
+        tool: "drop_draft",
+        params: { id: { result: "id" }, all: { value: false } },
+      },
+    });
+    const drop = trash({ action: "mail.drop_draft", risk: 3 });
+    delete drop.undo;
+    await t.rules({ policies: [], limits: [], manifests: [draft, drop] });
+    const answer = { tool: "drop_draft", params: { id: "d9", all: false } };
+    const make = async () => {
+      const call = { tool: "draft", manifest: draft, params: { n: ulid() } };
+      const { id } = await t.proposeRaw(call);
+      await t.approve(id);
+      await t.claim();
+      expect((await report(id, answer)).status).toBe(200);
+      return `/actions/${id}/revert`;
+    };
+    const paths = [await make(), await make()] as const;
+    const phone = await pairPhone(t);
+    const asked = async (pressed: Reply) => {
+      expect(pressed.status).toBe(200);
+      const { id } = pressed.body as { id: string };
+      expect((await t.claim()).reverts).toHaveLength(1);
+      const res = await t.proposeRaw({
+        ...answer,
+        manifest: drop,
+        // Also if the gateway says that it was you.
+        provenance: "user",
+        reverts: id,
+      });
+      expect(res.decision).toBe("ASK");
+      const got = await t.get(res.id);
+      await t.user("POST", `/actions/${res.id}/deny`);
+      return got;
+    };
+    const given =
+      "The tool server's answer gave id: make sure that it names the right thing.";
+    const byBrowser = await asked(await phone.browser.fetch("POST", paths[0]));
+    expect(byBrowser).toMatchObject({
+      provenance: "unknown",
+      provenance_detail: `Revert was pressed in a signed-in browser. An agent that controls this browser can press it too. ${given}`,
+    });
+    expect(byBrowser.reason).toMatch(/^Revert was pressed for mail\.draft /);
+    const byPhone = await asked(await phone.request("POST", paths[1]));
+    expect(byPhone).toMatchObject({
+      provenance: "user",
+      provenance_detail: given,
+    });
+    expect(byPhone.reason).toMatch(/^You asked to reverse mail\.draft /);
+  });
+
+  it("is over once you correct the manifest that named it", async () => {
+    const id = await finished();
+    await press(id);
+    const other = trash({
+      undo: { tool: "untrash", params: { id: { param: "message" } } },
+    });
+    await t.rules({ policies: [], limits: [], manifests: [other, UNTRASH] });
+    const res = await t.call("POST", "/actions", proposal(undoing({ reverts: id }))); // prettier-ignore
+    expect(res.status).toBe(409);
+    t.clock.advance(121_000);
+    const again = await press(id);
+    expect(again.status).toBe(409);
+    expect(JSON.stringify(again.body)).toContain("names another reverse call");
+  });
+
+  it("does not stop the other actions if its call cannot be read", async () => {
+    const id = await finished();
+    await press(id);
+    await t.sql.query("update undo_calls set params_nonce = '\\x00'");
+    const { id: next } = await t.proposeRaw({
+      params: { to: "x@example.com" },
+    });
+    await t.approve(next);
+    const claimed = await t.claim();
+    expect(claimed.actions.map((a) => a.id)).toEqual([next]);
+    expect(claimed.reverts).toBeUndefined();
+    t.clock.advance(121_000);
+    const again = await press(id);
+    expect(again.status).toBe(409);
+    expect(JSON.stringify(again.body)).toContain("older data.key");
+  });
+
+  it("stays asked for if you revoke another gateway", async () => {
+    const id = await finished();
+    await press(id);
+    // The API knows it from its first upload.
+    await t.call("POST", "/policies/revisions", {
+      ...{ gateway_id: OTHER_GATEWAY, policies: [], limits: [] },
+    });
+    expect((await t.changeGateway(OTHER_GATEWAY, "revoke")).status).toBe(200);
+    expect((await t.get(id)).revert).toMatchObject({ state: "asked" });
+    expect((await t.changeGateway(GATEWAY, "revoke")).status).toBe(200);
     expect((await t.get(id)).revert).toMatchObject({ state: "ready" });
+  });
+
+  it("does not block the API when many calls end at once", async () => {
+    const low = { ...TRASH, risk: 1 as const };
+    await t.rules({ policies: [], limits: [], manifests: [low] });
+    const ids = await Promise.all(
+      Array.from({ length: 40 }, async () => {
+        const { id, decision } = await t.proposeRaw({
+          tool: "trash",
+          manifest: low,
+          params: { id: ulid() },
+        });
+        expect(decision).toBe("ALLOW");
+        return id;
+      }),
+    );
+    const done = await Promise.all(ids.map((id) => report(id, REVERSE)));
+    expect(done.map(({ status }) => status)).toEqual(ids.map(() => 200));
   });
 
   it("is not offered for an undo that your manifests do not name", async () => {
@@ -242,14 +366,23 @@ describe("a revert", () => {
     await t.sweep();
     expect((await t.get(id)).revert).toBeDefined();
     t.clock.advance(day + 1);
-    await t.sweep();
+    // Also before the sweep.
     expect((await t.get(id)).revert).toBeUndefined();
+    expect((await press(id)).status).toBe(409);
+    await t.sweep();
+    expect((await t.sql.query("select 1 from undo_calls")).rowCount).toBe(0);
 
-    const next = await finished();
+    // It waited over the date that you erase up to.
+    const call = { tool: "trash", manifest: TRASH, params: { id: "m1" } };
+    const next = await t.proposeRaw(call);
     t.clock.advance(1);
-    expect(
-      (await t.user("POST", "/data/erase", { before: "now" })).status,
-    ).toBe(200);
-    expect((await t.get(next)).revert).toBeUndefined();
+    const before = new Date(t.clock.now()).toISOString();
+    t.clock.advance(1000);
+    await t.approve(next.id);
+    await t.claim();
+    await report(next.id, REVERSE);
+    expect((await t.get(next.id)).revert).toBeDefined();
+    expect((await t.user("POST", "/data/erase", { before })).status).toBe(200);
+    expect((await t.get(next.id)).revert).toBeUndefined();
   });
 });
