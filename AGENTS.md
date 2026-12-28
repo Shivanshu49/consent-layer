@@ -524,6 +524,14 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - The gateway sends only numbers of a progress notification on: a server's text there would reach the model without a taint.
 - `taint_minutes` stays off by default. It is a guess, not a signal.
 
+**M6, Revert:** [plan](docs/design/plans/2026-12-28-m6-revert.md) and the [spec, version 0.2](spec/action-manifest-v0.2.md).
+
+- `POST /actions/:id/revert` only notes a wish, so a browser session can call it. The gateway proposes the call, the API compares it with the stored one (`askedRevert()`), and `asRevert()` turns ALLOW and DELAY into ASK. Never let a revert run without its own approval.
+- Only a confirmed or bundled manifest can name an undo (`manifestOf()` without the server's claims). Both the gateway and the API check that.
+- The reverse call has the parameters in clear: `undo_calls` holds it encrypted, and the gateway never writes it to a disk or a log.
+- A bundled `undo` names a tool that has a bundled manifest too.
+- A new kind of undo (more steps, or a copy of the old state) needs a new version of the spec.
+
 **M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
 
 - A tool call is never sent twice. A call without an answer is `failed`, and the agent is told that it may have run. Every error counts as "may have run", except the ones in `neverRan()`.

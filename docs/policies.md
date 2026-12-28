@@ -214,6 +214,40 @@ A manifest counts for exactly the tool that it names. An action has only small l
 
 Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules for `gmail.send_message` then match it. Your deny policies and limits for the old name still do.
 
+## Revert a finished action
+
+A manifest can say which tool call reverses its action ([spec, version 0.2](../spec/action-manifest-v0.2.md)):
+
+```json
+{
+  "manifest_version": "0.2",
+  "action": "crm.archive_contact",
+  "risk": 2,
+  "reversible": true,
+  "external": false,
+  "affects": ["data"],
+  "description": "Archive a contact.",
+  "undo": { "tool": "restore_contact", "params": { "id": { "param": "id" } } }
+}
+```
+
+The timeline of the approvals app then shows **Revert** on that action after it ran. If you press it, nothing runs yet. The gateway proposes the reverse call as a new action. Your rules decide it, but a rule never lets it run by itself: it waits in the inbox, and you approve it on your phone or in the terminal. The audit log records your wish and both actions. If you deny the new action, or if it fails, you can ask again.
+
+These bundled manifests have an `undo`:
+
+- `filesystem`: moving a file.
+- `gmail`: trash, spam and labels, for a message and for a thread, and a new draft. An email that leaves the trash or spam can stay out of the inbox. You then find it under All Mail.
+
+There is no **Revert** in these cases:
+
+- Your own manifest has an `undo`, but you did not [confirm](#your-own-manifests) it. What a server says about its own tools never counts.
+- The action failed, or its answer does not have a value that the reverse call needs.
+- The API was down when the action ended. The gateway does not write parameters to your disk.
+- The action ran more than 30 days ago, or you [erased its details](./privacy.md#erase-details).
+- Claude Code ran the tool itself (the [hook](./claude-code.md)).
+
+A revert is only the reverse call. It does not know what was there before the action, or what happened since. If an email already had a label, reverting "add the label" removes it. If you moved a file and something else took its old place, the reverse call can fail, or replace that. Read the parameters before you approve.
+
 ## Tool definitions
 
 A tool server tells your agent what each tool does: a name, a description and the parameters. The agent reads these texts as instructions. A bad server can use them to attack the agent, from the start or after an update.

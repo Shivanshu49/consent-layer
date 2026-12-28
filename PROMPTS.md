@@ -15,7 +15,7 @@ Paste-ready prompts for Claude Code / Codex / Cursor. Run them **in order**, one
 | P1.4b | Done | A stricter rule applies at once. Only a looser one waits for you. |
 | P1.5 | Done | Also signed checkpoints and an anchor file. |
 | P1.6 | Done | The injected send is held for you (`ASK`), not denied. |
-| P2.1 | Done, but for Revert | Better Auth passkeys in the API, not Auth.js or Supabase Auth. The desktop browser can deny and cancel, never approve. You approve on a paired phone or in the terminal. |
+| P2.1 | Done | Better Auth passkeys in the API, not Auth.js or Supabase Auth. The desktop browser can deny and cancel, never approve. You approve on a paired phone or in the terminal. |
 | P2.2 | Done | Anthropic only. The terminal shows the draft and saves it. |
 | P2.3 | Done, not published | No SQLite. `consent-layer up` starts Postgres and Redis in containers. |
 | P3.1 to P5.2 | Open | Corrected on 2026-12-27 to match the rules in `AGENTS.md`. |
