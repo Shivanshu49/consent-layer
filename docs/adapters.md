@@ -79,7 +79,7 @@ AutoGen is in maintenance mode: its last release is from September 2025. For a n
 
 ## 3. Say when the user writes
 
-Call `consent.user_turn()` for each new message of your user, before you give it to the agent. No adapter does this by itself: in the Claude Agent SDK, a text that no user wrote also comes as a prompt, such as the result of a background task. Without it, all calls after the first result of a tool count as [untrusted](./provenance.md), and you are asked more often.
+Call `consent.user_turn()` for each new message of your user, before you give it to the agent. If the agent still works, wait until it ends (in the Claude Agent SDK, until its `ResultMessage`). No adapter does this by itself: in the Claude Agent SDK, a text that no user wrote also comes as a prompt, such as the result of a background task. Without it, all calls after the first result of a tool count as [untrusted](./provenance.md), and you are asked more often.
 
 ## Limits
 

@@ -1,13 +1,12 @@
 import asyncio
 import os
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import claude_agent_mail
 import pytest
-from conftest import DENY, Fake
+from conftest import DENY, RUN, WAIT, Fake
 from consent_layer import Consent
 from fake_claude_api import fake_claude_api
 
@@ -51,8 +50,8 @@ def test_a_check_that_takes_too_long_stops_the_call(
         return hooks
 
     class Slow(Consent):
-        def guard(self, *_: Any, **__: Any) -> Any:
-            time.sleep(4)
+        async def guard_async(self, *_: Any, **__: Any) -> Any:
+            await asyncio.sleep(4)
             raise AssertionError("Nobody waits for this any more.")
 
     monkeypatch.setattr(claude_agent_mail, "ask_first", impatient)
@@ -65,7 +64,7 @@ def test_a_check_that_breaks_stops_the_call(
     fake: Fake, env: dict[str, str], capfd: pytest.CaptureFixture[str]
 ) -> None:
     class Broken(Consent):
-        def guard(self, *_: Any, **__: Any) -> Any:
+        async def guard_async(self, *_: Any, **__: Any) -> Any:
             raise RuntimeError("a bug")
 
     said = claude_agent_mail.run(Broken("invoices", command=fake.command), env)
@@ -114,6 +113,29 @@ def hook(fake: Fake, kind: Any, tool: str, **actions: str) -> Any:
         return await matcher.hooks[0](event, "toolu_1", {"signal": None})
 
     return asyncio.run(wait())
+
+
+def test_an_interrupt_ends_the_question_too(fake: Fake) -> None:
+    fake.answer(WAIT, RUN)
+    (matcher,) = ask_first(Consent("a", wait=60, command=fake.command))["PreToolUse"]
+    event: Any = {
+        **{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}},
+        "tool_use_id": "toolu_1",
+    }
+
+    async def stop() -> None:
+        task = asyncio.ensure_future(matcher.hooks[0](event, None, {"signal": None}))
+        while not (asked := fake.events()):
+            await asyncio.sleep(0.01)
+        assert [it["event"] for it in asked] == ["call"]
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    # asyncio.run() waits for the thread too.
+    asyncio.run(stop())
+    assert fake.events() == []
 
 
 def test_names_the_tools_as_the_hook_for_claude_code_does(fake: Fake) -> None:

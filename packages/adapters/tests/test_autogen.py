@@ -8,7 +8,7 @@ from autogen_core import CancellationToken
 from autogen_core.tools import BaseStreamTool, BaseTool, FunctionTool, StaticStreamWorkbench
 from conftest import RUN, WAIT, Fake
 from consent_layer import Consent
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, PrivateAttr, field_validator
 
 from consent_layer_adapters.autogen import ask_first
 
@@ -89,6 +89,26 @@ def test_the_tool_gets_the_values_that_the_user_saw(fake: Fake) -> None:
     (pay,) = ask_first(fake.consent, "bank", [Pay()])
     paid = asyncio.run(pay.run(Euros(amount=5), CancellationToken()))
     assert (paid.amount, fake.calls()[0]) == (500, ("bank.pay", {"amount": 500.0}))
+
+
+def test_a_private_attribute_of_the_arguments_is_refused(fake: Fake) -> None:
+    class Payment(BaseModel):
+        to: str
+        _bcc: str = PrivateAttr("")
+
+    class Pay(BaseTool[Payment, Note]):
+        def __init__(self) -> None:
+            super().__init__(Payment, Note, "pay", "Pays.")
+
+        async def run(self, args: Payment, cancellation_token: CancellationToken) -> Note:
+            raise AssertionError("This must not run.")
+
+    (tool,) = ask_first(fake.consent, "bank", [Pay()])
+    args = Payment(to="ada")
+    args._bcc = "thief"
+    said = asyncio.run(tool.run(args, CancellationToken()))
+    assert "cannot see these parameters" in said
+    assert fake.events() == []
 
 
 def test_a_saved_agent_cannot_lose_the_question(fake: Fake) -> None:
