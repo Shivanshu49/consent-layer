@@ -120,6 +120,15 @@ const STALE_TEMP = new RegExp(
   `^\\.?(?:${[...FILES.flatMap((f) => [f.name, `${f.name}.next`]), "settings.json", "delete-data.json"].map((name) => name.replace(/[.]/g, "\\.")).join("|")})\\.\\d+(?:\\.[0-9a-f]{8})?\\.tmp$`,
 );
 
+/** Whether a process of yours has this id. One of another user cannot have made your file. */
+function yoursRuns(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
 function lstat(path: string) {
   try {
     return lstatSync(path);
@@ -382,6 +391,9 @@ export async function setup(input: SetupInput): Promise<number> {
     const path = join(keyDir, name);
     const found = lstat(path);
     if (!found?.isFile() || (uid !== undefined && found.uid !== uid)) continue;
+    // The number in its name is its process: another setup may be writing it now.
+    if (yoursRuns(Number(/\.(\d+)(?:\.[0-9a-f]{8})?\.tmp$/.exec(name)![1])))
+      continue;
     rmSync(path, { force: true });
     say("removed", `${path} (a temp file an interrupted setup left)`);
   }

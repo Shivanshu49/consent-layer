@@ -213,12 +213,12 @@ describe("Redis", () => {
       });
       try {
         await t.reset();
-        await t.rules({ policies: [DELAY_SENDS], limits: [] });
+        const manifest = { ...proposal().manifest, undo_window_sec: 1 };
+        const manifests = [manifest, READ_CALL.manifest];
+        await t.rules({ policies: [DELAY_SENDS], limits: [], manifests });
         redis.set(mode);
         expect((await t.proposeRaw(READ_CALL)).decision).toBe("ALLOW");
-        const staged = await t.proposeRaw({
-          manifest: { ...proposal().manifest, undo_window_sec: 1 },
-        });
+        const staged = await t.proposeRaw({ manifest });
         expect(staged.status).toBe("staged");
         await t.sweep();
         expect((await t.claim()).actions).toEqual([]);

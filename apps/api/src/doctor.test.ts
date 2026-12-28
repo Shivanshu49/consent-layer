@@ -371,12 +371,14 @@ describe("consent:doctor", () => {
       ],
     });
     const keys = join(input.home, ".config", "consent-layer");
-    writeFileSync(join(keys, "github.token"), "token", { mode: 0o600 });
-    writeFileSync(join(keys, "open.token"), "token", { mode: 0o644 });
+    const tools = join(keys, "tools");
+    mkdirSync(tools);
+    writeFileSync(join(tools, "github.token"), "token", { mode: 0o600 });
+    writeFileSync(join(tools, "open.token"), "token", { mode: 0o644 });
     const findings = doctor(input);
     expect(findings).toContainEqual({
       level: "ok",
-      text: `server "github" GITHUB_TOKEN ${join(keys, "github.token")}: mode 600, yours`,
+      text: `server "github" GITHUB_TOKEN ${join(tools, "github.token")}: mode 600, yours`,
     });
     expect(findings).toContainEqual({
       level: "ok",
@@ -384,7 +386,7 @@ describe("consent:doctor", () => {
     });
     const found = warnings(findings);
     expect(found).toContain(
-      `server "github" SLACK_TOKEN ${join(keys, "slack.token")}: missing`,
+      `server "github" SLACK_TOKEN ${join(tools, "slack.token")}: missing`,
     );
     expect(
       found.some((w) =>

@@ -5,9 +5,14 @@ import {
   type TokenScope,
   isOldApproverToken,
   isOtherVersionToken,
+  API_VERSION,
   requestBinding,
   verifiedServiceClaims,
   Ulid,
+  NONCE_HEADER,
+  REPLY_HEADER,
+  bodyHash,
+  replyProof,
 } from "@consent-layer/core";
 import {
   type ArgumentsHost,
@@ -71,6 +76,8 @@ export interface ScopedRequest {
   body?: unknown;
   /** Set by TokenGuard: the scope the token was verified for. */
   consentScope?: TokenScope;
+  /** Set by TokenGuard: the token is of a gateway from before API_VERSION. */
+  consentOlder?: boolean;
   /** Set by TokenGuard when the approver is a signed-in browser rather than a Bearer token. */
   consentSession?: SessionInfo;
   /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
@@ -293,6 +300,7 @@ export class TokenGuard implements CanActivate {
         req.consentVia = { via: "token" };
       }
       req.consentScope = scope;
+      req.consentOlder = (claims.v ?? 1) < API_VERSION;
       return true;
     }
     throw new UnauthorizedException(
@@ -436,6 +444,48 @@ const postgresCode = (err: unknown) =>
   err instanceof DrizzleQueryError
     ? (err.cause as { code?: string } | undefined)?.code
     : undefined;
+
+/** The body parser's `verify`: what was sent, for signReplies. Not called for one too large. */
+export function hashBody(req: IncomingMessage, _res: unknown, body: Buffer) {
+  (req as { consentBody?: string | null }).consentBody = bodyHash(body);
+}
+
+/** Proves each answer to a client that asks for it (core replyProof). */
+export function signReplies(secret: Buffer) {
+  return (
+    req: IncomingMessage & {
+      originalUrl?: string;
+      consentBody?: string | null;
+    },
+    res: ServerResponse,
+    next: () => void,
+  ) => {
+    const nonce = req.headers[NONCE_HEADER];
+    if (typeof nonce !== "string") return next();
+    const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
+    res.end = ((reply?: unknown, ...rest: unknown[]) => {
+      if (!res.headersSent)
+        res.setHeader(
+          REPLY_HEADER,
+          replyProof(
+            secret,
+            {
+              nonce,
+              method: req.method ?? "",
+              path: req.originalUrl ?? req.url ?? "",
+              body: req.consentBody ?? null,
+            },
+            res.statusCode,
+            typeof reply === "string" || reply instanceof Uint8Array
+              ? reply
+              : "",
+          ),
+        );
+      return end(reply, ...rest);
+    }) as typeof res.end;
+    next();
+  };
+}
 
 const requestLogger = new Logger("Request");
 

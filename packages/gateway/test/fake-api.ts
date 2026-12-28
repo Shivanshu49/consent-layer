@@ -18,6 +18,7 @@ import {
   toolHash,
   withGatewayHold,
   effectivePolicySet,
+  settleManifest,
   policySetHash,
 } from "@consent-layer/core";
 import {
@@ -40,6 +41,8 @@ interface Row {
   res: ProposeResponse;
   status: ActionStatus;
   key: string;
+  /** What it is recorded under. */
+  action: string;
   at: number;
 }
 
@@ -57,12 +60,14 @@ export function fakeApi() {
     withdrawals: [] as string[],
     withdrawReasons: [] as (WithdrawReason | undefined)[],
     cancelHeld: 0,
+    effective: 0,
     replayed: [] as OfflineAction[],
     uploads: [] as RevisionUpload[],
     toolUploads: [] as ToolUpload[],
   };
   /** Known definitions by server ("name hash"), and the ones that wait, as in tools.service.ts. */
   const pins = new Map<string, Set<string>>();
+  const definitions = new Map<string, ToolUpload["tools"][number]>();
   const waiting = new Map<string, { id: string; pins: string[] }>();
   /** Policy revisions: by default every upload is confirmed at once (as if the user had). */
   const revisions: { confirmed?: PolicySet; pending?: PolicySet } = {};
@@ -134,15 +139,21 @@ export function fakeApi() {
         .filter((r) => !RELEASED.includes(r.status))
         .map((r) => ({
           id: r.req.id,
-          action: r.req.manifest.action,
+          action: r.action,
           at: r.at,
           params: r.req.params,
         }));
+      const definition = definitions.get(req.tool_hash ?? "");
+      const settled = settleManifest(
+        { server: req.server, name: req.tool, ...definition },
+        req.manifest,
+        revisions.confirmed ?? {},
+        req.params,
+      );
       const decision = withGatewayHold(
         await decide(
           {
-            manifest: req.manifest,
-            manifest_source: req.manifest_source,
+            ...settled,
             params: req.params,
             provenance: req.provenance,
             ...(req.provenance_detail
@@ -184,7 +195,8 @@ export function fakeApi() {
             : null,
         idempotency_key: req.id,
       };
-      rows.set(req.id, { req, res, status, key, at: Date.now() });
+      const { action } = settled.manifest;
+      rows.set(req.id, { req, res, status, key, action, at: Date.now() });
       if (state.loseNextReply) {
         state.loseNextReply = false;
         throw new ApiUnreachableError("reply lost");
@@ -254,7 +266,8 @@ export function fakeApi() {
     uploadRevision(req) {
       check();
       calls.uploads.push(req);
-      const set: PolicySet = { policies: req.policies, limits: req.limits };
+      const { gateway_id: _, ...set }: { gateway_id: string } & PolicySet = req;
+      void _;
       if (state.autoConfirm) {
         revisions.confirmed = set;
         revisions.pending = undefined;
@@ -279,6 +292,7 @@ export function fakeApi() {
       const first = !pins.has(req.server);
       const known = pins.get(req.server) ?? new Set();
       pins.set(req.server, known);
+      for (const t of req.tools) definitions.set(toolHash(t), t);
       const unknown = req.tools.filter(
         (t) => !known.has(`${t.name} ${toolHash(t)}`),
       );
@@ -296,6 +310,7 @@ export function fakeApi() {
     },
     effectivePolicies() {
       check();
+      calls.effective += 1;
       if (state.failEffective) throw new ApiUnreachableError("effective lost");
       return Promise.resolve({
         ...rules(),

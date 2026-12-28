@@ -27,6 +27,7 @@ import {
   ToolReviewViewSchema,
   Ulid,
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   describeAction,
   describeHeader,
@@ -104,8 +105,7 @@ const ActionShownSchema = z
 const RevisionFetchedSchema = RevisionViewSchema.extend({
   diff: z.unknown().optional(),
 });
-const matchesHash = (r: RevisionView) =>
-  policySetHash({ policies: r.policies, limits: r.limits }) === r.content_hash;
+const matchesHash = (r: RevisionView) => policySetHash(r) === r.content_hash;
 
 /** A held action's params, decrypted by the API, known credential formats masked. */
 const ParamsSchema = z.discriminatedUnion("held", [
@@ -168,7 +168,7 @@ export function describeRevision(
     row("From", `gateway ${safe(r.proposed_by, 64)}`),
     row("Created", when(r.created_at)),
     row("Hash", safe(r.content_hash)),
-    `Its rules (${r.policies.length} policies, ${r.limits.length} limits; they match its hash):`,
+    `Its rules (${r.policies.length} policies, ${r.limits.length} limits, ${r.manifests?.length ?? 0} manifests, ${Object.keys(r.aliases ?? {}).length} aliases; they match its hash):`,
     ...(rules.length ? rules : ["  None."]),
     `Changes against ${against ? `the confirmed revision ${safe(against, 64)}` : "nothing confirmed yet"}, worked out here (applies now: already in force while pending; applies on confirm: waits for you):`,
     ...(items.length ? items : ["  None."]),
@@ -374,10 +374,7 @@ async function revisions(
     }
     active = c;
   }
-  const diff = diffPolicySets(
-    { policies: active.policies, limits: active.limits },
-    { policies: r.policies, limits: r.limits },
-  );
+  const diff = diffPolicySets(active, r);
   for (const line of describeRevision(r, diff, against)) io.print(line);
   if (!op) return 0;
   if (r.status !== "pending") {
@@ -807,6 +804,7 @@ export async function main(argv: string[]): Promise<void> {
     const api = approverClient(
       cliEnv(process.env, projectDirectory()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
+      readKeyFile("CONSENT_SERVICE_SECRET_FILE", serviceSecretFile()),
       // These two read or change the whole audit log.
       ["audit", "erase"].includes(argv[0]!) ? { timeoutMs: 120_000 } : {},
     );

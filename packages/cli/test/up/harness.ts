@@ -263,6 +263,8 @@ export function clean() {
 }
 
 let failed = false;
+/** What a failed step prints, such as what a browser showed then. */
+export const onFailure: (() => unknown)[] = [];
 /**
  * The steps build on each other: after a failure the rest says nothing new. Do not await them one by
  * one: Node would run `after` when no step is registered for a moment.
@@ -277,6 +279,8 @@ export const step = (
       await work(t);
     } catch (error) {
       failed = true;
+      for (const tell of onFailure)
+        t.diagnostic(await Promise.resolve().then(tell).then(String, String));
       throw error;
     }
   });

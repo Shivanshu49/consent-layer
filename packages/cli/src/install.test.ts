@@ -25,8 +25,10 @@ import {
   mcpClientFiles,
   protectedPathsFor,
   serverEnv,
+  serverHeaders,
 } from "@consent-layer/gateway";
 import { z } from "zod";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runInstaller, type Terminal } from "./install.js";
 
 let home: string;
@@ -44,16 +46,16 @@ const file = (path: string, body: string) => {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, body, { mode: 0o600 });
 };
-const fetchApi = vi.fn(
-  () =>
-    new Response(
-      JSON.stringify({
-        confirmed_revision: null,
-        pending_revisions: [],
-        limits: [],
-        policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
-      }),
-    ),
+const service = randomBytes(32);
+const fetchApi = vi.fn((url: string, init?: RequestInit) =>
+  Promise.resolve(
+    provenResponse(service, url, init, {
+      confirmed_revision: null,
+      pending_revisions: [],
+      limits: [],
+      policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
+    }),
+  ),
 );
 const read = (path: string) => readFileSync(path, "utf8");
 const entry = (path: string, name = "consent-layer") => {
@@ -90,10 +92,9 @@ beforeEach(() => {
   assets = join(home, "runtime");
   env = {};
   keys = keyDirectory(env, home);
-  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "gateway.mjs"), "gateway");
   file(join(assets, "protected-checks.mjs"), "checks");
-  file(join(assets, "manifests", "test.json"), "{}");
   [claude, cursor, project] = mcpClientFiles(env, home, cwd).map(
     (f) => f.path,
   ) as [string, string, string];
@@ -169,7 +170,6 @@ it("installs isolated gateways, keeps settings, copies rules and moves credentia
     expect(read(join(dirname(gateway!), "protected-checks.mjs"))).toBe(
       "checks",
     );
-    expect(read(join(dirname(config!), "manifests/test.json"))).toBe("{}");
     expect(read(config!)).not.toContain("private test value");
     const parsed = await loadConfig(config!, env);
     expect(parsed.servers.map((s) => s.name)).toEqual([name]);
@@ -187,6 +187,25 @@ it("installs isolated gateways, keeps settings, copies rules and moves credentia
       );
     }
   }
+});
+
+it("moves a remote server's token into a private file, and passes it on", async () => {
+  file(
+    cursor,
+    '{"mcpServers":{"notes":{"url":"https://notes.example/mcp","headers":{"Authorization":"Bearer private-test-value","Cookie":"a=private-test-value; b=2","X-Empty":""}}}}',
+  );
+  expect(await run()).toBe(0);
+  const config = entry(cursor, "consent-layer").args[2]!;
+  expect(read(cursor) + read(config)).not.toContain("private-test-value");
+  const [server] = (await loadConfig(config, env)).servers;
+  expect(serverHeaders(server!, env, home)).toEqual({
+    Authorization: "Bearer private-test-value",
+    Cookie: "a=private-test-value; b=2",
+    "X-Empty": "",
+  });
+  expect(readdirSync(join(keys, "tools"))).toHaveLength(2);
+  if (process.platform !== "win32")
+    expect(lstatSync(join(keys, "tools")).mode & 0o777).toBe(0o700);
 });
 
 it("repeats safely and restores bytes and mode without the API or the package assets", async () => {
@@ -246,7 +265,9 @@ it.each(["init", "uninstall"])(
 it.each([
   '{"mcpServers": "private test value"',
   '{"mcpServers":{"notes":{"command":"notes","args":["--token","private test value"]}}}',
-  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"authorization":"private test value"}}}}',
+  '{"mcpServers":{"notes":{"url":"http://example.org","headers":{"authorization":"private test value"}}}}',
+  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"authorization":"Bearer ${env:TOKEN}"}}}}',
+  '{"mcpServers":{"notes":{"url":"https://example.org","headers":{"mcp-session-id":"x"}}}}',
   '{"mcpServers":{"notes":{"command":"notes","env":{"TOKEN":{"file":"any"}}}}}',
   '{"mcpServers":{"notes":{"command":"notes","args":["${workspaceFolder}"]}}}',
   '{"mcpServers":{"consent-layer":{"command":"other"}}}',
@@ -308,8 +329,10 @@ it("fails without a working local API and never sends the key to other hosts", a
   expect(await run()).toBe(1);
   expect(fetchApi).not.toHaveBeenCalled();
   delete env.CONSENT_API_URL;
-  fetchApi.mockImplementationOnce(
-    () => new Response("private test value", { status: 401 }),
+  fetchApi.mockImplementationOnce((url, init) =>
+    Promise.resolve(
+      provenResponse(service, url, init, "private test value", 401),
+    ),
   );
   expect(await run()).toBe(1);
   expect(output.join("\n")).not.toContain("private test value");

@@ -56,7 +56,7 @@ describe.skipIf(process.platform === "win32")("the packed command", () => {
     packed = pack(home);
     // Keys that would work, and an API that answers: only the path makes the command refuse.
     fixed = install(packed, home);
-    api = await serve(() => ({ body: [] }));
+    api = await serve(() => ({ body: [] }), 0, home);
     npm = await registry(packed);
     env = {
       ...cleanEnv(home),

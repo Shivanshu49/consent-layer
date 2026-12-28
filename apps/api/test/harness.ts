@@ -10,6 +10,7 @@ import {
   KillSwitchResponseSchema,
   type Manifest,
   type Policy,
+  type OwnManifests,
   type PolicySet,
   type ProposeRequest,
   type ProposeResponse,
@@ -54,6 +55,14 @@ export const READ: Manifest = {
   external: false,
   affects: ["data"],
   description: "Read mail.",
+};
+/** Your own manifests, as `setRules` confirms them: without that they make nothing looser. */
+export const OWN: OwnManifests = {
+  manifests: [SEND, READ],
+  aliases: {
+    "mail.send_email": SEND.action,
+    "mail.list_messages": READ.action,
+  },
 };
 /** A read call: its own tool and params, so it never matches a held send. */
 export const READ_CALL = {
@@ -253,7 +262,8 @@ export async function startTestApi({
   ): Promise<ProposeResponse> =>
     ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over)));
   let activeRules = "";
-  const setRules = async (set: PolicySet, gateway_id = GATEWAY) => {
+  const setRules = async (rules: PolicySet, gateway_id = GATEWAY) => {
+    const set = { ...OWN, ...rules };
     const key = JSON.stringify(set);
     if (key === activeRules) return;
     const revision = RevisionViewSchema.parse(
@@ -318,10 +328,15 @@ export async function startTestApi({
     propose: async ({
       policies,
       limits,
+      manifests = OWN.manifests!,
       ...over
     }: Partial<ProposeRequest> &
       Partial<PolicySet> = {}): Promise<ProposeResponse> => {
-      await setRules({ policies: policies ?? [], limits: limits ?? [] });
+      await setRules({
+        policies: policies ?? [],
+        limits: limits ?? [],
+        manifests,
+      });
       return proposeRaw(over);
     },
     proposeRaw,

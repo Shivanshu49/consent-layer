@@ -77,4 +77,15 @@ describe("cliEnv (what the consent:* commands read)", () => {
       "API_PORT in the environment must be a port number (1-65535)",
     );
   });
+
+  it("refuses an API address with a password, and does not say it", () => {
+    for (const url of [
+      "http://me:pa55@127.0.0.1:3001",
+      "http://127.0.0.1:3001/?key=pa55",
+      "pa55",
+    ])
+      expect(() => cliEnv({ CONSENT_API_URL: url }, undefined)).toThrow(
+        /^CONSENT_API_URL in the environment must be an address such as (?!.*pa55)/,
+      );
+  });
 });

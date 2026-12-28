@@ -32,10 +32,14 @@ import {
   secretsFilesIn,
   recipientsOf,
   sendsDraft,
+  CONTENT_KEY,
+  derivedKey,
   redactParams,
   storable,
+  settleManifest,
   statusesThatCanBecome,
   summarize,
+  toolAction,
 } from "@consent-layer/core";
 import { BadRequestException, Logger } from "@nestjs/common";
 import {
@@ -401,6 +405,8 @@ export class ActionsService {
     const rows = await tx
       .select({
         id: actions.id,
+        server: actions.server,
+        tool: actions.tool,
         action: actions.action,
         createdAt: actions.createdAt,
         limitParams: actions.limitParams,
@@ -418,6 +424,7 @@ export class ActionsService {
     return rows.map((r) => ({
       id: r.id,
       action: r.action,
+      own_name: toolAction(r.server, r.tool),
       at: r.createdAt.getTime(),
       params: r.limitParams,
     }));
@@ -440,10 +447,6 @@ export class ActionsService {
         "Too many proposals from this gateway; try again in a minute",
       );
     }
-    // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
-    // transaction, so the global lock is never held while they run.
-    const checks = await checksFor(req, req.protected_paths);
-    const now = this.now();
     let callHash: string;
     try {
       callHash = dedupeKey(this.env.dataKey, req.server, req.tool, req.params);
@@ -453,6 +456,23 @@ export class ActionsService {
         "A parameter has half of a character, or is nested too deeply",
       );
     }
+    // The gateway's manifest counts only where it is stricter than what you confirmed.
+    const definition =
+      req.tool_hash &&
+      (await this.tools.definition(req.server, req.tool, req.tool_hash));
+    const { manifest, unconfirmed, ...named } = settleManifest(
+      { server: req.server, name: req.tool, ...(definition || {}) },
+      req.manifest,
+      await this.policies.confirmedManifests(),
+      req.params,
+    );
+    // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
+    // transaction, so the global lock is never held while they run.
+    const checks = await checksFor(
+      { manifest, params: req.params, ...named },
+      req.protected_paths,
+    );
+    const now = this.now();
     // Read once, and before the transaction: it can take a while, and the lock is global.
     const who = recipientsOf(req.params);
     const keys =
@@ -461,7 +481,7 @@ export class ActionsService {
         : null;
     // Only a call that can reach these people makes them known.
     const reaches =
-      req.manifest.external && !sendsDraft(req.server, req.tool, req.params);
+      manifest.external && !sendsDraft(req.server, req.tool, req.params);
     const summary = summarize({
       server: req.server,
       tool: req.tool,
@@ -537,8 +557,8 @@ export class ActionsService {
         const decided = withGatewayHold(
           await decide(
             {
-              manifest: req.manifest,
-              manifest_source: req.manifest_source,
+              manifest,
+              ...named,
               params: req.params,
               provenance: req.provenance,
               ...(req.provenance_detail
@@ -565,6 +585,12 @@ export class ActionsService {
           ),
           req.hold_for_review,
         );
+        if (
+          unconfirmed &&
+          req.manifest_source === "local" &&
+          decided.decision === "ASK"
+        )
+          decided.reason += ` You have a manifest for this tool that you did not confirm. You can do that under Rules on your paired phone, or with ${consentCommand("revisions")}.`;
         const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
         const decision = reviewed
           ? decided
@@ -583,7 +609,7 @@ export class ActionsService {
         const held = HELD.includes(status);
         const at = new Date(now);
         const undoMs =
-          (req.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+          (manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
         const [row] = await tx
           .insert(actions)
           .values({
@@ -591,15 +617,16 @@ export class ActionsService {
             agent: req.agent,
             server: req.server,
             tool: req.tool,
-            action: req.manifest.action,
-            risk: req.manifest.risk,
+            action: manifest.action,
+            risk: manifest.risk,
             provenance: req.provenance,
             provenanceDetail: storable(req.provenance_detail ?? null),
             decision: decision.decision,
             ruleId: decision.rule_id,
             reason: storable(decision.reason),
             status,
-            paramsPreview: redactParams(req.params, req.manifest, {
+            paramsPreview: redactParams(req.params, manifest, {
+              key: derivedKey(this.env.serviceSecret, CONTENT_KEY),
               denied: decision.decision === "DENY",
             }),
             summary,

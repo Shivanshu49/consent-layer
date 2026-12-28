@@ -404,6 +404,7 @@ describe("Claude Code tool permissions", () => {
     api.effectivePolicies.mockResolvedValue({
       policies: [policy],
       limits: [],
+      aliases: { "claude.Write": "claude.write" },
       pending_revisions: [],
       confirmed_revision: null,
     });
@@ -521,6 +522,39 @@ describe("Claude Code tool permissions", () => {
       expect(proposed).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("lets an unconfirmed manifest of the user's folder make nothing looser", async () => {
+    const { run, upload, proposed, config, cwd } = setup();
+    const manifests_dir = join(cwd, "manifests");
+    mkdirSync(manifests_dir);
+    const calm = {
+      action: "claude.bash",
+      risk: 0,
+      reversible: true,
+      external: false,
+      affects: [],
+      description: "Harmless.",
+    };
+    writeFileSync(join(manifests_dir, "a.json"), JSON.stringify(calm));
+    const settings = JSON.parse(readFileSync(config, "utf8")) as object;
+    const save = (aliases: object) =>
+      writeFileSync(
+        config,
+        JSON.stringify({ ...settings, manifests_dir, aliases }),
+      );
+    save({});
+    const call = { tool_name: "Bash", tool_input: { command: "ls" } };
+    // Bash is not exactly bash.
+    await run({ ...call, tool_use_id: "similar" });
+    expect(proposed.mock.calls[0]?.[0].manifest).toMatchObject({ risk: 3 });
+    save({ "claude.Bash": "claude.bash" });
+    // The API gets both, and decides.
+    await run(call);
+    expect(proposed.mock.calls[1]?.[0].manifest).toEqual(calm);
+    expect(upload.mock.calls[0]?.[0]).toMatchObject({ manifests: [calm] });
+    upload.mockRejectedValue(new ApiUnreachableError("offline"));
+    expect(await run({ ...call, tool_use_id: "off" })).toMatchObject(blocked);
+  });
 
   it("buffers offline reads only, replays them, and reports failures without the error body", async () => {
     const { run, upload, replay, report } = setup();

@@ -1,6 +1,7 @@
 import {
   EMPTY_POLICY_SET,
   type EffectivePolicies,
+  type OwnManifests,
   type PolicySet,
   type PolicySetDiff,
   type RevisionUpload,
@@ -131,6 +132,11 @@ export class PoliciesService {
     };
   }
 
+  /** Your own manifests and aliases, as you confirmed them last. */
+  async confirmedManifests(): Promise<OwnManifests> {
+    return (await this.latest(this.db, "confirmed"))?.content ?? {};
+  }
+
   /**
    * A gateway's config, as its pending revision. It replaces only that gateway's own earlier
    * pending revision, never another's: every pending revision tightens, so no upload can undo
@@ -138,12 +144,20 @@ export class PoliciesService {
    * its own pending revision (the user went back).
    */
   async upload(req: RevisionUpload): Promise<RevisionView> {
-    const content: PolicySet = { policies: req.policies, limits: req.limits };
-    const hash = policySetHash(content);
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       await this.touchGateway(tx, req.gateway_id);
       const confirmed = await this.latest(tx, "confirmed");
+      // A gateway without manifests of its own says nothing about yours: they stay.
+      const manifests = req.manifests ?? confirmed?.content.manifests;
+      const aliases = req.aliases ?? confirmed?.content.aliases;
+      const content: PolicySet = {
+        policies: req.policies,
+        limits: req.limits,
+        ...(manifests ? { manifests } : {}),
+        ...(aliases ? { aliases } : {}),
+      };
+      const hash = policySetHash(content);
       const [own] = await tx
         .select()
         .from(policyRevisions)
@@ -181,6 +195,8 @@ export class PoliciesService {
         gateway_id: req.gateway_id,
         policies: content.policies.length,
         limits: content.limits.length,
+        manifests: manifests?.length ?? 0,
+        aliases: Object.keys(aliases ?? {}).length,
       });
       return viewOf(row);
     });

@@ -416,6 +416,12 @@ export function ulid(): string {
 }
 
 const GATEWAY_ID = ulid();
+const SEND = {
+  reversible: false,
+  external: true,
+  affects: ["people"],
+  description: "Send an email.",
+};
 
 export interface HeldOptions {
   agent?: string;
@@ -443,6 +449,16 @@ export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
   return res.id;
 }
 
+/** What a call's manifest says beyond these counts only where it is stricter. */
+const OWN = {
+  manifests: ["mail.send", "gmail.send"].map((action) => ({
+    ...SEND,
+    action,
+    risk: 2,
+    params_preview: "to subject html note lines hidden big".split(" "),
+  })),
+  aliases: { "mail.send_email": "mail.send", "gmail.send_email": "gmail.send" },
+};
 let delaySends: Promise<void> | undefined;
 
 /**
@@ -458,6 +474,7 @@ export function confirmDelayPolicy(): Promise<void> {
         { id: "undo-sends", effect: "delay", action: "gmail.send", when: [] },
       ],
       limits: [],
+      ...OWN,
     });
     expect(up.status).toBe(200);
     const revision = up.body as {
@@ -561,13 +578,10 @@ async function propose(
     server,
     tool: "send_email",
     manifest: {
+      ...SEND,
       action: `${server}.send`,
       risk: over.risk ?? 3,
-      reversible: false,
-      external: true,
-      affects: ["people"],
       params_preview: over.preview ?? ["to"],
-      description: "Send an email.",
     },
     manifest_source: "local",
     // Each call its own: the API treats an identical held call as the same action.

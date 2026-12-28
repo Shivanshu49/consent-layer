@@ -74,6 +74,21 @@ export class ToolsService {
     return row !== undefined;
   }
 
+  /** What the server says about a tool whose definition you know. */
+  async definition(server: string, tool: string, hash: string) {
+    const [row] = await this.db
+      .select({ definition: toolPins.definition })
+      .from(toolPins)
+      .where(
+        and(
+          eq(toolPins.server, server),
+          eq(toolPins.tool, tool),
+          eq(toolPins.hash, hash),
+        ),
+      );
+    return row && (JSON.parse(row.definition) as ToolDefinition);
+  }
+
   async upload(req: ToolUpload): Promise<ToolUploadResponse> {
     const confirmed = await this.policies.isConfirmedGateway(req.gateway_id);
     if (!this.limiter.take(req.gateway_id, confirmed))

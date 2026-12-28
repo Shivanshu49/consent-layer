@@ -7,6 +7,7 @@ import {
   IDEMPOTENCY_META_KEY,
   type Limit,
   type Manifest,
+  type OwnManifests,
   type OfflineAction,
   type Policy,
   type ProposeRequest,
@@ -18,6 +19,7 @@ import {
   type ReportRequest,
   type ResolvedManifest,
   type ToolDefinition,
+  CONTENT_KEY,
   DEFAULT_LEASE_MS,
   DEFAULT_UNDO_WINDOW_SEC,
   MAX_TOOLS,
@@ -28,10 +30,12 @@ import {
   heldDefinition,
   matchesAction,
   redactParams,
+  derivedKey,
   manifestForCall,
   canonicalJson,
-  resolveManifest,
   storable,
+  manifestOf,
+  settleManifest,
   toolHash,
   toolMessage,
 } from "@consent-layer/core";
@@ -66,6 +70,8 @@ import { paramsProblem } from "./params.js";
 import {
   type ProposalStore,
   hashParams,
+  PROPOSALS_KEY,
+  sameParams,
   memoryProposalStore,
 } from "./proposal-store.js";
 import {
@@ -118,9 +124,13 @@ export interface Upstream {
   transport: Transport | (() => Transport);
   /** How long one call may take. Default: 60 s. */
   timeoutMs?: number;
+  /** The tokens that it gets. If it sends one back, neither the agent nor a log gets it. */
+  secrets?: string[];
 }
 
 export interface GatewayOptions {
+  /** The one it shares with the API. Keys for its records and for content hashes come from it. */
+  secret: Buffer;
   upstreams: Upstream[];
   /** The Consent Layer API: decides, holds and schedules actions. */
   api: ConsentApi;
@@ -130,10 +140,9 @@ export interface GatewayOptions {
   proposals?: ProposalStore;
   /** Which tool definitions the user knows, for when the API is down. Default: in memory. */
   toolPins?: ToolPins;
-  manifests?: ReadonlyMap<string, Manifest>;
-  /** Which of `manifests` are ours, not the user's: a server may raise the risk of these. */
-  bundled?: ReadonlySet<string>;
-  aliases?: Readonly<Record<string, string>>;
+  /** The user's own manifests, uploaded with the rules. Absent: this gateway has none to name. */
+  manifests?: OwnManifests["manifests"];
+  aliases?: OwnManifests["aliases"];
   kill_switch?: boolean;
   /**
    * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
@@ -220,8 +229,8 @@ const RECORD_MARGIN_MS = 86_400_000;
 const CALL_TIMEOUT_MS = 60_000;
 
 // Text that Postgres cannot store would be refused each time that it is sent.
-const errorMessage = (err: unknown) =>
-  storable((err instanceof Error ? err.message : String(err)).slice(0, 300));
+const errorText = (err: unknown) =>
+  storable(err instanceof Error ? err.message : String(err));
 
 /** False for params that nobody can hash: you could not approve exactly what will run. */
 const hasOneForm = (params: unknown) => {
@@ -302,13 +311,13 @@ const blocked = (reason: string) =>
  */
 export async function startGateway({
   upstreams,
+  secret,
   api,
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
   toolPins,
-  manifests = new Map(),
-  bundled = new Set(),
-  aliases = {},
+  manifests,
+  aliases,
   kill_switch = false,
   policies: initialPolicies = [],
   limits: initialLimits = [],
@@ -329,28 +338,61 @@ export async function startGateway({
     checks: recheckChecks = checksFor,
   } = {},
 }: GatewayOptions): Promise<Gateway> {
-  // A typo here would silently drop a local manifest, which may have declared a higher risk.
-  for (const [from, to] of Object.entries(aliases)) {
-    if (!manifests.has(to))
-      throw new Error(`Alias "${from}" -> "${to}": no local manifest "${to}"`);
-  }
-
+  const contentKey = derivedKey(secret, CONTENT_KEY);
+  // Each token as it is, and as JSON writes it.
+  const secrets = upstreams
+    .flatMap((it) => it.secrets ?? [])
+    .flatMap((token) => [token, JSON.stringify(token).slice(1, -1)]);
+  const hide = (text: string) =>
+    secrets.reduce((out, token) => out.replaceAll(token, "[redacted]"), text);
+  /** `value`, from a tool server, without a token of ours, also not as a key or a number. */
+  const scrub = <T>(value: T): T => {
+    const text = secrets.length > 0 ? (JSON.stringify(value) ?? "") : "";
+    if (hide(text) === text) return value;
+    const clean = JSON.stringify(value, (_, it: unknown) => {
+      if (typeof it === "string") return hide(it);
+      if (typeof it === "number")
+        return hide(String(it)) === String(it) ? it : "[redacted]";
+      if (typeof it !== "object" || it === null || Array.isArray(it)) return it;
+      return Object.fromEntries(
+        Object.entries(it).map(([key, inner]) => [hide(key), inner]),
+      );
+    });
+    return JSON.parse(clean) as T;
+  };
+  const errorMessage = (err: unknown) => hide(errorText(err)).slice(0, 300);
+  const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
+  const own: OwnManifests = {
+    ...(manifests ? { manifests } : {}),
+    ...(aliases ? { aliases } : {}),
+  };
   const pins = toolPins ?? (await openToolPins());
   const tools = new Map<string, ProxiedTool>();
   /** Counts the lists read from each server: an API answer about an older one is ignored. */
   const lists = new Map<string, number>();
+  /** What counts for a call here, as the API works it out (core settleManifest). */
+  const counted = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    confirmed: OwnManifests = {},
+  ) =>
+    settleManifest(
+      { ...proxied.tool, server: proxied.server },
+      manifestForCall(proxied, params),
+      confirmed,
+      params,
+    );
   const toolsOf = (server: string) =>
     [...tools.values()].filter((t) => t.server === server);
 
   /** Reads a server's tools and replaces the ones it had. */
   const loadTools = async (name: string, client: Client) => {
-    const listed = await listAllTools(client);
+    const listed = scrub(await listAllTools(client));
     const now = new Map<string, ProxiedTool>();
     let bytes = 0;
     let refused = 0;
     for (const tool of listed) {
       const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
-      const key = `${name}.${tool.name}`;
       let definition: ToolDefinition;
       let hash: string;
       try {
@@ -377,16 +419,7 @@ export async function startGateway({
         });
         continue;
       }
-      const { manifest, source } = resolveManifest(
-        {
-          server: name,
-          name: tool.name,
-          annotations: tool.annotations,
-          _meta: tool._meta,
-        },
-        manifests.get(aliases[key] ?? key),
-        bundled.has(aliases[key] ?? key),
-      );
+      const { manifest, source } = manifestOf({ ...tool, server: name }, own);
       now.set(exposed, {
         server: name,
         client,
@@ -535,6 +568,7 @@ export async function startGateway({
       gateway_id: gatewayId,
       policies: [...policies],
       limits: [...limits],
+      ...own,
     });
     effective = await api.effectivePolicies();
     log({
@@ -772,7 +806,7 @@ export async function startGateway({
       );
       circuits.answered(key);
       return {
-        result,
+        result: scrub(result),
         status: result.isError ? ("failed" as const) : ("done" as const),
         duration_ms: duration(),
       };
@@ -808,6 +842,10 @@ export async function startGateway({
           unknown = `The tool server gave no answer that we can read (${errorMessage(err).slice(0, 150)})`;
       }
       const lost = unknown && `${unknown}. It may have run.`;
+      if (err instanceof Error) {
+        err.message = hide(err.message);
+        if ("data" in err) err.data = scrub(err.data);
+      }
       return {
         err,
         ...(lost ? { lost } : {}),
@@ -924,7 +962,7 @@ export async function startGateway({
     if (
       record.server !== claimed.server ||
       record.tool !== claimed.tool ||
-      record.params_sha256 !== hashParams(claimed.params)
+      !sameParams(record, claimed.params, proposalsKey)
     )
       return forged("it differs from what this gateway proposed");
     const proxied = tools.get(
@@ -946,8 +984,7 @@ export async function startGateway({
       );
     if (!rules) return forged("the confirmed rules could not be read");
     const proposed = {
-      manifest: manifestForCall(proxied, claimed.params),
-      manifest_source: proxied.source,
+      ...counted(proxied, claimed.params, rules),
       params: claimed.params,
       provenance: record.provenance,
       ...(record.provenance_detail
@@ -995,7 +1032,7 @@ export async function startGateway({
       if (local.decision !== "DELAY")
         return forged("no confirmed delay policy lets it run without approval");
       const undoMs =
-        (proxied.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+        (proposed.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
         return forged("its undo window has not ended");
     } else if (claimed.via !== "approval") {
@@ -1055,14 +1092,19 @@ export async function startGateway({
       apiKillSwitch = res.kill_switch;
       leaseMs = res.lease_ms ?? DEFAULT_LEASE_MS;
       for (const action of res.actions) inOrder(action, Date.now());
-      // Did the user confirm the tools that wait? At most once in a poll's time.
+      // Did the user confirm something? At most once in a poll's time.
       if (Date.now() - toolsAsked >= claimWaitMs) {
         toolsAsked = Date.now();
         const waiting = [...lists.keys()].filter((s) =>
           toolsOf(s).some((t) => t.held),
         );
-        await Promise.all(waiting.map(syncTools)).catch((err: unknown) =>
-          log({ event: "api_sync_failed", error: errorMessage(err) }),
+        // The rules too: what you changed since counts if the API stops.
+        const rules = async () => {
+          effective = await api.effectivePolicies();
+        };
+        await Promise.all([rules(), ...waiting.map(syncTools)]).catch(
+          (err: unknown) =>
+            log({ event: "api_sync_failed", error: errorMessage(err) }),
         );
       }
       // The API answers at once while its own kill switch is on: poll gently instead.
@@ -1264,6 +1306,7 @@ export async function startGateway({
         rule_id: decision.rule_id,
         reason: decision.reason,
         params: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         ...extra,
@@ -1347,7 +1390,7 @@ export async function startGateway({
             id: res.id,
             server: proxied.server,
             tool: proxied.tool.name,
-            params_sha256: hashParams(params),
+            params_hmac: hashParams(params, proposalsKey),
             tool_hash: proxied.hash,
             provenance: origin.provenance,
             ...(origin.detail
@@ -1460,10 +1503,11 @@ export async function startGateway({
     /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
     const decideOffline = async (): Promise<CallToolResult> => {
       const id = ulid();
+      const counts = counted(proxied, params, effective);
+      const { manifest } = counts;
       const local = await decide(
         {
-          manifest,
-          manifest_source: source,
+          ...counts,
           params,
           provenance: origin.provenance,
           ...(origin.detail ? { provenance_detail: origin.detail } : {}),
@@ -1478,7 +1522,9 @@ export async function startGateway({
       );
       // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
       const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
-        matchesAction(l.action, manifest.action),
+        [manifest.action, ...(counts.also_named ?? [])].some((name) =>
+          matchesAction(l.action, name),
+        ),
       );
       const read =
         local.decision === "ALLOW" && manifest.risk === 0 && !limited;
@@ -1497,6 +1543,7 @@ export async function startGateway({
         error?: string,
       ): OfflineAction => ({
         ...base(id),
+        action: manifest.action,
         risk: manifest.risk,
         ...(origin.detail
           ? { provenance_detail: origin.detail.slice(0, 1000) }
@@ -1506,6 +1553,7 @@ export async function startGateway({
         reason: decision.reason.slice(0, 2000),
         status,
         params_preview: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         finished_at: new Date().toISOString(),

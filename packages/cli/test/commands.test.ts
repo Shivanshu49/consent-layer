@@ -188,11 +188,15 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     // A package.json in your home directory must not change how node reads the command.
     writeFileSync(join(home, "package.json"), '{"type":"commonjs"}');
     bodies = [];
-    api = await serve((request, body) => {
-      bodies.push(`${request} ${body}`);
-      const reply = replies[request];
-      return reply && { body: reply(body) };
-    });
+    api = await serve(
+      (request, body) => {
+        bodies.push(`${request} ${body}`);
+        const reply = replies[request];
+        return reply && { body: reply(body) };
+      },
+      0,
+      home,
+    );
     env = { ...cleanEnv(home), CONSENT_API_URL: api.url };
   });
   afterAll(() => api?.close());

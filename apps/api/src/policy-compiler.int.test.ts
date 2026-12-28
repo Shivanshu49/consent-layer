@@ -7,6 +7,7 @@ import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import {
   DELAY_SENDS,
   GATEWAY,
+  OWN,
   type TestApi,
   startTestApi,
 } from "../test/harness.js";
@@ -123,7 +124,7 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
     interactive: true,
     ask: () => Promise.resolve(answers.shift() ?? ""),
     print: (line) => lines.push(line),
-    call: approverClient(t.base, t.approverSecret),
+    call: approverClient(t.base, t.approverSecret, t.env.serviceSecret),
   });
   expect(exit).toBe(0);
   expect(lines).toContainEqual(expect.stringContaining("confirm the revision"));
@@ -136,6 +137,7 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
     (
       await t.call("POST", "/policies/revisions", {
         gateway_id: GATEWAY,
+        ...OWN,
         policies,
         limits,
       })

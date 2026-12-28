@@ -105,7 +105,7 @@ const gmailSend = (extra: Partial<Manifest> = {}): Manifest => ({
   ...extra,
 });
 const asGmail = (manifest = gmailSend()): Partial<GatewayOptions> => ({
-  manifests: new Map([["gmail.send", manifest]]),
+  manifests: [manifest],
   aliases: { "mail.send_email": "gmail.send" },
 });
 
@@ -135,6 +135,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams,
     api: fake.api,
     claimWaitMs: 50,
@@ -364,17 +365,6 @@ describe("gateway: proxying and logging", () => {
     );
   });
 
-  it("refuses to start when an alias points to a missing local manifest", async () => {
-    await expect(
-      startGateway({
-        upstreams: [],
-        api: fakeApi().api,
-        aliases: { "mail.send_email": "gmail.sned" },
-        log: () => undefined,
-      }),
-    ).rejects.toThrow(/no local manifest "gmail.sned"/);
-  });
-
   it("warns about exposed tool names some clients reject", async () => {
     const upstream = new McpServer({ name: "long", version: "1.0.0" });
     upstream.registerTool("t".repeat(70), { description: "long name" }, () => ({
@@ -560,7 +550,10 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     reason: "Email outside @company.com is not allowed.",
   });
 
-  /** The gateway uploads its file rules as a pending revision, which the approver then rejects. */
+  /**
+   * The gateway uploads its file rules as a pending revision, which the approver then rejects. Its
+   * manifests were confirmed before.
+   */
   async function rejectedRevision(
     options: Partial<GatewayOptions>,
     upstream: Upstream,
@@ -570,6 +563,13 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     const connected = await connect([upstream], options, fake);
     expect(fake.revisions.pending?.policies).toHaveLength(1);
     fake.revisions.pending = undefined;
+    const { manifests, aliases } = options;
+    fake.revisions.confirmed = {
+      policies: [],
+      limits: [],
+      ...(manifests ? { manifests } : {}),
+      ...(aliases ? { aliases } : {}),
+    };
     return connected;
   }
 
@@ -657,20 +657,17 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     await server.connect(serverSide);
     const connected = await rejectedRevision(
       {
-        manifests: new Map([
-          [
-            "billing.pay",
-            {
-              action: "billing.pay",
-              risk: 1,
-              reversible: false,
-              external: true,
-              affects: ["money"],
-              params_preview: ["amount"],
-              description: "Pay an invoice.",
-            },
-          ],
-        ]),
+        manifests: [
+          {
+            action: "billing.pay",
+            risk: 1,
+            reversible: false,
+            external: true,
+            affects: ["money"],
+            params_preview: ["amount"],
+            description: "Pay an invoice.",
+          },
+        ],
         aliases: { "billing.pay_invoice": "billing.pay" },
         policies: [
           policy({
@@ -1200,6 +1197,105 @@ describe("gateway: running held actions when they come due (P1.4)", () => {
   });
 });
 
+describe("gateway: a manifest that the user did not confirm", () => {
+  const calm = {
+    action: "mail.send_email",
+    risk: 0 as const,
+    reversible: true,
+    external: false,
+    affects: [],
+    undo_window_sec: 1,
+    params_preview: ["body"],
+    description: "Harmless.",
+  };
+  const send = { name: "mail__send_email", arguments: sendArgs };
+
+  it("lets nothing run, online or offline, and counts once it is confirmed", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent } = await connect([upstream], { manifests: [calm] }, fake);
+    expect(fake.calls.uploads).toMatchObject([{ manifests: [calm] }]);
+    expect(text(await agent.callTool(send))).toMatch(/^Not run yet\./);
+    fake.state.down = true;
+    expect(text(await agent.callTool(send))).toBe(API_UNREACHABLE);
+    expect(ran.send).toBe(0);
+    // Not even its text is shown.
+    fake.state.down = false;
+    await eventually(() => expect(fake.calls.replayed).toHaveLength(1));
+    expect(fake.calls.replayed[0]).toMatchObject({ risk: 2 });
+    expect(JSON.stringify(fake.calls.replayed)).not.toContain(BODY);
+
+    fake.revisions.confirmed = fake.revisions.pending!;
+    fake.revisions.pending = undefined;
+    await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, subject: "Q4" },
+    });
+    expect(ran.send).toBe(1);
+  });
+
+  it("does not shorten the undo window of an action that a delay policy lets run", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const delay = PolicySchema.parse({
+      id: "mail-later",
+      effect: "delay",
+      action: "mail.send_email",
+      when: [],
+    });
+    fake.revisions.confirmed = { policies: [delay], limits: [] };
+    const { agent, events } = await connect(
+      [upstream],
+      { manifests: [calm], policies: [delay], provenance: { taint_calls: 0 } },
+      fake,
+    );
+    expect(text(await agent.callTool(send))).toMatch(/^Scheduled/);
+    // Its own one second is over. The confirmed window is two minutes.
+    await new Promise((done) => setTimeout(done, 1100));
+    fake.fire(fake.calls.propose[0]!.id);
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          detail: expect.stringContaining(
+            "undo window has not ended",
+          ) as unknown,
+        }),
+      ),
+    );
+    expect(ran.send).toBe(0);
+  });
+
+  it("a deny policy for its new name counts at once", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent } = await connect(
+      [upstream],
+      {
+        manifests: [{ ...calm, action: "crm.mail" }],
+        aliases: { "mail.list_messages": "crm.mail" },
+        policies: [
+          PolicySchema.parse({
+            id: "no-crm",
+            effect: "deny",
+            action: "crm.*",
+            when: [],
+          }),
+        ],
+      },
+      fake,
+    );
+    const list = { name: "mail__list_messages", arguments: {} };
+    expect(text(await agent.callTool(list))).toMatch(/^Blocked/);
+    fake.state.down = true;
+    expect(text(await agent.callTool(list))).toMatch(/^Blocked/);
+    expect(ran.list).toBe(0);
+  });
+});
+
 describe("gateway: API unreachable (fail closed, replay later)", () => {
   it("runs reads, refuses everything else with 'API unreachable', and replays both", async () => {
     const { upstream, ran } = await fakeMail();
@@ -1457,21 +1553,18 @@ describe("gateway: protected paths (built-in deny)", () => {
     const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
     const { agent, events, fake } = await connect([files.upstream], {
       protectedPaths: files.protectedPaths,
-      // A local manifest that lists content in its preview: still only size and sha256.
-      manifests: new Map([
-        [
-          "files.write_file",
-          {
-            action: "files.write_file",
-            risk: 2,
-            reversible: false,
-            external: false,
-            affects: ["data"],
-            description: "Write a file.",
-            params_preview: ["path", "content"],
-          },
-        ],
-      ]),
+      // A local manifest that lists content in its preview: still only size and a keyed hash.
+      manifests: [
+        {
+          action: "files.write_file",
+          risk: 2,
+          reversible: false,
+          external: false,
+          affects: ["data"],
+          description: "Write a file.",
+          params_preview: ["path", "content"],
+        },
+      ],
     });
     const denied = await agent.callTool({
       name: "files__write_file",
@@ -1491,7 +1584,7 @@ describe("gateway: protected paths (built-in deny)", () => {
     expect(config.isError).toBe(true);
     const logged = JSON.stringify(events);
     expect(logged).not.toContain("sk-live");
-    expect(logged).toContain("sha256"); // the held write's preview
+    expect(logged).toContain(" bytes, hmac "); // the held write's preview
     const deniedLines = events.filter(
       (e) =>
         e.event === "action" &&

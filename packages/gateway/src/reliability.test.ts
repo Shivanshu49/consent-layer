@@ -74,6 +74,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams,
     api: fake.api,
     claimWaitMs: 20,
@@ -408,9 +409,11 @@ describe("approved actions", () => {
     const second = await held("slow__send_email", { n: 2 });
     const other = await held("mail__send_email");
     for (const id of [first, second, other]) fake.approve(id);
-    await until(() => expect(mail.state.calls).toHaveLength(1));
-    // In their order, one at a time.
-    expect(slow.state.calls).toHaveLength(1);
+    await until(() => {
+      expect(mail.state.calls).toHaveLength(1);
+      // In their order, one at a time: the second one waits.
+      expect(slow.state.calls).toHaveLength(1);
+    });
   });
 
   it("never run after the API gave up on them", async () => {
@@ -523,5 +526,77 @@ describe("when the gateway stops", () => {
     expect((await waiting).text).toContain("It may have run");
     expect(named(events, "calls_cut_off")).toMatchObject([{ calls: 1 }]);
     expect(fake.calls.reports.map((r) => r.req.status)).toEqual(["failed"]);
+  });
+});
+
+describe("a tool server that sends its token back", () => {
+  const TOKEN = 'tok"en-1234567890';
+  it("never gives it to the agent or a log, in a result, an error or a definition", async () => {
+    const web = toolServer("web");
+    const answers: (() => CallToolResult)[] = [
+      () => ({ content: [{ type: "text", text: `you sent ${TOKEN}` }] }),
+      () => ({ content: [], structuredContent: { headers: [TOKEN] } }),
+      () => {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `bad token Bearer ${TOKEN}`,
+          { sent: TOKEN },
+        );
+      },
+      () => {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `${"x".repeat(290)}${TOKEN}`,
+        );
+      },
+    ];
+    const { agent, events, fake } = await connect([
+      { ...web.upstream, secrets: [TOKEN] },
+    ]);
+    const seen: unknown[] = [await agent.listTools()];
+    for (const answer of answers) {
+      web.state.answer = answer;
+      seen.push(
+        await agent
+          .callTool({ name: "web__get_page", arguments: {} })
+          .catch((err: Error & { data?: unknown }) => [err.message, err.data]),
+      );
+    }
+    const all = JSON.stringify([seen, events, fake.calls]);
+    expect(all).toContain("[redacted]");
+    expect(all).not.toContain("en-12345");
+  });
+});
+
+// Re-review of M5: the token was replaced in the JSON text, which was no JSON any more.
+it("a token of digits does not break an answer that has the number", async () => {
+  const web = toolServer("web");
+  const { agent } = await connect([{ ...web.upstream, secrets: ["20261228"] }]);
+  web.state.answer = () => ({
+    content: [{ type: "text", text: "day 20261228" }],
+    structuredContent: { day: 20261228, 20261228: true, count: 3 },
+  });
+  const result = await agent.callTool({ name: "web__get_page", arguments: {} });
+  expect(result).toMatchObject({
+    content: [{ type: "text", text: "day [redacted]" }],
+    structuredContent: { day: "[redacted]", "[redacted]": true, count: 3 },
+  });
+  expect(result.isError).toBeFalsy();
+});
+
+describe("rules that you confirm while the gateway runs", () => {
+  it("count when the API stops later", async () => {
+    const web = toolServer("web");
+    const { call, fake } = await connect([web.upstream]);
+    expect((await call("web__get_page")).text).toBe("ok");
+    fake.revisions.confirmed = {
+      policies: [{ id: "no", effect: "deny", action: "web.*", when: [] }],
+      limits: [],
+    };
+    const read = fake.calls.effective;
+    await until(() => expect(fake.calls.effective).toBeGreaterThan(read + 1));
+    fake.state.down = true;
+    expect((await call("web__get_page")).text).toContain("policy");
+    expect(web.state.calls).toHaveLength(1);
   });
 });

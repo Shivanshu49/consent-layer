@@ -5,6 +5,7 @@
  */
 import {
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   forTerminal,
   isEntry,
@@ -19,6 +20,7 @@ import { type Passkey, PasskeySchema } from "./enroll.js";
 interface Connection {
   apiUrl: string;
   approverSecret: Buffer;
+  serviceSecret: Buffer;
 }
 
 const Revoked = z.object({
@@ -32,7 +34,11 @@ export async function listPasskeys(c: Connection): Promise<Passkey[]> {
   return z
     .array(PasskeySchema)
     .parse(
-      await approverClient(c.apiUrl, c.approverSecret)("GET", "/passkeys"),
+      await approverClient(
+        c.apiUrl,
+        c.approverSecret,
+        c.serviceSecret,
+      )("GET", "/passkeys"),
     );
 }
 
@@ -41,10 +47,11 @@ export async function revokePasskey(
   id: string,
 ): Promise<z.infer<typeof Revoked>> {
   return Revoked.parse(
-    await approverClient(c.apiUrl, c.approverSecret)(
-      "POST",
-      `/passkeys/${encodeURIComponent(id)}/revoke`,
-    ),
+    await approverClient(
+      c.apiUrl,
+      c.approverSecret,
+      c.serviceSecret,
+    )("POST", `/passkeys/${encodeURIComponent(id)}/revoke`),
   );
 }
 
@@ -92,6 +99,10 @@ export async function main(argv: string[]): Promise<void> {
       approverSecret: readKeyFile(
         "CONSENT_APPROVER_SECRET_FILE",
         approverSecretFile(),
+      ),
+      serviceSecret: readKeyFile(
+        "CONSENT_SERVICE_SECRET_FILE",
+        serviceSecretFile(),
       ),
     };
     if (parsed?.command === "list") {

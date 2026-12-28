@@ -481,7 +481,8 @@ describe("proposals", () => {
     await t.user("POST", `/actions/${first.id}/deny`);
     expect(await summary((await to(address)).id)).toBe(NEW);
     // Nor does a call that ran without asking you.
-    const read = await to(address, { manifest: READ_CALL.manifest });
+    const { manifest: calm, tool } = READ_CALL;
+    const read = await to(address, { manifest: calm, tool });
     expect(read.decision).toBe("ALLOW");
     await t.call("POST", `/actions/${read.id}/result`, {
       gateway_id: GATEWAY,
@@ -504,10 +505,9 @@ describe("proposals", () => {
     await done(
       (await to(address, { params: { to: address, draftId: "d" } })).id,
     );
-    const { manifest } = proposal();
-    await done(
-      (await to(address, { manifest: { ...manifest, external: false } })).id,
-    );
+    const manifest = { ...proposal().manifest, external: false };
+    const manifests = [manifest];
+    await done((await to(address, { manifest, manifests })).id);
     expect(await summary((await to(address)).id)).toBe(NEW);
 
     // The gateway's own replies say nothing about it either.
@@ -1074,12 +1074,20 @@ describe("API restart recovery and graceful close", () => {
     );
     try {
       await next.app.listen(0, "127.0.0.1");
-      const call = approverClient(await next.app.getUrl(), t.approverSecret);
+      const call = approverClient(
+        await next.app.getUrl(),
+        t.approverSecret,
+        t.env.serviceSecret,
+      );
       await call("POST", `/actions/${id}/approve`, {
         content_hash: heldParamsHash(proposal().params),
       });
       expect((await t.get(id)).status).not.toBe("pending_approval");
-      const forged = approverClient(await next.app.getUrl(), randomBytes(32));
+      const forged = approverClient(
+        await next.app.getUrl(),
+        randomBytes(32),
+        t.env.serviceSecret,
+      );
       await expect(forged("GET", "/actions")).rejects.toThrow("(401)");
       expect(readdirSync(dir)).not.toContain("approver.key");
     } finally {

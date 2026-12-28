@@ -1,4 +1,5 @@
 import {
+  type ApiReply,
   type ClaimRequest,
   type ClaimResponse,
   ClaimResponseSchema,
@@ -19,6 +20,7 @@ import {
   type WithdrawReason,
   RevisionViewSchema,
   ToolUploadResponseSchema,
+  fetchProven,
   signServiceToken,
 } from "@consent-layer/core";
 import type { z } from "zod";
@@ -96,16 +98,14 @@ export function httpConsentApi({
       signal?: AbortSignal;
     } = {},
   ): Promise<T> {
-    let res: Response;
+    let res: ApiReply;
     try {
-      res = await fetch(`${base}${path}`, {
+      res = await fetchProven(secret, `${base}${path}`, {
         method,
-        redirect: "manual",
         headers: {
           authorization: `Bearer ${signServiceToken(secret, "gateway")}`,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        body,
         signal: AbortSignal.any([
           AbortSignal.timeout(timeout),
           ...(signal ? [signal] : []),
@@ -119,7 +119,7 @@ export function httpConsentApi({
         ),
       );
     }
-    const json: unknown = await res.json().catch(() => undefined);
+    const { json } = res;
     if (res.status >= 500)
       throw new ApiUnreachableError(`${method} ${path}: HTTP ${res.status}`);
     if (!res.ok)
@@ -177,8 +177,8 @@ export function httpConsentApi({
       call("GET", "/policies/effective", { schema: EffectivePoliciesSchema }),
     health: async () => {
       try {
-        const res = await fetch(`${base}/health`, {
-          redirect: "manual",
+        const res = await fetchProven(secret, `${base}/health`, {
+          method: "GET",
           signal: AbortSignal.timeout(timeoutMs),
         });
         return res.ok;

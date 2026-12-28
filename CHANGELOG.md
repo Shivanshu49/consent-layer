@@ -20,9 +20,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The API refuses a database that a newer version of Consent Layer has migrated, and changes nothing. Update Consent Layer, or restore the backup from before the update.
 - `pnpm infra:up` stops if a container of another project uses the database volumes, for example one of `consent-layer up`. Two servers on the same data destroy it.
 - The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
+- The API still works with the older gateways that your MCP clients have after an update. They do not get your confirmed manifests, but the API decides each call with them. The terminal commands and the approvals app must be from the API's version.
 
 ### Security
 
+- **Your own manifests now need your confirmation, like your policies.** The gateway uploads `manifests_dir` and `aliases`. Confirm them with `consent:revisions`, or on the phone. Until then, a manifest counts [only where it is stricter](./docs/policies.md#your-own-manifests). Before, whoever could write to that folder could lower a risk. A manifest also counts only for [exactly the tool that it names](./docs/policies.md#your-own-manifests). If you have one for a tool of Claude Code with a capital in its name (`WebFetch`), add an alias.
+- Your deny policies and limits hold for the tool's own name too, also if an alias or its server gives it another one. A limit now counts the earlier calls of all these names together.
+- **A delay policy counts only for [the exact name of a tool](./docs/policies.md#your-own-manifests) or its alias.** Before, a policy for `crm.save_draft` also let the tool `saveDraft` run without a question, and any tool whose server claimed that action. If a tool has capitals in its name, add an alias, or use `crm.*`.
+- **Move the tokens of your tool servers to `~/.config/consent-layer/tools`.** The gateway takes them only from there, so it cannot hand one of Consent Layer's own keys to a tool server. If a file is still at the old place, the gateway stops and prints the command that moves it. `init` writes new files there.
+- The API proves each answer with a key made from `service.key`. The gateway, the Claude Code hook and the terminal commands refuse an answer without the proof. So another program on the API's port cannot allow a call.
+- The hash of written content (in previews and the audit log) and of held parameters (in `state_dir`) now has a key. Nobody can test guesses for a short secret against it.
 - Copy detection finds an address or a host after any number of others, after a very long text, deep in nested values, in wide letters, with invisible characters, in quotes, with another scheme or no slashes, and in HTML. Before, it did not look at more than 200 values, five levels or 10,000 characters, so a delay policy could apply to a call that a hostile text wanted. What it cannot compare now counts as untrusted.
 - A tool that is a read only by its name (`get_page`, `read_url`) is now risk 2 when the call names a web address, also one without `https://`. An agent can carry data out in one. To let it run without a question, write [your own manifest](./docs/policies.md#bundled-manifests) for it.
 - An error message of a tool server now counts as untrusted content, like its other answers.
@@ -30,6 +37,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- A tool with a capital letter or a slash in its name (`getPage`, `API-post-page`) could not run at all.
+- Two `consent:setup` at the same time no longer remove each other's temporary files. `pnpm infra:up` ignores a relative `XDG_CONFIG_HOME`, like setup.
 - A tool error with a NUL character no longer blocks the gateway until you delete its buffer. Before, the API could not store it and the gateway sent it again for ever. Parameters that nobody can hash (half an emoji, very deep nesting) are refused at once.
 - `init` finds Claude Desktop on Linux (`~/.config/Claude/claude_desktop_config.json`). Before, it skipped it without a word.
 - Very long parameter values no longer slow down policies on addresses. Before, 300,000 characters took about a minute, and the API answered nobody else in that time. A long run of accents had the same effect.
@@ -37,6 +46,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- Remote tool servers can get a token: `headers` in the config, with the value [from a file](./docs/claude-desktop.md). `init` keeps the headers of a remote server and moves its token to a file. If a tool server sends its token back, neither the agent nor a log gets it.
 - `consent-layer export` writes [everything about you](./docs/privacy.md#export) to a file. `consent-layer erase` [erases private details](./docs/privacy.md#erase-details) of old actions and of the audit log, and the check of the log still works.
 - [Time limits](./docs/operations.md#if-a-tool-server-does-not-answer) for tool calls (`timeout_sec`, 60 seconds by default), and a pause for a tool that does not answer five times in a row. The gateway starts a tool server again when it stops, and waits for running calls when it stops itself.
 - A call that does not fit the tool's input schema goes back to the agent, and you are not asked.

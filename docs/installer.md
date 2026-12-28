@@ -73,9 +73,9 @@ Use a JSON object with a `mcpServers` map. Server names start with a lowercase l
 Use up to 32 lowercase letters, digits and hyphens. The two gateway names are reserved.
 
 - A local server takes `command`, optional string `args` in an array and optional string values in `env`.
-- An HTTP server takes only `url` here. You can add `timeout_sec` to the gateway's configuration later. Use a Streamable HTTP server without credentials.
+- A Streamable HTTP server takes `url` and optional string values in `headers`. You can add `timeout_sec` to the gateway's configuration later. The gateway cannot do an OAuth sign-in.
 - The installer rejects unsupported fields, variable substitutions such as `${workspaceFolder}` and detected credentials in arguments or URLs.
-- Each nonempty environment value goes into a private file. Leading or trailing spaces in those values are unsupported.
+- Each nonempty environment value and header value goes into a private file in `~/.config/consent-layer/tools`. Leading or trailing spaces in those values are unsupported. For a header such as `Authorization: Bearer …`, the word `Bearer` stays in the configuration.
 
 The installer checks all files before it requests confirmation.
 If any server needs other settings, use the [manual gateway guide](./claude-desktop.md).

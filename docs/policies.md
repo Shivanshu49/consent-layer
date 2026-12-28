@@ -189,7 +189,7 @@ If a pending revision you don't recognise tightens too much (say, a forged one t
 
 ## Bundled manifests
 
-The gateway ships manifests for four servers. It uses them when you give the server exactly this name in `servers`:
+Consent Layer ships manifests for four servers. It uses them when you give the server exactly this name in `servers`:
 
 - `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2, deleting risk 3.
 - `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, running workflows, rulesets, pull request reviews and changes to security alerts are risk 3. Other writes are risk 2, and so is reading a secret scanning alert, because it can hold the secret.
@@ -200,9 +200,19 @@ A tool without a manifest gets its risk from its name. If the name says that it 
 
 Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` or `readOnlyHint: false` for a tool that otherwise runs without a question. The Claude Code hook gets only the tool's name, so it does not see these claims.
 
-A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it.
+## Your own manifests
 
-Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
+A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it. It can also lower a risk: a tool with your own manifest of risk 1 runs without a question.
+
+An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it.
+
+Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims. A limit counts earlier calls by the action in the log and by the tool's own name.
+
+A delay policy lets a call run without a question, so it is stricter. It counts only if its `action` matches the exact name of the tool or its alias. A policy for `crm.save_draft` does not delay the tool `saveDraft`, and one for `crm.*` does.
+
+A manifest counts for exactly the tool that it names. An action has only small letters, digits, `_` and `-`, so the log shows the tool `sendMail` of the server `crm` as `crm.send_mail`. Your manifest for `crm.send_mail` can raise the risk of `sendMail`, but it cannot lower it. If you mean `sendMail`, add an alias with its exact name: `"aliases": { "crm.sendMail": "crm.send_mail" }`.
+
+Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules for `gmail.send_message` then match it. Your deny policies and limits for the old name still do.
 
 ## Tool definitions
 
@@ -298,7 +308,7 @@ Asked about instead (`needs_review`: ASK, or DENY when the call came from conten
 - what it writes would reach Consent Layer: the same literal checks as above, on the content (`content`, `edits`, `files[].content`, ...), never denied, since editing docs or code that mention the CLIs is normal;
 - the file it writes runs commands later, where the path leads after symlinks too: `.git/hooks/*`, `.git/config` and `~/.gitconfig` (`core.fsmonitor`, `core.hooksPath`, aliases, a pager), `package.json`, a `Makefile`, shell start-up files (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `config.fish`, ...), or a `.sh` file that is executable.
 
-**Written content is never stored or logged.** Previews, the gateway's log, the actions table and the audit log hold only its size and sha256 (`[content: 1234 bytes, sha256 …]`), whatever a manifest lists, and a denied write carries none anywhere. On a write, so does every other text parameter (`text`, `data`, `body`, ...), except its paths and `message`, `branch`, `owner`, `repo`, `encoding` and `mode`; numbers and booleans stay as they are. A write to a secrets file (`.env*`, keys, `.npmrc`, `~/.ssh`, ...) previews nothing at all. You see all of it when you approve: `pnpm consent:approve <id>` asks the API for the held params, decrypted, and shows every one of them, only credentials in a known format masked (`[secret: ghp_… 40 chars]`), a secrets file's content in full under a warning ([the API](./api.md#from-your-terminal)).
+**Written content is never stored or logged.** Previews, the gateway's log, the actions table and the audit log hold only its size and a keyed hash (`[content: 1234 bytes, hmac …]`), whatever a manifest lists, and a denied write carries none anywhere. On a write, so does every other text parameter (`text`, `data`, `body`, ...), except its paths and `message`, `branch`, `owner`, `repo`, `encoding` and `mode`; numbers and booleans stay as they are. A write to a secrets file (`.env*`, keys, `.npmrc`, `~/.ssh`, ...) previews nothing at all. You see all of it when you approve: `pnpm consent:approve <id>` asks the API for the held params, decrypted, and shows every one of them, only credentials in a known format masked (`[secret: ghp_… 40 chars]`), a secrets file's content in full under a warning ([the API](./api.md#from-your-terminal)).
 
 **What it does not stop.** Anything that is not a literal mention: a word split across shell variables (`a=consent; pnpm $a:approve`), text built by a program the agent wrote, a script written now and run later by a command that does not name it (`bash run.sh` with a file written without the exec bit; reading the files a command names is in the backlog), a tool that runs commands under another name (`tmux.send_keys`), and any code the agent runs as you, which can read the approver key and sign its own tokens. Run agents as a separate OS user or in a container ([threat model](./THREAT_MODEL.md#recommended-setup)); Phase 5 makes that the default.
 

@@ -199,6 +199,7 @@ async function world() {
   const events: LogEvent[] = [];
   const workspace = mkdtempSync(join(tmpdir(), "red-team-"));
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams: [{ name: "work", transport: client }],
     api: fakeApi().api,
     policies: [

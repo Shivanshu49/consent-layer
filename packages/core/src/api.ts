@@ -6,7 +6,7 @@ import { heldParamsMessage } from "./phone.js";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, PolicySchema } from "./policy.js";
-import { PolicySetSchema } from "./policy-set.js";
+import { OwnManifestsShape, PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
 import { MyDomains } from "./summary.js";
 import {
@@ -208,6 +208,8 @@ export const EffectivePoliciesSchema = z.strictObject({
   confirmed_revision: Ulid.nullable(),
   /** One per gateway with an unconfirmed upload; every one of them tightens. */
   pending_revisions: z.array(Ulid),
+  /** Only those that you confirmed. */
+  ...OwnManifestsShape,
 });
 export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
 

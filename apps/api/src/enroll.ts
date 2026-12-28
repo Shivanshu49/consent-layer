@@ -16,6 +16,7 @@ import {
   stopOnCtrlC,
   Ulid,
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   inPackage,
   forTerminal,
@@ -70,6 +71,7 @@ const Status = z.discriminatedUnion("status", [
 interface Connection {
   apiUrl: string;
   approverSecret: Buffer;
+  serviceSecret: Buffer;
 }
 
 /**
@@ -79,12 +81,13 @@ interface Connection {
 export async function enroll({
   apiUrl,
   approverSecret,
+  serviceSecret,
   reset = false,
   phone = false,
 }: Connection & { reset?: boolean; phone?: boolean }): Promise<
   z.infer<typeof IssuedSchema> & { removed?: z.infer<typeof Removed> }
 > {
-  const call = approverClient(apiUrl, approverSecret);
+  const call = approverClient(apiUrl, approverSecret, serviceSecret);
   const removed = reset
     ? Removed.parse(await call("POST", "/enrollments/reset"))
     : undefined;
@@ -360,6 +363,7 @@ export type Outcome =
 export async function confirmPasskey({
   apiUrl,
   approverSecret,
+  serviceSecret,
   id,
   ask,
   print,
@@ -370,7 +374,7 @@ export async function confirmPasskey({
   print: (line: string) => void;
   pollMs?: number;
 }): Promise<Outcome> {
-  const call = approverClient(apiUrl, approverSecret);
+  const call = approverClient(apiUrl, approverSecret, serviceSecret);
   for (;;) {
     const status = Status.parse(await call("GET", `/enrollments/${id}`));
     if (status.status === "waiting") {
@@ -421,6 +425,10 @@ export async function main(argv: string[]): Promise<void> {
       approverSecret: readKeyFile(
         "CONSENT_APPROVER_SECRET_FILE",
         approverSecretFile(),
+      ),
+      serviceSecret: readKeyFile(
+        "CONSENT_SERVICE_SECRET_FILE",
+        serviceSecretFile(),
       ),
     };
     const rl = createInterface({

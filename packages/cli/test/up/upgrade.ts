@@ -34,6 +34,7 @@ import {
   step,
   typed,
   until,
+  onFailure,
 } from "./harness.ts";
 import {
   LATER,
@@ -168,6 +169,21 @@ void step("v0.1.0, with names of its own and a paired phone", async () => {
   browser = await chromium.launch();
   const context = await browser.newContext({ baseURL: origin() });
   phone = await context.newPage();
+  const seen: string[] = [];
+  phone.on("console", (it) => seen.push(`${it.type()}: ${it.text()}`));
+  phone.on("pageerror", (it) => seen.push(`error: ${it.message}`));
+  phone.on("requestfailed", (it) => seen.push(`${it.failure()?.errorText}: ${it.url()}`)); // prettier-ignore
+  phone.on("response", (it) => {
+    if (!it.ok()) seen.push(`${it.status()}: ${it.url()}`);
+  });
+  // Without the part after #: that is a pairing code.
+  onFailure.push(async () =>
+    [
+      ...seen.slice(-40),
+      phone.url().split("#")[0],
+      await phone.locator("body").innerText({ timeout: 2000 }),
+    ].join("\n"),
+  );
   const cdp = await context.newCDPSession(phone);
   await cdp.send("WebAuthn.enable");
   await cdp.send("WebAuthn.addVirtualAuthenticator", {

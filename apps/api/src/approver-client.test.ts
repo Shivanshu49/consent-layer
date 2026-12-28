@@ -7,11 +7,14 @@ import {
   verifyServiceToken,
 } from "@consent-layer/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { proves } from "../../../packages/gateway/test/proves.js";
 import { ApiError, approverClient } from "./approver-client.js";
 
 // An error the API sends back can quote stored data (an id, a name): the terminal prints it.
 let base = "";
+const service = randomBytes(32);
 const server = createServer((req, res) => {
+  if (req.url !== "/stranger") proves(service, req, res);
   res.setHeader("content-type", "application/json");
   if (req.url?.startsWith("/token")) {
     let body = "";
@@ -68,7 +71,7 @@ afterAll(() => new Promise<void>((done) => server.close(() => done())));
 describe("approverClient", () => {
   it("signs each token for its one request: method, path with query, body", async () => {
     const secret = randomBytes(32);
-    const call = approverClient(`${base}/`, secret);
+    const call = approverClient(`${base}/`, secret, service);
     const seen = (await call("POST", "/token/a?b=1", { op: "x" })) as {
       token: string;
       url: string;
@@ -99,14 +102,14 @@ describe("approverClient", () => {
   });
 
   it("makes the API's error message safe to print", async () => {
-    const call = approverClient(base, randomBytes(32));
+    const call = approverClient(base, randomBytes(32), service);
     await expect(call("GET", "/passkeys")).rejects.toThrow(
       "/passkeys failed (404): No passkey pk1Activated.",
     );
   });
 
   it("sends a body as JSON, and none without one", async () => {
-    const call = approverClient(base, randomBytes(32));
+    const call = approverClient(base, randomBytes(32), service);
     expect(await call("POST", "/echo", { content_hash: "ab" })).toEqual({
       method: "POST",
       type: "application/json",
@@ -120,7 +123,7 @@ describe("approverClient", () => {
   });
 
   it("throws an ApiError with the HTTP status and the API's reason, made safe", async () => {
-    const call = approverClient(base, randomBytes(32));
+    const call = approverClient(base, randomBytes(32), service);
     const err: unknown = await call("POST", "/conflict").catch(
       (e: unknown) => e,
     );
@@ -133,12 +136,21 @@ describe("approverClient", () => {
   });
 
   it("gives up on an API that does not answer, and says a POST may still have gone through", async () => {
-    const call = approverClient(base, randomBytes(32), { timeoutMs: 100 });
+    const call = approverClient(base, randomBytes(32), service, {
+      timeoutMs: 100,
+    });
     await expect(call("GET", "/hang")).rejects.toThrow(
       "No answer from the Consent Layer API within 0.1 s (/hang).",
     );
     await expect(call("POST", "/hang")).rejects.toThrow(
       "No answer from the Consent Layer API within 0.1 s (/hang): it may still have gone through, check its status.",
+    );
+  });
+
+  it("prints nothing that another program on the API's port says", async () => {
+    const call = approverClient(base, randomBytes(32), service);
+    await expect(call("POST", "/stranger")).rejects.toThrow(
+      /^The answer does not come from your Consent Layer API\./,
     );
   });
 });

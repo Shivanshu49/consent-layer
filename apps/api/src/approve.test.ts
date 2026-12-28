@@ -1042,7 +1042,7 @@ describe("consent:revisions works out what confirming changes itself (fifth revi
     );
     expect(await run(["revisions", REV], t.io)).toBe(0);
     expect(t.lines).toContain(
-      "Its rules (1 policies, 0 limits; they match its hash):",
+      "Its rules (1 policies, 0 limits, 0 manifests, 0 aliases; they match its hash):",
     );
     expect(t.lines).toContain('  · delay policy "team-mail" on mail.send');
     expect(t.lines).toContain(
