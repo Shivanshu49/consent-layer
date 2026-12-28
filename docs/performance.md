@@ -40,6 +40,7 @@ All 3,300 calls got the right answer, and the audit log was complete.
 - The API accepts 600 calls a minute from each gateway (`PROPOSALS_PER_MIN`). That is a quarter of what it can do here. The load test raises this limit.
 - Each decision waits until PostgreSQL has it on the disk. This is most of the time that one call needs, and it stays: the audit log must not lose a decision.
 - Old actions do not make a decision clearly slower.
+- If other programs use all of the processor, a few calls can get "checks are busy". The checks of paths and commands have a time limit. A read that they did not check is refused, and any other call asks you.
 
 ## What it does not measure
 
@@ -47,4 +48,4 @@ All 3,300 calls got the right answer, and the audit log was complete.
 - The approvals app and the phone
 - A full audit log: the 100,000 old actions have no audit events
 
-The integration tests run a small version (`examples/injection-demo/src/load.int.test.ts`). It checks the answers and the audit log, not the times.
+The integration tests run a small version (`examples/injection-demo/src/load.int.test.ts`). It checks the answers and the audit log, not the times. It runs after the other integration tests and not beside them, because it needs a processor that is not busy.
