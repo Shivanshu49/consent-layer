@@ -110,7 +110,7 @@ def _same(params: Mapping[str, object], shown: dict[str, Any]) -> None:
 def _plain(params: Mapping[str, object]) -> dict[str, Any]:
     """The parameters as JSON has them. The user sees exactly these."""
     try:
-        return cast(dict[str, Any], _json(params))
+        return cast(dict[str, Any], _json(dict(params)))
     except (PydanticSerializationError, TypeError, ValueError, RecursionError) as error:
         raise ConsentError(f"The user cannot see these parameters: {error}") from None
 
