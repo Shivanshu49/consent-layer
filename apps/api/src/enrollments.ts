@@ -795,11 +795,31 @@ export class Enrollments {
     };
   }
 
+  /**
+   * Ends a new session if its passkey was removed since the signature was checked. The removal
+   * locks the passkey before it ends the sessions, so either this waits for it, or it finds this
+   * session.
+   */
+  async stillOpens(credentialId: string, sessionId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [found] = await tx
+        .select({ id: authPasskey.id })
+        .from(authPasskey)
+        .where(eq(authPasskey.credentialID, credentialId))
+        .for("share");
+      if (found) return true;
+      await tx.delete(authSession).where(eq(authSession.id, sessionId));
+      return false;
+    });
+  }
+
   /** Recovery: removes every passkey and session and voids unused codes. */
   async reset(via?: Via): Promise<{ sessions: number; passkeys: number }> {
     return this.db.transaction(async (tx) => {
-      // First: a sign-in with it that is not done waits for this lock (Passwords.stillOpens).
+      // First: a sign-in with one of them that is not done waits for these locks
+      // (Passwords.stillOpens, stillOpens).
       await tx.delete(authPassword);
+      await tx.select({ id: authPasskey.id }).from(authPasskey).for("update");
       const sessions = await tx
         .delete(authSession)
         .returning({ id: authSession.id });

@@ -382,6 +382,13 @@ export function createAuth(
         }
         const created = ctx.context.newSession;
         if (!created) return;
+        if (
+          !password &&
+          !(await enrollments.stillOpens(String(id), created.session.id))
+        )
+          throw new APIError("UNAUTHORIZED", {
+            message: "This passkey was removed while you signed in",
+          });
         try {
           await audit.appendNow([
             {

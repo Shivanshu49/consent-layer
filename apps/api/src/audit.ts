@@ -687,12 +687,25 @@ export class AuditLog {
     // anchor file, or emptying it, or garbling its lines, leaves exactly this behind.
     for (const { line, text } of anchors.unreadable)
       found({ line, text }, `line ${line} of the anchor file cannot be read`);
-    const lines = anchors.entries.length + anchors.unreadable.length;
-    if (this.anchorFile && !lines && checkpoints.length > 0)
+    // Also once the next checkpoint made the file again: only you say that this is fine.
+    const inFile = new Set(
+      anchors.entries.map((a) => `${a.seq}:${a.headHash}`),
+    );
+    const unanchored = checkpoints
+      .filter((c) => this.validMac(c))
+      .map((c) => `${c.seq}:${c.headHash}`)
+      .filter((it) => !inFile.has(it));
+    if (this.anchorFile && unanchored.length > 0) {
+      const lines = anchors.entries.length + anchors.unreadable.length;
+      const [first] = unanchored[0]!.split(":");
+      const [last] = unanchored.at(-1)!.split(":");
       found(
-        { newest: checkpoints.at(-1)!.seq },
-        `the anchor file is ${anchors.present ? "empty" : "missing"} although the database has checkpoints`,
+        { unanchored },
+        lines === 0
+          ? `the anchor file is ${anchors.present ? "empty" : "missing"} although the database has checkpoints`
+          : `the anchor file does not have ${unanchored.length} of the database's ${checkpoints.length} checkpoints (seq ${first} to ${last}): lines were removed, or could not be written`,
       );
+    }
     if (head && head.seq - lastSigned >= CHECKPOINT_EVERY_EVENTS)
       problems.push(
         `checkpoints missing: ${head.seq - lastSigned} events since the last signed checkpoint (one is written every ${CHECKPOINT_EVERY_EVENTS})`,

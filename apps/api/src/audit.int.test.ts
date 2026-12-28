@@ -680,6 +680,32 @@ describe("acknowledging a problem of the anchor file", () => {
     expect((await verify(t)).valid).toBe(false);
   });
 
+  // Re-review of M5: the next checkpoint made the file again, and the check was happy.
+  it("is needed also after the next checkpoint made the file again", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(250));
+    await rm(t.env.auditAnchorFile);
+    const gone = await verify(t);
+    await t.audit.appendNow(entries(200));
+    const later = await verify(t);
+    expect(later.valid).toBe(false);
+    const [problem] = later.anchor_problems;
+    expect(problem?.problem).toMatch(
+      /^the anchor file does not have \d+ of the database's \d+ checkpoints \(seq \d+ to 250\): lines were removed/,
+    );
+    // Still the same problem, so an answer from before counts for it.
+    expect(later.anchor_problems.map((it) => it.id)).toEqual(
+      gone.anchor_problems.map((it) => it.id),
+    );
+    expect((await post(t, later.anchor_problems)).body).toMatchObject({
+      valid: true,
+    });
+    // One more line that goes is a new problem.
+    const lines = (await readFile(t.env.auditAnchorFile, "utf8")).split("\n");
+    await writeFile(t.env.auditAnchorFile, lines.slice(1).join("\n"));
+    expect((await verify(t)).valid).toBe(false);
+  });
+
   it("does not cover the next time the file is gone", async () => {
     const t = await fresh();
     await t.audit.appendNow(entries(100));
@@ -749,7 +775,8 @@ describe("acknowledging a problem of the anchor file", () => {
     const { first_broken, anchor_problems: found } = await verify(t);
     expect(first_broken?.seq).toBe(2);
     const ids = found.map((it) => it.id);
-    expect(ids).toHaveLength(1);
+    // The line, and the checkpoint that was there before it.
+    expect(ids).toHaveLength(2);
     expect((await t.call("POST", "/audit/acknowledge", { ids })).status).toBe(
       403,
     );
