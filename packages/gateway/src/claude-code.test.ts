@@ -404,6 +404,7 @@ describe("Claude Code tool permissions", () => {
     api.effectivePolicies.mockResolvedValue({
       policies: [policy],
       limits: [],
+      aliases: { "claude.Write": "claude.write" },
       pending_revisions: [],
       confirmed_revision: null,
     });
