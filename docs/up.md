@@ -29,6 +29,8 @@ Then make your passkey and protect your MCP servers:
 ~/.config/consent-layer/bin/consent-layer init
 ```
 
+If you want messages in Telegram, Slack or Discord, add [your own bot](./chat.md).
+
 `up` puts the command in your key directory. Use that path from now on: the other commands [run from there only](./installer.md#the-commands-in-the-npm-package). You can run `up` again at any time. It changes only what is not right, and starts a container again if one of its key files changed.
 
 To use other ports or a [phone's address](./phone.md#3-set-the-apps-address), set them for one `up`. It saves them.

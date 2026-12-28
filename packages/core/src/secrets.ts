@@ -210,6 +210,8 @@ export const RESERVED_FILE_NAMES: readonly string[] = [
   // The installed command's: what `up` remembers, and what `delete-data` has begun to delete.
   "settings.json",
   "delete-data.json",
+  // The tokens of your chat bots (docs/chat.md).
+  "chat.json",
   ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
 ];
 
@@ -221,6 +223,12 @@ export const toolKeyDirectory = (
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ) => join(keyDirectory(env, home), "tools");
+
+/** Your chat bots, if you have any. No variable moves it. */
+export const chatFile = (
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+) => join(keyDirectory(env, home), "chat.json");
 
 /** A key for one purpose, made from another: whoever has it cannot get back to that one. */
 export const derivedKey = (secret: Buffer, purpose: string): Buffer =>

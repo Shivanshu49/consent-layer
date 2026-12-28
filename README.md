@@ -67,6 +67,7 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 |---|---|
 | See what waits for you | Open the app, or run `~/.config/consent-layer/bin/consent-layer approve` |
 | Approve an action | Use your [paired phone](./docs/phone.md). Without one, run `~/.config/consent-layer/bin/consent-layer approve <id>`. The desktop browser can deny and cancel, but never approve |
+| Hear about it in a chat | [Make a bot](./docs/chat.md) in Telegram, Slack or Discord. It can deny and stop everything, but never approve |
 | Stop everything | Press "Stop everything" in the app, or run `~/.config/consent-layer/bin/consent-layer kill-switch on`. It blocks reads too. To go on, use your paired phone, or `kill-switch off` in the terminal |
 | Stop or start the services | `~/.config/consent-layer/bin/consent-layer down`, then `up`. Your data stays. `down` cancels nothing: a delayed action whose time is over runs after the next `up` |
 | Update | `cd ~ && npx consent-layer@latest up`. It makes a [checked backup](./docs/up.md#backups) before it changes the database. Then [update the clients](./docs/up.md#update) |

@@ -20,6 +20,7 @@ import {
   createAuth,
   getSession,
 } from "./auth.js";
+import { Chat, type ChatOptions } from "./chat.js";
 import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
 import { Passwords } from "./password.js";
@@ -150,6 +151,7 @@ export async function createApi(
     now,
     logLevels = ["error", "warn", "log"],
     pushTransport,
+    chatOptions,
     llm,
   }: {
     timers?: Timers;
@@ -157,6 +159,8 @@ export async function createApi(
     logLevels?: LogLevel[];
     /** Where pushes go (tests record them); fetch by default. */
     pushTransport?: PushTransport;
+    /** Fake chat services and short waits, in tests only. */
+    chatOptions?: ChatOptions;
     llm?: LLMProvider;
   } = {},
 ): Promise<Api> {
@@ -193,8 +197,13 @@ export async function createApi(
     limiter,
     audit,
     now,
-    (exceptPasskeyId) => push.notify(exceptPasskeyId),
+    (exceptPasskeyId) => {
+      push.notify(exceptPasskeyId);
+      chat?.notify();
+    },
   );
+  const chat =
+    env.chat && new Chat(db, service, env.chat, env.webOrigins, chatOptions);
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
   const passwords = new Passwords(db, audit, env.dataKey, now);
@@ -312,6 +321,7 @@ export async function createApi(
     void runSweep();
     if (bull) worker = startTimerWorker(env.redisUrl, service);
     sweep = setInterval(() => void runSweep(), SWEEP_MS).unref();
+    chat?.start();
   });
 
   return {
@@ -324,6 +334,7 @@ export async function createApi(
     close: async () => {
       clearInterval(sweep);
       push.close();
+      chat?.close();
       service.close();
       await app.close();
       await Promise.all([worker && closeSoon(worker), bull?.close()]);

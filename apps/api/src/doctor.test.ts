@@ -353,6 +353,24 @@ describe("consent:doctor", () => {
     expect(text).not.toContain("s3cr3tvalue");
   });
 
+  it("checks chat.json, and does not show what is in it", () => {
+    const input = setup();
+    const file = join(input.home, ".config", "consent-layer", "chat.json");
+    const token = `123456:${"s3cr3t".repeat(6)}`;
+    const texts = (telegram: object) => {
+      writeFileSync(file, JSON.stringify({ telegram }), { mode: 0o600 });
+      return doctor(input).filter((f) => f.text.includes("chat.json"));
+    };
+    expect(texts({ token, user: "42" })).toEqual([
+      { level: "ok", text: "chat bots: chat.json is right" },
+    ]);
+    const [found, ...others] = texts({ token, user: "@s3cr3t" });
+    expect(others).toEqual([]);
+    expect(found).toMatchObject({ level: "warn" });
+    expect(found?.text).toContain("telegram.user");
+    expect(found?.text).not.toContain("s3cr3t");
+  });
+
   it("checks every credential file the config names", () => {
     const input = setup({
       servers: [

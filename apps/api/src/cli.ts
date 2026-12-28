@@ -1,5 +1,6 @@
 /** The terminal commands, for the npm package (packages/cli). Importing them runs nothing. */
 export { main as approver } from "./approve.js";
+export { loadChat } from "./chat-config.js";
 export {
   FILES as KEY_FILES,
   main as setup,
