@@ -121,6 +121,7 @@ The package also has the terminal commands of the checkout. They have the same n
 | `phone check`                                                                | the installed path | none                                                                                        |
 | `hook install`                                                               | the installed path | `service.key`, which the [hook](./claude-code.md#2-install-the-hook) reads on each call too |
 | `hook uninstall`                                                             | the installed path | none                                                                                        |
+| `guard`, which the [SDKs](./sdks.md) start                                   | the installed path | `service.key`                                                                               |
 
 The installed path is `~/.config/consent-layer/bin/consent-layer` (`bin/consent-layer` in your key directory). Tool calls that name it are [denied](./policies.md#protected-commands). A tool call that names `npx consent-layer` is only asked about, and some other ways to run the package are not recognised at all. So from anywhere else these commands stop, change nothing and print the installed path. The check uses the path you type and the file's real path: a copy, a link to the file or to its folder, and a file that has a second name (a hard link) are refused. (Bun does not tell the command that it was started through a link.) It guides you. It cannot stop a changed copy, which would not check.
 

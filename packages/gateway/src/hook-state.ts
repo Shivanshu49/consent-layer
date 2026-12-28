@@ -18,8 +18,8 @@ export class HookState {
   private readonly db: DatabaseSync;
   readonly gatewayId: string;
 
-  constructor(stateDir: string) {
-    const dir = join(stateDir, "claude-code");
+  constructor(stateDir: string, name: "claude-code" | "sdk" = "claude-code") {
+    const dir = join(stateDir, name);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = lstatSync(dir);
     if (

@@ -33,10 +33,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Copy detection finds an address or a host after any number of others, after a very long text, deep in nested values, in wide letters, with invisible characters, in quotes, with another scheme or no slashes, and in HTML. Before, it did not look at more than 200 values, five levels or 10,000 characters, so a delay policy could apply to a call that a hostile text wanted. What it cannot compare now counts as untrusted.
 - A tool that is a read only by its name (`get_page`, `read_url`) is now risk 2 when the call names a web address, also one without `https://`. An agent can carry data out in one. To let it run without a question, write [your own manifest](./docs/policies.md#bundled-manifests) for it.
 - An error message of a tool server now counts as untrusted content, like its other answers.
+- The Claude Code hook no longer takes the result of a background task, a message of another session or a prompt that Claude planned for a prompt of yours. Before, such a text ended the untrusted mark, so a delay policy could apply to a call that a hostile text wanted.
 - An approved action that waits behind another one does not start after the kill switch went on, also if the gateway lost the API in between.
 
 ### Fixed
 
+- A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.
 - The limit on proposals of a gateway counts in Postgres. A restart does not reset it, and two API processes share it.
 - `hook install` says when Claude Code runs no hooks at all (`disableAllHooks`), and when the new file writes some values in another way. If it fails, it leaves no copy of your settings. `consent-layer export` leaves no half of a file when it is stopped.
@@ -49,6 +51,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [SDKs for Python and TypeScript](./docs/sdks.md): `@consent("mail.send_message")` or `consent.tool("mail.send_message", fn)` asks before a function of your own agent runs. They start the new command `consent-layer guard`, so your program never sees a key. They cannot approve. They are not published yet.
 - [Learned trust](./docs/policies.md#learned-trust). After you approved the same kind of call five times, you can confirm that it asks no more. It then waits for its undo window. Only for risk 2, and never if content that the agent read can be behind the call. See `consent-layer trust`, and Rules on the phone. Migration `0021`.
 - [The trust model](./docs/trust-model.md), optional and off by default: `pnpm consent:trust-model`, in a checkout. With it, you can trust calls to anybody at your own domain. Each call must also look like what you approved before. It gets numbers and flags, no address and no text. Migration `0022`.
 - The review of a rule change says `LOWERS THE RISK` if a manifest or an alias of yours gives a tool less risk than Consent Layer would, in the terminal and on the phone.

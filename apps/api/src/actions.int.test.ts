@@ -164,6 +164,35 @@ describe("a held tool call from a hook", () => {
     expect((await t.propose({ hook_key: key })).id).not.toBe(id);
   });
 
+  it("tells a program that waits how its own action stands, and never asks you again", async () => {
+    const { id } = await t.propose({ hook_key: key });
+    const ask = (over = {}) =>
+      t.proposeRaw({ hook_key: key, waiting_for: id, ...over });
+    expect(await ask()).toMatchObject({ id, status: "pending_approval" });
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
+    for (let i = 0; i < 2; i++)
+      expect(await ask()).toMatchObject({
+        ...{ id, status: "denied", duplicate: true },
+      });
+    const refused = async (over: object) =>
+      expect(
+        await t.call("POST", "/actions", proposal({ hook_key: key, ...over })),
+      ).toMatchObject({ status: 404 });
+    await refused({ waiting_for: id, gateway_id: OTHER_GATEWAY });
+    await refused({ waiting_for: id, tool: "delete" });
+    await refused({ waiting_for: "01ARZ3NDEKTSV4RRFFQ69G5FAV" });
+    // One that still waits, or that runs, answers only for the very same call.
+    const waits = await t.propose({ hook_key: key });
+    const runs = await t.proposeRaw({ ...READ_CALL, hook_key: key });
+    expect(runs.status).toBe("executing");
+    await refused({ waiting_for: waits.id, hook_key: "b".repeat(64) });
+    await refused({ waiting_for: waits.id, hook_key: undefined });
+    await refused({ waiting_for: waits.id, params: { to: "other@b.example" } });
+    await refused({ ...READ_CALL, waiting_for: runs.id });
+    // An answer to a waiting program is not a permission.
+    expect((await claim(id)).body).toMatchObject({ actions: [] });
+  });
+
   it("preserves the undo window and invalidates a due retry when the kill switch turns on", async () => {
     const { id } = await t.propose({ hook_key: key, policies: [DELAY_SENDS] });
     expect((await claim(id)).body).toMatchObject({ actions: [] });

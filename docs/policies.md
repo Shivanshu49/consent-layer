@@ -288,7 +288,7 @@ You are still asked in all of these cases:
 - Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, an address with a name beside it, and a parameter such as `phone` or `webhook`.
 - Two parameters name people, such as `to` and `bcc`.
 - A subject, a title or a caption has a line break. Some mail servers write it into the header of the email, where a line break can add a recipient.
-- The call comes from the [Claude Code hook](./claude-code.md). It sees only names, not the tool's definition, and another server can have the same name. Use a delay policy there, or connect the server through the gateway.
+- The call comes from the [Claude Code hook](./claude-code.md) or an [SDK](./sdks.md). They see only names, not the tool's definition, and another server can have the same name. Use a delay policy there, or connect the server through the gateway.
 - The preview does not show who gets it, or one of the values, because the manifest does not list that parameter. A value that is long or has special characters counts as not shown.
 - Your gateway is not confirmed, or is older than the API.
 

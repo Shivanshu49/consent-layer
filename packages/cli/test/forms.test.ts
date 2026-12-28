@@ -35,8 +35,8 @@ const BUNX = join(tools, ".bin/bunx");
 const node = process.execPath;
 
 const COMMANDS = [
-  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "tools", "audit",
-  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "delete-data", "status",
+  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "tools", "trust", "audit", "export", "erase",
+  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "guard", "down", "delete-data", "status",
 ]; // prettier-ignore
 
 let home: string;

@@ -36,6 +36,11 @@ export const ProposeRequestSchema = z.strictObject({
   gateway_id: Ulid,
   /** Keyed fingerprint of a hook's session, working directory and exact tool call. */
   hook_key: HookKey.optional(),
+  /**
+   * A program that waits for this earlier action of its own asks how it stands. The answer is that
+   * action, also after you denied it: a program that waits must not ask you the same again.
+   */
+  waiting_for: Ulid.optional(),
   agent: Name,
   server: Name,
   tool: Name,

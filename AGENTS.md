@@ -537,7 +537,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **M7, learned trust:** [plan](docs/design/plans/2026-12-28-m7-trust.md).
 
 - `decide()` takes `trusted` only at the last step, where the risk tier would ask, for risk 2, and it gives DELAY. Every other reason to ask comes before it or is applied after it. Never move it up.
-- A kind of call (core `trustSubject()`) is bound to the agent, the tool's definition, all targets, and every parameter with its value. Only the names in `TEXT` can have another value. Never add a name there that can say who gets it, where it goes or what is done. What nobody can read, or what the preview does not show, has no kind. Neither has a call without a definition (the Claude Code hook), one with two parameters for people, or a header text with a line break (`LINE`). If you teach `trustSubject()` a new kind of target, the display must show it.
+- A kind of call (core `trustSubject()`) is bound to the agent, the tool's definition, all targets, and every parameter with its value. Only the names in `TEXT` can have another value. Never add a name there that can say who gets it, where it goes or what is done. What nobody can read, or what the preview does not show, has no kind. Neither has a call without a definition (the Claude Code hook, the SDKs), one with two parameters for people, or a header text with a line break (`LINE`). If you teach `trustSubject()` a new kind of target, the display must show it.
 - The API and the gateway each work out the key (`trustKey()`), and the gateway compares it again before it runs a staged call. A reset must stop calls that wait already.
 - Only approvals of a confirmed gateway count, only those that were asked because of the risk tier, and never those of a revert.
 - `confirm_trust` is the eighth loosening operation, bound to `trustHash()`. A reset only tightens.
@@ -570,3 +570,21 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `manifestForCall()` gives the risk of one call. Use it, not `resolveManifest()` alone, where a decision is made.
 - If a change breaks the interface between the gateway, the CLI or the app and the API, raise `API_VERSION`. The API still takes older gateways (`OLDEST_GATEWAY`), because an upgrade does not change the copies that MCP clients have. Their schemas refuse a field that they do not know: leave a new one out of a reply if `consentOlder` is set.
 - A log line is an object with `event`. If it is about an action, it has `id`.
+
+**M8, SDKs and adapters:** [plan](docs/design/plans/2026-12-28-m8-sdks.md).
+
+- An SDK starts `consent-layer guard` and gets JSON. It never reads a key, never talks to the API and never decides. Only `{"decision":"run"}` lets a function run.
+- `guard.ts` is shared by the Claude Code hook and the command. A new check goes there, not into one of the two.
+- The command puts `sdk:` in front of the agent's name. Never let a program choose the name of another client: the user decides by that name.
+- `waiting_for` names an earlier action of the same gateway and tool. It must never match an action that is allowed and runs: that one can have other parameters.
+- Without `--config`, the command uploads no rules. An empty set would ask the user to remove theirs.
+- `packages/sdk-python` and `packages/sdk-ts` have the same behaviour. If you change one, change the other, with the same test. `sdk.int.test.ts` runs the example of each against the real API.
+- What the user sees must be all that the function gets. The SDKs copy the parameters by an allowlist of types, and refuse everything else. A new type there needs a test that nothing of it stays hidden, and that two values never look the same.
+- A prompt in Claude Code is not always the user's: subagents, other sessions and planned prompts use the same event. The hook takes one as the user's only if nothing speaks against it.
+- The check before a held call runs uses the mark from when the user was asked (`untrusted` in the record).
+- `provenance` and `risk` in a call can only make it stricter. The SDK remembers a tool's result by itself, so a lost report cannot make a later call look trusted.
+
+| Package (Python SDK)    | Pinned                | Licence | Maintenance (checked 2026-12-28)                                                           |
+| ----------------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `pydantic`              | 2.10 to 2 (a library) | MIT     | Active. The only dependency of the SDK, the same as in `apps/trust-ml`. Pinned in uv.lock. |
+| `uv_build` (build only) | 0.12                  | MIT     | Astral, comes with uv. Pure Python packages only.                                          |

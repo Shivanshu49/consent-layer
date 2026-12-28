@@ -175,6 +175,17 @@ describe.skipIf(process.platform === "win32")(
           }),
         },
         {
+          name: "guard, for the SDKs",
+          via: "installed",
+          args: ["guard", "--config", CONFIG],
+          reads: VARIABLES,
+          silent: true,
+          input: JSON.stringify({
+            ...{ event: "call", session: "s", call: "c", agent: "a" },
+            ...{ action: "notes.read_note", params: {}, cwd: home },
+          }),
+        },
+        {
           name: "the API",
           via: "node",
           args: [api("main.js")],

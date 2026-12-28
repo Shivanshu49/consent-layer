@@ -109,6 +109,7 @@ Agent → MCP gateway → Consent Layer API → decision and audit log
 The gateway runs permitted calls. For a delayed call, it waits until the undo window ends.
 Install the [Claude Code hook](./docs/claude-code.md) to cover built-in tools and direct MCP calls outside the gateway.
 Claude Code runs those tools. A delayed call needs one identical retry after the undo window.
+If your agent is a program of your own, wrap its functions with the [Python or TypeScript SDK](./docs/sdks.md).
 
 ## Run the demo
 

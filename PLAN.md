@@ -76,7 +76,7 @@ The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/po
 | Command line | `consent-layer` npm package (TypeScript, one bundled file) | Built, not published |
 | Containers | Two images (API, app) on distroless Node.js 24, started by `consent-layer up` with Docker or Podman | Built, not published |
 | Trust ML | Python 3.12, FastAPI and NumPy (`apps/trust-ml`), optional | Built |
-| SDKs | TypeScript + Python (most agent developers use Python) | Phase 3 |
+| SDKs | TypeScript + Python (most agent developers use Python) | Built, not published |
 | Mobile app | React Native (Expo) | Phase 4 |
 | Local daemon | Rust: one small binary, low memory | Phase 5 |
 | Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv, Ruff, mypy, Pytest | Built |
@@ -94,8 +94,8 @@ consent-layer/
 │   ├── cli/         # the consent-layer npm package: init, up, approve and the other commands
 │   ├── core/        # policy engine, manifests, protected paths and commands
 │   ├── gateway/     # MCP proxy server and the Claude Code hook
-│   ├── sdk-ts/      # TS SDK (MIT): empty until Phase 3
-│   ├── sdk-python/  # Python SDK (MIT): empty until Phase 3
+│   ├── sdk-ts/      # TS SDK (MIT), starts `consent-layer guard`
+│   ├── sdk-python/  # Python SDK (MIT), the same
 │   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, aios, tilo: empty until Phase 3
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
@@ -151,8 +151,8 @@ consent-layer/
 ### Phase 3: Learned trust + Python + adapters (Months 3–4)
 - [x] Trust v1: approval counters. You confirm each promotion, which changes ASK to DELAY for risk 2 only.
 - [x] Trust v2: preference model that asks only when uncertain ([docs](./docs/trust-model.md), `apps/trust-ml`, `trust-model.int.test.ts`)
-- [ ] Python SDK
-- [ ] TypeScript SDK
+- [x] Python SDK (`packages/sdk-python`, [guide](./docs/sdks.md); its example runs against the real API in `sdk.int.test.ts`)
+- [x] TypeScript SDK (`packages/sdk-ts`, the same tests)
 - [ ] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen
 - [ ] AIOS adapter (tool manager `address_request` hook) + upstream bug-fix PR
 - [ ] Tilo adapter via MCP

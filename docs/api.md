@@ -335,7 +335,9 @@ It stops each provider request after 20 seconds without a retry. The API compute
 
 ## Claude Code calls
 
-The [hook](./claude-code.md) uses the gateway scope. Its `POST /actions` includes `hook_key`, a 64-character lowercase hex HMAC of the session, agent, working directory, tool, MCP identity and input. The API also checks the proposing gateway and its own hash of the call. A matching retry returns the same action while it is held or ready for its first claim. The retry counts once toward the action limits.
+The [hook](./claude-code.md) uses the gateway scope. Its `POST /actions` includes `hook_key`, a 64-character lowercase hex HMAC of the session, agent, working directory, tool, MCP identity and input. The API also checks the proposing gateway and its own hash of the call. A matching retry returns the same action while it is held or ready for its first claim. The retry counts once toward the action limits. The [SDKs](./sdks.md) use the same fields.
+
+A program that waits adds `waiting_for`, the id of its action. The answer is then that action, also after it ended. So a call that you denied does not come back as a new question. If the gateway did not propose that action, or it is another call that can still run, the answer is `404`.
 
 For these calls, `POST /executions/claim` needs `hook: { id, key }` alongside `gateway_id`, `servers` and `wait_ms`. A normal gateway poll cannot claim them. A row lock permits one claim. The action view includes `hook: true` while Claude Code still needs to claim the call. In this state, `executing` means ready to retry. An unused approval or elapsed delay expires after `EXECUTION_LEASE_SEC`. Once claimed, the same time limit applies to the result.
 

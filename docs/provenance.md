@@ -4,7 +4,7 @@ Prompt injection works like this: an agent reads an email or a web page that con
 
 **This is a heuristic defence, not a guarantee.** Read [Limits](#limits) before relying on it.
 
-The [Claude Code hook](./claude-code.md) records a result or failure for the session, including results from the gateway. Calls that follow are untrusted until `UserPromptSubmit` or eight days after the latest result. The hook stores no returned text. The copy checks and `taint_calls` setting below apply to the gateway.
+The [Claude Code hook](./claude-code.md) records a result or failure for the session, including results from the gateway. Calls that follow are untrusted until you write a prompt or eight days after the latest result. A prompt that starts with `<` does not count as yours: Claude Code puts the result of a background task into such a tag. After a call of `CronCreate` or `ScheduleWakeup`, no prompt of that session counts as yours, because a planned prompt looks the same. The hook stores no returned text. The copy checks and `taint_calls` setting below apply to the gateway. The [SDKs](./sdks.md#5-say-when-the-user-writes) work like the hook: your program says when the user wrote something.
 
 ## What counts as untrusted
 

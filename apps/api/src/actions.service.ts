@@ -621,6 +621,29 @@ export class ActionsService {
           .where(eq(actions.id, req.id));
         if (same)
           return { row: same, duplicate: false, apiKill, created: false };
+        if (req.waiting_for) {
+          const [row] = await tx
+            .select()
+            .from(actions)
+            .where(
+              and(
+                eq(actions.id, req.waiting_for),
+                eq(actions.proposedBy, req.gateway_id),
+                or(
+                  eq(actions.dedupeKey, dedupe),
+                  // An action that ended has no key any more. Its status lets nothing run. Never
+                  // take one without a key that did not end: it was allowed, for other params.
+                  and(
+                    inArray(actions.status, TERMINAL),
+                    eq(actions.server, req.server),
+                    eq(actions.tool, req.tool),
+                  ),
+                ),
+              ),
+            );
+          if (!row) throw new NotFoundError("No such call waits here.");
+          return { row, duplicate: true, apiKill, created: false };
+        }
 
         const reversed = req.reverts
           ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
