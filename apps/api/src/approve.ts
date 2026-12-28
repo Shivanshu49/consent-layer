@@ -27,6 +27,7 @@ import {
   ToolReviewViewSchema,
   Ulid,
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   describeAction,
   describeHeader,
@@ -807,6 +808,7 @@ export async function main(argv: string[]): Promise<void> {
     const api = approverClient(
       cliEnv(process.env, projectDirectory()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
+      readKeyFile("CONSENT_SERVICE_SECRET_FILE", serviceSecretFile()),
       // These two read or change the whole audit log.
       ["audit", "erase"].includes(argv[0]!) ? { timeoutMs: 120_000 } : {},
     );

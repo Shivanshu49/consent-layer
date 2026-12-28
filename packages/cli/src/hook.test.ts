@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { keyDirectory, PromptAborted } from "@consent-layer/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { provenResponse } from "../../core/test/proves.js";
 import { runHook } from "./hook.js";
 import type { Terminal } from "./install.js";
 
@@ -73,9 +74,10 @@ const run = (word: string, overrides: Partial<Terminal> = {}) =>
   });
 const clients = () =>
   existsSync(join(keys, "clients")) ? readdirSync(join(keys, "clients")) : [];
-const fetchApi = vi.fn(() =>
+const service = randomBytes(32);
+const fetchApi = vi.fn((url: string, init?: RequestInit) =>
   Promise.resolve(
-    Response.json({
+    provenResponse(service, url, init, {
       confirmed_revision: null,
       pending_revisions: [],
       limits: [],
@@ -101,7 +103,7 @@ beforeEach(() => {
   settings = join(home, ".claude", "settings.json");
   assets = join(home, "runtime");
   output = [];
-  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "claude-code.mjs"), "hook");
   file(join(assets, "protected-checks.mjs"), "checks");
   file(join(assets, "manifests", "test.json"), "{}");

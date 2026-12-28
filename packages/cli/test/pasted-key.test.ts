@@ -75,14 +75,18 @@ describe.skipIf(process.platform === "win32")(
         env: cleanEnv(home),
       });
       expect(made.code, made.stdout).toBe(0);
-      server = await serve(() => ({
-        body: {
-          confirmed_revision: null,
-          pending_revisions: [],
-          policies: [],
-          limits: [],
-        },
-      }));
+      server = await serve(
+        () => ({
+          body: {
+            confirmed_revision: null,
+            pending_revisions: [],
+            policies: [],
+            limits: [],
+          },
+        }),
+        0,
+        home,
+      );
       mkdirSync(join(home, ".cursor"));
       writeFileSync(
         join(home, ".cursor", "mcp.json"),

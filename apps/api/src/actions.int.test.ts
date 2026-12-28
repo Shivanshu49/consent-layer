@@ -1074,12 +1074,20 @@ describe("API restart recovery and graceful close", () => {
     );
     try {
       await next.app.listen(0, "127.0.0.1");
-      const call = approverClient(await next.app.getUrl(), t.approverSecret);
+      const call = approverClient(
+        await next.app.getUrl(),
+        t.approverSecret,
+        t.env.serviceSecret,
+      );
       await call("POST", `/actions/${id}/approve`, {
         content_hash: heldParamsHash(proposal().params),
       });
       expect((await t.get(id)).status).not.toBe("pending_approval");
-      const forged = approverClient(await next.app.getUrl(), randomBytes(32));
+      const forged = approverClient(
+        await next.app.getUrl(),
+        randomBytes(32),
+        t.env.serviceSecret,
+      );
       await expect(forged("GET", "/actions")).rejects.toThrow("(401)");
       expect(readdirSync(dir)).not.toContain("approver.key");
     } finally {

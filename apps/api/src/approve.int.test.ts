@@ -39,7 +39,7 @@ beforeEach(async () => {
 const cli = async (argv: string[], ...answers: string[]) => {
   const lines: string[] = [];
   const io: Io = {
-    call: approverClient(t.base, t.approverSecret),
+    call: approverClient(t.base, t.approverSecret, t.env.serviceSecret),
     ask: (q) => {
       lines.push(q);
       return Promise.resolve(answers.shift() ?? "");
@@ -118,7 +118,7 @@ describe("pnpm consent:approve / consent:deny against the API", () => {
     const id = await pending();
     const lines: string[] = [];
     const code = await run(["approve", id], {
-      call: approverClient(t.base, t.approverSecret),
+      call: approverClient(t.base, t.approverSecret, t.env.serviceSecret),
       ask: async () => {
         await t.user("POST", `/actions/${id}/deny`);
         return "approve";

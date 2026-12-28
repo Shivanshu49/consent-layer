@@ -39,7 +39,9 @@ import {
   type SessionLookup,
   TokenGuard,
   bodyErrorHandler,
+  hashBody,
   requestLog,
+  signReplies,
 } from "./http.js";
 import { JsonLog } from "./log.js";
 import { PoliciesController } from "./policies.controller.js";
@@ -248,6 +250,7 @@ export async function createApi(
   const authHandler = toNodeHandler(auth);
   // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
   app.use(requestLog());
+  app.use(signReplies(env.serviceSecret));
   app.use(
     authMiddleware(
       authHandler,
@@ -257,7 +260,7 @@ export async function createApi(
     ),
   );
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
-  app.useBodyParser("json", { limit: "5mb" });
+  app.useBodyParser("json", { limit: "5mb", verify: hashBody });
   app.use(bodyErrorHandler);
 
   // A recovered push or an overdue expiry can prompt an immediate GET /push/waiting.

@@ -28,6 +28,7 @@ import {
   serverHeaders,
 } from "@consent-layer/gateway";
 import { z } from "zod";
+import { provenResponse } from "../../core/test/proves.js";
 import { runInstaller, type Terminal } from "./install.js";
 
 let home: string;
@@ -45,16 +46,16 @@ const file = (path: string, body: string) => {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, body, { mode: 0o600 });
 };
-const fetchApi = vi.fn(
-  () =>
-    new Response(
-      JSON.stringify({
-        confirmed_revision: null,
-        pending_revisions: [],
-        limits: [],
-        policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
-      }),
-    ),
+const service = randomBytes(32);
+const fetchApi = vi.fn((url: string, init?: RequestInit) =>
+  Promise.resolve(
+    provenResponse(service, url, init, {
+      confirmed_revision: null,
+      pending_revisions: [],
+      limits: [],
+      policies: [{ id: "stop", effect: "deny", action: "notes.delete" }],
+    }),
+  ),
 );
 const read = (path: string) => readFileSync(path, "utf8");
 const entry = (path: string, name = "consent-layer") => {
@@ -91,7 +92,7 @@ beforeEach(() => {
   assets = join(home, "runtime");
   env = {};
   keys = keyDirectory(env, home);
-  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "gateway.mjs"), "gateway");
   file(join(assets, "protected-checks.mjs"), "checks");
   file(join(assets, "manifests", "test.json"), "{}");
@@ -330,8 +331,10 @@ it("fails without a working local API and never sends the key to other hosts", a
   expect(await run()).toBe(1);
   expect(fetchApi).not.toHaveBeenCalled();
   delete env.CONSENT_API_URL;
-  fetchApi.mockImplementationOnce(
-    () => new Response("private test value", { status: 401 }),
+  fetchApi.mockImplementationOnce((url, init) =>
+    Promise.resolve(
+      provenResponse(service, url, init, "private test value", 401),
+    ),
   );
   expect(await run()).toBe(1);
   expect(output.join("\n")).not.toContain("private test value");

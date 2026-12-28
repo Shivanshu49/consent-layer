@@ -463,7 +463,11 @@ describe("the other loosening operations", () => {
       "auth.enrollment.issued",
     ]) {
       if (type === "auth.enrollment.issued")
-        await enroll({ apiUrl: t.base, approverSecret: t.approverSecret });
+        await enroll({
+          apiUrl: t.base,
+          approverSecret: t.approverSecret,
+          serviceSecret: t.env.serviceSecret,
+        });
       const found = await events(type);
       expect(found.length, type).toBeGreaterThan(0);
       for (const event of found)

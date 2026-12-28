@@ -19,6 +19,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { makeCheckout } from "../../core/test/checkout.js";
 import { KEY_CLIS, forms, spellings } from "../../core/test/cli-spellings.js";
+import { provenResponse } from "../../core/test/proves.js";
 import { runInstaller } from "../src/install.js";
 import { newHome, pack } from "./pack.js";
 
@@ -116,7 +117,8 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
   homes.push(home);
   const keys = keyDirectory({}, home);
   mkdirSync(keys, { recursive: true, mode: 0o700 });
-  writeFileSync(join(keys, "service.key"), randomBytes(32).toString("base64"), {
+  const service = randomBytes(32);
+  writeFileSync(join(keys, "service.key"), service.toString("base64"), {
     mode: 0o600,
   });
   const cwd = join(home, "sample project");
@@ -143,9 +145,9 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
     writeFileSync(configFile, original);
   }
   // Only the installer sees this response. The child process cannot reach an API at port 1.
-  vi.stubGlobal("fetch", () =>
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
     Promise.resolve(
-      Response.json({
+      provenResponse(service, url, init, {
         confirmed_revision: null,
         pending_revisions: [],
         policies: [],

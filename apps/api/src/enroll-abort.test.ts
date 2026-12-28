@@ -2,13 +2,16 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { proves } from "../../../packages/core/test/proves.js";
 import { confirmPasskey } from "./enroll.js";
 import { PromptAborted } from "@consent-layer/core";
 
 // An enrolment whose passkey has arrived: the terminal is asked whether to activate it.
 const posts: string[] = [];
 let base = "";
+const serviceSecret = randomBytes(32);
 const server = createServer((req, res) => {
+  proves(serviceSecret, req, res);
   res.setHeader("content-type", "application/json");
   if (req.method === "POST") posts.push(req.url ?? "");
   res.end(
@@ -48,6 +51,7 @@ describe("consent:enroll: Ctrl-C or EOF at the activation question", () => {
       confirmPasskey({
         apiUrl: base,
         approverSecret: randomBytes(32),
+        serviceSecret,
         id: "enr1",
         ask: () => Promise.reject(new PromptAborted()),
         print: () => undefined,

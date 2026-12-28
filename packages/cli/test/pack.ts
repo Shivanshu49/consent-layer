@@ -14,7 +14,12 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { approverPublicKey, installedCommand } from "@consent-layer/core";
+import {
+  approverPublicKey,
+  installedCommand,
+  keyDirectory,
+} from "@consent-layer/core";
+import { proves } from "../../core/test/proves.js";
 
 const windows = process.platform === "win32";
 
@@ -148,9 +153,15 @@ export async function serve(
     headers: IncomingHttpHeaders,
   ) => Reply,
   port = 0,
+  /** For a stand-in of the API: the home directory with the service.key that proves its answers. */
+  apiOf?: string,
 ): Promise<{ url: string; calls: string[]; close(): void }> {
   const calls: string[] = [];
   const server = createServer((req, res) => {
+    if (apiOf) {
+      const key = join(keyDirectory({}, apiOf), "service.key");
+      proves(Buffer.from(readFileSync(key, "utf8"), "base64"), req, res);
+    }
     let body = "";
     req.on("data", (data: Buffer) => (body += data.toString()));
     req.on("end", () => {
