@@ -57,6 +57,28 @@ describe("provenance: session taint", () => {
     );
   });
 
+  it("ends taint_minutes after the newest result, but copies stay untrusted", () => {
+    let now = 1_000_000;
+    const tracker = createProvenanceTracker({ taint_minutes: 10 }, () => now);
+    const minutes = (n: number) => (now += n * 60_000);
+    tracker.record("s", "mail.read_inbox", read(EMAIL));
+    minutes(10);
+    expect(tracker.check("s", {}).provenance).toBe("untrusted_content");
+    // Another result starts the time again, also one that only says that a wait is over.
+    tracker.record("s", "clock.sleep", read("done"));
+    minutes(10);
+    expect(tracker.check("s", {}).provenance).toBe("untrusted_content");
+    now += 1;
+    expect(tracker.check("s", { to: "friend@y.com" }).provenance).toBe("agent");
+    expect(tracker.check("s", { to: "hacker@x.com" }).provenance).toBe(
+      "untrusted_content",
+    );
+    // A clock that went back never ends it.
+    tracker.record("s", "mail.read_inbox", read("hello"));
+    minutes(-60);
+    expect(tracker.check("s", {}).provenance).toBe("untrusted_content");
+  });
+
   it("ignores empty results", () => {
     const tracker = createProvenanceTracker();
     tracker.record("s", "fs.write", { content: [] });

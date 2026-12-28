@@ -44,6 +44,7 @@ import {
   SdkError,
   SdkErrorCode,
   SdkHttpError,
+  type ProgressCallback,
   type Transport,
   ProtocolError as UpstreamAnswer,
 } from "@modelcontextprotocol/client";
@@ -763,7 +764,7 @@ export async function startGateway({
     proxied: ProxiedTool,
     args: Record<string, unknown>,
     idempotencyKey: string,
-    signal?: AbortSignal,
+    options: { signal?: AbortSignal; onprogress?: ProgressCallback } = {},
   ): Promise<UpstreamRun> => {
     const started = performance.now();
     const duration = () => Math.round(performance.now() - started);
@@ -778,7 +779,7 @@ export async function startGateway({
           arguments: args,
           _meta: { [IDEMPOTENCY_META_KEY]: idempotencyKey },
         },
-        { timeout, ...(signal ? { signal } : {}) },
+        { timeout, ...options },
       );
       circuits.answered(key);
       return {
@@ -800,7 +801,7 @@ export async function startGateway({
             pause_ms: pause,
           });
       };
-      if (signal?.aborted) {
+      if (options.signal?.aborted) {
         unknown = "The agent stopped waiting";
         // Many clients wait as long as we do, and give up first. That is no answer either.
         if (duration() >= timeout / 2) noAnswer();
@@ -1295,7 +1296,27 @@ export async function startGateway({
       outcome: ReturnType<typeof logDecision>,
       after: (status: "done" | "failed", error?: string) => Promise<void>,
     ) => {
-      const run = await runUpstream(proxied, params, id, ctx.mcpReq.signal);
+      const progressToken = meta?.progressToken;
+      const run = await runUpstream(proxied, params, id, {
+        signal: ctx.mcpReq.signal,
+        // Numbers only: the server's message is text that the agent would read as progress, not as
+        // a result, so nothing would count it as untrusted.
+        ...(progressToken === undefined
+          ? {}
+          : {
+              onprogress: ({ progress, total }) =>
+                void ctx.mcpReq
+                  .notify({
+                    method: "notifications/progress",
+                    params: {
+                      progressToken,
+                      progress,
+                      ...(total === undefined ? {} : { total }),
+                    },
+                  })
+                  .catch(() => undefined),
+            }),
+      });
       // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
       tracker.record(
         session,
