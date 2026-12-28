@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from functools import partial
 from typing import Any
+from uuid import uuid4
 
 from claude_agent_sdk import HookContext, HookInput, HookJSONOutput, HookMatcher
 from claude_agent_sdk.types import HookEvent
@@ -22,9 +23,14 @@ def ask_first(
 
     The action of `mcp__gmail__send_message` is `gmail.send_message`, and that of `Bash` is
     `claude.Bash`, as in the hook for Claude Code. `actions` gives a tool another action name. The
-    hooks never allow a call that Claude's own permission rules refuse. Do not add another hook that
-    changes the input of a tool: the user would not see the change.
+    hooks never allow a call that Claude's own permission rules refuse. Do not add another hook or a
+    `can_use_tool` that changes the input of a tool: the user would not see the change.
+
+    Call `consent.user_turn()` yourself for each message of your user. Claude's own event for it
+    also comes for texts that no user wrote, such as what a subagent found.
     """
+
+    planned = False
 
     def named(tool: str) -> str:
         mcp = re.match(r"mcp__(.+?)__(.+)$", tool)
@@ -33,7 +39,9 @@ def ask_first(
         return f"{mcp[1]}.{mcp[2]}"
 
     async def before(event: HookInput, _id: str | None, _: HookContext) -> HookJSONOutput:
+        nonlocal planned
         assert event["hook_event_name"] == "PreToolUse"
+        planned = planned or event["tool_name"] in ("CronCreate", "ScheduleWakeup")
         ask = partial(
             consent.guard,
             named(event["tool_name"]),
@@ -66,8 +74,12 @@ def ask_first(
         )
         return {}
 
-    async def prompt(_event: HookInput, _id: str | None, _: HookContext) -> HookJSONOutput:
-        await asyncio.to_thread(consent.user_turn)
+    async def prompt(event: HookInput, _id: str | None, _: HookContext) -> HookJSONOutput:
+        assert event["hook_event_name"] == "UserPromptSubmit"
+        # What a subagent found comes as a prompt too, in a tag. A prompt that the model planned
+        # looks like one of the user. Both count as the result of a tool.
+        if planned or event["prompt"].lstrip().startswith("<"):
+            await asyncio.to_thread(consent.finished, "claude.prompt", uuid4().hex)
         return {}
 
     # "block": an error or a timeout in here stops the call. The command itself needs up to 40 s.

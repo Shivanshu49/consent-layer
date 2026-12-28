@@ -5,10 +5,10 @@ from typing import Any
 import autogen_mail
 import pytest
 from autogen_core import CancellationToken
-from autogen_core.tools import BaseStreamTool, FunctionTool, StaticStreamWorkbench
+from autogen_core.tools import BaseStreamTool, BaseTool, FunctionTool, StaticStreamWorkbench
 from conftest import RUN, WAIT, Fake
 from consent_layer import Consent
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from consent_layer_adapters.autogen import ask_first
 
@@ -68,6 +68,27 @@ def test_every_way_to_call_a_tool_asks(fake: Fake) -> None:
     assert (direct, fake.calls()[0]) == ("noted b", ("pad.note", {"text": "b"}))
     assert asyncio.run(last(workbench, "note", "bad")).is_error
     assert fake.calls()[-1] == ("pad.note", False)
+
+
+def test_the_tool_gets_the_values_that_the_user_saw(fake: Fake) -> None:
+    class Euros(BaseModel):
+        amount: float
+
+        @field_validator("amount")
+        @classmethod
+        def cents(cls, amount: float) -> float:
+            return amount * 100
+
+    class Pay(BaseTool[Euros, Euros]):
+        def __init__(self) -> None:
+            super().__init__(Euros, Euros, "pay", "Pays.")
+
+        async def run(self, args: Euros, cancellation_token: CancellationToken) -> Euros:
+            return args
+
+    (pay,) = ask_first(fake.consent, "bank", [Pay()])
+    paid = asyncio.run(pay.run(Euros(amount=5), CancellationToken()))
+    assert (paid.amount, fake.calls()[0]) == (500, ("bank.pay", {"amount": 500.0}))
 
 
 def test_a_saved_agent_cannot_lose_the_question(fake: Fake) -> None:

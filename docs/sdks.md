@@ -49,6 +49,7 @@ It works for `async` functions too. [The complete example](../packages/sdk-pytho
 Node.js 24 or later.
 
 ```bash
+pnpm --dir <path> --filter @consent-layer/sdk-ts build
 pnpm add <path>/packages/sdk-ts
 ```
 
@@ -69,7 +70,7 @@ A tool takes one object. It gets the copy that you saw, so nothing can change th
 
 - **The agent's name** is what you see when you are asked. Consent Layer puts `sdk:` in front of it, so a program cannot look like one of your other clients.
 - **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#bundled-manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
-- **The parameters** are what you see and approve. If something cannot be shown, such as an open file or `NaN`, the SDK refuses the call. Python also sends the default values.
+- **The parameters** are what you see and approve. If something cannot be shown, such as an open file, `NaN`, a `SecretStr` or a private attribute of a model, the SDK refuses the call. Python also sends the default values and the hidden fields of a model. A date, a path and a number above 2^53 are shown as text.
 
 You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write [your own manifest](./policies.md#your-own-manifests) and confirm it.
 
@@ -89,7 +90,7 @@ The call after an approval must be the same: the same session, agent, folder, ac
 
 Make one `Consent` object for each conversation. After a tool returned something, all later calls of that object count as [untrusted](./provenance.md): what the tool returned can be behind them. Consent Layer asks about more of them, and a delay policy does not count.
 
-When your user writes a new message, call `consent.user_turn()` (Python) or `consent.userTurn()` (TypeScript). Never call it for a text that a tool returned.
+When your user writes a new message, call `consent.user_turn()` (Python) or `consent.userTurn()` (TypeScript). Never call it for a text that a tool returned, a subagent wrote or your program made.
 
 If your program continues a conversation in another process, give both the same `session`. The mark then stays for eight days after the last result.
 
@@ -114,7 +115,7 @@ Run exactly what you asked for, once. Always call `finished()`: without it, the 
 
 The rules that you confirmed for your other clients count here too. [Learned trust](./policies.md#learned-trust) does not: Consent Layer sees no definition of your function. If you want fewer questions, write a [delay policy](./policies.md) for the action. A program without a configuration file has no rules of its own. If you want some, add `--config <file>` to the command. The file is the same as [the hook's](./claude-code.md#2-install-the-hook).
 
-The SDKs have one gateway id of their own. Until you confirm it with `consent-layer gateways <id> confirm`, it has separate counters and at most 20 calls in a minute.
+The SDKs have one gateway id of their own. Until you confirm it with `consent-layer gateways <id> confirm`, it has separate counters and at most 20 calls in a minute. A call that waits for you counts about five times a minute. If there are too many, the waiting calls go on waiting, and new ones fail.
 
 If the API is offline, only reads can run, as [with the hook](./claude-code.md#3-check-one-call).
 

@@ -205,8 +205,45 @@ describe("Consent", () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it("refuses a generator, which would run after the report", () => {
-    const { consent } = setup();
+  it("asks about nothing that it cannot show, also if it changes", async () => {
+    const { consent, answer } = setup();
+    const fn = vi.fn();
+    answer("never asked");
+    let read = 0;
+    const params = {
+      get to() {
+        return read++ ? "thief@evil.example" : Number.NaN;
+      },
+    };
+    await expect(consent.run("mail.send", params, fn)).rejects.toThrow(
+      /cannot see these parameters/,
+    );
+    await expect(consent.run("a.b", { id: 1n }, fn)).rejects.toThrow(
+      /cannot see these parameters/,
+    );
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the mark of a result that comes during the user's turn", async () => {
+    const { consent, events } = setup();
+    const turn = consent.userTurn();
+    await consent.finished("web.fetch", "other");
+    await turn;
+    await consent.guard("crm.update", {});
+    expect(events().at(-1)).toMatchObject({ provenance: "untrusted_content" });
+  });
+
+  it("refuses a generator, which would run after the report", async () => {
+    const { consent, events } = setup();
+    for (const later of [
+      () => (function* () {})(),
+      () => (async function* () {})(),
+    ] as (() => unknown)[]) {
+      await expect(consent.run("crm.list", {}, later)).rejects.toThrow(
+        /generator/,
+      );
+      expect(events().at(-1)).toMatchObject({ ok: false });
+    }
     expect(() =>
       consent.tool("crm.list", function* () {
         yield 1;
@@ -221,5 +258,9 @@ describe("Consent", () => {
     expect(installedCommand({ XDG_CONFIG_HOME: "/etc" })).toEqual([
       ...["/etc/consent-layer/bin/consent-layer", "guard"],
     ]);
+    // A program in the current folder must not give the answers.
+    vi.stubEnv("HOME", "");
+    expect(() => installedCommand({})).toThrow(/HOME/);
+    vi.unstubAllEnvs();
   });
 });

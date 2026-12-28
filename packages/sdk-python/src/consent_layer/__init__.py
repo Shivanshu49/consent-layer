@@ -14,21 +14,26 @@ cannot get an answer, the function does not run.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import inspect
 import json
 import logging
+import math
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
-from functools import partial
-from pathlib import Path
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as clock
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path, PurePath
 from typing import Any, Literal, ParamSpec, TypeVar, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
+from pydantic import AnyUrl, AwareDatetime, BaseModel, ConfigDict, ValidationError
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 __all__ = ["Consent", "ConsentError", "Decision", "NotAllowed", "installed_command"]
@@ -41,6 +46,9 @@ Risk = Literal[1, 2, 3]
 
 # The command waits up to ten seconds for an approval, and then for the API.
 _WAIT, _TIMEOUT = 10, 40.0
+# From here on, JavaScript rounds a whole number. The command, the app and the API use it.
+_EXACT = 2**53
+_AS_TEXT = (date, clock, timedelta, Decimal, UUID, PurePath, AnyUrl, bytes)
 _log = logging.getLogger(__name__)
 
 
@@ -58,7 +66,7 @@ class Decision(BaseModel):
     id: str | None = None
     """The action, as in the app and in `consent-layer approve <id>`."""
     retry_at: AwareDatetime | None = None
-    """When a delayed call can run."""
+    """When it is worth asking again."""
 
     @property
     def allowed(self) -> bool:
@@ -82,6 +90,9 @@ def installed_command() -> list[str]:
     """What `consent-layer up` installs, in the key directory."""
     base = os.environ.get("XDG_CONFIG_HOME", "")
     config = Path(base) if base.startswith("/") else Path.home() / ".config"
+    if not config.is_absolute():
+        # Or a program in the current folder could give the answers.
+        raise ConsentError("HOME is no full path, so the installed command cannot be found.")
     return [str(config / "consent-layer" / "bin" / "consent-layer"), "guard"]
 
 
@@ -99,12 +110,52 @@ def _same(params: Mapping[str, object], shown: dict[str, Any]) -> None:
 def _plain(params: Mapping[str, object]) -> dict[str, Any]:
     """The parameters as JSON has them. The user sees exactly these."""
     try:
-        shown = to_jsonable_python(dict(params), by_alias=False, serialize_unknown=False)
-        # No NaN: JSON has none, and nobody could show it.
-        copy = json.loads(json.dumps(shown, allow_nan=False))
+        return cast(dict[str, Any], _json(params))
     except (PydanticSerializationError, TypeError, ValueError, RecursionError) as error:
         raise ConsentError(f"The user cannot see these parameters: {error}") from None
-    return cast(dict[str, Any], copy)
+
+
+def _json(value: Any) -> Any:
+    """Never leaves something out: what the user cannot see is refused."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, Enum):
+        return _json(value.value)
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int(value) if abs(value) < _EXACT else int.__repr__(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("JSON has no NaN and no infinite number")
+        return float(value)
+    if isinstance(value, _AS_TEXT):
+        return to_jsonable_python(value)
+    if isinstance(value, BaseModel):
+        if value.__pydantic_private__:
+            raise TypeError(f"{type(value).__name__} has private attributes")
+        # All that it has, also what its class or a serializer hides.
+        return _json({**value.__dict__, **(value.__pydantic_extra__ or {})})
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {it.name: _json(getattr(value, it.name)) for it in dataclasses.fields(value)}
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("a name in it is no text")
+        return {str.__str__(key): _json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_json(item) for item in value), key=json.dumps)
+    raise TypeError(f"{type(value).__name__} cannot be shown")
+
+
+def _ended(result: R) -> R:
+    if inspect.iscoroutine(result):
+        result.close()
+    elif not (inspect.isgenerator(result) or inspect.isasyncgen(result)):
+        return result
+    # It would run later, after the report that it ended.
+    raise TypeError("The function returned something that runs later. Nothing of that ran.")
 
 
 class Consent:
@@ -147,6 +198,18 @@ class Consent:
         the decision stricter. `wait` is how many seconds you wait for the user. After that, the
         answer is `wait`: ask again later with the same parameters.
         """
+        return self._until(threading.Event(), action, params, provenance, call, risk, wait)
+
+    def _until(
+        self,
+        given_up: threading.Event,
+        action: str,
+        params: Mapping[str, object],
+        provenance: Provenance,
+        call: str | None,
+        risk: Risk | None,
+        wait: float | None,
+    ) -> Decision:
         until = time.monotonic() + (self.wait if wait is None else wait)
         event: dict[str, object] = {
             "event": "call",
@@ -166,10 +229,10 @@ class Consent:
             due = (retry - datetime.now(UTC)).total_seconds() if retry else 0.0
             left = until - time.monotonic()
             # No sense in waiting for a delay that is over later.
-            if decision.decision != "wait" or left <= max(due, 0):
+            if decision.decision != "wait" or left <= max(due, 0) or given_up.is_set():
                 return decision
             event["waiting_for"] = decision.id
-            time.sleep(min(max(due, 1), left))
+            given_up.wait(min(max(due, 1), left))
 
     def finished(self, action: str, call: str, ok: bool = True) -> None:
         """Say how a call ended. Always do this: what it returned can now be behind the next call.
@@ -185,8 +248,13 @@ class Consent:
 
     def user_turn(self) -> None:
         """The user wrote something. Never call it for a text that a tool returned."""
-        self._ask({"event": "user_turn", "session": self.session}, _Done)
-        self._read = False
+        # Before the question: a tool can return something while it is on its way.
+        before, self._read = self._read, False
+        try:
+            self._ask({"event": "user_turn", "session": self.session}, _Done)
+        except ConsentError:
+            self._read = self._read or before
+            raise
 
     def run(
         self,
@@ -204,7 +272,7 @@ class Consent:
         ok = False
         try:
             _same(params, shown)
-            result = function()
+            result = _ended(function())
             ok = True
             return result
         finally:
@@ -222,17 +290,44 @@ class Consent:
     ) -> R:
         """`run` for a function that returns something to await."""
         call, shown = uuid4().hex, _plain(params)
-        ask = partial(self.guard, action, shown, provenance, call=call, risk=risk, wait=wait)
-        _must(await asyncio.to_thread(ask))
+        _must(await self._ask_async(action, shown, provenance, call, risk, wait))
         ok = False
         try:
             _same(params, shown)
-            result = await function()
+            result = _ended(await function())
             ok = True
             return result
         finally:
             # Also if somebody cancels this task: the report still goes out.
             await asyncio.shield(asyncio.to_thread(self.finished, action, call, ok))
+
+    async def _ask_async(
+        self,
+        action: str,
+        params: Mapping[str, object],
+        provenance: Provenance,
+        call: str,
+        risk: Risk | None,
+        wait: float | None,
+    ) -> Decision:
+        """If somebody cancels this task, its thread stops asking. A late "run" is reported."""
+        given_up, first = threading.Event(), threading.Lock()
+        said: list[Decision] = []
+
+        def ask() -> Decision:
+            said.append(self._until(given_up, action, params, provenance, call, risk, wait))
+            # Whoever comes second reports it: this thread or the cancelled task.
+            if not first.acquire(blocking=False) and said[0].allowed:
+                self.finished(action, call, False)
+            return said[0]
+
+        try:
+            return await asyncio.to_thread(ask)
+        except asyncio.CancelledError:
+            given_up.set()
+            if not first.acquire(blocking=False) and said[0].allowed:
+                await asyncio.shield(asyncio.to_thread(self.finished, action, call, False))
+            raise
 
     def __call__(
         self, action: str, *, risk: Risk | None = None, wait: float | None = None

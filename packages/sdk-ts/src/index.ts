@@ -58,30 +58,49 @@ export function installedCommand(
 ): string[] {
   const base = env.XDG_CONFIG_HOME ?? "";
   const config = isAbsolute(base) ? base : join(homedir(), ".config");
+  // Or a program in the current folder could give the answers.
+  if (!isAbsolute(config))
+    throw new ConsentError(
+      "HOME is no full path, so the installed command cannot be found.",
+    );
   return [join(config, "consent-layer/bin/consent-layer"), "guard"];
 }
 
 /** A copy that holds only what JSON has, so the user sees all of it. */
 function plain<T extends object>(params: T): T {
-  const text = JSON.stringify(
-    params,
-    function (this: unknown, key, value: unknown) {
-      const own = (this as Record<string, unknown>)[key];
-      const proto: unknown =
-        typeof value === "object" && value && Object.getPrototypeOf(value);
-      if (
-        own !== value ||
-        typeof value === "function" ||
-        typeof value === "symbol" ||
-        (typeof value === "number" && !Number.isFinite(value)) ||
-        (value === undefined && Array.isArray(this)) ||
-        (proto && proto !== Object.prototype && !Array.isArray(value))
-      )
-        throw new TypeError(`"${key}" is no JSON value`);
-      return value;
-    },
-  );
-  return JSON.parse(text) as T;
+  try {
+    const text = JSON.stringify(
+      params,
+      function (this: unknown, key, value: unknown) {
+        const own = (this as Record<string, unknown>)[key];
+        const proto: unknown =
+          typeof value === "object" && value && Object.getPrototypeOf(value);
+        if (
+          own !== value ||
+          typeof value === "function" ||
+          typeof value === "symbol" ||
+          (typeof value === "number" && !Number.isFinite(value)) ||
+          (value === undefined && Array.isArray(this)) ||
+          (proto && proto !== Object.prototype && !Array.isArray(value))
+        )
+          throw new TypeError(`"${key}" is no JSON value`);
+        return value;
+      },
+    );
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new ConsentError(
+      `The user cannot see these parameters: ${error instanceof Error ? error.message : "no JSON"}`,
+    );
+  }
+}
+
+/** Its code would run later, after the report that it ended. */
+function refuseGenerator(isOne: boolean) {
+  if (isOne)
+    throw new TypeError(
+      "A generator cannot ask first. Return an array instead.",
+    );
 }
 
 /** The command waits up to ten seconds for an approval, and then for the API. */
@@ -129,21 +148,13 @@ export class Consent {
   ): Promise<Decision> {
     const { provenance = "agent", risk, wait = this.#wait } = options;
     const until = performance.now() + wait * 1000;
-    let shown;
-    try {
-      shown = plain(params);
-    } catch (error) {
-      throw new ConsentError(
-        `The user cannot see these parameters: ${error instanceof Error ? error.message : "no JSON"}`,
-      );
-    }
     const event = {
       event: "call",
       session: this.session,
       call: options.call ?? randomUUID(),
       agent: this.agent,
       action,
-      params: shown,
+      params: plain(params),
       cwd: process.cwd(),
       provenance: this.#read ? "untrusted_content" : provenance,
       risk,
@@ -180,8 +191,15 @@ export class Consent {
 
   /** The user wrote something. Never call it for a text that a tool returned. */
   async userTurn(): Promise<void> {
-    await this.#ask({ event: "user_turn", session: this.session }, Done);
+    // Before the question: a tool can return something while it is on its way.
+    const before = this.#read;
     this.#read = false;
+    try {
+      await this.#ask({ event: "user_turn", session: this.session }, Done);
+    } catch (error) {
+      this.#read ||= before;
+      throw error;
+    }
   }
 
   /**
@@ -196,18 +214,13 @@ export class Consent {
   ): Promise<R> {
     const call = randomUUID();
     // Before the question: `params` can change while the user reads.
-    let shown: T;
-    try {
-      shown = plain(params);
-    } catch {
-      // guard() says why.
-      shown = params;
-    }
+    const shown = plain(params);
     const decision = await this.guard(action, shown, { ...options, call });
     if (decision.decision !== "run") throw new NotAllowedError(decision);
     let ok = false;
     try {
       const result = await fn(shown);
+      refuseGenerator(types.isGeneratorObject(result));
       ok = true;
       return result;
     } finally {
@@ -221,11 +234,7 @@ export class Consent {
     fn: (params: T) => R | Promise<R>,
     options?: CallOptions,
   ): (params: T) => Promise<R> {
-    // It would run later, after the report that it ended.
-    if (types.isGeneratorFunction(fn))
-      throw new TypeError(
-        "A generator cannot ask first. Return an array instead.",
-      );
+    refuseGenerator(types.isGeneratorFunction(fn));
     return (params) => this.run(action, params, fn, options);
   }
 

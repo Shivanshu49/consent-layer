@@ -45,6 +45,8 @@ const Held = z.object({
   key: z.string(),
   via: z.enum(["approval", "undo_window"]),
   earliest: z.number(),
+  /** Whether it counted as untrusted when it was asked. A record without it is an older one. */
+  untrusted: z.boolean().default(true),
 });
 const Run = z.object({ id: Ulid, offline: OfflineActionSchema.optional() });
 
@@ -66,9 +68,14 @@ export const failed = () =>
     "Consent Layer could not check this call. Check its configuration and the API.",
   );
 const tooMany = () =>
-  deny(
-    `Too many calls in one minute. A gateway that the user has not confirmed can make only a few: the user confirms it with ${consentCommand("gateways")} or on the paired phone.`,
-  );
+  `Too many calls in one minute. A gateway that the user has not confirmed can make only a few: the user confirms it with ${consentCommand("gateways")} or on the paired phone.`;
+/** A call that waits asks again and again. It is still waiting if it asked too often. */
+const stillWaiting = (id: string): Verdict => ({
+  decision: "wait",
+  reason: `Not run. Check action ${id}. ${tooMany()}`,
+  id,
+  retry_at: new Date(Date.now() + WAIT_MS).toISOString(),
+});
 const refused = (id: string) =>
   deny(`Consent Layer blocked this call. Check action ${id}.`, id);
 export const WAIT_MS = 10_000;
@@ -134,9 +141,9 @@ export async function openGuard(
 async function proposal(
   { file, env, state, config }: Guard,
   call: ToolCall,
-  alreadyTainted = call.untrusted === true,
+  tainted = call.untrusted === true ||
+    state.get(call.taintKey, z.boolean()) === true,
 ): Promise<ProposeRequest> {
-  const tainted = alreadyTainted || state.get(call.taintKey, z.boolean());
   const { agent, server, tool, params, cwd, shown_cwd = cwd } = call;
   const own = await loadOwnManifests(config);
   const resolved = manifestOf({ server, name: tool }, own);
@@ -302,9 +309,9 @@ export async function check(guard: Guard, call: ToolCall): Promise<Verdict> {
   try {
     return await propose(guard, call);
   } catch (error) {
-    return error instanceof ApiRejectedError && error.status === 429
-      ? tooMany()
-      : failed();
+    if (!(error instanceof ApiRejectedError && error.status === 429))
+      return failed();
+    return call.waiting_for ? stillWaiting(call.waiting_for) : deny(tooMany());
   }
 }
 
@@ -407,6 +414,7 @@ async function claimHeld(
               .undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) *
               1000
           : 0,
+        untrusted: req.provenance === "untrusted_content",
       },
       Date.now() + 8 * DAY,
     );
@@ -460,7 +468,8 @@ async function claimHeld(
     const latest = await proposal(
       { ...guard, config: current },
       call,
-      req.provenance === "untrusted_content",
+      // As you were asked. What another tool returned since then is not behind this call.
+      held.untrusted,
     );
     if (canonicalJson(latest.manifest) !== canonicalJson(req.manifest))
       throw new Error("Manifest changed");

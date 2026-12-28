@@ -241,6 +241,58 @@ describe("consent-layer guard", () => {
     expect(decision).toBe("deny");
   });
 
+  it("lets a delayed call run after another tool returned something", async () => {
+    const { guard, api, proposed, last, result } = setup();
+    api.effectivePolicies.mockResolvedValue({
+      policies: [{ id: "p", action: "crm.*", effect: "delay", when: [] }],
+      ...{ limits: [], trusted: [] },
+      ...{ confirmed_revision: null, pending_revisions: [] },
+    });
+    const answer = (over: Partial<ProposeResponse>) =>
+      proposed.mockImplementationOnce((req) =>
+        Promise.resolve({
+          ...{ id: req.id, idempotency_key: req.id, rule_id: "policy:p" },
+          ...{ decision: "DELAY", status: "staged", reason: "Later." },
+          ...{ duplicate: false, kill_switch: false, expires_at: null },
+          ...{ execute_at: new Date().toISOString(), ...over },
+        }),
+      );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      answer({});
+      const { id } = (await guard()) as { id: string };
+      const { server, tool, params } = last();
+      await result({ call: "read" });
+      vi.setSystemTime(Date.now() + 121_000);
+      answer({
+        ...{ id, idempotency_key: id },
+        ...{ duplicate: true, status: "executing" },
+      });
+      const action = { id, idempotency_key: id, server, tool, params };
+      api.claim.mockResolvedValueOnce({
+        kill_switch: false,
+        actions: [{ ...action, via: "undo_window" }],
+      });
+      expect(await guard({ call: "2", waiting_for: id })).toEqual({
+        decision: "run",
+      });
+      expect(last().provenance).toBe("untrusted_content");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes on waiting if a waiting call asked too often", async () => {
+    const { guard, proposed } = setup();
+    const { id } = (await guard()) as { id: string };
+    proposed.mockRejectedValueOnce(new ApiRejectedError(429, "no"));
+    const answer = await guard({ waiting_for: id });
+    expect(answer).toMatchObject({ decision: "wait", id });
+    const { retry_at, reason } = answer as { retry_at: string; reason: string };
+    expect(reason).toMatch(/Too many calls in one minute/);
+    expect(Date.parse(retry_at)).toBeGreaterThan(Date.now() + 5000);
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["another event", { event: "allow" }],
     ["a field that it does not know", { allow: true }],

@@ -579,6 +579,9 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `waiting_for` names an earlier action of the same gateway and tool. It must never match an action that is allowed and runs: that one can have other parameters.
 - Without `--config`, the command uploads no rules. An empty set would ask the user to remove theirs.
 - `packages/sdk-python` and `packages/sdk-ts` have the same behaviour. If you change one, change the other, with the same test. `sdk.int.test.ts` runs the example of each against the real API.
+- What the user sees must be all that the function gets. The SDKs copy the parameters by an allowlist of types, and refuse everything else. A new type there needs a test that nothing of it stays hidden, and that two values never look the same.
+- A prompt in Claude Code is not always the user's: subagents, other sessions and planned prompts use the same event. The hook takes one as the user's only if nothing speaks against it.
+- The check before a held call runs uses the mark from when the user was asked (`untrusted` in the record).
 - `provenance` and `risk` in a call can only make it stricter. The SDK remembers a tool's result by itself, so a lost report cannot make a later call look trusted.
 
 | Package (Python SDK)    | Pinned                | Licence | Maintenance (checked 2026-12-28)                                                           |
@@ -589,6 +592,8 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **Adapters** (`packages/adapters`, [docs](docs/adapters.md)):
 
 - An adapter wraps the one place where its framework runs a tool, and uses `consent.run()` or `run_async()` there. If a framework has a second way to call a tool, it needs a test.
+- The user sees the arguments as the tool's own code gets them, after the framework's validation. Never let a framework validate them again after the question: a validator can change a value twice.
+- No adapter ends the untrusted mark. Only the program calls `user_turn()`.
 - What cannot ask is refused with an error, never passed on: a tool that runs elsewhere, or a function without a tool around it.
 - A saved agent that is restored must fail, not run without the question.
 - `test.sh` has an environment of its own for CrewAI, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.

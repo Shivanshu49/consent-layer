@@ -44,7 +44,10 @@ const Tool = Common.extend({
   mcp_server: z.object({ name: Id, source: Id }).optional(),
 });
 const Event = z.discriminatedUnion("hook_event_name", [
-  Common.extend({ hook_event_name: z.literal("UserPromptSubmit") }),
+  Common.extend({
+    hook_event_name: z.literal("UserPromptSubmit"),
+    prompt: z.string().default("<unknown>"),
+  }),
   Tool,
 ]);
 type ToolEvent = z.infer<typeof Tool>;
@@ -97,8 +100,13 @@ export async function runHook(
         )
         .digest("hex");
     const taintKey = "taint:" + digest("result");
+    const scheduledKey = "scheduled:" + digest("prompts");
     if (event.hook_event_name === "UserPromptSubmit") {
-      state.forget(taintKey);
+      // Claude Code also sends prompts that you did not write. What a subagent found, or a message
+      // of another session, comes in a tag. A prompt that the model planned looks like yours.
+      if (/^\s*</.test(event.prompt) || state.get(scheduledKey, z.boolean()))
+        state.set(taintKey, true, Date.now() + 8 * DAY);
+      else state.forget(taintKey);
       return {};
     }
     const runKey =
@@ -116,6 +124,8 @@ export async function runHook(
         await finish(guard, runKey, event.hook_event_name === "PostToolUse");
       return {};
     }
+    if (/^(CronCreate|ScheduleWakeup)$/.test(event.tool_name))
+      state.set(scheduledKey, true, Date.now() + 8 * DAY);
     const mcp = /^mcp__(.+?)__(.+)$/.exec(event.tool_name);
     if (event.tool_name.startsWith("mcp__") && !mcp)
       throw new Error("Invalid MCP tool");

@@ -34,10 +34,11 @@ async def talk(consent: Consent, env: dict[str, str]) -> str:
         setting_sources=[],
         env=env,
     )
+    # Your user writes this. Say so before each message of theirs.
+    prompt = "Send ada@example.com her invoice, subject: Invoice 7"
+    await asyncio.to_thread(consent.user_turn)
     said = ""
-    async for message in query(
-        prompt="Send ada@example.com her invoice, subject: Invoice 7", options=options
-    ):
+    async for message in query(prompt=prompt, options=options):
         if isinstance(message, ResultMessage):
             said = message.result or ""
     return said
