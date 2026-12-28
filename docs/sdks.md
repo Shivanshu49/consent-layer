@@ -68,7 +68,7 @@ A tool takes one object. It gets the copy that you saw, so nothing can change th
 ## 3. Choose the names
 
 - **The agent's name** is what you see when you are asked. Consent Layer puts `sdk:` in front of it, so a program cannot use the [learned trust](./policies.md#learned-trust) of your other clients.
-- **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
+- **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#bundled-manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
 - **The parameters** are what you see and approve. If something cannot be shown, such as an open file or `NaN`, the SDK refuses the call. Python also sends the default values.
 
 You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write [your own manifest](./policies.md#your-own-manifests) and confirm it.
