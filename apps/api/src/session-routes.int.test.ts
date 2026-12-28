@@ -404,6 +404,16 @@ const CASES: Case[] = [
     device: true,
   },
   {
+    route: "POST /push/subscriptions/remove",
+    call: () => [
+      "POST",
+      "/push/subscriptions/remove",
+      { endpoint: "https://fcm.googleapis.com/fcm/send/x" },
+    ],
+    session: "allowed",
+    device: true,
+  },
+  {
     route: "GET /push/subscriptions/mine",
     call: () => [
       "GET",

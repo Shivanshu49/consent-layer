@@ -551,9 +551,7 @@
         "audit_events_id_unique": {
           "name": "audit_events_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "id"
-          ]
+          "columns": ["id"]
         }
       },
       "policies": {},
@@ -651,12 +649,8 @@
           "name": "auth_account_user_id_auth_user_id_fk",
           "tableFrom": "auth_account",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -785,12 +779,8 @@
           "name": "auth_passkey_user_id_auth_user_id_fk",
           "tableFrom": "auth_passkey",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -800,16 +790,12 @@
         "auth_passkey_credential_id_unique": {
           "name": "auth_passkey_credential_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "credential_id"
-          ]
+          "columns": ["credential_id"]
         },
         "auth_passkey_deviceKeyFingerprint_unique": {
           "name": "auth_passkey_deviceKeyFingerprint_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "device_key_fingerprint"
-          ]
+          "columns": ["device_key_fingerprint"]
         }
       },
       "policies": {},
@@ -857,9 +843,7 @@
         "auth_rate_limit_key_unique": {
           "name": "auth_rate_limit_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "key"
-          ]
+          "columns": ["key"]
         }
       },
       "policies": {},
@@ -943,12 +927,8 @@
           "name": "auth_session_user_id_auth_user_id_fk",
           "tableFrom": "auth_session",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -958,9 +938,7 @@
         "auth_session_token_unique": {
           "name": "auth_session_token_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "token"
-          ]
+          "columns": ["token"]
         }
       },
       "policies": {},
@@ -1024,9 +1002,7 @@
         "auth_user_email_unique": {
           "name": "auth_user_email_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
+          "columns": ["email"]
         }
       },
       "policies": {},
@@ -1229,23 +1205,17 @@
         "auth_enrollment_codes_id_unique": {
           "name": "auth_enrollment_codes_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "id"
-          ]
+          "columns": ["id"]
         },
         "auth_enrollment_codes_handleHash_unique": {
           "name": "auth_enrollment_codes_handleHash_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "handle_hash"
-          ]
+          "columns": ["handle_hash"]
         },
         "auth_enrollment_codes_credentialId_unique": {
           "name": "auth_enrollment_codes_credentialId_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "credential_id"
-          ]
+          "columns": ["credential_id"]
         }
       },
       "policies": {},
@@ -1431,12 +1401,8 @@
           "name": "push_subscriptions_passkey_id_auth_passkey_id_fk",
           "tableFrom": "push_subscriptions",
           "tableTo": "auth_passkey",
-          "columnsFrom": [
-            "passkey_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["passkey_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1475,10 +1441,7 @@
       "compositePrimaryKeys": {
         "rate_counters_key_minute_pk": {
           "name": "rate_counters_key_minute_pk",
-          "columns": [
-            "key",
-            "minute"
-          ]
+          "columns": ["key", "minute"]
         }
       },
       "uniqueConstraints": {},
@@ -1584,12 +1547,8 @@
           "name": "auth_step_ups_session_id_auth_session_id_fk",
           "tableFrom": "auth_step_ups",
           "tableTo": "auth_session",
-          "columnsFrom": [
-            "session_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["session_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1640,11 +1599,7 @@
       "compositePrimaryKeys": {
         "tool_pins_server_tool_hash_pk": {
           "name": "tool_pins_server_tool_hash_pk",
-          "columns": [
-            "server",
-            "tool",
-            "hash"
-          ]
+          "columns": ["server", "tool", "hash"]
         }
       },
       "uniqueConstraints": {},
@@ -1775,30 +1730,17 @@
     "public.audit_actor": {
       "name": "audit_actor",
       "schema": "public",
-      "values": [
-        "agent",
-        "user",
-        "system"
-      ]
+      "values": ["agent", "user", "system"]
     },
     "public.decision_kind": {
       "name": "decision_kind",
       "schema": "public",
-      "values": [
-        "ALLOW",
-        "DELAY",
-        "ASK",
-        "DENY"
-      ]
+      "values": ["ALLOW", "DELAY", "ASK", "DENY"]
     },
     "public.revision_status": {
       "name": "revision_status",
       "schema": "public",
-      "values": [
-        "pending",
-        "confirmed",
-        "superseded"
-      ]
+      "values": ["pending", "confirmed", "superseded"]
     }
   },
   "schemas": {},

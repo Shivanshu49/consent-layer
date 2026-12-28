@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { expect } from "@playwright/test";
+import { fromBase32, totp } from "../../api/src/totp";
 import {
   approver,
   cspViolations,
@@ -80,6 +82,68 @@ test("/enroll without a whole code says how to get one", async ({ page }) => {
   await expect(page).toHaveURL(/\/enroll$/);
   await expect(page.getByRole("button", { name: "Add passkey" })).toBeVisible();
   expect(await cspViolations(page)).toEqual([]);
+});
+
+test("a pasted link adds a passkey, and the browser's history never sees the code", async ({
+  page,
+}) => {
+  await virtualAuthenticator(page);
+  await page.goto("/enroll");
+  const field = page.getByLabel("Link or code");
+  const add = page.getByRole("button", { name: "Add passkey" });
+  await field.fill("half a code");
+  await add.click();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "This is not a whole code. Copy the link from your terminal again.",
+  );
+  await expectAccessible(page);
+  const { url } = await enrolmentLink();
+  await field.fill(` ${url} `);
+  await field.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Passkey added" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\/enroll$/);
+  expect(await cspViolations(page)).toEqual([]);
+});
+
+test("a password with a code from an authenticator app signs in", async ({
+  page,
+}) => {
+  const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const code = (step: number) => totp(fromBase32(secret), step);
+  const step = Math.floor(Date.now() / 30_000);
+  const set = await approver("POST", "/password", {
+    password_sha256: createHash("sha256").update("e2e password").digest("hex"),
+    totp_secret: secret,
+    code: code(step - 1),
+  });
+  expect(set.status).toBe(200);
+  try {
+    await page.goto("/sign-in");
+    await page.getByText("Use a password instead").click();
+    await page.getByLabel("Password", { exact: true }).fill("e2e password");
+    await page.getByLabel("Code", { exact: true }).fill("000 00x");
+    const button = page.getByRole("button", {
+      name: "Sign in with the password",
+    });
+    await button.click();
+    await expect(
+      page.getByText("The password or the code is wrong."),
+    ).toBeVisible();
+    await expect(button).toBeFocused();
+    await expectAccessible(page);
+    // The code after the one that set it, and the next one if a half minute ended since.
+    await page
+      .getByLabel("Code", { exact: true })
+      .fill(code(Math.floor(Date.now() / 30_000)));
+    await button.click();
+    await expect(page).toHaveURL(/:\d+\/$/);
+    await expect(page.getByRole("link", { name: "Timeline" })).toBeVisible();
+    expect(await cspViolations(page)).toEqual([]);
+  } finally {
+    await approver("POST", "/passkeys/password/revoke");
+  }
 });
 
 test("sign-in works only once the terminal has activated the passkey", async ({

@@ -88,7 +88,9 @@ export const removedMessage = (
   channel: "desktop" | "phone",
   sessions: number,
 ) =>
-  `Removed passkey ${forTerminal(id, 64)} (${channel})${channel === "phone" ? ", its device key and its notifications," : ""} and ended ${sessions} session(s): sign in again with a passkey you still trust.`;
+  id === "password"
+    ? `Removed the password and ended ${sessions} session(s).`
+    : `Removed passkey ${forTerminal(id, 64)} (${channel})${channel === "phone" ? ", its device key and its notifications," : ""} and ended ${sessions} session(s): sign in again with a passkey you still trust.`;
 
 /** The terminal command, with its arguments. */
 export async function main(argv: string[]): Promise<void> {

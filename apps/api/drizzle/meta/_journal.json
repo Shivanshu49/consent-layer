@@ -134,6 +134,13 @@
       "when": 1798430580206,
       "tag": "0018_server_order",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798431406183,
+      "tag": "0019_password_sign_in",
+      "breakpoints": true
     }
   ]
 }

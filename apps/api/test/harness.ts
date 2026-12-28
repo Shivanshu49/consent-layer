@@ -427,7 +427,7 @@ export async function startTestApi({
         "truncate actions, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
       );
       await sql.query(
-        "truncate push_subscriptions, auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
+        "truncate push_subscriptions, auth_session, auth_passkey, auth_password, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
       );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.

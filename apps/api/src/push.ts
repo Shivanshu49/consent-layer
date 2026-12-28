@@ -37,10 +37,11 @@ export interface Waiting {
 
 /**
  * Why a subscription went: the push service said it is gone (404/410), the passkey already had
- * five newer ones, another phone took over the endpoint, or the passkey was removed.
+ * five newer ones, another phone took over the endpoint, the passkey was removed, or you turned
+ * notifications off.
  */
 export type UnsubscribeReason =
-  "gone" | "limit" | "moved" | "passkey_revoked" | "reset";
+  "gone" | "limit" | "moved" | "passkey_revoked" | "reset" | "user";
 
 /** The audit event for a removed subscription: the passkey's reference, never the endpoint. */
 export const unsubscribed = (
@@ -139,6 +140,29 @@ export class Push {
         ...dropped.map(() => unsubscribed(credential, "limit", via)),
         ...(movedFrom ? [unsubscribed(movedFrom, "moved", via)] : []),
       ]);
+    });
+  }
+
+  /** Your own tap on the phone. Nothing happens if it is not this phone's endpoint. */
+  async unsubscribe(passkeyId: string, endpoint: string, via?: Via) {
+    await this.db.transaction(async (tx) => {
+      const gone = await tx
+        .delete(pushSubscriptions)
+        .where(
+          and(
+            eq(pushSubscriptions.passkeyId, passkeyId),
+            eq(pushSubscriptions.endpoint, endpoint),
+          ),
+        )
+        .returning({ endpoint: pushSubscriptions.endpoint });
+      const [passkey] = await tx
+        .select({ credentialID: authPasskey.credentialID })
+        .from(authPasskey)
+        .where(eq(authPasskey.id, passkeyId));
+      if (gone.length && passkey)
+        await this.audit.append(tx, [
+          unsubscribed(passkey.credentialID, "user", via),
+        ]);
     });
   }
 

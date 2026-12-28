@@ -25,6 +25,7 @@ import { ENROLLMENT_REFUSED, type Enrollments, ref } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import { FailureTally } from "./failures.js";
 import { redactSecrets, safeMessage, sameOrigin } from "./http.js";
+import { type Passwords, passwordPlugin } from "./password.js";
 
 /**
  * Sessions last a week from sign-in, never longer: using one does not extend it (no sliding
@@ -119,6 +120,7 @@ const AUTH_ENDPOINTS = new Set([
   "POST /auth/passkey/verify-registration",
   "GET /auth/passkey/generate-authenticate-options",
   "POST /auth/passkey/verify-authentication",
+  "POST /auth/password/sign-in",
   "GET /auth/get-session",
   "POST /auth/sign-out",
 ]);
@@ -129,8 +131,14 @@ export function authPathAllowed(method: string, url: string): boolean {
   return AUTH_ENDPOINTS.has(`${method.toUpperCase()} ${path}`);
 }
 
-/** Starts a sign-in without a session: only the app's own page may (it writes a challenge row). */
-const SIGN_IN_OPTIONS = "/auth/passkey/generate-authenticate-options";
+/**
+ * What a page can ask for without a session: only the app's own page may. The first writes a
+ * challenge row, and the second guesses a code.
+ */
+const APP_ONLY = new Set([
+  "/auth/passkey/generate-authenticate-options",
+  "/auth/password/sign-in",
+]);
 
 /**
  * Passkey challenges Better Auth keeps at once (each lives five minutes): past that, starting a
@@ -171,7 +179,7 @@ export function authMiddleware(
     if (!authPathAllowed(req.method ?? "", url))
       return reply(res, 404, "Not found");
     if (
-      url.split("?", 1)[0] === SIGN_IN_OPTIONS &&
+      APP_ONLY.has(url.split("?", 1)[0] ?? "") &&
       !sameOrigin(req.headers, webOrigins)
     )
       return reply(res, 403, "Only the approvals app can start a sign-in");
@@ -240,6 +248,8 @@ const failedVerification = (returned: unknown) =>
  * proof from a wrong one.)
  */
 export class SignInFailures {
+  /** Not a reference, so it is never mistaken for a passkey. */
+  static readonly PASSWORD = "password";
   readonly tally = new FailureTally();
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -247,18 +257,25 @@ export class SignInFailures {
     this.tally.record(ref(credentialId), this.now());
   }
 
+  recordPassword(): void {
+    this.tally.record(SignInFailures.PASSWORD, this.now());
+  }
+
   entries(all = false): AuditEntry[] {
     return this.tally.drain(this.now(), all).map(({ key, ...f }) => ({
       event_type: "auth.sign_in.failures",
       actor: "user",
       occurred_at: new Date(f.last_at),
-      payload: { method: "passkey", credential: key, ...f },
+      payload:
+        key === SignInFailures.PASSWORD
+          ? { method: "password", ...f }
+          : { method: "passkey", credential: key, ...f },
     }));
   }
 }
 
 /**
- * Better Auth with passkeys only, for the one owner user. A passkey is added only with an
+ * Better Auth for the one owner user: passkeys, and the password that the terminal can set. A passkey is added only with an
  * enrolment code, even from a signed-in session; sign-in needs user verification (biometric or
  * PIN). Telemetry is off.
  */
@@ -267,6 +284,7 @@ export function createAuth(
   env: Pick<ApiEnv, "sessionSecret" | "webOrigins" | "rpId">,
   enrollments: Enrollments,
   audit: AuditLog,
+  passwords: Passwords,
   signInFailures: SignInFailures = new SignInFailures(),
 ) {
   const refused = (message: string) =>
@@ -353,10 +371,11 @@ export function createAuth(
             .where(notInArray(authVerification.id, newest));
           return;
         }
-        if (ctx.path !== "/passkey/verify-authentication") return;
+        const password = ctx.path === "/password/sign-in";
+        if (!password && ctx.path !== "/passkey/verify-authentication") return;
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;
-        if (failedVerification(ctx.context.returned)) {
+        if (!password && failedVerification(ctx.context.returned)) {
           if (typeof id === "string") signInFailures.record(id);
           return;
         }
@@ -367,10 +386,12 @@ export function createAuth(
             {
               event_type: "auth.sign_in",
               actor: "user",
-              payload: {
-                method: "passkey",
-                credential: ref(typeof id === "string" ? id : ""),
-              },
+              payload: password
+                ? { method: "password" }
+                : {
+                    method: "passkey",
+                    credential: ref(typeof id === "string" ? id : ""),
+                  },
             },
           ]);
         } catch {
@@ -384,6 +405,7 @@ export function createAuth(
       }),
     },
     plugins: [
+      passwordPlugin(passwords, () => signInFailures.recordPassword()),
       passkey({
         rpID: env.rpId,
         rpName: "Consent Layer",

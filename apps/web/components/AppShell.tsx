@@ -4,12 +4,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, createContext, useEffect, useState } from "react";
 import * as z from "zod/mini";
-import { ApiError, SessionSchema, api } from "../lib/api";
+import { ApiError, SessionSchema, api, reasonOf } from "../lib/api";
 import {
   checkWaitingNotifications,
   confirmPendingKey,
 } from "../lib/phone-actions";
 import { deviceKey } from "../lib/device";
+import { acceptAuditLog, auditHeadKept } from "../lib/audit-head";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
 import { KillSwitchBar } from "./KillSwitchBar";
@@ -46,6 +47,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           : "checking";
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
+  const [otherLog, setOtherLog] = useState(false);
 
   useEffect(() => {
     api("GET", "/auth/get-session", SessionSchema).then(
@@ -67,9 +69,17 @@ export function AppShell({ children }: { children: ReactNode }) {
         setHasKey(Boolean(await deviceKey()));
         await checkWaitingNotifications();
       });
+    // No answer: the next check tells. The kill switch bar says that the API does not answer.
+    const checkLog = () =>
+      auditHeadKept().then(
+        (kept) => setOtherLog(!kept),
+        () => undefined,
+      );
+    void checkLog();
     const onVisible = () => {
-      if (document.visibilityState === "visible")
-        void checkWaitingNotifications();
+      if (document.visibilityState !== "visible") return;
+      void checkWaitingNotifications();
+      void checkLog();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
@@ -110,9 +120,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {signedIn && (
           // After the kill switch in the page order, so Stop everything stays the second Tab stop.
           <nav aria-label="Pages" className={styles.nav}>
-            {PAGES.filter(
-              ([href]) => href !== "/rules" || display === "phone",
-            ).map(([href, name]) => (
+            {PAGES.map(([href, name]) => (
               <Link
                 key={href}
                 href={href}
@@ -138,6 +146,27 @@ export function AppShell({ children }: { children: ReactNode }) {
         <p role="alert" className={`${styles.alert} enter`}>
           {error}
         </p>
+        {otherLog && (
+          <div role="alert" className={`${styles.alert} ${styles.log} enter`}>
+            <p>
+              The audit log is not the one that this device saw before: events
+              are missing, or somebody changed them. If you restored a backup or
+              deleted your data, use this log from now on. If not, leave the
+              database as it is and check who else can reach it.
+            </p>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                void acceptAuditLog().then(
+                  () => setOtherLog(false),
+                  (err: unknown) => setError(reasonOf(err)),
+                )
+              }
+            >
+              Use this log
+            </Button>
+          </div>
+        )}
       </header>
       <main id="main" tabIndex={-1} className={styles.main}>
         {signedIn ? (

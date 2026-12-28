@@ -154,12 +154,13 @@ describe("hostAllowed (DNS rebinding)", () => {
 });
 
 describe("authPathAllowed (Better Auth endpoints we use)", () => {
-  it("allows exactly the passkey ceremonies, get-session and sign-out", () => {
+  it("allows exactly the passkey ceremonies, the password, get-session and sign-out", () => {
     for (const [method, path] of [
       ["GET", "/auth/passkey/generate-register-options"],
       ["POST", "/auth/passkey/verify-registration"],
       ["GET", "/auth/passkey/generate-authenticate-options"],
       ["POST", "/auth/passkey/verify-authentication"],
+      ["POST", "/auth/password/sign-in"],
       ["GET", "/auth/get-session"],
       ["POST", "/auth/sign-out"],
       ["GET", "/auth/passkey/generate-register-options?context=x"],
@@ -174,6 +175,8 @@ describe("authPathAllowed (Better Auth endpoints we use)", () => {
       ["GET", "/auth/passkey/list-user-passkeys"],
       ["POST", "/auth/sign-up/email"],
       ["POST", "/auth/sign-in/email"],
+      ["GET", "/auth/password/sign-in"],
+      ["POST", "/auth/password/set"],
       ["POST", "/auth/update-user"],
       ["POST", "/auth/get-session"],
       ["GET", "/auth/sign-out"],

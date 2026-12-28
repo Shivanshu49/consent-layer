@@ -269,6 +269,24 @@ test.describe("on a paired phone", () => {
       await expect(onLine(page)).toBeVisible();
       await expect(prompt(page)).toHaveCount(0);
       await expect(onLine(page)).not.toBeFocused();
+
+      // Off again, on the API too, and the focus goes to the prompt that took the line's place.
+      const off = page.getByRole("button", { name: "Turn off notifications" });
+      const remove = "**/api/push/subscriptions/remove";
+      await page.route(remove, (route) => route.abort());
+      await off.click();
+      await expect(
+        page.getByText("Couldn't turn them off.", { exact: false }),
+      ).toBeVisible();
+      await expect(onLine(page)).toBeVisible();
+      await page.unroute(remove);
+      await off.click();
+      await expect(prompt(page)).toBeVisible();
+      await expect(onLine(page)).toHaveCount(0);
+      await expect(prompt(page).locator(":focus")).toHaveCount(1);
+      await expectAccessible(page);
+      await page.reload();
+      await expect(turnOn(page)).toBeVisible();
     } finally {
       await approver("POST", `/passkeys/${passkeyId}/revoke`);
       await clearHeld();

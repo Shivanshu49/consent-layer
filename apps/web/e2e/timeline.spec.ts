@@ -479,3 +479,31 @@ test("a failed check says so, with the first broken link and the first 20 proble
   expect(await failed.textContent()).not.toContain(RLO);
   await expectAccessible(page);
 });
+
+test("a device warns if the audit log is not the one that it saw, until you accept the new one", async ({
+  page,
+}) => {
+  const other = "The audit log is not the one that this device saw before";
+  const kept = () =>
+    page.evaluate(() => localStorage.getItem("consent-layer:audit-head"));
+  await page.goto("/timeline");
+  await expect.poll(kept).toMatch(/^\d+\.[0-9a-f]{64}$/);
+  // As if somebody wrote the log again, with a new chain and a new checkpoint file.
+  const forged = `1.${"0".repeat(64)}`;
+  await page.evaluate(
+    (value) => localStorage.setItem("consent-layer:audit-head", value),
+    forged,
+  );
+  for (const path of ["/", "/timeline"]) {
+    await page.goto(path);
+    await expect(page.getByText(other)).toBeVisible();
+    expect(await kept()).toBe(forged);
+  }
+  await expectAccessible(page);
+  await page.getByRole("button", { name: "Use this log" }).click();
+  await expect(page.getByText(other)).toHaveCount(0);
+  await page.reload();
+  await expect(verify(page)).toBeVisible();
+  await expect(page.getByText(other)).toHaveCount(0);
+  expect(await cspViolations(page)).toEqual([]);
+});

@@ -29,6 +29,7 @@ import type { AuditEntry, AuditLog } from "./audit.js";
 import {
   type Db,
   authPasskey,
+  authPassword,
   authSession,
   enrollmentCodes,
   pushSubscriptions,
@@ -36,6 +37,7 @@ import {
 import { parseDevicePublicKey } from "./device.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import { providerName } from "./passkey-providers.js";
+import { PASSWORD_ID } from "./password.js";
 import type { Via } from "./step-up.js";
 
 /** How long an enrolment link works. */
@@ -135,6 +137,22 @@ function describePasskey(p: PasskeyRow, enrolment?: EnrollmentRow) {
   };
 }
 export type PasskeyView = ReturnType<typeof describePasskey>;
+
+/** The password's line in the list of passkeys. */
+const describePassword = (createdAt: Date): PasskeyView => ({
+  id: PASSWORD_ID,
+  credential: PASSWORD_ID,
+  name: null,
+  aaguid: null,
+  provider: "password and code",
+  device_type: "password",
+  backed_up: false,
+  transports: [],
+  created_at: createdAt.toISOString(),
+  activated_at: createdAt.toISOString(),
+  channel: "desktop",
+  device_key: null,
+});
 
 /** What `pnpm consent:enroll` sees while it waits. */
 export type EnrollmentStatus =
@@ -571,9 +589,13 @@ export class Enrollments {
         eq(enrollmentCodes.credentialId, authPasskey.credentialID),
       )
       .orderBy(desc(authPasskey.createdAt));
-    return rows.map(({ passkey, enrolment }) =>
-      describePasskey(passkey, enrolment ?? undefined),
-    );
+    const [password] = await this.db.select().from(authPassword);
+    return [
+      ...rows.map(({ passkey, enrolment }) =>
+        describePasskey(passkey, enrolment ?? undefined),
+      ),
+      ...(password ? [describePassword(password.createdAt)] : []),
+    ];
   }
 
   /**
@@ -585,6 +607,24 @@ export class Enrollments {
     via?: Via,
   ): Promise<{ passkey: PasskeyView; sessions: number }> {
     return this.db.transaction(async (tx) => {
+      if (passkeyId === PASSWORD_ID) {
+        const [password] = await tx.delete(authPassword).returning();
+        if (!password) throw new NotFoundError("No password");
+        const ended = await tx
+          .delete(authSession)
+          .returning({ id: authSession.id });
+        await this.audit.append(tx, [
+          {
+            event_type: "auth.password.removed",
+            actor: "user",
+            payload: { reason: "user", sessions: ended.length, ...via },
+          },
+        ]);
+        return {
+          passkey: describePassword(password.createdAt),
+          sessions: ended.length,
+        };
+      }
       // Before the passkey, so each is audited (the foreign key would delete them unrecorded).
       const subscriptions = await tx
         .delete(pushSubscriptions)
@@ -774,6 +814,7 @@ export class Enrollments {
       const passkeys = await tx
         .delete(authPasskey)
         .returning({ id: authPasskey.id });
+      await tx.delete(authPassword);
       await tx
         .update(enrollmentCodes)
         .set({ consumedAt: new Date(this.now()) })
