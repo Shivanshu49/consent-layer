@@ -109,9 +109,13 @@ export const ClaimedActionSchema = z.strictObject({
 });
 export type ClaimedAction = z.infer<typeof ClaimedActionSchema>;
 
+/** How long the API waits for the result of an action that it handed out. */
+export const DEFAULT_LEASE_MS = 600_000;
 export const ClaimResponseSchema = z.strictObject({
   kill_switch: z.boolean(),
   actions: z.array(ClaimedActionSchema),
+  /** Only if it is not the default (EXECUTION_LEASE_SEC): older gateways do not know this. */
+  lease_ms: z.number().int().positive().optional(),
 });
 export type ClaimResponse = z.infer<typeof ClaimResponseSchema>;
 
@@ -171,6 +175,9 @@ export const KillSwitchResponseSchema = z.strictObject({
   failed: z.int(),
 });
 export type KillSwitchResponse = z.infer<typeof KillSwitchResponseSchema>;
+
+/** What a gateway needs of `GET /kill-switch`. */
+export const KillSwitchStateSchema = z.object({ kill_switch: z.boolean() });
 
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";

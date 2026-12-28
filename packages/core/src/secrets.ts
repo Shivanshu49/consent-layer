@@ -447,7 +447,13 @@ export type TokenSubject = TokenScope | "forwarder";
 /** Tokens live one minute; the API tolerates 30 s of clock skew. */
 export const SERVICE_TOKEN_TTL_MS = 60_000;
 const MAX_SKEW_MS = 30_000;
+/**
+ * The version of the API that the gateway, the terminal and the app speak. Increase it with a
+ * change that an older one of them cannot work with. Each token names it; without a name it is 1.
+ */
+export const API_VERSION: number = 1;
 const Claims = z.strictObject({
+  v: z.int().optional(),
   sub: z.enum(["gateway", "approver", "forwarder"]),
   iat: z.int(),
   exp: z.int(),
@@ -544,6 +550,7 @@ export function signServiceToken(
       sub: scope,
       iat: now,
       exp: now + SERVICE_TOKEN_TTL_MS,
+      ...(API_VERSION === 1 ? {} : { v: API_VERSION }),
       ...(scope === "approver" ? { jti: randomUUID() } : {}),
       ...(request === undefined ? {} : { req: request }),
     }),
@@ -571,23 +578,34 @@ export function verifyServiceToken(
   return verifiedServiceClaims(key, token, scope, now, request) !== null;
 }
 
-/**
- * True for an approver token as v0.1.0 signed it (an HMAC: 32 bytes, not 64). Never accepted, and
- * nothing here is verified: it only lets the refusal say "update" instead of "invalid".
- */
-export function isOldApproverToken(token: unknown): boolean {
-  if (typeof token !== "string" || token.length > 512) return false;
+/** What a token says, and nothing here is verified: only for the words of a refusal. */
+function claimed(token: unknown) {
+  if (typeof token !== "string" || token.length > 512) return undefined;
   const [payload = "", sig = "", ...rest] = token.split(".");
-  if (rest.length > 0 || Buffer.from(sig, "base64url").length !== 32)
-    return false;
+  if (rest.length > 0) return undefined;
   try {
-    const claims = Claims.safeParse(
+    const { data } = Claims.safeParse(
       JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
     );
-    return claims.success && claims.data.sub === "approver";
+    return data && { ...data, sig: Buffer.from(sig, "base64url") };
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * True for an approver token as v0.1.0 signed it (an HMAC: 32 bytes, not 64). Never accepted: this
+ * only lets the refusal say "update" instead of "invalid".
+ */
+export function isOldApproverToken(token: unknown): boolean {
+  const claims = claimed(token);
+  return claims?.sub === "approver" && claims.sig.length === 32;
+}
+
+/** True for a token of a gateway, a command or an app that speaks another version of the API. */
+export function isOtherVersionToken(token: unknown): boolean {
+  const claims = claimed(token);
+  return claims !== undefined && (claims.v ?? 1) !== API_VERSION;
 }
 
 /** The guard uses the verified id and expiry to spend an approver token exactly once. */
@@ -610,8 +628,9 @@ export function verifiedServiceClaims(
   }
   const parsed = Claims.safeParse(claims);
   if (!parsed.success) return null;
-  const { sub, iat, exp, req, jti } = parsed.data;
+  const { v = 1, sub, iat, exp, req, jti } = parsed.data;
   if (
+    v !== API_VERSION ||
     sub !== scope ||
     (scope === "approver" && (!jti || request === undefined)) ||
     (request !== undefined && req !== request) ||

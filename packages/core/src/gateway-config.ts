@@ -15,8 +15,12 @@ const ServerName = z
     "use lowercase letters, digits and hyphens, starting with a letter",
   );
 
+/** How long one call may take. Under the ten minutes in which the API waits for a result. */
+const TimeoutSec = z.int().min(1).max(540).optional();
+
 const StdioServer = z.strictObject({
   name: ServerName,
+  timeout_sec: TimeoutSec,
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
   /**
@@ -35,12 +39,13 @@ const StdioServer = z.strictObject({
 const HttpServer = z.strictObject(
   {
     name: ServerName,
+    timeout_sec: TimeoutSec,
     url: z.url({ protocol: /^https?$/ }),
   },
   {
     error: (issue) =>
       issue.code === "unrecognized_keys"
-        ? `a remote (url) server takes only "name" and "url": headers, env and credential files are not supported for remote servers yet. Use one that needs no credential, or run the server locally (command) with its token in a file ({ "file": "<name>" } in env)`
+        ? `a remote (url) server takes only "name", "url" and "timeout_sec": headers, env and credential files are not supported for remote servers yet. Use one that needs no credential, or run the server locally (command) with its token in a file ({ "file": "<name>" } in env)`
         : undefined,
   },
 );

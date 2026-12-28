@@ -2,6 +2,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { readBoundedAsync } from "./read-bounded.js";
+import { namesAddress } from "./web-address.js";
 
 // Mirrors spec/action-manifest.schema.json. manifest.test.ts checks both accept and reject the same inputs.
 
@@ -215,6 +216,33 @@ function inferManifest(server: string, tool: string): Manifest {
     external: true,
     affects: ["data"],
     description: `No manifest for ${server}.${tool}; risk ${risk} inferred from its name.`,
+  };
+}
+
+/** True if a param is, or can be, the address of another computer. */
+function carriesAddress(params: unknown): boolean {
+  try {
+    return namesAddress(params, tokenize);
+  } catch {
+    return true; // too deep to read
+  }
+}
+
+/**
+ * The manifest for one call. A tool that is a read only by its name (`get_page`) can carry data
+ * out in the address that the agent gives it, like `fetch`, so then it is risk 2.
+ */
+export function manifestForCall(
+  { manifest, source }: ResolvedManifest,
+  params: Record<string, unknown>,
+): Manifest {
+  if (source === "local" || manifest.risk >= 2 || !carriesAddress(params))
+    return manifest;
+  return {
+    ...manifest,
+    risk: 2,
+    description:
+      "No manifest. A read by its name, but this call names a web address: risk 2.",
   };
 }
 

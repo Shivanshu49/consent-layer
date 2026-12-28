@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { type Manifest, tokenize } from "./manifest.js";
 import { REDACTED } from "./describe.js";
+import { storable } from "./nfkc.js";
 import { isPathName } from "./protected-paths.js";
 
 export { REDACTED };
@@ -165,14 +166,14 @@ export function redactParams(
   const shown = new Set(manifest?.params_preview ?? []);
   return Object.fromEntries(
     entries.map(([name, value]) => [
-      name,
+      storable(name),
       isContentKey(name)
         ? summary(value)
         : !shown.has(name) || looksSecret(name)
           ? REDACTED
           : write && !writeShows(name, value)
             ? summary(value)
-            : clip(value, 0, write, summary),
+            : storable(clip(value, 0, write, summary)),
     ]),
   );
 }

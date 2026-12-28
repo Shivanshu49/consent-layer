@@ -8,3 +8,14 @@ const LONG_RUNS = new RegExp(MARKS, "gu");
  */
 export const nfkc = (text: string) =>
   text.replace(LONG_RUNS, "$&\u034F").normalize("NFKC");
+
+/** Postgres refuses NUL, and half of a character that takes two (an emoji that was cut). */
+export function storable<T>(value: T): T {
+  if (typeof value === "string")
+    return value.replaceAll("\0", "\uFFFD").toWellFormed() as T;
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map(storable) as T;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [storable(k), storable(v)]),
+  ) as T;
+}
