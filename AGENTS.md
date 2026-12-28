@@ -585,3 +585,19 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 | ----------------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------ |
 | `pydantic`              | 2.10 to 2 (a library) | MIT     | Active. The only dependency of the SDK, the same as in `apps/trust-ml`. Pinned in uv.lock. |
 | `uv_build` (build only) | 0.12                  | MIT     | Astral, comes with uv. Pure Python packages only.                                          |
+
+**Adapters** (`packages/adapters`, [docs](docs/adapters.md)):
+
+- An adapter wraps the one place where its framework runs a tool, and uses `consent.run()` or `run_async()` there. If a framework has a second way to call a tool, it needs a test.
+- What cannot ask is refused with an error, never passed on: a tool that runs elsewhere, or a function without a tool around it.
+- A saved agent that is restored must fail, not run without the question.
+- `test.sh` has two environments, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.
+- The tests need no key and call no server but `localhost`.
+
+| Package (tests of the adapters)    | Pinned  | Licence | Maintenance (checked 2026-12-28)                                                                        |
+| ---------------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `langgraph`                        | 1.3.6   | MIT     | Active (2026-12-22).                                                                                    |
+| `crewai`                           | 1.15.56 | MIT     | Active, very frequent releases (2026-12-27).                                                            |
+| `openai-agents`                    | 0.30.0  | MIT     | Active (2026-12-24).                                                                                    |
+| `claude-agent-sdk`                 | 0.2.205 | MIT     | Active (2026-12-24). Comes with the Claude Code program, which has its own terms.                       |
+| `autogen-agentchat`, `autogen-ext` | 0.7.5   | MIT     | In maintenance mode: the last release is from 2025-09-30. Microsoft continues with the Agent Framework. |
