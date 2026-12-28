@@ -798,6 +798,8 @@ export class Enrollments {
   /** Recovery: removes every passkey and session and voids unused codes. */
   async reset(via?: Via): Promise<{ sessions: number; passkeys: number }> {
     return this.db.transaction(async (tx) => {
+      // First: a sign-in with it that is not done waits for this lock (Passwords.stillOpens).
+      await tx.delete(authPassword);
       const sessions = await tx
         .delete(authSession)
         .returning({ id: authSession.id });
@@ -812,7 +814,6 @@ export class Enrollments {
       const passkeys = await tx
         .delete(authPasskey)
         .returning({ id: authPasskey.id });
-      await tx.delete(authPassword);
       await tx
         .update(enrollmentCodes)
         .set({ consumedAt: new Date(this.now()) })

@@ -102,7 +102,10 @@ describe("sign-in with a password and a code", () => {
 
     expect(await events()).toEqual(
       expect.arrayContaining([
-        { event_type: "auth.password.set", payload: { via: "token" } },
+        {
+          event_type: "auth.password.set",
+          payload: { via: "token", sessions: 0 },
+        },
         { event_type: "auth.sign_in", payload: { method: "password" } },
       ]),
     );
@@ -130,7 +133,7 @@ describe("sign-in with a password and a code", () => {
   });
 
   it("stops the password after too many wrong codes, and never for a wrong password", async () => {
-    const { signIn, next } = await command();
+    const { signIn, next, browser } = await command();
     next();
     for (let i = 0; i < WRONG_CODES + 5; i += 1)
       expect((await signIn("A".repeat(26))).status).toBe(401);
@@ -146,8 +149,10 @@ describe("sign-in with a password and a code", () => {
     expect((await signIn()).status).toBe(401);
     expect(await events()).toContainEqual({
       event_type: "auth.password.removed",
-      payload: { reason: "wrong_codes" },
+      payload: { reason: "wrong_codes", sessions: 1 },
     });
+    // Somebody else knows the password: whoever got in with it is out.
+    expect((await browser.fetch("GET", "/actions")).status).toBe(401);
   });
 
   it("writes one line a minute about failures, and none without a password", async () => {
@@ -198,6 +203,28 @@ describe("sign-in with a password and a code", () => {
     );
   });
 
+  // Review of M5: a sign-in that was half done left a session that nobody had asked for.
+  it("leaves no session if the password goes while somebody signs in", async () => {
+    for (const end of [
+      () => t.user("POST", "/enrollments/reset"),
+      () => t.user("POST", "/passkeys/password/revoke"),
+      () => command(),
+    ]) {
+      for (let i = 0; i < 8; i += 1) {
+        const { signIn, next } = await command();
+        next();
+        const signed = signIn();
+        await new Promise((done) => setTimeout(done, i * 4));
+        await end();
+        const { status } = await signed;
+        expect([200, 401]).toContain(status);
+        const { rowCount } = await t.sql.query("select 1 from auth_session");
+        expect(rowCount).toBe(0);
+        await t.reset();
+      }
+    }
+  });
+
   it("goes with `enroll --reset`", async () => {
     const { signIn, next } = await command();
     next();
@@ -207,7 +234,10 @@ describe("sign-in with a password and a code", () => {
 
   it("is replaced by the next one", async () => {
     const first = await command();
+    first.next();
+    expect((await first.signIn()).status).toBe(200);
     const second = await command();
+    expect((await first.browser.fetch("GET", "/actions")).status).toBe(401);
     second.next();
     expect((await first.signIn()).status).toBe(401);
     expect((await second.signIn()).status).toBe(200);

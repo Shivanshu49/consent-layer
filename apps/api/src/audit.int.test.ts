@@ -693,6 +693,37 @@ describe("acknowledging a problem of the anchor file", () => {
     }
   });
 
+  // Review of M5: the newest checkpoint was the same one, so the old answer covered the attack.
+  it("does not cover a log that somebody cuts back to it", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await rm(t.env.auditAnchorFile);
+    const { anchor_problems: found } = await verify(t);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    await t.audit.appendNow(entries(350));
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 101");
+      await db.query("delete from audit_checkpoints where seq > 100");
+    });
+    await rm(t.env.auditAnchorFile);
+    const cut = await verify(t);
+    expect(cut.anchor_problems.map((it) => it.id)).toEqual(
+      found.map((it) => it.id),
+    );
+    expect(cut.valid).toBe(false);
+  });
+
+  it("covers each garbled line by its own place in the file", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await appendFile(t.env.auditAnchorFile, "garbled\ngarbled\n");
+    const { anchor_problems: found } = await verify(t);
+    expect(new Set(found.map((it) => it.id)).size).toBe(2);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    await appendFile(t.env.auditAnchorFile, "garbled\n");
+    expect((await verify(t)).valid).toBe(false);
+  });
+
   it("lets the log go on after a restored backup", async () => {
     const t = await fresh();
     await t.audit.appendNow(entries(100));

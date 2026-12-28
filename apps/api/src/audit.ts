@@ -458,7 +458,7 @@ export class AuditLog {
     const { anchorProblems, acknowledged, ...report } = await this.check();
     const open: AnchorProblem[] = [];
     for (const it of anchorProblems) {
-      const at = acknowledged.get(it.id);
+      const at = acknowledged.get(it.id)?.at;
       if (at) report.warnings.push(`you acknowledged on ${at}: ${it.problem}`);
       else open.push(it);
     }
@@ -474,13 +474,14 @@ export class AuditLog {
    * Records that the user knows about these problems of the anchor file: a crash can leave one, and
    * the file cannot be repaired without its key. The chain's own problems cannot be acknowledged.
    * The key signs it, so that whoever can write to the database cannot do it for the user. A new
-   * checkpoint follows at once, so that the file has a line after it.
+   * checkpoint follows at once, so that the file has a line after it. The acknowledgement counts
+   * only while a signed checkpoint covers it: without that one, somebody cut the log after it.
    */
   async acknowledge(ids: string[], via: Record<string, unknown> = {}) {
     const known = (await this.verify()).anchor_problems.filter((it) =>
       ids.includes(it.id),
     );
-    if (known.length !== new Set(ids).size)
+    if (new Set(known.map((it) => it.id)).size !== new Set(ids).size)
       throw new ConflictError("The problems changed. Check the log again.");
     await this.appendNow([
       {
@@ -545,7 +546,7 @@ export class AuditLog {
     let missing = 0;
     let erased: { through: number; at: Date } | undefined;
     /** Problems of the anchor file (their ids) that the user knows about, and since when. */
-    const acknowledged = new Map<string, string>();
+    const acknowledged = new Map<string, { seq: number; at: string }>();
 
     for (let after = 0; ;) {
       const batch = await this.db
@@ -599,7 +600,10 @@ export class AuditLog {
           mac === this.acknowledgement(known)
         )
           for (const id of known)
-            acknowledged.set(String(id), row.occurredAt.toISOString());
+            acknowledged.set(String(id), {
+              seq: row.seq,
+              at: row.occurredAt.toISOString(),
+            });
         if (row.eventType === "data.erased")
           erased = {
             through: Math.max(
@@ -626,6 +630,7 @@ export class AuditLog {
         `the log says that the details of the events up to ${erased.through} were erased, the last time on ${erased.at.toISOString()}. If you did not do that, somebody else can write to the database`,
       );
     let lastSigned = 0;
+    let covered = 0;
     for (const c of checkpoints) {
       if (!this.validMac(c)) {
         problems.push(
@@ -642,7 +647,7 @@ export class AuditLog {
         problems.push(
           `rewritten: the chain at seq ${c.seq} differs from what was signed there`,
         );
-      }
+      } else covered = Math.max(covered, c.seq);
     }
     // The anchor file outside the DB: a checkpoint there but gone from the DB means the newest
     // events were cut off together with their checkpoints.
@@ -681,7 +686,7 @@ export class AuditLog {
     // Problems, not warnings: cutting off the newest events and checkpoints and then deleting the
     // anchor file, or emptying it, or garbling its lines, leaves exactly this behind.
     for (const { line, text } of anchors.unreadable)
-      found(text, `line ${line} of the anchor file cannot be read`);
+      found({ line, text }, `line ${line} of the anchor file cannot be read`);
     const lines = anchors.entries.length + anchors.unreadable.length;
     if (this.anchorFile && !lines && checkpoints.length > 0)
       found(
@@ -701,6 +706,9 @@ export class AuditLog {
       warnings.push(
         `the last ${head.seq - lastSigned} events are not covered by a signed checkpoint yet; one should have been written within ${CHECKPOINT_EVERY_MS / 60_000} minutes (was the API stopped?)`,
       );
+
+    for (const [id, { seq }] of acknowledged)
+      if (seq > covered) acknowledged.delete(id);
 
     return {
       events: count,

@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AuditLog } from "./audit.js";
 import { openParams, sealParams } from "./crypto.js";
-import { type Db, OWNER_ID, authPassword } from "./db.js";
+import { type Db, OWNER_ID, authPassword, authSession } from "./db.js";
 import type { Via } from "./step-up.js";
 import { fromBase32, totpStep } from "./totp.js";
 
@@ -68,8 +68,16 @@ export class Passwords {
         .insert(authPassword)
         .values({ id: 1, ...row })
         .onConflictDoUpdate({ target: authPassword.id, set: row });
+      // Whoever had the old one is out.
+      const ended = await tx
+        .delete(authSession)
+        .returning({ id: authSession.id });
       await this.audit.append(tx, [
-        { event_type: "auth.password.set", actor: "user", payload: { ...via } },
+        {
+          event_type: "auth.password.set",
+          actor: "user",
+          payload: { sessions: ended.length, ...via },
+        },
       ]);
     });
   }
@@ -105,14 +113,32 @@ export class Passwords {
         return "refused";
       }
       await tx.delete(authPassword).where(eq(authPassword.id, row.id));
+      const ended = await tx
+        .delete(authSession)
+        .returning({ id: authSession.id });
       await this.audit.append(tx, [
         {
           event_type: "auth.password.removed",
           actor: "system",
-          payload: { reason: "wrong_codes" },
+          payload: { reason: "wrong_codes", sessions: ended.length },
         },
       ]);
       return "refused";
+    });
+  }
+
+  /**
+   * Ends a new session if its password was removed or replaced since `check`: both end every
+   * session, but Better Auth makes this one later. They lock the password first, so either this
+   * waits for them and finds it changed, or they find the session.
+   */
+  async stillOpens(password: string, sessionId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx.select().from(authPassword).for("share");
+      const hash = createHash("sha256").update(password).digest("hex");
+      if (row?.passwordHash === hash) return true;
+      await tx.delete(authSession).where(eq(authSession.id, sessionId));
+      return false;
     });
   }
 }
@@ -137,13 +163,15 @@ export const passwordPlugin = (passwords: Passwords, failed: () => void) => ({
           said === "ok"
             ? await ctx.context.internalAdapter.findUserById(OWNER_ID)
             : null;
-        if (!user)
+        const session =
+          user && (await ctx.context.internalAdapter.createSession(user.id));
+        if (
+          !session ||
+          !(await passwords.stillOpens(ctx.body.password, session.id))
+        )
           throw new APIError("UNAUTHORIZED", {
             message: `The password or the code is wrong. Each code works once. If you have no password, or typed ${WRONG_CODES} wrong codes, run ${consentCommand("enroll --password")} in your terminal.`,
           });
-        const session = await ctx.context.internalAdapter.createSession(
-          user.id,
-        );
         await setSessionCookie(ctx, { session, user });
         return ctx.json({ ok: true });
       },
