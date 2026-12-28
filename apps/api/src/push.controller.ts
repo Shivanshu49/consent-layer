@@ -65,6 +65,23 @@ export class PushController {
     return { ok: true };
   }
 
+  /** Turns notifications off for this phone. */
+  @Post("subscriptions/remove")
+  @HttpCode(200)
+  @Scopes("approver")
+  @Effect("none")
+  @DeviceProof()
+  async unsubscribe(@Body() body: unknown, @Req() req: ScopedRequest) {
+    const { endpoint } = parse(Subscription, body);
+    if (!req.consentDevice) throw new BadRequestException(NOT_A_PHONE);
+    await this.push.unsubscribe(
+      req.consentDevice.passkeyId,
+      endpoint,
+      req.consentVia,
+    );
+    return { ok: true };
+  }
+
   /**
    * Whether the API still has this browser's subscription (the push service may have said it is
    * gone, or five newer ones dropped it): the page says "on" only when it does. Read-only.

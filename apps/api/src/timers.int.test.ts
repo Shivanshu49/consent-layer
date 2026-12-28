@@ -15,6 +15,8 @@ beforeAll(async () => {
 });
 afterAll(() => t.close());
 
+const QUICK = { ...SEND, undo_window_sec: 1 };
+
 async function until(id: string, status: string, ms = 10_000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -26,7 +28,8 @@ async function until(id: string, status: string, ms = 10_000) {
 
 it("the fire job moves a staged action to executing when its undo window ends", async () => {
   const { id } = await t.propose({
-    manifest: { ...SEND, undo_window_sec: 1 },
+    manifest: QUICK,
+    manifests: [QUICK],
     policies: [DELAY_SENDS],
   });
   expect((await t.get(id)).status).toBe("staged");
@@ -36,7 +39,8 @@ it("the fire job moves a staged action to executing when its undo window ends", 
 
 it("a cancelled action stays cancelled when its fire job runs", async () => {
   const { id } = await t.propose({
-    manifest: { ...SEND, undo_window_sec: 1 },
+    manifest: QUICK,
+    manifests: [QUICK],
     policies: [DELAY_SENDS],
     params: { to: "x@example.com", subject: "s", body: "b" },
   });

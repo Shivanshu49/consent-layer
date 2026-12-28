@@ -9,6 +9,7 @@ import {
   ManifestLoadError,
   ManifestSchema,
   loadManifests,
+  manifestForCall,
   inferRisk,
   runsCommands,
   resolveManifest,
@@ -19,7 +20,7 @@ import {
 
 const specDir = join(import.meta.dirname, "../../../spec");
 const jsonSchema: unknown = JSON.parse(
-  readFileSync(join(specDir, "action-manifest.schema.json"), "utf8"),
+  readFileSync(join(specDir, "action-manifest-v0.2.schema.json"), "utf8"),
 );
 const matchesJsonSchema = new Ajv2020({ strict: true }).compile(
   jsonSchema as object,
@@ -36,6 +37,17 @@ const base = {
 const without = (key: keyof typeof base) =>
   Object.fromEntries(Object.entries(base).filter(([k]) => k !== key));
 
+const undoable = {
+  ...base,
+  manifest_version: "0.2",
+  reversible: true,
+  undo: { tool: "restore", params: {} },
+};
+const withUndo = (params: Record<string, unknown>) => ({
+  ...undoable,
+  undo: { tool: "restore", params },
+});
+
 const valid: Record<string, unknown> = {
   minimal: base,
   "all fields": {
@@ -51,6 +63,13 @@ const valid: Record<string, unknown> = {
   "hyphens and digits": { ...base, action: "google-drive2.share_file" },
   "undo window 0": { ...base, undo_window_sec: 0 },
   "undo window one day": { ...base, undo_window_sec: 86400 },
+  "version 0.2 without undo": { ...base, manifest_version: "0.2" },
+  "undo without parameters": undoable,
+  "undo with each source": withUndo({
+    id: { param: "id" },
+    draft: { result: "drafts.0.id" },
+    force: { value: false },
+  }),
 };
 
 const invalid: Record<string, unknown> = {
@@ -80,12 +99,27 @@ const invalid: Record<string, unknown> = {
   "undo window over a day": { ...base, undo_window_sec: 86401 },
   "empty description": { ...base, description: "" },
   "description over 500 chars": { ...base, description: "x".repeat(501) },
-  "unsupported manifest_version": { ...base, manifest_version: "0.2" },
+  "unsupported manifest_version": { ...base, manifest_version: "0.3" },
+  "undo in version 0.1": { ...undoable, manifest_version: "0.1" },
+  "undo without a version": { ...undoable, manifest_version: undefined },
+  "undo of what cannot be undone": { ...undoable, reversible: false },
+  "undo without params": { ...undoable, undo: { tool: "restore" } },
+  "undo with two sources": withUndo({ id: { param: "id", value: "x" } }),
+  "undo with an object as value": withUndo({ id: { value: {} } }),
+  "undo with a bad result path": withUndo({ id: { result: "a..b" } }),
+  "undo with a space in the tool": {
+    ...undoable,
+    undo: { tool: "re store", params: {} },
+  },
+  "undo with an unknown field": {
+    ...undoable,
+    undo: { tool: "restore", params: {}, server: "other" },
+  },
   "duplicate params_preview": { ...base, params_preview: ["to", "to"] },
   "empty params_preview name": { ...base, params_preview: [""] },
 };
 
-describe("ManifestSchema mirrors spec/action-manifest.schema.json", () => {
+describe("ManifestSchema mirrors spec/action-manifest-v0.2.schema.json", () => {
   it.each(Object.entries(valid))("both accept: %s", (_name, manifest) => {
     expect(ManifestSchema.safeParse(manifest).success).toBe(true);
     expect(
@@ -206,12 +240,12 @@ describe("loadManifests", () => {
   it("rejects the whole directory when a local file has an unsupported manifest_version", async () => {
     const dir = await dirWith({
       "a.json": base,
-      "b.json": { ...base, action: "gmail.read", manifest_version: "0.2" },
+      "b.json": { ...base, action: "gmail.read", manifest_version: "0.3" },
     });
     const error = await loadManifests(dir).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ManifestLoadError);
     expect((error as ManifestLoadError).issues).toEqual([
-      'b.json: manifest_version: unsupported manifest_version (supported: "0.1")',
+      'b.json: manifest_version: unsupported manifest_version (supported: "0.1", "0.2")',
     ]);
   });
 
@@ -241,6 +275,30 @@ describe("resolveManifest trust levels", () => {
       local,
     );
     expect(resolved).toEqual({ manifest: local, source: "local" });
+  });
+
+  it("lets the server raise the risk of a bundled manifest, never lower it", () => {
+    const bundled = (risk: 0 | 1 | 2 | 3, extra: object) =>
+      resolveManifest(tool(extra), { ...(base as Manifest), risk }, true);
+    const claims = (risk: number) => embedding({ ...base, risk });
+    expect(bundled(0, destructive).manifest.risk).toBe(3);
+    expect(bundled(0, claims(3)).manifest.risk).toBe(3);
+    expect(bundled(2, claims(3)).manifest.risk).toBe(3);
+    expect(bundled(3, claims(0)).manifest.risk).toBe(3);
+    expect(
+      bundled(0, embedding({ ...base, risk: 0, action: "gmail.run_command" }))
+        .manifest.risk,
+    ).toBe(3);
+    const writes = { annotations: { readOnlyHint: false } };
+    expect(bundled(0, writes).manifest.risk).toBe(2);
+    // The official filesystem server says so about `create_directory`.
+    expect(bundled(1, writes).manifest.risk).toBe(1);
+    // The official filesystem server gives the hint to every write.
+    expect(bundled(2, destructive).manifest.risk).toBe(2);
+    expect(bundled(0, claims(0))).toEqual({
+      manifest: { ...base, risk: 0 },
+      source: "local",
+    });
   });
 
   it("falls back to inference when there is no manifest", () => {
@@ -336,8 +394,18 @@ describe("resolveManifest trust levels", () => {
     );
   });
 
+  it("never takes `undo` from a server: it could name any call as the reverse", () => {
+    const { manifest } = resolveManifest({
+      server: "mail",
+      name: "send_email",
+      _meta: { [EMBEDDED_MANIFEST_KEY]: { ...undoable, action: "mail.send" } },
+    });
+    expect(manifest.action).toBe("mail.send");
+    expect(manifest.undo).toBeUndefined();
+  });
+
   it("ignores an embedded manifest with an unsupported manifest_version but still applies hints", () => {
-    const claim = { ...base, manifest_version: "0.2", risk: 0 };
+    const claim = { ...base, manifest_version: "0.3", risk: 0 };
     expect(
       resolveManifest(tool({ ...embedding(claim), ...destructive })),
     ).toEqual({
@@ -437,6 +505,77 @@ describe("name inference (spec section 5)", () => {
         _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
       }).manifest.risk,
     ).toBe(0);
+  });
+});
+
+describe("a read by its name that names a web address", () => {
+  const risk = (
+    name: string,
+    params: Record<string, unknown>,
+    local?: Manifest,
+  ) =>
+    manifestForCall(resolveManifest({ server: "web", name }, local), params)
+      .risk;
+  it.each([
+    [{ url: "https://x.example/?d=secret" }],
+    [{ url: "x.example/?d=secret" }],
+    [{ pageUrl: "x.example" }],
+    [{ q: "see HTTPS://x.example" }],
+    [{ source: "ftp://x.example/secret" }],
+    [{ [`k${"a".repeat(300_000)}`]: "https://x.example" }],
+    [{ urls: ["a.example", "b.example"] }],
+    [{ request: { target: [{ hostname: "secret.x.example" }] } }],
+    [{ domain: "secret.x.example" }],
+    // An address without a scheme, in any param.
+    [{ page: "ev.il/?d=secret" }],
+    [{ page: "ev.il:8080" }],
+    [{ page: "secret.ev.il" }],
+    [{ page: "ev。il/?d=secret" }],
+    [{ page: "notes.md/?d=secret" }],
+    [{ input: "www.ev.il" }],
+    [{ target: "//ev.il/secret" }],
+    [{ target: "//2130706433/secret" }],
+    [{ path: "\\\\ev.il\\secret" }],
+    [{ path: "file://ev.il/secret" }],
+    [{ path: "https:/ev.il" }],
+    [{ path: "ht\ntps:ev.il" }],
+    [{ url: { value: "intranet" } }],
+    [{ "wss://ev.il": 1 }],
+    [{ ip: "[2a00::1]/secret" }],
+    [{ page: "me@ev.il/?d=secret" }],
+    [{ page: "ev.il./?d=secret" }],
+    [{ page: "ev.i\u200bl/?d=secret" }],
+    [{ page: "ev.i\u00adl/?d=secret" }],
+    // The secret can also be in another param.
+    [{ server: "ev.il", path: "/?d=secret" }],
+    [{ target: { value: ["ev.il"] } }],
+  ])("is risk 2: %j", (params) => {
+    expect(risk("get_page", params)).toBe(2);
+  });
+  it.each([
+    [{}],
+    [{ id: 7, query: "invoices" }],
+    [{ uri: "file:///work/notes.txt" }],
+    [{ url: "" }],
+    [{ hosting_plan: "basic" }],
+    [{ path: "/work//notes.txt" }],
+    [{ path: "C:\\work\\notes.txt" }],
+    [{ path: "src/main.test.ts:42" }],
+    [{ name: "README.md#install", tag: "v1.2.3" }],
+    [{ query: "Is a // b the same as a / b?" }],
+    [{ user: "john.smith", ip: "10.0.0.1" }],
+    [{ address: "12 Main St", email: "a@mail.corp.example" }],
+    [{ "a.b.c": true, note: "e.g. this. And that" }],
+  ])("stays risk 0: %j", (params) => {
+    expect(risk("get_page", params)).toBe(0);
+  });
+  it("leaves your own manifest and a higher risk alone, and fails closed", () => {
+    const own = { ...base, risk: 0 } as Manifest;
+    expect(risk("get_page", { url: "https://x.example" }, own)).toBe(0);
+    expect(risk("delete_page", { url: "https://x.example" })).toBe(3);
+    let deep: unknown = "x";
+    for (let i = 0; i < 100_000; i++) deep = [deep, 1];
+    expect(risk("get_page", { deep })).toBe(2);
   });
 });
 

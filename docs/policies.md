@@ -16,7 +16,9 @@ Rules run in this order; the first that applies wins.
 | 4   | The call may come from content the agent read (an email, a web page), and the risk is 2 or 3                                                                                                                                                       | ASK (DENY at risk 3, or if a value could not be read)             | `provenance`        |
 | 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                                                                                                                                                                           | DELAY                                                             | `policy:<id>`       |
 | 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address, an encoded blob, a bare `consent-layer` or anything rule 1c could not check; a write that would reach Consent Layer), or the params are too large to show in full | ASK                                                               | `needs_review`      |
+| 6b  | The tool's [definition](#tool-definitions) is new or changed, and you have not reviewed it. Rules 1 to 4 still win                                                                                                                                 | ASK                                                               | `tool_review`       |
 | 7   | Risk tier: 0 or 1                                                                                                                                                                                                                                  | ALLOW                                                             | `risk_tier`         |
+| 7b  | The tier says ASK, the risk is 2, and you [confirmed](#learned-trust) that this kind of call needs no question                                                                                                                                     | DELAY                                                             | `trust`             |
 |     | Risk tier: 2 or 3                                                                                                                                                                                                                                  | ASK                                                               | `risk_tier`         |
 | –   | Anything goes wrong while deciding                                                                                                                                                                                                                 | ASK                                                               | `fail_closed`       |
 
@@ -167,7 +169,7 @@ Windows are rolling. Actions waiting for approval (ASK) or staged behind an undo
 
 ### Kill switch
 
-`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Other changes to the file need a restart (`config_change_ignored` is logged).
+`"kill_switch": true` denies every call, reads included. The gateway watches `consent.config.json` and applies a change to `kill_switch` within about a second, without a restart, logging `kill_switch_changed`. Changes to `policies` and `limits` are uploaded live too (`policies_changed`): a stricter one applies at once, a looser one [waits for you](#where-the-rules-live). Other changes to the file need a restart (`config_change_ignored` is logged).
 
 The API has its own switch (`POST /kill-switch`). The kill switch is **on if either is on**. Turning either on cancels every held action (staged or waiting for approval) with the reason `kill switch`, and stops any action whose undo window had ended but that had not started. Turning it off never brings them back. Approval is refused while it is on.
 
@@ -188,12 +190,158 @@ If a pending revision you don't recognise tightens too much (say, a forged one t
 
 ## Bundled manifests
 
-The gateway ships manifests for two official servers, used when you give them these names in `servers`:
+Consent Layer ships manifests for five servers. It uses them when you give the server exactly this name in `servers`:
 
-- `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2.
-- `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, rulesets and pull request reviews are risk 3; other writes risk 2. Tools without a bundled manifest (most reads) fall back to name inference.
+- `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2, deleting risk 3.
+- `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, running workflows, rulesets, pull request reviews and changes to security alerts are risk 3. Other writes are risk 2, and so is reading a secret scanning alert, because it can hold the secret.
+- `gmail` ([Google's server](https://developers.google.com/workspace/gmail/api/reference/mcp) and [Gmail-MCP-Server](https://github.com/GongRzhe/Gmail-MCP-Server)): reads are risk 0. Sending, replying, forwarding, drafts, labels and the trash are risk 2. Deleting for good and creating or deleting a filter are risk 3, because a filter can forward every later email.
+- `slack` ([Slack's server](https://docs.slack.dev/ai/slack-mcp-server/) and [slack-mcp-server](https://github.com/zencoderai/slack-mcp-server)): reads and searches are risk 0, messages, drafts and reactions risk 2. Creating a conversation and sharing an uploaded file are risk 3.
+- `tilo` ([Tilo](./tilo.md)): reads are risk 0, every action risk 2, and a program in Tilo's own language risk 3.
 
-A manifest in your own `manifests_dir` with the same `action` replaces the bundled one.
+A tool without a manifest gets its risk from its name. If the name says that it is a read, but the call names a web address (`get_page` with a `url`), the risk is 2. A bundled manifest can be below that only for `filesystem.create_directory` and for reads. For example, `issue_read` starts with a noun, and `slack_get_users` starts with the server's name. `tilo_ls` and `tilo_watch` are reads that Consent Layer does not know by their names. Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
+
+Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` or `readOnlyHint: false` for a tool that otherwise runs without a question. The Claude Code hook gets only the tool's name, so it does not see these claims.
+
+## Your own manifests
+
+A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it. It can also lower a risk: a tool with your own manifest of risk 1 runs without a question.
+
+An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. That holds for all your clients and programs, also when you change a manifest or take it back. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it. Where a manifest or an alias gives a tool less risk than Consent Layer would, the review says `LOWERS THE RISK`. It also says so for a manifest below risk 2 of a tool that has no bundled one: a call that names a web address then runs without a question.
+
+Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims. A limit counts earlier calls by the action in the log and by the tool's own name.
+
+A delay policy lets a call run without a question, so it is stricter. It counts only if its `action` matches the exact name of the tool or its alias. A policy for `crm.save_draft` does not delay the tool `saveDraft`, and one for `crm.*` does.
+
+A manifest counts for exactly the tool that it names. An action has only small letters, digits, `_` and `-`, so the log shows the tool `sendMail` of the server `crm` as `crm.send_mail`. Your manifest for `crm.send_mail` can raise the risk of `sendMail`, but it cannot lower it. If you mean `sendMail`, add an alias with its exact name: `"aliases": { "crm.sendMail": "crm.send_mail" }`.
+
+Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules for `gmail.send_message` then match it. Your deny policies and limits for the old name still do.
+
+## Revert a finished action
+
+A manifest can say which tool call reverses its action ([spec, version 0.2](../spec/action-manifest-v0.2.md)):
+
+```json
+{
+  "manifest_version": "0.2",
+  "action": "crm.archive_contact",
+  "risk": 2,
+  "reversible": true,
+  "external": false,
+  "affects": ["data"],
+  "description": "Archive a contact.",
+  "undo": { "tool": "restore_contact", "params": { "id": { "param": "id" } } }
+}
+```
+
+The timeline of the approvals app then shows **Revert** on that action after it ran. If you press it, nothing runs yet. The gateway proposes the reverse call as a new action. Your rules decide it, but a rule never lets it run by itself: it waits in the inbox, and you approve it on your phone or in the terminal. The audit log records your wish and both actions.
+
+The action says who pressed the button. "You asked" is there only if you pressed it on your paired phone. In any other browser it says "Revert was pressed", because an agent that controls the browser can press it too. It also names each value that came from the tool server's answer, for example the ID of a draft. Make sure that these values name the right thing. Deny is then the filled button.
+
+The gateway that ran the action must be running, so your MCP client must be open. If it proposes nothing within two minutes, the timeline says so. You can then ask again, also after you denied the new action or it failed.
+
+These bundled manifests have an `undo`:
+
+- `filesystem`: moving a file.
+- `gmail`: trash, spam and labels, for a message and for a thread, and a new draft. An email that leaves the trash or spam can stay out of the inbox. You then find it under All Mail.
+
+There is no **Revert** in these cases:
+
+- Your own manifest has an `undo`, but you did not [confirm](#your-own-manifests) it. What a server says about its own tools never counts.
+- The action failed, or its answer does not have a value that the reverse call needs.
+- The API was down when the action ended. The gateway does not write parameters to your disk.
+- The action ran more than 30 days ago, or you [erased its details](./privacy.md#erase-details).
+- Claude Code ran the tool itself (the [hook](./claude-code.md)).
+
+If you changed the `undo` in the manifest after the action ran, or replaced `data.key`, **Revert** only tells you that it cannot reverse the action any more.
+
+A revert is only the reverse call. It does not know what was there before the action, or what happened since. If an email already had a label, reverting "add the label" removes it. If you moved a file and something else took its old place, the reverse call can fail, or replace that. Read the parameters before you approve.
+
+## Learned trust
+
+You approve the same kind of call again and again. After five approvals in 30 days without a denial, Consent Layer offers to stop asking about it. The approval page on your phone and `consent:approve` then show where to read more. Nothing changes until you confirm.
+
+```bash
+pnpm consent:trust                # kinds of calls that you always approve
+pnpm consent:trust <id>           # what counts as this kind, in full
+pnpm consent:trust <id> confirm   # do not ask me about these calls
+pnpm consent:trust <id> reset     # ask me again
+```
+
+On the phone, open Rules, then Trust. While a phone is paired, only the phone can confirm. Every signed-in browser can reset.
+
+After you confirm, such a call is delayed, not allowed. It waits for its undo window (two minutes, if the manifest says nothing else), and you can cancel it in the timeline.
+
+A kind of call is narrow on purpose. These parts must all be the same:
+
+- The agent, the server, the tool, and the tool's [definition](#tool-definitions).
+- Everybody who gets it: each address, or the channel, or the repository, and the parameter that names them.
+- Every parameter and its value. Another branch, file or operation is another kind, and so is an email with an attachment.
+
+Only the parameters that hold text for people can be different: subject, body, text, message, content, title, description, comment, note, caption, and their HTML versions.
+
+**The text can be different each time.** If you trust emails from your agent to Sam, you are not asked what the next email to Sam says. Confirm only if you accept that.
+
+You are still asked in all of these cases:
+
+- The risk is 3.
+- The agent read content that can be behind the call.
+- Another rule asks, or a rule could not read a value.
+- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, an address with a name beside it, and a parameter such as `phone` or `webhook`.
+- Two parameters name people, such as `to` and `bcc`.
+- A subject, a title or a caption has a line break. Some mail servers write it into the header of the email, where a line break can add a recipient.
+- The call comes from the [Claude Code hook](./claude-code.md) or an [SDK](./sdks.md). They see only names, not the tool's definition, and another server can have the same name. Use a delay policy there, or connect the server through the gateway.
+- The preview does not show who gets it, or one of the values, because the manifest does not list that parameter. A value that is long or has special characters counts as not shown.
+- Your gateway is not confirmed, or is older than the API.
+
+Deny policies, limits, protected paths and the kill switch come first, as always.
+
+If you deny or cancel one of these calls, Consent Layer asks about all of them again, and the count starts at zero. It also cancels the calls that wait only because of this trust. `reset` does the same.
+
+A new colleague is a new kind, so an email to them asks you. If you want that to change, read about [the trust model](./trust-model.md). It is optional, and off by default.
+
+## Tool definitions
+
+A tool server tells your agent what each tool does: a name, a description and the parameters. The agent reads these texts as instructions. A bad server can use them to attack the agent, from the start or after an update.
+
+- **First use.** When a gateway starts a server for the first time, Consent Layer trusts its tools, as you did when you installed it. A definition that looks like an attack is not trusted.
+- **Later.** Consent Layer compares each list with the definitions that you know. A new tool, or a changed one, waits for your review. This is also so if the first list was empty.
+- **While it waits,** the agent sees nothing that the server says about the tool. A new tool is not in the agent's list. A changed one keeps its name, without its description and its parameters. Each call of the tool asks you first, also a read. A call that you approved before the change does not run.
+
+To review, open **Rules** and **Tools** on your paired phone, or run:
+
+```bash
+pnpm consent:tools                  # what waits
+pnpm consent:tools <id>             # every line, and what changed
+pnpm consent:tools <id> confirm
+```
+
+A line with `+` is new, a line with `-` is what was there before. A line with `!` is a warning: hidden characters, instructions to the agent, the name of a key file, an email address or a long encoded text. Some good servers have such texts too, so read the line that the warning names. If you do not trust the text, do not confirm it, and remove the server from `consent.config.json`.
+
+A server that updates often asks often. Pin its version in the command that starts it, for example `npx -y @modelcontextprotocol/server-filesystem@<version>`.
+
+Some tools are not offered at all, and the gateway logs `tool_refused`:
+
+- Its definition is longer than 100,000 characters, or nested deeper than 40 levels.
+- Its name is longer than 200 characters, or it has a space or a character that is not printable ASCII.
+- It comes after the first 1,000 tools of its server, or after the first 4 MB of definitions.
+
+If the API does not accept a server's list, the gateway logs `tools_refused`. All tools of this server that you do not know then wait. The gateway sends the list again within a minute.
+
+If a server changes its tools while it runs, the gateway reads the list again and tells your MCP client. A server that does this all the time is read less and less often, at most once a minute.
+
+This check needs the gateway. The Claude Code hook sees only the names of the tools that Claude Code connects by itself.
+
+## The summary line
+
+If a call has recipients, attachments or a list of files, its approval starts with one line about them. For example: "Send message with 14 PDF attachments to 1 address outside your domain, for the first time". The API makes it from the call's parameters. The agent cannot write it and does not see it.
+
+- It counts recipients (`to`, `cc`, `bcc`, `recipients`, `attendees`, …), attachments and files.
+- "Outside your domain" needs your own domains in `consent.config.json`: `"my_domains": ["mycompany.com"]`. Subdomains count as yours. Do not add a domain that anyone can use, such as `gmail.com`. Restart your MCP client after you change it.
+- "For the first time" means that no earlier call to this address ran after a question or a delay. The memory starts empty, also after an update from an older version. A call to more than 100 addresses has only the count. For this memory the API keeps a keyed hash of each address. The preview and the audit log are separate: they show an address if the manifest lists its parameter in `params_preview`, as the ones for Gmail do.
+- "Can't read" means that a recipient is not a plain email address, that it has 30 or more accents in a row, or that the list is longer than 100,000 characters. Look at the parameters below the line.
+- "Whoever the original message names" means that the call is a reply and does not replace the people in the original message. The call does not say who they are.
+
+The line helps you to read. It decides nothing, and it does not know every tool's parameter names. If you want to stop email to other domains, write a [policy](#policies).
 
 ## Protected paths
 
@@ -202,7 +350,7 @@ Built in, before every policy, and not configurable: a tool call is denied if an
 - a `.env*` file or directory, anywhere;
 - a `consent.config.json`, anywhere, and the gateway's own config file;
 - the gateway's `state_dir` and your `manifests_dir`;
-- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer` when that is an absolute path) and everything in it, and the key files (by default `approver.key`, `approver.pub`, `service.key`, `audit.key`, `session.key`, `data.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
+- the key directory (`~/.config/consent-layer`, or `$XDG_CONFIG_HOME/consent-layer` when that is an absolute path) and everything in it, and the key files (by default `approver.key`, `approver.pub`, `service.key`, `audit.key`, `session.key`, `data.key`, `forwarder.key`, `vapid.key` there), the audit checkpoint log, and the credential files (`database.url`, `migration-database.url`, `redis.password`, `postgres.password`, `postgres-app.password`), wherever their variables move them.
 
 The path is resolved before comparing, both the way Node's `path.resolve()` reads it (`../` collapsed as text, as the official filesystem server does) and the way the kernel opens it (one part at a time, each symlink followed before a `..` after it, as a plain `open()` does: `link/..` is the parent of the link's target): relative to the folder that holds `consent.config.json`, `~` and `~name` expanded (your home, another user's from `/etc/passwd`), symlinks followed (also dangling ones, where a write would create the target), case-insensitive, with Unicode look-alikes, invisible characters, backslashes and trailing dots or spaces folded.
 
@@ -245,16 +393,16 @@ Asked about instead (`needs_review`: ASK, or DENY when the call came from conten
 - what it writes would reach Consent Layer: the same literal checks as above, on the content (`content`, `edits`, `files[].content`, ...), never denied, since editing docs or code that mention the CLIs is normal;
 - the file it writes runs commands later, where the path leads after symlinks too: `.git/hooks/*`, `.git/config` and `~/.gitconfig` (`core.fsmonitor`, `core.hooksPath`, aliases, a pager), `package.json`, a `Makefile`, shell start-up files (`.bashrc`, `.bash_profile`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `config.fish`, ...), or a `.sh` file that is executable.
 
-**Written content is never stored or logged.** Previews, the gateway's log, the actions table and the audit log hold only its size and sha256 (`[content: 1234 bytes, sha256 …]`), whatever a manifest lists, and a denied write carries none anywhere. On a write, so does every other text parameter (`text`, `data`, `body`, ...), except its paths and `message`, `branch`, `owner`, `repo`, `encoding` and `mode`; numbers and booleans stay as they are. A write to a secrets file (`.env*`, keys, `.npmrc`, `~/.ssh`, ...) previews nothing at all. You see all of it when you approve: `pnpm consent:approve <id>` asks the API for the held params, decrypted, and shows every one of them, only credentials in a known format masked (`[secret: ghp_… 40 chars]`), a secrets file's content in full under a warning ([the API](./api.md#from-your-terminal)).
+**Written content is never stored or logged.** Previews, the gateway's log, the actions table and the audit log hold only its size and a keyed hash (`[content: 1234 bytes, hmac …]`), whatever a manifest lists, and a denied write carries none anywhere. On a write, so does every other text parameter (`text`, `data`, `body`, ...), except its paths and `message`, `branch`, `owner`, `repo`, `encoding` and `mode`; numbers and booleans stay as they are. A write to a secrets file (`.env*`, keys, `.npmrc`, `~/.ssh`, ...) previews nothing at all. You see all of it when you approve: `pnpm consent:approve <id>` asks the API for the held params, decrypted, and shows every one of them, only credentials in a known format masked (`[secret: ghp_… 40 chars]`), a secrets file's content in full under a warning ([the API](./api.md#from-your-terminal)).
 
 **What it does not stop.** Anything that is not a literal mention: a word split across shell variables (`a=consent; pnpm $a:approve`), text built by a program the agent wrote, a script written now and run later by a command that does not name it (`bash run.sh` with a file written without the exec bit; reading the files a command names is in the backlog), a tool that runs commands under another name (`tmux.send_keys`), and any code the agent runs as you, which can read the approver key and sign its own tokens. Run agents as a separate OS user or in a container ([threat model](./THREAT_MODEL.md#recommended-setup)); Phase 5 makes that the default.
 
 ## When the API is unreachable
 
-The gateway fails closed. Read-only actions (risk 0) still run; everything else returns `Not run: Consent Layer API unreachable.` as an error. Offline, the file kill switch, the API's kill switch as last seen, and deny policies still apply, and a read that a limit applies to is refused (the limit cannot be checked). What happened offline is kept in `state_dir` (bounded: 10,000 events or 5 MB, redacted) and sent to the API once it answers again; the gateway checks with growing gaps (1 s up to 30 s).
+The gateway fails closed. Read-only actions (risk 0) still run; everything else returns `Not run: Consent Layer API unreachable.` as an error. A read of a tool that you have not [reviewed](#tool-definitions) does not run either. Offline, the file kill switch, the API's kill switch as last seen, and deny policies still apply, and a read that a limit applies to is refused (the limit cannot be checked). What happened offline is kept in `state_dir` (bounded: 10,000 events or 5 MB, redacted) and sent to the API once it answers again; the gateway checks with growing gaps (1 s up to 30 s).
 
 A read runs offline only if its record fits. When the log is full, reads stop too (`Not run: Consent Layer API unreachable, and the offline log is full.`, and `offline_buffer_full` / `offline_read_refused` at level `error` on every refusal) until the API is back and the log has been sent.
 
 ## Limits right now
 
-- Before pairing, approve in your [terminal](./api.md#from-your-terminal) with `pnpm consent:approve <id>`. While a phone is paired, approve actions there. Use **Rules** on the [phone](./phone.md) for revisions and gateways.
+- Before pairing, approve in your [terminal](./api.md#from-your-terminal) with `pnpm consent:approve <id>`. While a phone is paired, approve actions there. Use **Rules** on the [phone](./phone.md) for revisions, gateways and tools.

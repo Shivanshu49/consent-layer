@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { FailureTally } from "./failures.js";
 
 describe("FailureTally", () => {

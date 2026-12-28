@@ -1,9 +1,11 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways | audit`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | tools | trust | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   ABORTED_EXIT,
@@ -22,32 +24,42 @@ import {
   STATUS_WORDS,
   RevisionViewSchema,
   TOO_LARGE,
+  ToolReviewViewSchema,
   Ulid,
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   describeAction,
   describeHeader,
   describeParams,
   describePreview,
+  describeToolReview,
   diffPolicySets,
   forTerminal,
   gatewayHash,
   heldParamsHash,
   inPackage,
   isEntry,
+  keyDirectory,
   policySetHash,
   projectDirectory,
   readKeyFile,
   row,
   safe,
   tooLargeToReview,
+  toolReviewHash,
   when,
   words,
+  TRUST_APPROVALS,
+  TrustViewSchema,
+  describeTrust,
+  trustHash,
 } from "@consent-layer/core";
 import { reviewLines } from "@consent-layer/core/policy-review";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
+import { exportData } from "./export-data.js";
 import { CompileRequest, CompileResponse, reviewJson } from "./policy-draft.js";
 import { preparePolicySave, readPolicyFile } from "./policy-file.js";
 
@@ -85,6 +97,7 @@ const ActionShownSchema = z
     reason: z.string(),
     status: z.string(),
     status_reason: z.string().nullable(),
+    summary: z.string().nullish(),
     params_preview: z.unknown(),
     created_at: z.string().nullable(),
     execute_at: z.string().nullable(),
@@ -96,8 +109,7 @@ const ActionShownSchema = z
 const RevisionFetchedSchema = RevisionViewSchema.extend({
   diff: z.unknown().optional(),
 });
-const matchesHash = (r: RevisionView) =>
-  policySetHash({ policies: r.policies, limits: r.limits }) === r.content_hash;
+const matchesHash = (r: RevisionView) => policySetHash(r) === r.content_hash;
 
 /** A held action's params, decrypted by the API, known credential formats masked. */
 const ParamsSchema = z.discriminatedUnion("held", [
@@ -160,7 +172,7 @@ export function describeRevision(
     row("From", `gateway ${safe(r.proposed_by, 64)}`),
     row("Created", when(r.created_at)),
     row("Hash", safe(r.content_hash)),
-    `Its rules (${r.policies.length} policies, ${r.limits.length} limits; they match its hash):`,
+    `Its rules (${r.policies.length} policies, ${r.limits.length} limits, ${r.manifests?.length ?? 0} manifests, ${Object.keys(r.aliases ?? {}).length} aliases; they match its hash):`,
     ...(rules.length ? rules : ["  None."]),
     `Changes against ${against ? `the confirmed revision ${safe(against, 64)}` : "nothing confirmed yet"}, worked out here (applies now: already in force while pending; applies on confirm: waits for you):`,
     ...(items.length ? items : ["  None."]),
@@ -270,7 +282,7 @@ async function decideAction(
     }[op],
   );
   if (!ok) return 1;
-  await io.call(
+  const reply = await io.call(
     "POST",
     `/actions/${id}/${op}`,
     hash ? { content_hash: hash } : undefined,
@@ -282,6 +294,11 @@ async function decideAction(
       cancel: "Cancelled: it will not run.",
     }[op],
   );
+  const offer = z.object({ trust_offer: Ulid }).safeParse(reply);
+  if (offer.success)
+    io.print(
+      `You always approve such calls. If you do not want to be asked about them, read this: ${consentCommand("trust")} ${offer.data.trust_offer}`,
+    );
   return 0;
 }
 
@@ -321,6 +338,9 @@ async function killSwitch(
   return 0;
 }
 
+/** What the API sends without a `limit`. */
+const REVISIONS_SHOWN = 50;
+
 async function revisions(
   io: Io,
   id?: string,
@@ -334,6 +354,10 @@ async function revisions(
     for (const r of rows)
       io.print(
         `${safe(r.id)}  ${safe(r.status)}  from gateway ${safe(r.proposed_by, 64)}  ${when(r.created_at)}`,
+      );
+    if (rows.length === REVISIONS_SHOWN)
+      io.print(
+        `These are the ${REVISIONS_SHOWN} newest. To see an older one, name its id.`,
       );
     return 0;
   }
@@ -366,10 +390,7 @@ async function revisions(
     }
     active = c;
   }
-  const diff = diffPolicySets(
-    { policies: active.policies, limits: active.limits },
-    { policies: r.policies, limits: r.limits },
-  );
+  const diff = diffPolicySets(active, r);
   for (const line of describeRevision(r, diff, against)) io.print(line);
   if (!op) return 0;
   if (r.status !== "pending") {
@@ -398,6 +419,152 @@ async function revisions(
     op === "confirm"
       ? "Confirmed: these rules are in force now."
       : "Rejected: its rules no longer apply.",
+  );
+  return 0;
+}
+
+const TOOLS_PAGE = 100;
+async function tools(
+  io: Io,
+  id?: string,
+  op?: "confirm",
+  after?: string,
+): Promise<Exit> {
+  if (!id) {
+    const rows = z
+      .array(
+        z.object({
+          id: Ulid,
+          server: z.string(),
+          created_at: z.string(),
+          tools: z.int(),
+        }),
+      )
+      .parse(
+        await io.call(
+          "GET",
+          `/tools/reviews?limit=${TOOLS_PAGE}${after ? `&after=${after}` : ""}`,
+        ),
+      );
+    if (rows.length === 0) io.print("No tools need your review.");
+    for (const r of rows)
+      io.print(
+        `${r.id}  server "${safe(r.server)}"  ${r.tools} new or changed  ${when(r.created_at)}`,
+      );
+    if (rows.length > 0)
+      io.print(`Read one with ${consentCommand("tools")} <id>.`);
+    if (rows.length === TOOLS_PAGE)
+      io.print(
+        `Showing ${TOOLS_PAGE}; there may be more: ${consentCommand("tools")} --after ${rows.at(-1)!.id}`,
+      );
+    return 0;
+  }
+  const r = ToolReviewViewSchema.parse(
+    await io.call("GET", `/tools/reviews/${id}`),
+  );
+  if (r.id !== id || toolReviewHash(r) !== r.content_hash) {
+    io.print(
+      "This review's content does not match its hash: nothing shown, nothing sent.",
+    );
+    return 1;
+  }
+  for (const line of describeToolReview(r)) io.print(line);
+  if (!op) {
+    io.print("");
+    io.print(
+      `If you trust these texts, run ${consentCommand("tools")} ${id} confirm. Agents then see them, and your rules decide on the calls.`,
+    );
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "confirm",
+    'Type "confirm" to let agents see exactly these texts; anything else changes nothing: ',
+    "Not confirmed. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", `/tools/reviews/${id}/confirm`, {
+    content_hash: r.content_hash,
+  });
+  io.print("Confirmed: your rules decide on calls of these tools now.");
+  return 0;
+}
+
+const TRUST_PAGE = 100;
+
+/** Kinds of calls that you always approve: the list, one in full, and your confirmation or reset. */
+async function trust(
+  io: Io,
+  id?: string,
+  op?: "confirm" | "reset",
+  after?: string,
+): Promise<Exit> {
+  if (!id) {
+    const rows = z
+      .array(TrustViewSchema)
+      .parse(
+        await io.call(
+          "GET",
+          `/trust?limit=${TRUST_PAGE}${after ? `&after=${after}` : ""}`,
+        ),
+      );
+    if (rows.length === 0)
+      io.print(
+        `Nothing yet. After you approve the same kind of call ${TRUST_APPROVALS} times, it is here.`,
+      );
+    for (const r of rows)
+      io.print(
+        `${r.id}  ${r.confirmed_at ? "does not ask" : "asks"}  ${safe(r.server)}.${safe(r.tool)} for "${safe(r.agent)}" to ${safe(r.targets.join(", "))}  approved ${r.approvals} times`,
+      );
+    if (rows.length > 0)
+      io.print(`Read one with ${consentCommand("trust")} <id>.`);
+    if (rows.length === TRUST_PAGE)
+      io.print(
+        `Showing ${TRUST_PAGE}; there may be more: ${consentCommand("trust")} --after ${rows.at(-1)!.id}`,
+      );
+    return 0;
+  }
+  const r = TrustViewSchema.parse(await io.call("GET", `/trust/${id}`));
+  if (r.id !== id || trustHash(r) !== r.content_hash) {
+    io.print("This does not match its hash: nothing shown, nothing sent.");
+    return 1;
+  }
+  for (const line of describeTrust(r)) io.print(line);
+  if (!op) {
+    io.print("");
+    io.print(
+      r.confirmed_at
+        ? `To be asked again, run ${consentCommand("trust")} ${id} reset.`
+        : `To not be asked, run ${consentCommand("trust")} ${id} confirm.`,
+    );
+    return 0;
+  }
+  if (op === "confirm") {
+    const ok = await typed(
+      io,
+      "confirm",
+      'Type "confirm" to not be asked about exactly these calls; anything else changes nothing: ',
+      "Not confirmed. Nothing was sent.",
+    );
+    if (!ok) return 1;
+    await io.call("POST", `/trust/${id}/confirm`, {
+      content_hash: r.content_hash,
+    });
+    io.print("Confirmed: such calls wait for their undo window, not for you.");
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "reset",
+    'Type "reset" to be asked about these calls again: ',
+    "Not reset. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  const { cancelled, failed } = z
+    .object({ cancelled: z.int(), failed: z.int() })
+    .parse(await io.call("POST", `/trust/${id}/reset`));
+  io.print(
+    `Reset: you are asked again. ${cancelled + failed} waiting call(s) stopped.`,
   );
   return 0;
 }
@@ -458,6 +625,7 @@ const AuditReportSchema = z.object({
   checkpoints: z.int(),
   first_broken: z.object({ seq: z.int(), problem: z.string() }).nullable(),
   problems: z.array(z.string()),
+  anchor_problems: z.array(z.object({ id: z.string(), problem: z.string() })),
   warnings: z.array(z.string()),
 });
 
@@ -488,7 +656,98 @@ async function audit(io: Io): Promise<Exit> {
     io.print(
       "Something outside Consent Layer changed or removed events or checkpoints. Leave the database and the checkpoint log as they are (they are the evidence) and check who else can reach them.",
     );
+  if (r.anchor_problems.length > 0)
+    io.print(
+      `If you know what happened to the checkpoint log (a crash, a full disk, a restored backup), run: ${consentCommand("audit")} acknowledge`,
+    );
   return intact ? 0 : 1;
+}
+
+/** The most problems in one request. */
+const ACKNOWLEDGE_MAX = 100;
+
+/** Problems of the checkpoint log only. The audit log keeps that you saw them. */
+async function acknowledge(io: Io): Promise<Exit> {
+  const { anchor_problems: all } = AuditReportSchema.parse(
+    await io.call("GET", "/audit/verify"),
+  );
+  if (all.length === 0) {
+    io.print("The checkpoint log has no problem that you can acknowledge.");
+    return 0;
+  }
+  const problems = all.slice(0, ACKNOWLEDGE_MAX);
+  io.print("Problems of the checkpoint log:");
+  for (const { problem } of problems) io.print(`  ${safe(problem, 600)}`);
+  if (all.length > problems.length)
+    io.print(
+      `  and ${all.length - problems.length} more. Run this again for them.`,
+    );
+  io.print(
+    "Somebody who removes events from the database leaves the same signs. Go on only if you know why they are there. The audit log then keeps them as known, and the check no longer fails because of them.",
+  );
+  if (
+    !(await typed(
+      io,
+      "acknowledge",
+      'Type "acknowledge": ',
+      "Nothing was changed.",
+    ))
+  )
+    return 1;
+  const after = AuditReportSchema.parse(
+    await io.call("POST", "/audit/acknowledge", {
+      ids: problems.map((it) => it.id),
+    }),
+  );
+  io.print(
+    after.valid
+      ? "Recorded. The audit log passes its check now."
+      : `Recorded. The audit log still has other problems: run ${consentCommand("audit")}.`,
+  );
+  return after.valid ? 0 : 1;
+}
+
+const ErasedSchema = z.object({
+  actions: z.int(),
+  events: z.int(),
+  waiting: z.int(),
+  kept: z.int(),
+});
+
+/** POST /data/erase: `date` is the first day that keeps its details, or "all". */
+async function erase(io: Io, date: string): Promise<Exit> {
+  const before = date === "all" ? "now" : new Date(`${date}T00:00:00`);
+  io.print(
+    date === "all"
+      ? "This erases the details of every finished action and of the whole audit log:"
+      : `This erases the details of finished actions and audit events from before ${date}:`,
+  );
+  io.print(
+    "addresses, previews of parameters, reasons and errors. You cannot undo it.",
+  );
+  io.print(
+    "It stays visible which agent called which tool, when, and what was decided. The check of the audit log still works.",
+  );
+  const backups = join(keyDirectory(), "backups");
+  if (existsSync(backups))
+    io.print(
+      `Your backups keep their details. If you do not want that, delete them: ${safe(backups)}`,
+    );
+  if (!(await typed(io, "erase", 'Type "erase": ', "Nothing was erased.")))
+    return 1;
+  const r = ErasedSchema.parse(
+    await io.call("POST", "/data/erase", { before }),
+  );
+  io.print(`Erased: ${r.actions} actions, ${r.events} audit events.`);
+  if (r.waiting > 0)
+    io.print(
+      `${r.waiting} actions are not finished and keep their details. Run this again when they are.`,
+    );
+  if (r.kept > 0)
+    io.print(
+      `${r.kept} audit events come from v0.2 or older. Their details are part of the chain, so they stay until you delete the whole database.`,
+    );
+  return 0;
 }
 
 async function compile(io: Io, file?: string): Promise<Exit> {
@@ -566,7 +825,11 @@ const USAGE = [
   `  ${consentCommand("kill-switch")} [status|on|off]`,
   `  ${consentCommand("revisions")} [<revision id> [confirm|reject]]`,
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
-  `  ${consentCommand("audit")}`,
+  `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
+  `  ${consentCommand("trust")} [<id> [confirm|reset] | --after <id>]`,
+  `  ${consentCommand("audit")} [acknowledge]`,
+  `  ${consentCommand("export")} <new file>`,
+  `  ${consentCommand("erase")} <first day to keep, such as 2026-06-01> | all`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
   ...(inPackage
     ? []
@@ -586,7 +849,18 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   if (full && !(onAction && isId(a) && !b)) return undefined;
   switch (name) {
     case "audit":
-      return a === undefined ? audit : undefined;
+      return a === undefined
+        ? audit
+        : a === "acknowledge" && b === undefined
+          ? acknowledge
+          : undefined;
+    case "export":
+      return a && b === undefined ? (io) => exportData(io, a) : undefined;
+    case "erase":
+      return b === undefined &&
+        (a === "all" || z.iso.date().safeParse(a).success)
+        ? (io) => erase(io, a!)
+        : undefined;
     case "compile":
       if (a === undefined) return (io) => compile(io);
       return a === "--config" && b ? (io) => compile(io, b) : undefined;
@@ -615,6 +889,20 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
       return isId(a) && (b === "confirm" || b === "revoke")
         ? (io) => gateways(io, a, b)
         : undefined;
+    case "tools":
+      if (a === undefined) return (io) => tools(io);
+      if (a === "--after")
+        return isId(b) ? (io) => tools(io, undefined, undefined, b) : undefined;
+      return isId(a) && (b === undefined || b === "confirm")
+        ? (io) => tools(io, a, b)
+        : undefined;
+    case "trust":
+      if (a === undefined) return (io) => trust(io);
+      if (a === "--after")
+        return isId(b) ? (io) => trust(io, undefined, undefined, b) : undefined;
+      return isId(a) && (b === undefined || b === "confirm" || b === "reset")
+        ? (io) => trust(io, a, b)
+        : undefined;
     default:
       return undefined;
   }
@@ -627,9 +915,11 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
 export async function run(argv: string[], io: Io): Promise<Exit> {
   // The last guard: every line and every question goes through forTerminal once more, so no
   // print path can skip it (each field was already made safe, with its own length cap). With
-  // --full or a schema-bounded policy draft no line is cut: the terminal wraps it.
+  // --full, a schema-bounded policy draft, a tool's definition or a kind of call no line is cut: the terminal
+  // wraps it.
   const max =
-    argv.includes("--full") || argv[0] === "compile"
+    argv.includes("--full") ||
+    ["compile", "tools", "trust"].includes(argv[0] ?? "")
       ? Number.POSITIVE_INFINITY
       : LINE_MAX;
   const guarded: Io = {
@@ -655,7 +945,10 @@ export async function run(argv: string[], io: Io): Promise<Exit> {
     }
     guarded.print(
       err instanceof ApiError
-        ? `Nothing changed: ${err.reason ?? err.message}`
+        ? // An error of the API itself can come after the database made the change.
+          err.httpStatus >= 500
+          ? `The API failed: ${err.reason ?? err.message}. If you confirmed a change, it may have gone through. Look at its status before you try again.`
+          : `Nothing changed: ${err.reason ?? err.message}`
         : forTerminal(err instanceof Error ? err.message : "Failed", 500),
     );
     return 1;
@@ -668,8 +961,9 @@ export async function main(argv: string[]): Promise<void> {
     const api = approverClient(
       cliEnv(process.env, projectDirectory()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
-      // Checking the whole audit log takes longer than any other call.
-      argv[0] === "audit" ? { timeoutMs: 60_000 } : {},
+      readKeyFile("CONSENT_SERVICE_SECRET_FILE", serviceSecretFile()),
+      // These two read or change the whole audit log.
+      ["audit", "erase"].includes(argv[0]!) ? { timeoutMs: 120_000 } : {},
     );
     // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.
     let posting = 0;

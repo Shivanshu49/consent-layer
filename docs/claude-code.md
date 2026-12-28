@@ -2,7 +2,9 @@
 
 Install the hook to check Claude Code's built-in tools and direct MCP calls. The gateway is optional. If you use both, the gateway checks its own calls once.
 
-## 1. Build, and start the API and the approvals app
+## 1. Start the API and the approvals app
+
+With the npm package, run [`consent-layer up`](./up.md) and go to step 2. From a checkout, build first:
 
 ```bash
 pnpm install
@@ -19,7 +21,7 @@ Use the same trusted `consent.config.json` as the gateway. For the hook alone, a
 
 ### With the installed command
 
-`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [The command comes with `consent-layer up`](./installer.md#the-commands-in-the-npm-package), later in v0.2.0. The API must run.
+`~/.config/consent-layer/bin/consent-layer hook install` does this step for you. [`consent-layer up`](./installer.md#the-commands-in-the-npm-package) puts the command there. The API must run.
 
 1. It shows each line it adds to `~/.claude/settings.json` (or to the file in `CLAUDE_CONFIG_DIR`). It hides credentials it recognises.
 2. Type `install`. Any other answer changes nothing.
@@ -68,7 +70,7 @@ In a temporary folder, ask Claude Code to use Write to create `hello.txt` with t
 
 The retry must match the session, subagent, working directory, tool, MCP identity and input. The default retry period is 10 minutes from approval or the end of the delay. A changed call needs its own decision. A tool result, failure or permission denial tells the API how the call ended. A missing result eventually appears as failed. Check the destination before trying again.
 
-The hook maps Bash to `claude.bash`, WebFetch to `claude.web_fetch` and `mcp__gmail__send_email` to `gmail.send_email`. Use the same [policies](./policies.md), manifests and aliases as the gateway. A tool result marks later calls in that session [untrusted](./provenance.md). The next user prompt clears the mark. The hook keeps no result text for cross-turn copy checks.
+The hook maps Bash to `claude.bash`, WebFetch to `claude.web_fetch` and `mcp__gmail__send_email` to `gmail.send_email`. Use the same [policies](./policies.md), manifests and aliases as the gateway. A tool with a capital in its name needs [an alias](./policies.md#your-own-manifests) if a delay policy or a manifest that lowers its risk is to count for it, for example `"claude.WebFetch": "claude.web_fetch"`. A tool result marks later calls in that session [untrusted](./provenance.md). The next user prompt clears the mark. The hook keeps no result text for cross-turn copy checks.
 
 If the API is offline, only locally permitted risk-0 reads without matching limits can run. The hook checks the file switch, the last known API switch and cached deny rules. It queues redacted records for the next online call. A full queue blocks offline reads. A refused API request blocks the call.
 

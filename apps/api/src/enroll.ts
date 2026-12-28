@@ -1,12 +1,16 @@
 /**
- * `pnpm consent:enroll [--phone [--light] [--show-link]] [--reset]`: prints a one-time link that adds a passkey to the
+ * `pnpm consent:enroll [--phone [--light] [--show-link] | --password [--light] | --security-key] [--reset]`: prints a one-time link that adds a passkey to the
  * approvals app, waits for the passkey, shows what it says it is and asks whether to activate it.
  * A new passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It
  * signs with the approver key, so run it from your own shell, never one an agent controls, and open
  * the link in a browser profile no agent controls. `--phone` pairs a phone instead: a QR code of a
  * `/pair` link (`--light` draws it for a light terminal background; the link as text only with
- * `--show-link`), and the code the phone then shows, typed here. `--reset` first removes every passkey and session (a lost or stolen device).
+ * `--show-link`), and the code the phone then shows, typed here. `--password` sets a password and an
+ * authenticator app instead, for a computer without a passkey manager. `--security-key` adds a USB key
+ * without a browser (security-key.ts). `--reset` first removes every
+ * passkey, the password and every session (a lost or stolen device).
  */
+import { createHash, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -16,6 +20,7 @@ import {
   stopOnCtrlC,
   Ulid,
   approverSecretFile,
+  serviceSecretFile,
   consentCommand,
   inPackage,
   forTerminal,
@@ -29,6 +34,7 @@ import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
 import { knownProvider } from "./passkey-providers.js";
+import { base32, totpStep } from "./totp.js";
 
 export const IssuedSchema = z.object({
   id: Ulid,
@@ -70,6 +76,7 @@ const Status = z.discriminatedUnion("status", [
 interface Connection {
   apiUrl: string;
   approverSecret: Buffer;
+  serviceSecret: Buffer;
 }
 
 /**
@@ -79,12 +86,13 @@ interface Connection {
 export async function enroll({
   apiUrl,
   approverSecret,
+  serviceSecret,
   reset = false,
   phone = false,
 }: Connection & { reset?: boolean; phone?: boolean }): Promise<
   z.infer<typeof IssuedSchema> & { removed?: z.infer<typeof Removed> }
 > {
-  const call = approverClient(apiUrl, approverSecret);
+  const call = approverClient(apiUrl, approverSecret, serviceSecret);
   const removed = reset
     ? Removed.parse(await call("POST", "/enrollments/reset"))
     : undefined;
@@ -98,6 +106,77 @@ export async function enroll({
     ),
     ...(removed ? { removed } : {}),
   };
+}
+
+/**
+ * `--password`: makes a password and an authenticator secret here, shows them once, and gives the
+ * API the password's hash and the secret only after you typed a right code. True if it is set.
+ */
+export async function setPassword({
+  ask,
+  print,
+  interactive,
+  light = false,
+  now = Date.now,
+  ...c
+}: Connection & {
+  ask: (question: string) => Promise<string>;
+  print: (line: string) => void;
+  interactive: boolean;
+  light?: boolean;
+  now?: () => number;
+}): Promise<boolean> {
+  if (!interactive) {
+    print("No terminal: nothing was sent. Run this in your own terminal.");
+    return false;
+  }
+  const password = base32(randomBytes(16));
+  const secret = randomBytes(20);
+  const totp_secret = base32(secret);
+  for (const line of [
+    "This sets a password for the approvals app, for a computer without a passkey manager. It replaces the one of before. With it, the browser shows and stops actions. It never approves.",
+    "",
+    "1. Save this password in your password manager. It is not shown again:",
+    "",
+    `  ${password}`,
+    "",
+    "2. Scan this with an authenticator app, on your phone if you can:",
+    "",
+    ...qrLines(
+      `otpauth://totp/Consent%20Layer?secret=${totp_secret}&issuer=Consent%20Layer`,
+      { light },
+    ),
+    "",
+    `  Without a camera, type this key into the app: ${totp_secret}`,
+    "",
+  ])
+    print(line);
+  for (let tries = 3; tries > 0; tries -= 1) {
+    const code = (
+      await ask("3. Type the 6 digits that the app shows: ")
+    ).replace(/\s/g, "");
+    if (totpStep(secret, code, now()) === undefined) {
+      print(
+        "That code is wrong. Look at the app again. If it stays wrong, set the clock of your phone to automatic.",
+      );
+      continue;
+    }
+    await approverClient(c.apiUrl, c.approverSecret, c.serviceSecret)(
+      "POST",
+      "/password",
+      {
+        password_sha256: createHash("sha256").update(password).digest("hex"),
+        totp_secret,
+        code,
+      },
+    );
+    print(
+      "The password is set. Sign in with it, and with the next code that the app shows.",
+    );
+    return true;
+  }
+  print("Nothing was sent, and this password does not work.");
+  return false;
 }
 
 /**
@@ -341,7 +420,7 @@ export async function confirmReset({
     return false;
   }
   print(
-    "--reset removes every passkey and ends every session, yours included (for a lost or stolen device).",
+    "--reset removes every passkey and the password, and ends every session, yours included (for a lost or stolen device).",
   );
   const answer = await ask('Type "reset" to go on; anything else stops: ');
   if (answer.trim().toLowerCase() === "reset") return true;
@@ -360,6 +439,7 @@ export type Outcome =
 export async function confirmPasskey({
   apiUrl,
   approverSecret,
+  serviceSecret,
   id,
   ask,
   print,
@@ -370,7 +450,7 @@ export async function confirmPasskey({
   print: (line: string) => void;
   pollMs?: number;
 }): Promise<Outcome> {
-  const call = approverClient(apiUrl, approverSecret);
+  const call = approverClient(apiUrl, approverSecret, serviceSecret);
   for (;;) {
     const status = Status.parse(await call("GET", `/enrollments/${id}`));
     if (status.status === "waiting") {
@@ -422,7 +502,39 @@ export async function main(argv: string[]): Promise<void> {
         "CONSENT_APPROVER_SECRET_FILE",
         approverSecretFile(),
       ),
+      serviceSecret: readKeyFile(
+        "CONSENT_SERVICE_SECRET_FILE",
+        serviceSecretFile(),
+      ),
     };
+    const chosen = [
+      "--phone",
+      "--password",
+      "--security-key",
+      "--reset",
+    ].filter(
+      (it) =>
+        argv.includes(it) && (it !== "--reset" || !argv.includes("--phone")),
+    );
+    if (chosen.length > 1)
+      throw new Error(
+        `${chosen.join(" and ")} do not go together. For a lost device, run ${consentCommand("enroll --reset")} first.`,
+      );
+    // Before readline takes the terminal: the key's own program asks for its PIN.
+    if (argv.includes("--security-key")) {
+      if (!process.stdin.isTTY)
+        throw new Error(
+          "No terminal: nothing was sent. Run this in your own terminal.",
+        );
+      const { enrollSecurityKey } = await import("./security-key.js");
+      await enrollSecurityKey({
+        ...connection,
+        webOrigins: parseWebOrigins(settings.webOrigins).webOrigins,
+        originsFrom: settings.originsFrom,
+        print: (line) => console.log(forTerminal(line, 500)),
+      });
+      return;
+    }
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -436,6 +548,17 @@ export async function main(argv: string[]): Promise<void> {
     try {
       const reset = argv.includes("--reset");
       const phone = argv.includes("--phone");
+      if (argv.includes("--password")) {
+        const set = await setPassword({
+          ...connection,
+          ask: (q) => askLine(rl, q),
+          print: (line) => console.log(line),
+          interactive: Boolean(process.stdin.isTTY),
+          light: argv.includes("--light"),
+        });
+        if (!set) process.exitCode = 1;
+        return;
+      }
       if (
         reset &&
         !(await confirmReset({

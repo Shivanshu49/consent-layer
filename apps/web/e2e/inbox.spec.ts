@@ -101,6 +101,7 @@ test("the oldest waiting action is in focus: preview, why, expiry, Deny left and
     "deletes, pays, shares, changes access or runs commands (level 3 of 3)",
   );
   await expect(card(page)).toContainText("the agent");
+  await expect(card(page)).toContainText("Send email to 1 address");
   await expect(card(page)).toContainText("Expires in");
   await expect(
     card(page).getByRole("table", { name: "What it would do" }),
@@ -576,7 +577,7 @@ test("Stop everything clears the inbox at once, without waiting for the next rea
   }
 });
 
-test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async ({
+test("Tab order: skip link, Stop everything, Inbox, Timeline, Rules, Sign out", async ({
   page,
 }) => {
   await page.goto("/");
@@ -588,6 +589,7 @@ test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async (
     page.getByRole("button", { name: "Stop everything" }),
     page.getByRole("link", { name: "Inbox" }),
     page.getByRole("link", { name: "Timeline" }),
+    page.getByRole("link", { name: "Rules" }),
     page.getByRole("button", { name: "Sign out" }),
   ]) {
     await page.keyboard.press("Tab");

@@ -210,12 +210,33 @@ export const RESERVED_FILE_NAMES: readonly string[] = [
   // The installed command's: what `up` remembers, and what `delete-data` has begun to delete.
   "settings.json",
   "delete-data.json",
+  // The tokens of your chat bots (docs/chat.md).
+  "chat.json",
   ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
 ];
 
 /**
+ * Where the tokens of your tool servers are, and nothing else: so no copy of one of Consent
+ * Layer's keys beside the originals (`backup1`) can be handed to a tool server by its name.
+ */
+export const toolKeyDirectory = (
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+) => join(keyDirectory(env, home), "tools");
+
+/** Your chat bots, if you have any. No variable moves it. */
+export const chatFile = (
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+) => join(keyDirectory(env, home), "chat.json");
+
+/** A key for one purpose, made from another: whoever has it cannot get back to that one. */
+export const derivedKey = (secret: Buffer, purpose: string): Buffer =>
+  createHmac("sha256", secret).update(`consent-layer/${purpose}`).digest();
+
+/**
  * A credential file named in `consent.config.json` (`"env": { "GITHUB_TOKEN": { "file":
- * "github.token" } }`): a plain name in the key directory, which tools may not touch. Never one of
+ * "github.token" } }`): a plain name in toolKeyDirectory, which tools may not touch. Never one of
  * Consent Layer's own files, in any case (macOS and Windows ignore it) or with anything after it
  * (`approver.key.bak`, Windows' trailing `.`).
  */
@@ -223,7 +244,7 @@ export const CredentialFileName = z
   .string()
   .regex(
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
-    "a file name in the key directory (letters, digits, '.', '_', '-'; no '/')",
+    "a file name (letters, digits, '.', '_', '-'; no '/')",
   )
   .refine((name) => {
     const lower = name.toLowerCase();
@@ -264,9 +285,9 @@ const holdsSecret = (value: string) => {
  * Where a `consent.config.json` holds what looks like a secret, as `servers[0].env.GITHUB_TOKEN`,
  * never the value: an env value under a secret-looking name or that looks like a credential, an
  * argument that does (`--token=x`, `--api-key x`, `ghp_...`), a server URL with a password, a
- * secret-looking query parameter or a credential in it. Tokens belong in credential files in the
- * key directory, referenced as `{ "file": "<name>" }`: an agent that reads the config has the
- * rest.
+ * secret-looking query parameter or a credential in it. A header value is like an env value.
+ * Tokens belong in credential files in toolKeyDirectory, referenced as `{ "file": "<name>" }`: an
+ * agent that reads the config has the rest.
  */
 export function secretsInConfig(config: unknown): string[] {
   const found: string[] = [];
@@ -277,16 +298,17 @@ export function secretsInConfig(config: unknown): string[] {
   if (!Array.isArray(servers)) return found;
   servers.forEach((server: unknown, i) => {
     if (!server || typeof server !== "object") return;
-    const { env, args, url } = server as Record<string, unknown>;
+    const { env, headers, args, url } = server as Record<string, unknown>;
     const at = `servers[${i}]`;
-    if (env && typeof env === "object")
-      for (const [name, value] of Object.entries(env))
-        if (
-          typeof value === "string" &&
-          ((secretName(name) && holdsSecret(value)) ||
-            looksLikeCredential(value))
-        )
-          found.push(`${at}.env.${name}`);
+    for (const [where, values] of Object.entries({ env, headers }))
+      if (values && typeof values === "object")
+        for (const [name, value] of Object.entries(values))
+          if (
+            typeof value === "string" &&
+            ((secretName(name) && holdsSecret(value)) ||
+              looksLikeCredential(value))
+          )
+            found.push(`${at}.${where}.${name}`);
     if (Array.isArray(args))
       args.forEach((arg: unknown, j) => {
         if (typeof arg !== "string") return;
@@ -447,7 +469,21 @@ export type TokenSubject = TokenScope | "forwarder";
 /** Tokens live one minute; the API tolerates 30 s of clock skew. */
 export const SERVICE_TOKEN_TTL_MS = 60_000;
 const MAX_SKEW_MS = 30_000;
+/**
+ * The version of the API that the gateway, the terminal and the app speak. Increase it with a
+ * change that an older one of them cannot work with. Each token names it; without a name it is 1.
+ */
+export const API_VERSION: number = 2;
+/**
+ * The oldest gateway that the API works with. Each MCP client and the hook have a copy of the
+ * gateway of their own, and an upgrade of the API does not change it.
+ */
+const OLDEST_GATEWAY = 1;
+const speaksOurs = ({ sub, v = 1 }: z.infer<typeof Claims>) =>
+  v === API_VERSION ||
+  (sub === "gateway" && v >= OLDEST_GATEWAY && v < API_VERSION);
 const Claims = z.strictObject({
+  v: z.int().optional(),
   sub: z.enum(["gateway", "approver", "forwarder"]),
   iat: z.int(),
   exp: z.int(),
@@ -544,6 +580,7 @@ export function signServiceToken(
       sub: scope,
       iat: now,
       exp: now + SERVICE_TOKEN_TTL_MS,
+      ...(API_VERSION === 1 ? {} : { v: API_VERSION }),
       ...(scope === "approver" ? { jti: randomUUID() } : {}),
       ...(request === undefined ? {} : { req: request }),
     }),
@@ -571,23 +608,34 @@ export function verifyServiceToken(
   return verifiedServiceClaims(key, token, scope, now, request) !== null;
 }
 
-/**
- * True for an approver token as v0.1.0 signed it (an HMAC: 32 bytes, not 64). Never accepted, and
- * nothing here is verified: it only lets the refusal say "update" instead of "invalid".
- */
-export function isOldApproverToken(token: unknown): boolean {
-  if (typeof token !== "string" || token.length > 512) return false;
+/** What a token says, and nothing here is verified: only for the words of a refusal. */
+function claimed(token: unknown) {
+  if (typeof token !== "string" || token.length > 512) return undefined;
   const [payload = "", sig = "", ...rest] = token.split(".");
-  if (rest.length > 0 || Buffer.from(sig, "base64url").length !== 32)
-    return false;
+  if (rest.length > 0) return undefined;
   try {
-    const claims = Claims.safeParse(
+    const { data } = Claims.safeParse(
       JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
     );
-    return claims.success && claims.data.sub === "approver";
+    return data && { ...data, sig: Buffer.from(sig, "base64url") };
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * True for an approver token as v0.1.0 signed it (an HMAC: 32 bytes, not 64). Never accepted: this
+ * only lets the refusal say "update" instead of "invalid".
+ */
+export function isOldApproverToken(token: unknown): boolean {
+  const claims = claimed(token);
+  return claims?.sub === "approver" && claims.sig.length === 32;
+}
+
+/** True for a token of a gateway, a command or an app that speaks another version of the API. */
+export function isOtherVersionToken(token: unknown): boolean {
+  const claims = claimed(token);
+  return claims !== undefined && !speaksOurs(claims);
 }
 
 /** The guard uses the verified id and expiry to spend an approver token exactly once. */
@@ -612,6 +660,7 @@ export function verifiedServiceClaims(
   if (!parsed.success) return null;
   const { sub, iat, exp, req, jti } = parsed.data;
   if (
+    !speaksOurs(parsed.data) ||
     sub !== scope ||
     (scope === "approver" && (!jti || request === undefined)) ||
     (request !== undefined && req !== request) ||

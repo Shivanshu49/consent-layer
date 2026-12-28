@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ulid } from "ulid";
 import {
   type ActionStatus,
+  type AskedRevert,
   type ClaimedAction,
   type OfflineAction,
   type PolicySet,
@@ -9,11 +10,16 @@ import {
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
+  type ToolUpload,
+  ToolUploadSchema,
   type WithdrawReason,
   canonicalJson,
   decide,
+  scanTool,
+  toolHash,
   withGatewayHold,
   effectivePolicySet,
+  settleManifest,
   policySetHash,
 } from "@consent-layer/core";
 import {
@@ -36,6 +42,8 @@ interface Row {
   res: ProposeResponse;
   status: ActionStatus;
   key: string;
+  /** What it is recorded under. */
+  action: string;
   at: number;
 }
 
@@ -47,15 +55,22 @@ interface Row {
 export function fakeApi() {
   const rows = new Map<string, Row>();
   const due: ClaimedAction[] = [];
+  const reverts: AskedRevert[] = [];
   const calls = {
     propose: [] as ProposeRequest[],
     reports: [] as { id: string; req: ReportRequest }[],
     withdrawals: [] as string[],
     withdrawReasons: [] as (WithdrawReason | undefined)[],
     cancelHeld: 0,
+    effective: 0,
     replayed: [] as OfflineAction[],
     uploads: [] as RevisionUpload[],
+    toolUploads: [] as ToolUpload[],
   };
+  /** Known definitions by server ("name hash"), and the ones that wait, as in tools.service.ts. */
+  const pins = new Map<string, Set<string>>();
+  const definitions = new Map<string, ToolUpload["tools"][number]>();
+  const waiting = new Map<string, { id: string; pins: string[] }>();
   /** Policy revisions: by default every upload is confirmed at once (as if the user had). */
   const revisions: { confirmed?: PolicySet; pending?: PolicySet } = {};
   const rules = () =>
@@ -65,6 +80,9 @@ export function fakeApi() {
     );
   const state = {
     down: false,
+    /** Every list of tools gets a 4xx, or a 5xx while the API is up. */
+    refuseTools: false,
+    failTools: false,
     killSwitch: false,
     /** Record the next proposal, then fail as if the reply was lost. */
     loseNextReply: false,
@@ -75,10 +93,12 @@ export function fakeApi() {
     beforeHandOut: undefined as (() => void) | undefined,
     /** Confirm uploaded revisions at once (true) or leave them pending (false). */
     autoConfirm: true,
+    /** trustKey() of what the user confirmed. A call of such a kind is delayed. */
+    trusted: [] as string[],
     /** Fail reads of the effective rules (the re-check then uses its last copy). */
     failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
-    decideNext: undefined as "DELAY" | "ALLOW" | undefined,
+    decideNext: undefined as "DELAY" | "ALLOW" | "ASK" | undefined,
   };
   const check = () => {
     if (state.down) throw new ApiUnreachableError("fake API is down");
@@ -123,15 +143,21 @@ export function fakeApi() {
         .filter((r) => !RELEASED.includes(r.status))
         .map((r) => ({
           id: r.req.id,
-          action: r.req.manifest.action,
+          action: r.action,
           at: r.at,
           params: r.req.params,
         }));
+      const definition = definitions.get(req.tool_hash ?? "");
+      const settled = settleManifest(
+        { server: req.server, name: req.tool, ...definition },
+        req.manifest,
+        revisions.confirmed ?? {},
+        req.params,
+      );
       const decision = withGatewayHold(
         await decide(
           {
-            manifest: req.manifest,
-            manifest_source: req.manifest_source,
+            ...settled,
             params: req.params,
             provenance: req.provenance,
             ...(req.provenance_detail
@@ -146,7 +172,12 @@ export function fakeApi() {
             history,
           },
         ),
-        req.hold_for_review,
+        (req.reverts && `You asked to reverse ${req.reverts}.`) ??
+          req.hold_for_review ??
+          (req.tool_hash &&
+          !pins.get(req.server)?.has(`${req.tool} ${req.tool_hash}`)
+            ? "You have not reviewed this tool."
+            : undefined),
       );
       if (state.decideNext) {
         decision.decision = state.decideNext;
@@ -169,7 +200,8 @@ export function fakeApi() {
             : null,
         idempotency_key: req.id,
       };
-      rows.set(req.id, { req, res, status, key, at: Date.now() });
+      const { action } = settled.manifest;
+      rows.set(req.id, { req, res, status, key, action, at: Date.now() });
       if (state.loseNextReply) {
         state.loseNextReply = false;
         throw new ApiUnreachableError("reply lost");
@@ -183,9 +215,13 @@ export function fakeApi() {
         // Like the API: a claimer that has gone away is handed nothing.
         if (signal?.aborted) return { kill_switch: false, actions: [] };
         if (state.killSwitch) return { kill_switch: true, actions: [] };
-        if (due.length > 0) {
+        if (due.length > 0 || reverts.length > 0) {
           state.beforeHandOut?.();
-          return { kill_switch: false, actions: due.splice(0) };
+          return {
+            kill_switch: false,
+            actions: due.splice(0),
+            ...(reverts.length > 0 ? { reverts: reverts.splice(0) } : {}),
+          };
         }
         if (Date.now() >= deadline || signal?.aborted)
           return { kill_switch: false, actions: [] };
@@ -211,6 +247,10 @@ export function fakeApi() {
       row.status = "cancelled";
       return Promise.resolve();
     },
+    killSwitch() {
+      check();
+      return Promise.resolve(state.killSwitch);
+    },
     cancelHeld() {
       check();
       calls.cancelHeld += 1;
@@ -235,7 +275,8 @@ export function fakeApi() {
     uploadRevision(req) {
       check();
       calls.uploads.push(req);
-      const set: PolicySet = { policies: req.policies, limits: req.limits };
+      const { gateway_id: _, ...set }: { gateway_id: string } & PolicySet = req;
+      void _;
       if (state.autoConfirm) {
         revisions.confirmed = set;
         revisions.pending = undefined;
@@ -250,13 +291,41 @@ export function fakeApi() {
         ...set,
       });
     },
+    uploadTools(req) {
+      check();
+      calls.toolUploads.push(req);
+      if (state.failTools) throw new ApiUnreachableError("HTTP 503");
+      const { error } = ToolUploadSchema.safeParse(req);
+      if (error || state.refuseTools)
+        throw new ApiRejectedError(400, "refused");
+      const first = !pins.has(req.server);
+      const known = pins.get(req.server) ?? new Set();
+      pins.set(req.server, known);
+      for (const t of req.tools) definitions.set(toolHash(t), t);
+      const unknown = req.tools.filter(
+        (t) => !known.has(`${t.name} ${toolHash(t)}`),
+      );
+      const held = unknown.filter((t) => !first || scanTool(t).length > 0);
+      for (const t of unknown)
+        if (!held.includes(t)) known.add(`${t.name} ${toolHash(t)}`);
+      const own = held.map((t) => `${t.name} ${toolHash(t)}`);
+      const same = waiting.get(req.server);
+      const id = same?.pins.join() === own.join() ? same.id : ulid();
+      waiting.set(req.server, { id, pins: own });
+      return Promise.resolve({
+        review: held.length > 0 ? id : null,
+        held: held.map((t) => t.name),
+      });
+    },
     effectivePolicies() {
       check();
+      calls.effective += 1;
       if (state.failEffective) throw new ApiUnreachableError("effective lost");
       return Promise.resolve({
         ...rules(),
         confirmed_revision: revisions.confirmed ? ulid() : null,
         pending_revisions: revisions.pending ? [ulid()] : [],
+        trusted: state.trusted,
       });
     },
     health: () => Promise.resolve(!state.down),
@@ -272,6 +341,18 @@ export function fakeApi() {
       if (rows.get(id)?.status !== "pending_approval")
         throw new Error(`cannot approve ${id}`);
       release(id, "approval");
+    },
+    /** The user presses Revert: the gateway gets the call that it sent with the result. */
+    revert(id: string, over: Partial<AskedRevert> = {}) {
+      const undo = calls.reports.find((r) => r.id === id)?.req.undo;
+      if (!undo) throw new Error(`no undo for ${id}`);
+      const { server, agent } = rows.get(id)!.req;
+      reverts.push({ id, server, agent, ...undo, ...over });
+    },
+    /** The approver confirms the tool definitions that wait. */
+    confirmTools(server: string) {
+      for (const pin of waiting.get(server)?.pins ?? [])
+        pins.get(server)?.add(pin);
     },
     /** The approver confirms the pending revision. */
     confirmPending() {

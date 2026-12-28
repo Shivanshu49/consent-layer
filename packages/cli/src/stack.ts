@@ -82,8 +82,11 @@ export const DATA = [PG_DATA, REDIS_DATA] as const;
 export const DELETION = "delete-data.json";
 export const deletionBegan = (keys: string) => existsSync(join(keys, DELETION));
 
+/** The tokens of your chat bots, if you have any. The API gets it like a key file. */
+export const CHAT_FILE = "chat.json";
+
 /** The key files each container gets, one mount each. Never approver.key. */
-export const MOUNTS: Record<Service | "migrate", readonly string[]> = {
+const MOUNTS: Record<Service | "migrate", readonly string[]> = {
   postgres: ["postgres.password"],
   redis: ["redis.password"],
   // The only container with the owner's URL. It ends before the API starts.
@@ -103,6 +106,18 @@ export const MOUNTS: Record<Service | "migrate", readonly string[]> = {
   web: ["forwarder.key"],
 };
 
+export const mountsOf = (
+  name: Service | "migrate",
+  { files }: Pick<Plan, "files">,
+): readonly string[] =>
+  name === "api" && files[CHAT_FILE]
+    ? [...MOUNTS.api, CHAT_FILE]
+    : MOUNTS[name];
+/** Every file that some container gets. */
+export const mountedFiles = (plan: Pick<Plan, "files">) => [
+  ...new Set([...Object.values(MOUNTS).flat(), ...mountsOf("api", plan)]),
+];
+
 export interface Plan {
   stack: { name: string; images: Record<Service, string> };
   kind: Kind;
@@ -110,7 +125,7 @@ export interface Plan {
   gid: number;
   apiPort: number;
   webOrigins: string[];
-  /** Where each key file is, by its name, and the audit checkpoint log. */
+  /** Where each key file is, by its name, the audit checkpoint log, and chat.json if there is one. */
   files: Record<string, string>;
   database: { owner: string; name: string };
   /** The installed command, if it is not at its usual place. */
@@ -216,7 +231,7 @@ export function container(
       ...(data
         ? [`--mount=type=volume,src=${stack.name}_${data[0]},dst=${data[1]}`]
         : []),
-      ...MOUNTS[name].map((file) =>
+      ...mountsOf(name, plan).map((file) =>
         bind(
           plan,
           files[file]!,
@@ -237,7 +252,7 @@ export function container(
  * identity counts.
  */
 export function configuration(name: Service, plan: Plan): string {
-  const files = MOUNTS[name].map((file) => {
+  const files = mountsOf(name, plan).map((file) => {
     const { ino, mtimeNs } = statSync(plan.files[file]!, { bigint: true });
     return file === AUDIT_LOG ? `${ino}` : `${ino} ${mtimeNs}`;
   });

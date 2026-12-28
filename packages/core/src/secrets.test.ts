@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  API_VERSION,
   SERVICE_TOKEN_TTL_MS,
   approverPublicKey,
   approverPublicKeyFile,
@@ -22,6 +23,7 @@ import {
   credentialFile,
   forwarderSecretFile,
   isOldApproverToken,
+  isOtherVersionToken,
   vapidKeyFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
@@ -120,7 +122,9 @@ describe("service token", () => {
 
   it("rejects a correctly signed token that claims too long a life or a future start", () => {
     const forge = (claims: object) => {
-      const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+      const payload = Buffer.from(
+        JSON.stringify({ v: API_VERSION, ...claims }),
+      ).toString("base64url");
       const sig = createHmac("sha256", secret)
         .update(`consent-layer/token/v1/gateway\n${payload}`)
         .digest("base64url");
@@ -249,6 +253,37 @@ describe("approver key pair", () => {
       undefined,
     ])
       expect(isOldApproverToken(other), String(other)).toBe(false);
+  });
+
+  it("takes an older gateway, no other older program and nothing newer, and can tell", () => {
+    const says = (sub: "gateway" | "forwarder", v?: number) => {
+      const payload = Buffer.from(
+        JSON.stringify({ sub, v, iat: now, exp: now + SERVICE_TOKEN_TTL_MS }),
+      ).toString("base64url");
+      const mac = createHmac("sha256", secret)
+        .update(`consent-layer/token/v1/${sub}\n${payload}`)
+        .digest("base64url");
+      return `${payload}.${mac}`;
+    };
+    for (const [sub, v, taken] of [
+      // A token of v0.1.0 names no version.
+      ["gateway", undefined, true],
+      ["gateway", 1, true],
+      ["gateway", 0, false],
+      ["gateway", API_VERSION, true],
+      ["gateway", API_VERSION + 1, false],
+      // The app comes with the API.
+      ["forwarder", undefined, false],
+      ["forwarder", 1, false],
+      ["forwarder", API_VERSION, true],
+    ] as const) {
+      const token = says(sub, v);
+      expect(verifyServiceToken(secret, token, sub, now), `${sub} ${v}`).toBe(
+        taken,
+      );
+      expect(isOtherVersionToken(token)).toBe(!taken);
+    }
+    expect(isOtherVersionToken("x.y")).toBe(false);
   });
 
   it("rejects a changed claim or signature, and any other spelling of the same signature", () => {
@@ -523,7 +558,7 @@ describe("CredentialFileName", () => {
         ...["data.key", "forwarder.key", "vapid.key", "audit-checkpoints.log"],
         ...["database.url", "migration-database.url", "redis.password"],
         ...["postgres.password", "postgres-app.password"],
-        ...["settings.json", "delete-data.json"],
+        ...["settings.json", "delete-data.json", "chat.json"],
       ]),
     );
     for (const name of [

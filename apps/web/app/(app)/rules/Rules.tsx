@@ -1,31 +1,48 @@
 "use client";
 
+import { TRUST_APPROVALS } from "@consent-layer/core/trust-review";
 import { use, useEffect, useRef, useState } from "react";
-import { DisplayContext } from "../../../components/AppShell";
+import { type Display, DisplayContext } from "../../../components/AppShell";
 import { Button } from "../../../components/Button";
 import { ApiError, plain, reasonOf } from "../../../lib/api";
+import { command } from "../../../lib/command";
 import { type Prepared, passkeyError, runPrepared } from "../../../lib/passkey";
 import { type PhoneChange, prepareChange } from "../../../lib/phone-actions";
 import {
   type Gateway,
   type Pending,
   type Section,
+  type ToolReview,
+  type Trust,
   PAGE_SIZE,
   readPage,
   readRevision,
+  readTools,
+  readTrust,
+  resetTrust,
   reviewGateway,
 } from "../../../lib/rules";
 import styles from "./Rules.module.css";
 
-type Item = Gateway | Pending;
-type Review = { hash: string } | Awaited<ReturnType<typeof readRevision>>;
-const titles = ["Revisions", "Gateways"] as const;
+type Row = Gateway | Pending | ToolReview | Trust;
+/** A kind of call opened by a link has no targets yet: Details reads it by its id. */
+type Item = Row | Pick<Trust, "id" | "targets">;
+type Review =
+  | { hash: string }
+  | Awaited<ReturnType<typeof readRevision>>
+  | Awaited<ReturnType<typeof readTools>>
+  | Awaited<ReturnType<typeof readTrust>>;
+const titles = ["Revisions", "Gateways", "Tools", "Trust"] as const;
 const idText = (id: string) => plain(id, 26);
 
-export function Rules() {
+export function Rules({ trust }: { trust?: string | undefined }) {
   const display = use(DisplayContext);
-  const [section, setSection] = useState<Section>("Revisions");
-  const [item, setItem] = useState<Item | null>(null);
+  const [section, setSection] = useState<Section>(
+    trust ? "Trust" : "Revisions",
+  );
+  const [item, setItem] = useState<Item | null>(
+    trust ? { id: trust, targets: [] } : null,
+  );
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
@@ -41,15 +58,11 @@ export function Rules() {
     if (!message) heading.current?.focus();
   }
 
-  if (display !== "phone")
+  if (display === "checking")
     return (
       <>
         <h1>Rules</h1>
-        <p>
-          {display === "checking"
-            ? "Checking this device…"
-            : "Open Rules on your paired phone."}
-        </p>
+        <p>Checking this device…</p>
       </>
     );
 
@@ -58,9 +71,13 @@ export function Rules() {
       <h1 ref={heading} tabIndex={-1}>
         {!item
           ? "Rules"
-          : "confirmed" in item
-            ? "Review gateway"
-            : "Review revision"}
+          : "targets" in item
+            ? "Review trust"
+            : "confirmed" in item
+              ? "Review gateway"
+              : "server" in item
+                ? "Review tools"
+                : "Review revision"}
       </h1>
       <div className={styles.tabs} role="group" aria-label="Rules">
         {titles.map((title) => (
@@ -84,7 +101,13 @@ export function Rules() {
         </p>
       )}
       {item ? (
-        <Details key={item.id} item={item} onBusy={setBusy} close={close} />
+        <Details
+          key={item.id}
+          item={item}
+          display={display}
+          onBusy={setBusy}
+          close={close}
+        />
       ) : (
         <List
           key={section}
@@ -106,7 +129,7 @@ function List({
   section: Section;
   open: (item: Item) => void;
 }) {
-  const [rows, setRows] = useState<Item[]>([]);
+  const [rows, setRows] = useState<Row[]>([]);
   const [after, setAfter] = useState<string>();
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -134,7 +157,16 @@ function List({
 
   return (
     <>
-      <h2>{section === "Revisions" ? "Pending revisions" : "Gateways"}</h2>
+      <h2>
+        {
+          {
+            Revisions: "Pending revisions",
+            Gateways: "Gateways",
+            Tools: "New and changed tools",
+            Trust: "Calls that you always approve",
+          }[section]
+        }
+      </h2>
       {rows.length > 0 && (
         <ul className={styles.list}>
           {rows.map((row) => (
@@ -145,10 +177,23 @@ function List({
                 onClick={() => open(row)}
               >
                 <span className={styles.id}>{idText(row.id)}</span>
-                {"confirmed" in row ? (
+                {"targets" in row ? (
+                  <>
+                    <span>
+                      {plain(row.tool, 200)} of the server{" "}
+                      {plain(row.server, 200)}, to{" "}
+                      {plain(row.targets.join(", "), 300)}
+                    </span>
+                    <span>
+                      {row.confirmed_at ? "Does not ask you" : "Asks you"}
+                    </span>
+                  </>
+                ) : "confirmed" in row ? (
                   <span>
                     {row.confirmed ? "Shares limits" : "Separate limits"}
                   </span>
+                ) : "server" in row ? (
+                  <span>From server {plain(row.server, 200)}</span>
                 ) : (
                   <span>From gateway {idText(row.proposed_by)}</span>
                 )}
@@ -169,9 +214,14 @@ function List({
       )}
       {!loading && !error && rows.length === 0 && (
         <p>
-          {section === "Revisions"
-            ? "No revisions need your review."
-            : "No gateway has connected yet."}
+          {
+            {
+              Revisions: "No revisions need your review.",
+              Gateways: "No gateway has connected yet.",
+              Tools: "No tools need your review.",
+              Trust: `Nothing yet. After you approve the same kind of call ${TRUST_APPROVALS} times, it is here.`,
+            }[section]
+          }
         </p>
       )}
       {!loading && (
@@ -199,21 +249,25 @@ const success = {
   reject_revision: "Revision rejected.",
   confirm_gateway: "Gateway confirmed.",
   revoke_gateway: "Gateway revoked.",
+  confirm_tools: "Tools confirmed.",
+  confirm_trust: "Confirmed. These calls do not ask you any more.",
 };
 type Op = keyof typeof success;
 
 function Details({
   item,
+  display,
   close,
   onBusy,
 }: {
   item: Item;
+  display: Display;
   close: (message?: string) => void;
   onBusy: (busy: boolean) => void;
 }) {
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<Op>();
+  const [pending, setPending] = useState<Op | "reset_trust">();
   const busy = useRef(false);
   const alert = useRef<HTMLParagraphElement>(null);
   const prepared = useRef<Prepared | null>(null);
@@ -221,9 +275,13 @@ function Details({
   useEffect(() => {
     let gone = false;
     const read =
-      "confirmed" in item
-        ? reviewGateway(item).then((hash) => ({ hash }))
-        : readRevision(item);
+      "targets" in item
+        ? readTrust(item.id)
+        : "confirmed" in item
+          ? reviewGateway(item).then((hash) => ({ hash }))
+          : "server" in item
+            ? readTools(item)
+            : readRevision(item);
     void read.then(
       (data) => {
         if (!gone) setReview(data);
@@ -270,6 +328,26 @@ function Details({
       setPending(undefined);
     }
   }
+  /** Asks again: every browser that you signed in may do that. */
+  async function reset() {
+    if (busy.current) return;
+    busy.current = true;
+    onBusy(true);
+    setPending("reset_trust");
+    setError("");
+    try {
+      const stopped = await resetTrust(item.id);
+      close(
+        `You are asked about these calls again. ${stopped} waiting ${stopped === 1 ? "call" : "calls"} stopped.`,
+      );
+    } catch (err) {
+      setError(reasonOf(err));
+    } finally {
+      busy.current = false;
+      onBusy(false);
+      setPending(undefined);
+    }
+  }
   const choice = (op: Op, label: string) => (
     <Button
       variant={op === "reject_revision" ? "secondary" : "primary"}
@@ -283,6 +361,8 @@ function Details({
     </Button>
   );
 
+  const trusted = review && "trust" in review && review.confirmed;
+
   return (
     <>
       <div className={styles.facts}>
@@ -292,8 +372,9 @@ function Details({
             <p>First seen {plain(item.first_seen_at, 40)}</p>
             <p>Last seen {plain(item.last_seen_at, 40)}</p>
           </>
-        ) : (
+        ) : "targets" in item ? null : (
           <>
+            {"server" in item && <p>From server {plain(item.server, 200)}</p>}
             <p>From gateway {idText(item.proposed_by)}</p>
             <p>Created {plain(item.created_at, 40)}</p>
           </>
@@ -321,6 +402,22 @@ function Details({
           </p>
         </>
       )}
+      {review && "tools" in review && (
+        <>
+          <h2>What the server tells your agent</h2>
+          <p className={styles.note}>
+            An agent reads these texts as instructions. A line with + is new, a
+            line with - is gone, and ! is a warning.
+          </p>
+          <pre>{review.tools.join("\n")}</pre>
+          <p>
+            Until you confirm, agents do not see these texts, and each call of
+            these tools waits for you. If something looks wrong, do not confirm:
+            remove the server from your MCP client.
+          </p>
+        </>
+      )}
+      {review && "trust" in review && <pre>{review.trust.join("\n")}</pre>}
       {review && "confirmed" in item && (
         <p>
           {item.confirmed
@@ -338,13 +435,52 @@ function Details({
           {error}
         </p>
       )}
+      {trusted && (
+        <Button
+          variant="secondary"
+          block
+          pending={pending === "reset_trust"}
+          pendingLabel="Resetting…"
+          onClick={() => void reset()}
+        >
+          Ask me again
+        </Button>
+      )}
+      {review && !trusted && display !== "phone" && (
+        <p className={styles.note}>
+          {display === "terminal" ? (
+            <>
+              This browser only shows it. Decide in your terminal:{" "}
+              <code>
+                {command(
+                  "targets" in item
+                    ? "trust"
+                    : "confirmed" in item
+                      ? "gateways"
+                      : "server" in item
+                        ? "tools"
+                        : "revisions",
+                )}
+              </code>
+            </>
+          ) : (
+            "This browser only shows it. Decide on your paired phone, in Rules."
+          )}
+        </p>
+      )}
       {review &&
-        ("confirmed" in item ? (
+        !trusted &&
+        display === "phone" &&
+        ("targets" in item ? (
+          choice("confirm_trust", "Do not ask me about these calls")
+        ) : "confirmed" in item ? (
           item.confirmed ? (
             choice("revoke_gateway", "Revoke gateway")
           ) : (
             choice("confirm_gateway", "Confirm gateway")
           )
+        ) : "server" in item ? (
+          choice("confirm_tools", "Confirm tools")
         ) : (
           <div className={styles.choices}>
             {choice("reject_revision", "Reject revision")}

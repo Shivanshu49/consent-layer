@@ -3,6 +3,7 @@ import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { verifyServiceToken } from "@consent-layer/core";
 import { afterEach, describe, expect, it } from "vitest";
+import { proves } from "../test/proves.js";
 import {
   ApiRejectedError,
   ApiUnreachableError,
@@ -37,6 +38,7 @@ type Reply = {
 async function stub(reply: (path: string) => Reply) {
   const seen: { path: string; auth: string | undefined; body: string }[] = [];
   const server = createServer((req, res) => {
+    proves(secret, req, res);
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString()));
     req.on("end", () => {
@@ -45,7 +47,7 @@ async function stub(reply: (path: string) => Reply) {
       const r = reply(path);
       setTimeout(() => {
         if (r.location) res.setHeader("location", r.location);
-        res.writeHead(r.status, { "content-type": "application/json" });
+        res.statusCode = r.status;
         res.end(JSON.stringify(r.body ?? {}));
       }, r.delayMs ?? 0);
     });
@@ -182,5 +184,17 @@ describe("httpConsentApi", () => {
     expect(await httpConsentApi({ url: ok.url, secret }).health()).toBe(true);
     const bad = await stub(() => ({ status: 503 }));
     expect(await httpConsentApi({ url: bad.url, secret }).health()).toBe(false);
+  });
+
+  it("takes no answer from another program on the API's port", async () => {
+    const { url } = await stub(() => ({ status: 200, body: proposeReply }));
+    const api = httpConsentApi({ url, secret: randomBytes(32) });
+    await expect(api.report(ID, { gateway_id: ID, status: "done" })).rejects.toThrow(
+      /ApiUnreachableError|does not come from your Consent Layer API/,
+    ); // prettier-ignore
+    await expect(api.effectivePolicies()).rejects.toBeInstanceOf(
+      ApiUnreachableError,
+    );
+    expect(await api.health()).toBe(false);
   });
 });

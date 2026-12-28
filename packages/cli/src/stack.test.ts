@@ -74,6 +74,18 @@ describe.each(["docker", "podman"] as const)("the containers in %s", (kind) => {
     ).not.toMatch(/publish-all|--network=host|--privileged/);
   });
 
+  it("only the API gets chat.json, and only if you have one", () => {
+    const files = { ...plan(kind).files, "chat.json": "/keys/chat.json" };
+    const mount =
+      /--mount=type=bind,src=\/keys\/chat\.json,dst=\/etc\/consent-layer\/chat\.json,readonly/;
+    for (const name of ALL) {
+      expect(command(name, plan(kind)).join(" ")).not.toContain("chat.json");
+      const text = command(name, plan(kind, { files })).join(" ");
+      if (name === "api") expect(text).toMatch(mount);
+      else expect(text).not.toContain("chat.json");
+    }
+  });
+
   it("mount one file each, never approver.key, and the owner's URL in the migration only", () => {
     for (const name of ALL) {
       const args = command(name, plan(kind));
@@ -630,6 +642,22 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       absent,
     );
     expect(text).toMatch(/missing in .*: vapid\.key, data\.key\. .*backup/);
+  });
+
+  it("refuse a chat.json that is wrong, or that others can read", async () => {
+    await makeKeys();
+    for (const [mode, text, reason] of [
+      [0o644, "{}", /chat\.json.*chmod 600/],
+      [0o600, '{"telegram":{"token":"s3cr3t"}}', /telegram\.token/],
+    ] as const) {
+      rmSync(join(keys, "chat.json"), { force: true });
+      writeFileSync(join(keys, "chat.json"), text, { mode });
+      const docker = new Fake("docker");
+      expect(await up([], io(), program(ready(docker), absent))).toBe(1);
+      expect(docker.calls.flat()).not.toContain("run");
+      expect(said.join("\n")).toMatch(reason);
+      expect(said.join("\n")).not.toContain("s3cr3t");
+    }
   });
 
   it("refuse a name that another container has, a port in use and equal ports", async () => {

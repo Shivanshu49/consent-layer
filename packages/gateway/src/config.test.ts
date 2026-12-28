@@ -1,17 +1,22 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkProtectedCommand, findProtectedPath } from "@consent-layer/core";
+import {
+  BUNDLED_MANIFESTS,
+  checkProtectedCommand,
+  findProtectedPath,
+} from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   assertNoApproverSecret,
-  loadAllManifests,
+  loadOwnManifests,
   loadConfig,
   protectedPathsFor,
   serverEnv,
+  serverHeaders,
   watchKillSwitch,
 } from "./config.js";
 import { KEY_CLIS, cliFile } from "../../core/test/cli-spellings.js";
@@ -229,28 +234,61 @@ describe("loadConfig: no secret as text in consent.config.json", () => {
     expect(config.secret_warning).not.toContain("ghp_");
   });
 
-  it("says plainly that a remote server cannot take a credential yet", async () => {
+  const remote = async (server: object) =>
+    loadConfig(
+      await configFile({
+        servers: [{ name: "r", url: "https://mcp.example/mcp", ...server }],
+      }),
+      {},
+    );
+
+  it("takes a remote server's token in a header, from a file only", async () => {
+    const headers = {
+      Authorization: { file: "r.token", prefix: "Bearer " },
+      "X-Region": "eu",
+    };
+    expect((await remote({ headers })).servers[0]).toMatchObject({ headers });
+    for (const value of ["Bearer abc123", "ghp_abcdefghijklmnopqrstuvwxyz0123"])
+      await expect(
+        remote({ headers: { Authorization: value } }),
+      ).rejects.toThrow(/a secret at servers\[0\]\.headers\.Authorization/);
     await expect(
-      loadConfig(
-        await configFile({
-          servers: [
-            {
-              name: "r",
-              url: "https://mcp.example/mcp",
-              headers: { Authorization: { file: "r.token" } },
-            },
-          ],
-        }),
-      ),
-    ).rejects.toThrow(/not supported for remote servers yet/);
+      remote({ headers: { "X-Region": "ghp_abcdefghijklmnopqrstuvwxyz0123" } }),
+    ).rejects.toThrow(/servers\[0\]\.headers\.X-Region/);
     await expect(
-      loadConfig(
-        await configFile({
-          servers: [{ name: "r", url: "https://mcp.example/mcp?token=abc123" }],
-        }),
-        {},
-      ),
-    ).rejects.toThrow(/A remote \(url\) server cannot take a credential yet/);
+      remote({ url: "https://mcp.example/mcp?token=abc123" }),
+    ).rejects.toThrow(/A remote \(url\) server takes it in a header/);
+    await expect(remote({ env: { T: { file: "r.token" } } })).rejects.toThrow(
+      /takes only "name", "url", "headers" and "timeout_sec"/,
+    );
+  });
+
+  it("sends a token over https only, or to this computer", async () => {
+    const headers = { Authorization: { file: "r.token" } };
+    for (const url of ["http://mcp.example/mcp", "http://127.0.0.1.example/"])
+      await expect(remote({ url, headers })).rejects.toThrow(/only over https/);
+    for (const url of ["http://127.0.0.1:9/mcp", "http://localhost:9/mcp"])
+      expect((await remote({ url, headers })).servers).toHaveLength(1);
+    expect((await remote({ url: "http://mcp.example/mcp" })).servers).toHaveLength(1); // prettier-ignore
+  });
+
+  it.each([
+    [{ Host: "x" }],
+    [{ "Mcp-Session-Id": "x" }],
+    [{ "Content-Type": "x" }],
+    [{ "a b": "x" }],
+    [{ "X-A": "x\r\nY: z" }],
+    [{ Cookie: { file: "r.token", prefix: "a=secret; " } }],
+    [
+      {
+        Authorization: {
+          file: "r.token",
+          prefix: "ghp_abcdefghijklmnopqrstuvwxyz ",
+        },
+      },
+    ],
+  ])("refuses the header %j", async (headers) => {
+    await expect(remote({ headers })).rejects.toThrow(/^Invalid /);
   });
 
   it("refuses a file name that is a path", async () => {
@@ -268,9 +306,10 @@ describe("loadConfig: no secret as text in consent.config.json", () => {
 describe("serverEnv: credential files from the key directory", () => {
   const home = mkdtempSync(join(tmpdir(), "consent-home-"));
   const keys = join(home, ".config", "consent-layer");
-  mkdirSync(keys, { recursive: true });
-  writeFileSync(join(keys, "github.token"), "ghp_secret\n", { mode: 0o600 });
-  writeFileSync(join(keys, "open.token"), "x", { mode: 0o644 });
+  const tools = join(keys, "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, "github.token"), "ghp_secret\n", { mode: 0o600 });
+  writeFileSync(join(tools, "open.token"), "x", { mode: 0o644 });
   const server = (env: Record<string, string | { file: string }>) => ({
     name: "github",
     command: "npx",
@@ -307,16 +346,55 @@ describe("serverEnv: credential files from the key directory", () => {
         }),
       ),
     ).rejects.toThrow(/one of Consent Layer's own keys or credentials/);
-    writeFileSync(join(keys, "moved.key"), "k\n", { mode: 0o600 });
-    symlinkSync(join(keys, "moved.key"), join(keys, "link.token"));
+    writeFileSync(join(tools, "moved.key"), "k\n", { mode: 0o600 });
+    symlinkSync(join(tools, "moved.key"), join(tools, "link.token"));
     for (const file of ["moved.key", "link.token"])
       expect(() =>
         serverEnv(
           server({ T: { file } }),
-          { CONSENT_APPROVER_SECRET_FILE: join(keys, "moved.key") },
+          { CONSENT_APPROVER_SECRET_FILE: join(tools, "moved.key") },
           home,
         ),
       ).toThrow(/one of Consent Layer's own keys or credentials/);
+  });
+
+  it("never hands one a file from beside the keys, and says how to move a token", () => {
+    writeFileSync(join(keys, "backup1"), "a copy of a key", { mode: 0o600 });
+    expect(() => serverEnv(server({ T: { file: "backup1" } }), {}, home)).toThrow(
+      "backup1 has to be in " + tools + " now. Move it: mkdir -p -m 700 ",
+    ); // prettier-ignore
+    const other = mkdtempSync(join(tmpdir(), "consent-home-"));
+    dirs.push(other);
+    const own = join(other, "consent-layer");
+    mkdirSync(own);
+    writeFileSync(join(own, "backup1"), "a copy of a key", { mode: 0o600 });
+    symlinkSync(own, join(own, "tools"));
+    expect(
+      () =>
+      serverEnv(server({ T: { file: "backup1" } }), { XDG_CONFIG_HOME: other }, home), // prettier-ignore
+    ).toThrow(/is a link/);
+  });
+
+  it("reads a header's token the same way, on one line", () => {
+    writeFileSync(join(tools, "two.token"), "a\nb", { mode: 0o600 });
+    const headers = (file: string) =>
+      serverHeaders(
+        {
+          name: "r",
+          url: "https://x.example",
+          headers: { Authorization: { file, prefix: "Bearer " }, "X-A": "b" },
+        },
+        {},
+        home,
+      );
+    expect(headers("github.token")).toEqual({
+      Authorization: "Bearer ghp_secret",
+      "X-A": "b",
+    });
+    expect(() => headers("two.token")).toThrow(
+      'server "r" header Authorization: two.token is not a token on one line',
+    );
+    expect(() => headers("open.token")).toThrow(/run chmod 600/);
   });
 
   it("follows XDG_CONFIG_HOME, like the keys", () => {
@@ -330,47 +408,33 @@ describe("serverEnv: credential files from the key directory", () => {
   });
 });
 
-describe("loadAllManifests", () => {
-  it("loads the bundled filesystem and GitHub manifests", async () => {
-    const manifests = await loadAllManifests();
-    expect(manifests.get("filesystem.read_text_file")?.risk).toBe(0);
-    expect(manifests.get("filesystem.directory_tree")?.risk).toBe(0);
-    expect(manifests.get("filesystem.write_file")?.risk).toBe(2);
-    // Written content is never previewed, logged or audited: only its size and sha256 (core
-    // redactParams); the approval view shows it decrypted from the held params, redacted.
-    for (const action of [
-      "filesystem.write_file",
-      "filesystem.edit_file",
-      "github.create_or_update_file",
-    ])
-      expect(manifests.get(action)?.params_preview ?? []).not.toContain(
-        "content",
-      );
-    expect(manifests.get("filesystem.edit_file")?.params_preview).not.toContain(
-      "edits",
-    );
-    expect(manifests.get("github.merge_pull_request")).toMatchObject({
-      risk: 3,
-      affects: ["data", "access"],
-    });
-    for (const [action, manifest] of manifests) {
-      expect(manifest.external).toBe(action.startsWith("github."));
-      expect(manifest.action).toBe(action);
-    }
-  });
+describe("loadOwnManifests", () => {
+  it("says nothing without a manifests_dir or an alias, and checks each alias", async () => {
+    expect(await loadOwnManifests({ aliases: {} })).toEqual({});
+    const aliases = { "claude_ai_Gmail.send_message": "gmail.send_message" };
+    expect(await loadOwnManifests({ aliases })).toEqual({ aliases });
+    await expect(
+      loadOwnManifests({ aliases: { "a.b": "gmail.no_such_tool" } }),
+    ).rejects.toThrow('no manifest "gmail.no_such_tool"');
 
-  it("lets the user's manifests override a bundled one", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "consent-user-manifests-"));
-    dirs.push(dir);
-    const defaults = await loadAllManifests();
-    const merge = defaults.get("github.merge_pull_request");
-    await writeFile(
-      join(dir, "github.json"),
-      JSON.stringify([{ ...merge, risk: 2 }]),
-    );
-    const manifests = await loadAllManifests(dir);
-    expect(manifests.get("github.merge_pull_request")?.risk).toBe(2);
-    expect(manifests.size).toBe(defaults.size);
+    const manifests_dir = await mkdtemp(join(tmpdir(), "consent-manifests-"));
+    dirs.push(manifests_dir);
+    // An empty folder says: I have none.
+    expect(await loadOwnManifests({ manifests_dir, aliases: {} })).toEqual({
+      manifests: [],
+      aliases: {},
+    });
+    const mine = {
+      ...BUNDLED_MANIFESTS.get("github.merge_pull_request")!,
+      action: "crm.merge",
+    };
+    await writeFile(join(manifests_dir, "crm.json"), JSON.stringify([mine]));
+    expect(
+      await loadOwnManifests({
+        manifests_dir,
+        aliases: { "crm.join": "crm.merge" },
+      }),
+    ).toEqual({ manifests: [mine], aliases: { "crm.join": "crm.merge" } });
   });
 });
 
@@ -393,11 +457,14 @@ describe("watchKillSwitch", () => {
     );
     // Let the poller take its first stat before the file changes.
     await new Promise((r) => setTimeout(r, POLL_MS * 3));
-    const write = (content: unknown) =>
-      writeFile(
-        file,
+    // Renamed into place: the poller must not read a file that is only half written.
+    const write = async (content: unknown) => {
+      await writeFile(
+        `${file}.new`,
         typeof content === "string" ? content : JSON.stringify(content),
       );
+      await rename(`${file}.new`, file);
+    };
     return { file, states, events, rules, stop, write };
   }
   const base = { servers: [{ name: "a", command: "x" }] };
@@ -515,19 +582,43 @@ describe("watchKillSwitch", () => {
   });
 });
 
+describe("my_domains", () => {
+  const base = { servers: [{ name: "a", command: "x" }] };
+  it("takes plain lowercase domains, and is empty by default", async () => {
+    const load = async (over: object) =>
+      (await loadConfig(await configFile({ ...base, ...over }))).my_domains;
+    expect(await load({})).toEqual([]);
+    expect(await load({ my_domains: ["my-company.co.uk"] })).toEqual([
+      "my-company.co.uk",
+    ]);
+  });
+  it.each(["@mycompany.com", "*.mycompany.com", "com", "My.com", "a..com", ""])(
+    "refuses %j",
+    async (domain) => {
+      await expect(
+        loadConfig(await configFile({ ...base, my_domains: [domain] })),
+      ).rejects.toThrow("my_domains");
+    },
+  );
+});
+
 describe("provenance config", () => {
   it("loads taint_calls and defaults to an empty object", async () => {
     const base = { servers: [{ name: "a", command: "x" }] };
     expect((await loadConfig(await configFile(base))).provenance).toEqual({});
     const config = await loadConfig(
-      await configFile({ ...base, provenance: { taint_calls: 3 } }),
+      await configFile({
+        ...base,
+        provenance: { taint_calls: 3, taint_minutes: 30 },
+      }),
     );
-    expect(config.provenance).toEqual({ taint_calls: 3 });
+    expect(config.provenance).toEqual({ taint_calls: 3, taint_minutes: 30 });
   });
 
   it.each([
     ["a negative taint_calls", { taint_calls: -1 }],
     ["a fractional taint_calls", { taint_calls: 1.5 }],
+    ["taint_minutes of 0", { taint_minutes: 0 }],
     ["an unknown field", { taint_cals: 3 }],
   ])("rejects %s", async (_name, provenance) => {
     const file = await configFile({
@@ -570,6 +661,7 @@ describe("approver secret and protected paths", () => {
       "/home/u/Library/Application Support/Claude/claude_desktop_config.json",
       "/home/u/.cursor/mcp.json",
       join(dir, ".cursor/mcp.json"),
+      "/home/u/.config/Claude/claude_desktop_config.json",
       join(import.meta.dirname, "../dist"),
       join(import.meta.dirname, "../../core/dist"),
     ];

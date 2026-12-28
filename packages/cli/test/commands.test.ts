@@ -127,7 +127,16 @@ const replies: Record<string, (body: string) => unknown> = {
   "GET /kill-switch": () => ({ kill_switch: false }),
   "GET /policies/revisions": () => [],
   "GET /gateways": () => [],
+  "GET /tools/reviews?limit=100": () => [],
+  "GET /trust?limit=100": () => [],
   "GET /passkeys": () => [],
+  "GET /actions?limit=200": () => [waiting],
+  "GET /audit?limit=500&after=0": () => ({
+    events: [{ seq: 1 }],
+    next_after: null,
+  }),
+  "GET /policies/revisions?limit=100": () => [],
+  "GET /gateways?limit=100": () => [],
   "GET /audit/verify": () => ({
     valid: true,
     events: 3,
@@ -136,6 +145,7 @@ const replies: Record<string, (body: string) => unknown> = {
     first_broken: null,
     problems: [],
     warnings: [],
+    anchor_problems: [],
   }),
   "GET /policies/effective": () => ({
     confirmed_revision: null,
@@ -180,11 +190,15 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     // A package.json in your home directory must not change how node reads the command.
     writeFileSync(join(home, "package.json"), '{"type":"commonjs"}');
     bodies = [];
-    api = await serve((request, body) => {
-      bodies.push(`${request} ${body}`);
-      const reply = replies[request];
-      return reply && { body: reply(body) };
-    });
+    api = await serve(
+      (request, body) => {
+        bodies.push(`${request} ${body}`);
+        const reply = replies[request];
+        return reply && { body: reply(body) };
+      },
+      0,
+      home,
+    );
     env = { ...cleanEnv(home), CONSENT_API_URL: api.url };
   });
   afterAll(() => api?.close());
@@ -205,6 +219,8 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     ["kill-switch", "GET /kill-switch", "Kill switch: off"],
     ["revisions", "GET /policies/revisions", "No policy revisions."],
     ["gateways", "GET /gateways", "No gateways"],
+    ["tools", "GET /tools/reviews?limit=100", "No tools need your review."],
+    ["trust", "GET /trust?limit=100", "Nothing yet."],
     ["audit", "GET /audit/verify", "Audit log intact: 3 events"],
     ["passkeys list", "GET /passkeys", "No passkeys"],
   ])("%s asks the API and prints its answer", async (args, call, says) => {
@@ -212,6 +228,19 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     expect(calls).toEqual([call]);
     expect(stdout, stderr).toContain(says);
     expect(code).toBe(0);
+  });
+
+  it("exports to a new file, and erases only in a terminal", async () => {
+    const { code, stdout, stderr } = await run(["export", "me.jsonl"]);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain("audit_event: 1");
+    const file = join(home, "me.jsonl");
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
+    rmSync(file);
+    const erase = await run(["erase", "all"]);
+    expect(erase.calls).toEqual([]);
+    expect(erase.stdout).toContain("terminal");
+    expect(erase.code).toBe(1);
   });
 
   it("names itself in what it prints", async () => {

@@ -22,7 +22,7 @@ import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
 import { type Db, authPasskey, stepUps } from "./db.js";
 import { deviceKeyRefused, verifyDeviceSignature } from "./device.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import type { ApiEnv } from "./env.js";
 import { TooManyRequestsError } from "./errors.js";
 import { FAILURES_PER_MIN, FailureTally } from "./failures.js";
@@ -39,6 +39,8 @@ export const LOOSENING_OPS = [
   "confirm_gateway",
   "reject_revision",
   "revoke_gateway",
+  "confirm_tools",
+  "confirm_trust",
 ] as const;
 export type LooseningOp = (typeof LOOSENING_OPS)[number];
 
@@ -75,13 +77,15 @@ const DeviceSignatureSchema = z.strictObject({
 /**
  * How an approver action was authorised, for its audit event: the approver key's Bearer token, a
  * browser session alone (reads and tightening), a session with a paired phone's request proof
- * (deny), or a phone's step-up: its passkey and its device key (loosening). `credential` and
+ * (deny), a phone's step-up: its passkey and its device key (loosening), or your own user in a chat
+ * (docs/chat.md), which can only deny and turn the kill switch on. `credential` and
  * `device` are short references, never the ids themselves.
  */
 export type Via =
   | { via: "token" }
   | { via: "session" }
   | { via: "device"; device: string }
+  | { via: "chat"; chat: "telegram" | "slack" | "discord" }
   | { via: "passkey"; credential: string; channel: "phone"; device: string };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";

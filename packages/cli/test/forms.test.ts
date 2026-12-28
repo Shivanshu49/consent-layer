@@ -35,8 +35,8 @@ const BUNX = join(tools, ".bin/bunx");
 const node = process.execPath;
 
 const COMMANDS = [
-  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "audit",
-  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "delete-data", "status",
+  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "tools", "trust", "audit", "export", "erase",
+  "enroll", "passkeys", "setup", "doctor", "phone", "hook", "guard", "down", "delete-data", "status",
 ]; // prettier-ignore
 
 let home: string;
@@ -56,7 +56,7 @@ describe.skipIf(process.platform === "win32")("the packed command", () => {
     packed = pack(home);
     // Keys that would work, and an API that answers: only the path makes the command refuse.
     fixed = install(packed, home);
-    api = await serve(() => ({ body: [] }));
+    api = await serve(() => ({ body: [] }), 0, home);
     npm = await registry(packed);
     env = {
       ...cleanEnv(home),

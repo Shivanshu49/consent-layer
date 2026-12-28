@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PROVENANCES, Ulid, canonicalJson } from "@consent-layer/core";
@@ -14,8 +14,26 @@ export const ProposalRecordSchema = z.strictObject({
   id: Ulid,
   server: z.string().min(1).max(200),
   tool: z.string().min(1).max(200),
-  /** sha256 of the canonical params: the claimed params must be exactly these. */
-  params_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  /** HMAC of the canonical params: the claimed ones must be exactly these. */
+  params_hmac: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** Only in records of v0.2 and older: a plain hash, which can be tested against guesses. */
+  params_sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** The tool's definition that the agent saw. Older records have none. */
+  tool_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** trustKeys() of the call. */
+  trust_keys: z
+    .array(z.string().regex(/^[\w-]{43}$/))
+    .max(2)
+    .optional(),
   provenance: z.enum(PROVENANCES),
   provenance_detail: z.string().max(1000).optional(),
   status: z.enum(["staged", "pending_approval"]),
@@ -26,8 +44,20 @@ export const ProposalRecordSchema = z.strictObject({
 });
 export type ProposalRecord = z.infer<typeof ProposalRecordSchema>;
 
-export const hashParams = (params: Record<string, unknown>) =>
-  createHash("sha256").update(canonicalJson(params)).digest("hex");
+/** `derivedKey(service secret, PROPOSALS_KEY)`. */
+export const PROPOSALS_KEY = "proposals/v1";
+export const hashParams = (params: Record<string, unknown>, key: Buffer) =>
+  createHmac("sha256", key).update(canonicalJson(params)).digest("hex");
+
+export const sameParams = (
+  record: ProposalRecord,
+  params: Record<string, unknown>,
+  key: Buffer,
+): boolean =>
+  record.params_hmac !== undefined
+    ? record.params_hmac === hashParams(params, key)
+    : record.params_sha256 ===
+      createHash("sha256").update(canonicalJson(params)).digest("hex");
 
 export interface ProposalStore {
   get(id: string): ProposalRecord | undefined;
@@ -102,7 +132,7 @@ class Store implements ProposalStore {
 
   private async write(): Promise<void> {
     if (!this.file) return;
-    const tmp = `${this.file}.tmp`;
+    const tmp = `${this.file}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify([...this.records.values()]), {
       mode: 0o600,
     });

@@ -16,7 +16,7 @@ import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { GATEWAY, type TestApi, startTestApi } from "../test/harness.js";
 import type { AuthenticationOptions } from "../test/webauthn.js";
 import { CONTROLLERS } from "./app.module.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { ROUTE_METADATA, type StepUpSpec } from "./http.js";
 import { LOOSENING_OPS, type LooseningOp } from "./step-up.js";
 
@@ -116,6 +116,19 @@ describe("a desktop session cannot approve or loosen on any path", () => {
       "insert into gateways (id, first_seen_at, last_seen_at) values ($1, now(), now())",
       [gateway],
     );
+    const tools = (description: string) => ({
+      gateway_id: GATEWAY,
+      server: "mail",
+      tools: [{ name: "read", description }],
+    });
+    await t.call("POST", "/tools/definitions", tools("A."));
+    const { review } = (await t.call("POST", "/tools/definitions", tools("B.")))
+      .body as { review: string };
+    const trust = ulid();
+    await t.sql.query(
+      "insert into trust (id, key, subject, approvals, approved_at, offer_until) values ($1, 'k', '{}', '[]', now(), now() + interval '9 days')",
+      [trust],
+    );
     await t.sql.query("update settings set kill_switch = true");
     // Each op: the route the controller declares, the concrete request, what step-up names.
     const requests: Record<
@@ -164,6 +177,19 @@ describe("a desktop session cannot approve or loosen on any path", () => {
         path: `/gateways/${GATEWAY}/revoke`,
         body: {},
         target: GATEWAY,
+      },
+      confirm_tools: {
+        route: "POST /tools/reviews/:id/confirm",
+        path: `/tools/reviews/${review}/confirm`,
+        body: {},
+        target: review,
+      },
+      confirm_trust: {
+        route: "POST /trust/:id/confirm",
+        path: `/trust/${trust}/confirm`,
+        body: { content_hash: "0".repeat(64) },
+        target: trust,
+        hash: "0".repeat(64),
       },
     };
     const routes = stepUpRoutes();
@@ -218,6 +244,11 @@ describe("a desktop session cannot approve or loosen on any path", () => {
     const after = (await t.user("GET", `/policies/revisions/${revision.id}`))
       .body as { status: string };
     expect(after.status).toBe("pending");
+    expect((await t.user("GET", `/tools/reviews/${review}`)).status).toBe(200);
+    const { rows: confirmed } = await t.sql.query(
+      "select 1 from trust where confirmed_at is not null",
+    );
+    expect(confirmed).toEqual([]);
     const { rows: gateways } = await t.sql.query<{
       id: string;
       confirmed: boolean;

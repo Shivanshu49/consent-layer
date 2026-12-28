@@ -66,6 +66,40 @@ describe("HTTP boundary", () => {
     expect((await t.call("GET", "/kill-switch")).status).toBe(200);
   });
 
+  it("stores what an agent sends with a NUL, and refuses the rest with 400", async () => {
+    await t.rules({
+      policies: [],
+      limits: [{ id: "few", action: "gmail.send", max: 9, per: "day" }],
+    });
+    // The preview is cut in the middle of the last one.
+    const to = `a\0@example.com ${"\u{1F600}".repeat(150)}`;
+    const held = await t.proposeRaw({
+      params: { to, ["\0"]: "\0" },
+      provenance_detail: "from \0",
+    });
+    expect(held.status).toBe("pending_approval");
+    // You approve exactly what will run.
+    expect((await t.service.params(held.id)).params).toMatchObject({ to });
+    // Not 503: the gateway would send that again and again.
+    const report = await t.call("POST", `/actions/${held.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "failed",
+      error: "no \0",
+    });
+    expect(report.status).toBeGreaterThanOrEqual(400);
+    expect(report.status).toBeLessThan(500);
+    const agent = await t.call("POST", "/actions", {
+      ...proposal(),
+      agent: "a\0",
+    });
+    expect(agent.status).toBe(400);
+    const text = JSON.stringify(proposal({ params: { bad: "HERE" } }));
+    for (const bad of ['"\\ud83d"', "[".repeat(50_000) + "]".repeat(50_000)])
+      expect(
+        (await t.call("POST", "/actions", text.replace('"HERE"', bad))).status,
+      ).toBe(400);
+  });
+
   it("rejects invalid input with 400, without echoing the body", async () => {
     const bad = await t.call("POST", "/actions", {
       id: "nope",
@@ -128,6 +162,35 @@ describe("a held tool call from a hook", () => {
       ]),
     );
     expect((await t.propose({ hook_key: key })).id).not.toBe(id);
+  });
+
+  it("tells a program that waits how its own action stands, and never asks you again", async () => {
+    const { id } = await t.propose({ hook_key: key });
+    const ask = (over = {}) =>
+      t.proposeRaw({ hook_key: key, waiting_for: id, ...over });
+    expect(await ask()).toMatchObject({ id, status: "pending_approval" });
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
+    for (let i = 0; i < 2; i++)
+      expect(await ask()).toMatchObject({
+        ...{ id, status: "denied", duplicate: true },
+      });
+    const refused = async (over: object) =>
+      expect(
+        await t.call("POST", "/actions", proposal({ hook_key: key, ...over })),
+      ).toMatchObject({ status: 404 });
+    await refused({ waiting_for: id, gateway_id: OTHER_GATEWAY });
+    await refused({ waiting_for: id, tool: "delete" });
+    await refused({ waiting_for: "01ARZ3NDEKTSV4RRFFQ69G5FAV" });
+    // One that still waits, or that runs, answers only for the very same call.
+    const waits = await t.propose({ hook_key: key });
+    const runs = await t.proposeRaw({ ...READ_CALL, hook_key: key });
+    expect(runs.status).toBe("executing");
+    await refused({ waiting_for: waits.id, hook_key: "b".repeat(64) });
+    await refused({ waiting_for: waits.id, hook_key: undefined });
+    await refused({ waiting_for: waits.id, params: { to: "other@b.example" } });
+    await refused({ ...READ_CALL, waiting_for: runs.id });
+    // An answer to a waiting program is not a permission.
+    expect((await claim(id)).body).toMatchObject({ actions: [] });
   });
 
   it("preserves the undo window and invalidates a due retry when the kill switch turns on", async () => {
@@ -422,6 +485,81 @@ describe("proposals", () => {
     expect(t.timers.calls).toEqual([
       { name: "expire", id: res.id, at: new Date(res.expires_at ?? "") },
     ]);
+  });
+
+  it("sums the call up in one line, and says who is new until something to them ran", async () => {
+    const my_domains = ["mycompany.com"];
+    const to = (address: string, more = {}) =>
+      t.propose({
+        manifest: { ...proposal().manifest, action: "mail.send_email" },
+        params: { to: address, n: Math.random() },
+        my_domains,
+        ...more,
+      });
+    const summary = async (id: string) =>
+      ((await t.get(id)) as { summary?: string | null }).summary;
+    const NEW =
+      "Send email to 1 address outside your domain, for the first time";
+    const address = `new-${ulid().toLowerCase()}@evil.com`;
+
+    const first = await to(address);
+    expect(await summary(first.id)).toBe(NEW);
+    // The agent never learns what you are told.
+    expect(JSON.stringify(first)).not.toContain("outside");
+    // Asking again, or a call that you denied, does not make the address known.
+    await t.user("POST", `/actions/${first.id}/deny`);
+    expect(await summary((await to(address)).id)).toBe(NEW);
+    // Nor does a call that ran without asking you.
+    const { manifest: calm, tool } = READ_CALL;
+    const read = await to(address, { manifest: calm, tool });
+    expect(read.decision).toBe("ALLOW");
+    await t.call("POST", `/actions/${read.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    const third = await to(address);
+    expect(await summary(third.id)).toBe(NEW);
+
+    const done = async (id: string) => {
+      await t.approve(id);
+      await t.claimAll();
+      const reply = await t.call("POST", `/actions/${id}/result`, {
+        gateway_id: GATEWAY,
+        status: "done",
+      });
+      expect(reply.status).toBe(200);
+      return reply.body;
+    };
+    // Nor does a call that cannot reach the address: a saved draft, a tool that sends nothing.
+    await done(
+      (await to(address, { params: { to: address, draftId: "d" } })).id,
+    );
+    const manifest = { ...proposal().manifest, external: false };
+    const manifests = [manifest];
+    await done((await to(address, { manifest, manifests })).id);
+    expect(await summary((await to(address)).id)).toBe(NEW);
+
+    // The gateway's own replies say nothing about it either.
+    expect(await done(third.id)).not.toHaveProperty("summary");
+    expect(await summary((await to(address.toUpperCase())).id)).toBe(
+      "Send email to 1 address outside your domain",
+    );
+    // What "for the first time" reads is a keyed hash.
+    const row = (await t.row(third.id)) as unknown as { recipients: string[] };
+    expect(row.recipients).toHaveLength(1);
+    expect(JSON.stringify(row.recipients)).not.toContain("evil");
+    expect(await summary((await t.propose(READ_CALL)).id)).toBeNull();
+  });
+
+  it("only counts the recipients of a call to more than 100", async () => {
+    const res = await t.propose({
+      manifest: { ...proposal().manifest, action: "mail.send_email" },
+      params: { to: Array.from({ length: 101 }, (_, i) => `u${i}@evil.com`) },
+    });
+    expect(await t.get(res.id)).toMatchObject({
+      summary: "Send email to 101 addresses",
+    });
+    expect(await t.row(res.id)).toMatchObject({ recipients: null });
   });
 
   it("holds a call the gateway's own rules could not read (hold_for_review): ALLOW and DELAY become ASK, DENY stands", async () => {
@@ -965,12 +1103,20 @@ describe("API restart recovery and graceful close", () => {
     );
     try {
       await next.app.listen(0, "127.0.0.1");
-      const call = approverClient(await next.app.getUrl(), t.approverSecret);
+      const call = approverClient(
+        await next.app.getUrl(),
+        t.approverSecret,
+        t.env.serviceSecret,
+      );
       await call("POST", `/actions/${id}/approve`, {
         content_hash: heldParamsHash(proposal().params),
       });
       expect((await t.get(id)).status).not.toBe("pending_approval");
-      const forged = approverClient(await next.app.getUrl(), randomBytes(32));
+      const forged = approverClient(
+        await next.app.getUrl(),
+        randomBytes(32),
+        t.env.serviceSecret,
+      );
       await expect(forged("GET", "/actions")).rejects.toThrow("(401)");
       expect(readdirSync(dir)).not.toContain("approver.key");
     } finally {

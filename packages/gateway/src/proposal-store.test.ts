@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { canonicalJson } from "@consent-layer/core";
 import {
   type ProposalRecord,
   hashParams,
+  sameParams,
   loadGatewayId,
   memoryProposalStore,
   openProposalStore,
@@ -22,6 +25,7 @@ async function tempDir() {
   return dir;
 }
 
+const key = Buffer.alloc(32, 1);
 const record = (
   n: number,
   over: Partial<ProposalRecord> = {},
@@ -29,7 +33,7 @@ const record = (
   id: `01JABCDEFGHJKMNPQRSTVWX${String(n).padStart(3, "0")}`,
   server: "mail",
   tool: "send_email",
-  params_sha256: hashParams({ to: `r${n}@x.com` }),
+  params_hmac: hashParams({ to: `r${n}@x.com` }, key),
   provenance: "agent",
   status: "pending_approval",
   proposed_at: 1000,
@@ -100,8 +104,30 @@ describe("proposal store", () => {
   });
 
   it("hashes params canonically (key order does not matter)", () => {
-    expect(hashParams({ a: 1, b: 2 })).toBe(hashParams({ b: 2, a: 1 }));
-    expect(hashParams({ a: 1 })).not.toBe(hashParams({ a: 2 }));
+    expect(hashParams({ a: 1, b: 2 }, key)).toBe(
+      hashParams({ b: 2, a: 1 }, key),
+    );
+    expect(hashParams({ a: 1 }, key)).not.toBe(hashParams({ a: 2 }, key));
+  });
+
+  it("knows the params again, also in a record of an older version, and only with its key", () => {
+    const params = { to: "r1@x.com" };
+    const other = Buffer.alloc(32, 2);
+    const plain = createHash("sha256")
+      .update(canonicalJson(params))
+      .digest("hex");
+    expect(record(1).params_hmac).not.toBe(plain);
+    expect(sameParams(record(1), params, key)).toBe(true);
+    expect(sameParams(record(1), params, other)).toBe(false);
+    expect(sameParams(record(1), { to: "r2@x.com" }, key)).toBe(false);
+    const older = { ...record(1), params_hmac: undefined };
+    expect(sameParams({ ...older, params_sha256: plain }, params, key)).toBe(
+      true,
+    );
+    expect(
+      sameParams({ ...older, params_sha256: plain }, { to: "x" }, key),
+    ).toBe(false);
+    expect(sameParams(older, params, key)).toBe(false);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   setup,
 } from "@consent-layer/api/cli";
 import { consentCommand, forTerminal } from "@consent-layer/core";
+import { guardCommand } from "@consent-layer/gateway";
 import { runHook } from "./hook.js";
 import { runInstaller, type Terminal } from "./install.js";
 import { isInstalled } from "./installed.js";
@@ -27,7 +28,11 @@ const INSTALLED_ONLY = new Map<string, Command>([
     "kill-switch",
     "revisions",
     "gateways",
+    "tools",
+    "trust",
     "audit",
+    "export",
+    "erase",
   ].map((name): [string, Command] => [
     name,
     (args) => approver([name, ...args]),
@@ -38,6 +43,8 @@ const INSTALLED_ONLY = new Map<string, Command>([
   ["doctor", doctor],
   ["phone", phone],
   ["hook", runHook],
+  // For the SDKs, not for people: JSON in, JSON out.
+  ["guard", guardCommand],
   ["down", (args, io, stack) => down(args, io, { stack, installed: true })],
   [
     "delete-data",
@@ -60,6 +67,8 @@ async function rotateOrSetup(args: string[], io: Terminal, stack?: Stack) {
     );
   return undefined;
 }
+/** Every command, for the test that compares the docs with it. */
+export const COMMANDS = ["up", "init", "uninstall", ...INSTALLED_ONLY.keys()];
 /** These must work with a settings.json that is not valid: they stop, restore or report. */
 const WITHOUT_SETTINGS = ["down", "uninstall", "doctor"];
 

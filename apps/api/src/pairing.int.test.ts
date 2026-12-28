@@ -11,7 +11,8 @@ import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
 import { approverClient } from "./approver-client.js";
 import { confirmPairing, enroll, sendPairingCode } from "./enroll.js";
-import { ENROLLMENT_REFUSED, ref } from "./enrollments.js";
+import { ENROLLMENT_REFUSED } from "./enrollments.js";
+import { ref } from "./ref.js";
 
 let t: TestApi;
 let mark = 0;
@@ -37,7 +38,12 @@ const newDevice = () => {
 const codeFor = (token: string, fingerprint: string) =>
   pairingCode(sha(pairingInput({ token, fingerprint })));
 const issue = (phone = true) =>
-  enroll({ apiUrl: t.base, approverSecret: t.approverSecret, phone });
+  enroll({
+    apiUrl: t.base,
+    approverSecret: t.approverSecret,
+    serviceSecret: t.env.serviceSecret,
+    phone,
+  });
 const activate = (id: string, pairing_code?: string) =>
   t.user(
     "POST",
@@ -284,7 +290,7 @@ describe("pairing a phone", () => {
   ])("the terminal accepts the code typed %s", async (_, typed) => {
     const { id, right } = await registered();
     const printed: string[] = [];
-    const call = approverClient(t.base, t.approverSecret);
+    const call = approverClient(t.base, t.approverSecret, t.env.serviceSecret);
     const outcome = await confirmPairing({
       ask: () => Promise.resolve(typed(right)),
       print: (line) => printed.push(line),

@@ -29,13 +29,16 @@ import type { AuditEntry, AuditLog } from "./audit.js";
 import {
   type Db,
   authPasskey,
+  authPassword,
   authSession,
   enrollmentCodes,
   pushSubscriptions,
 } from "./db.js";
 import { parseDevicePublicKey } from "./device.js";
 import { ConflictError, NotFoundError } from "./errors.js";
+import { ref } from "./ref.js";
 import { providerName } from "./passkey-providers.js";
+import { PASSWORD_ID } from "./password.js";
 import type { Via } from "./step-up.js";
 
 /** How long an enrolment link works. */
@@ -136,6 +139,22 @@ function describePasskey(p: PasskeyRow, enrolment?: EnrollmentRow) {
 }
 export type PasskeyView = ReturnType<typeof describePasskey>;
 
+/** The password's line in the list of passkeys. */
+const describePassword = (createdAt: Date): PasskeyView => ({
+  id: PASSWORD_ID,
+  credential: PASSWORD_ID,
+  name: null,
+  aaguid: null,
+  provider: "password and code",
+  device_type: "password",
+  backed_up: false,
+  transports: [],
+  created_at: createdAt.toISOString(),
+  activated_at: createdAt.toISOString(),
+  channel: "desktop",
+  device_key: null,
+});
+
 /** What `pnpm consent:enroll` sees while it waits. */
 export type EnrollmentStatus =
   | { status: "waiting"; expires_at: string }
@@ -149,9 +168,6 @@ const uniqueViolation = (err: unknown): boolean =>
   err !== null &&
   ((err as { code?: unknown }).code === "23505" ||
     uniqueViolation((err as { cause?: unknown }).cause));
-
-/** A short, stable reference for the audit log (a passkey, a session): never the id itself. */
-export const ref = (id: string) => hashOf(id).slice(0, 16);
 
 /**
  * One-time enrolment codes. Only the approver key's holder can get one (POST /enrollments takes an
@@ -571,9 +587,13 @@ export class Enrollments {
         eq(enrollmentCodes.credentialId, authPasskey.credentialID),
       )
       .orderBy(desc(authPasskey.createdAt));
-    return rows.map(({ passkey, enrolment }) =>
-      describePasskey(passkey, enrolment ?? undefined),
-    );
+    const [password] = await this.db.select().from(authPassword);
+    return [
+      ...rows.map(({ passkey, enrolment }) =>
+        describePasskey(passkey, enrolment ?? undefined),
+      ),
+      ...(password ? [describePassword(password.createdAt)] : []),
+    ];
   }
 
   /**
@@ -585,6 +605,24 @@ export class Enrollments {
     via?: Via,
   ): Promise<{ passkey: PasskeyView; sessions: number }> {
     return this.db.transaction(async (tx) => {
+      if (passkeyId === PASSWORD_ID) {
+        const [password] = await tx.delete(authPassword).returning();
+        if (!password) throw new NotFoundError("No password");
+        const ended = await tx
+          .delete(authSession)
+          .returning({ id: authSession.id });
+        await this.audit.append(tx, [
+          {
+            event_type: "auth.password.removed",
+            actor: "user",
+            payload: { reason: "user", sessions: ended.length, ...via },
+          },
+        ]);
+        return {
+          passkey: describePassword(password.createdAt),
+          sessions: ended.length,
+        };
+      }
       // Before the passkey, so each is audited (the foreign key would delete them unrecorded).
       const subscriptions = await tx
         .delete(pushSubscriptions)
@@ -757,9 +795,31 @@ export class Enrollments {
     };
   }
 
+  /**
+   * Ends a new session if its passkey was removed since the signature was checked. The removal
+   * locks the passkey before it ends the sessions, so either this waits for it, or it finds this
+   * session.
+   */
+  async stillOpens(credentialId: string, sessionId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [found] = await tx
+        .select({ id: authPasskey.id })
+        .from(authPasskey)
+        .where(eq(authPasskey.credentialID, credentialId))
+        .for("share");
+      if (found) return true;
+      await tx.delete(authSession).where(eq(authSession.id, sessionId));
+      return false;
+    });
+  }
+
   /** Recovery: removes every passkey and session and voids unused codes. */
   async reset(via?: Via): Promise<{ sessions: number; passkeys: number }> {
     return this.db.transaction(async (tx) => {
+      // First: a sign-in with one of them that is not done waits for these locks
+      // (Passwords.stillOpens, stillOpens).
+      await tx.delete(authPassword);
+      await tx.select({ id: authPasskey.id }).from(authPasskey).for("update");
       const sessions = await tx
         .delete(authSession)
         .returning({ id: authSession.id });

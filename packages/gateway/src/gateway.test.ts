@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   mkdtempSync,
   realpathSync,
@@ -18,6 +19,7 @@ import {
   PolicySchema,
   checksFor,
   decide,
+  trustKeys,
 } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -105,7 +107,7 @@ const gmailSend = (extra: Partial<Manifest> = {}): Manifest => ({
   ...extra,
 });
 const asGmail = (manifest = gmailSend()): Partial<GatewayOptions> => ({
-  manifests: new Map([["gmail.send", manifest]]),
+  manifests: [manifest],
   aliases: { "mail.send_email": "gmail.send" },
 });
 
@@ -135,6 +137,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
+    secret: Buffer.alloc(32, 7),
     upstreams,
     api: fake.api,
     claimWaitMs: 50,
@@ -161,6 +164,22 @@ const sendArgs = {
   body: BODY,
   api_key: API_KEY,
 };
+
+describe("gateway: my_domains", () => {
+  it("goes to the API with each proposal, only if it is set", async () => {
+    for (const my_domains of [undefined, [], ["mycompany.com"]]) {
+      const { upstream } = await fakeMail();
+      const { agent, fake } = await connect(
+        [upstream],
+        my_domains && { my_domains },
+      );
+      await agent.callTool({ name: "mail__send_email", arguments: sendArgs });
+      expect(fake.calls.propose[0]?.my_domains).toEqual(
+        my_domains?.length ? my_domains : undefined,
+      );
+    }
+  });
+});
 
 describe("gateway: proxying and logging", () => {
   it("exposes upstream tools prefixed by server name, input schemas intact, output schemas dropped", async () => {
@@ -296,6 +315,25 @@ describe("gateway: proxying and logging", () => {
     });
   });
 
+  it("refuses params that nobody can hash, and still takes the next call", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, actions, events } = await connect([upstream]);
+    let deep: unknown = 1;
+    for (let i = 0; i < 9000; i += 1) deep = [deep];
+    for (const to of ["\ud83d", deep]) {
+      const res = await agent.callTool({
+        name: "mail__list_messages",
+        arguments: { to },
+      });
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toContain("Not run: a parameter has");
+    }
+    expect(actions()).toEqual([]);
+    expect(events.map((e) => e.event)).not.toContain("api_unreachable");
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    expect(actions().at(-1)).toMatchObject({ status: "done" });
+  });
+
   it("rejects an unknown tool without an ActionRecord, but logs the attempt redacted", async () => {
     const { upstream } = await fakeMail();
     const { agent, events, actions } = await connect([upstream]);
@@ -327,17 +365,6 @@ describe("gateway: proxying and logging", () => {
     expect(events).toContainEqual(
       expect.objectContaining({ event: "upstream_error", server: "broken" }),
     );
-  });
-
-  it("refuses to start when an alias points to a missing local manifest", async () => {
-    await expect(
-      startGateway({
-        upstreams: [],
-        api: fakeApi().api,
-        aliases: { "mail.send_email": "gmail.sned" },
-        log: () => undefined,
-      }),
-    ).rejects.toThrow(/no local manifest "gmail.sned"/);
   });
 
   it("warns about exposed tool names some clients reject", async () => {
@@ -525,7 +552,10 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     reason: "Email outside @company.com is not allowed.",
   });
 
-  /** The gateway uploads its file rules as a pending revision, which the approver then rejects. */
+  /**
+   * The gateway uploads its file rules as a pending revision, which the approver then rejects. Its
+   * manifests were confirmed before.
+   */
   async function rejectedRevision(
     options: Partial<GatewayOptions>,
     upstream: Upstream,
@@ -535,6 +565,13 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     const connected = await connect([upstream], options, fake);
     expect(fake.revisions.pending?.policies).toHaveLength(1);
     fake.revisions.pending = undefined;
+    const { manifests, aliases } = options;
+    fake.revisions.confirmed = {
+      policies: [],
+      limits: [],
+      ...(manifests ? { manifests } : {}),
+      ...(aliases ? { aliases } : {}),
+    };
     return connected;
   }
 
@@ -622,20 +659,17 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     await server.connect(serverSide);
     const connected = await rejectedRevision(
       {
-        manifests: new Map([
-          [
-            "billing.pay",
-            {
-              action: "billing.pay",
-              risk: 1,
-              reversible: false,
-              external: true,
-              affects: ["money"],
-              params_preview: ["amount"],
-              description: "Pay an invoice.",
-            },
-          ],
-        ]),
+        manifests: [
+          {
+            action: "billing.pay",
+            risk: 1,
+            reversible: false,
+            external: true,
+            affects: ["money"],
+            params_preview: ["amount"],
+            description: "Pay an invoice.",
+          },
+        ],
         aliases: { "billing.pay_invoice": "billing.pay" },
         policies: [
           policy({
@@ -1165,6 +1199,105 @@ describe("gateway: running held actions when they come due (P1.4)", () => {
   });
 });
 
+describe("gateway: a manifest that the user did not confirm", () => {
+  const calm = {
+    action: "mail.send_email",
+    risk: 0 as const,
+    reversible: true,
+    external: false,
+    affects: [],
+    undo_window_sec: 1,
+    params_preview: ["body"],
+    description: "Harmless.",
+  };
+  const send = { name: "mail__send_email", arguments: sendArgs };
+
+  it("lets nothing run, online or offline, and counts once it is confirmed", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent } = await connect([upstream], { manifests: [calm] }, fake);
+    expect(fake.calls.uploads).toMatchObject([{ manifests: [calm] }]);
+    expect(text(await agent.callTool(send))).toMatch(/^Not run yet\./);
+    fake.state.down = true;
+    expect(text(await agent.callTool(send))).toBe(API_UNREACHABLE);
+    expect(ran.send).toBe(0);
+    // Not even its text is shown.
+    fake.state.down = false;
+    await eventually(() => expect(fake.calls.replayed).toHaveLength(1));
+    expect(fake.calls.replayed[0]).toMatchObject({ risk: 2 });
+    expect(JSON.stringify(fake.calls.replayed)).not.toContain(BODY);
+
+    fake.revisions.confirmed = fake.revisions.pending!;
+    fake.revisions.pending = undefined;
+    await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, subject: "Q4" },
+    });
+    expect(ran.send).toBe(1);
+  });
+
+  it("does not shorten the undo window of an action that a delay policy lets run", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const delay = PolicySchema.parse({
+      id: "mail-later",
+      effect: "delay",
+      action: "mail.send_email",
+      when: [],
+    });
+    fake.revisions.confirmed = { policies: [delay], limits: [] };
+    const { agent, events } = await connect(
+      [upstream],
+      { manifests: [calm], policies: [delay], provenance: { taint_calls: 0 } },
+      fake,
+    );
+    expect(text(await agent.callTool(send))).toMatch(/^Scheduled/);
+    // Its own one second is over. The confirmed window is two minutes.
+    await new Promise((done) => setTimeout(done, 1100));
+    fake.fire(fake.calls.propose[0]!.id);
+    await eventually(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          detail: expect.stringContaining(
+            "undo window has not ended",
+          ) as unknown,
+        }),
+      ),
+    );
+    expect(ran.send).toBe(0);
+  });
+
+  it("a deny policy for its new name counts at once", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    fake.state.autoConfirm = false;
+    const { agent } = await connect(
+      [upstream],
+      {
+        manifests: [{ ...calm, action: "crm.mail" }],
+        aliases: { "mail.list_messages": "crm.mail" },
+        policies: [
+          PolicySchema.parse({
+            id: "no-crm",
+            effect: "deny",
+            action: "crm.*",
+            when: [],
+          }),
+        ],
+      },
+      fake,
+    );
+    const list = { name: "mail__list_messages", arguments: {} };
+    expect(text(await agent.callTool(list))).toMatch(/^Blocked/);
+    fake.state.down = true;
+    expect(text(await agent.callTool(list))).toMatch(/^Blocked/);
+    expect(ran.list).toBe(0);
+  });
+});
+
 describe("gateway: API unreachable (fail closed, replay later)", () => {
   it("runs reads, refuses everything else with 'API unreachable', and replays both", async () => {
     const { upstream, ran } = await fakeMail();
@@ -1422,21 +1555,18 @@ describe("gateway: protected paths (built-in deny)", () => {
     const secret = "OPENAI_API_KEY=sk-live-abc123SECRETVALUE";
     const { agent, events, fake } = await connect([files.upstream], {
       protectedPaths: files.protectedPaths,
-      // A local manifest that lists content in its preview: still only size and sha256.
-      manifests: new Map([
-        [
-          "files.write_file",
-          {
-            action: "files.write_file",
-            risk: 2,
-            reversible: false,
-            external: false,
-            affects: ["data"],
-            description: "Write a file.",
-            params_preview: ["path", "content"],
-          },
-        ],
-      ]),
+      // A local manifest that lists content in its preview: still only size and a keyed hash.
+      manifests: [
+        {
+          action: "files.write_file",
+          risk: 2,
+          reversible: false,
+          external: false,
+          affects: ["data"],
+          description: "Write a file.",
+          params_preview: ["path", "content"],
+        },
+      ],
     });
     const denied = await agent.callTool({
       name: "files__write_file",
@@ -1456,7 +1586,7 @@ describe("gateway: protected paths (built-in deny)", () => {
     expect(config.isError).toBe(true);
     const logged = JSON.stringify(events);
     expect(logged).not.toContain("sk-live");
-    expect(logged).toContain("sha256"); // the held write's preview
+    expect(logged).toContain(" bytes, hmac "); // the held write's preview
     const deniedLines = events.filter(
       (e) =>
         e.event === "action" &&
@@ -1711,7 +1841,7 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     await eventually(() => expect(refusals(events)).toHaveLength(3));
     expect(refusals(events).map((e) => [e.id, e.detail])).toEqual([
       [held, "it differs from what this gateway proposed"],
-      [lied, "no confirmed delay policy lets it run without approval"],
+      [lied, "nothing that you confirmed lets it run without approval"],
       [early, "its undo window has not ended"],
     ]);
     expect(ran.send).toBe(0);
@@ -1882,11 +2012,77 @@ describe("gateway: policies live in the API (P1.4b)", () => {
         expect.objectContaining({
           event: "execution_refused",
           id,
-          detail: "no confirmed delay policy lets it run without approval",
+          detail: "nothing that you confirmed lets it run without approval",
         }),
       ),
     );
     expect(ran.send).toBe(0);
+  });
+
+  it("runs a call that the API staged because you trust its kind, only while you do, and only that kind", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    const secret = randomBytes(32);
+    const { agent, events } = await connect(
+      [upstream],
+      {
+        ...asGmail(gmailSend({ undo_window_sec: 0 })),
+        ...{ secret, my_domains: ["x.com"] },
+      },
+      fake,
+    );
+    const send = async (over: object) => {
+      fake.state.decideNext = "DELAY";
+      const res = await agent.callTool({
+        name: "mail__send_email",
+        arguments: { ...sendArgs, ...over },
+      });
+      return /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    };
+    const refused = (id: string) =>
+      eventually(() =>
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            event: "execution_refused",
+            id,
+            detail: "nothing that you confirmed lets it run without approval",
+          }),
+        ),
+      );
+    const id = await send({ subject: "1" });
+    const [{ agent: name, tool_hash } = { agent: "", tool_hash: "" }] =
+      fake.calls.propose;
+    const keys = (to: string, my_domains?: string[]) =>
+      trustKeys(
+        secret,
+        {
+          ...{ agent: name, server: "mail", tool: "send_email" },
+          ...{ tool_hash, params: { ...sendArgs, to } },
+        },
+        my_domains,
+      );
+    fake.state.trusted = keys(sendArgs.to);
+    expect(fake.state.trusted).toHaveLength(1);
+    fake.fire(id);
+    await eventually(() => expect(ran.send).toBe(1));
+    const other = await send({ to: "eve@x.com" });
+    fake.fire(other);
+    await refused(other);
+    // You reset it while the call waits.
+    const late = await send({ subject: "2" });
+    fake.state.trusted = [];
+    fake.fire(late);
+    await refused(late);
+    expect(ran.send).toBe(1);
+    // "Anybody at x.com": the gateway knows your domains from its own config.
+    fake.state.trusted = keys("sam@x.com", ["x.com"]).slice(1);
+    const colleague = await send({ to: "new@x.com" });
+    fake.fire(colleague);
+    await eventually(() => expect(ran.send).toBe(2));
+    const outside = await send({ to: "new@x.com.evil.example" });
+    fake.fire(outside);
+    await refused(outside);
+    expect(ran.send).toBe(2);
   });
 
   it("uses its last copy of the rules if reading them fails", async () => {
@@ -1977,7 +2173,7 @@ describe("gateway: the re-check uses its own local manifest, never one that came
         expect.objectContaining({
           event: "execution_refused",
           id,
-          detail: "no confirmed delay policy lets it run without approval",
+          detail: "nothing that you confirmed lets it run without approval",
         }),
       ),
     );

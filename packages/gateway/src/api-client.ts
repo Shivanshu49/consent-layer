@@ -1,4 +1,5 @@
 import {
+  type ApiReply,
   type ClaimRequest,
   type ClaimResponse,
   ClaimResponseSchema,
@@ -6,6 +7,7 @@ import {
   EffectivePoliciesSchema,
   type KillSwitchResponse,
   KillSwitchResponseSchema,
+  KillSwitchStateSchema,
   type OfflineAction,
   type ProposeRequest,
   type ProposeResponse,
@@ -13,8 +15,12 @@ import {
   type ReportRequest,
   type RevisionUpload,
   type RevisionView,
+  type ToolUpload,
+  type ToolUploadResponse,
   type WithdrawReason,
   RevisionViewSchema,
+  ToolUploadResponseSchema,
+  fetchProven,
   signServiceToken,
 } from "@consent-layer/core";
 import type { z } from "zod";
@@ -43,9 +49,13 @@ export interface ConsentApi {
   /** Cancels a held proposal this gateway will not run (gateway scope); default: reply lost. */
   withdraw(id: string, reason?: WithdrawReason): Promise<void>;
   cancelHeld(): Promise<KillSwitchResponse>;
+  /** The API's own switch, now. */
+  killSwitch(): Promise<boolean>;
   replay(gatewayId: string, actions: OfflineAction[]): Promise<void>;
   /** The config file's policies and limits, as a revision for the approver to confirm. */
   uploadRevision(req: RevisionUpload): Promise<RevisionView>;
+  /** Every tool that one server offers now. The answer: which ones wait for the user's review. */
+  uploadTools(req: ToolUpload): Promise<ToolUploadResponse>;
   /** The rules in force (confirmed, tightened by the latest pending revision). */
   effectivePolicies(): Promise<EffectivePolicies>;
   /** True if the API (and its database) answer. Never throws. */
@@ -88,16 +98,14 @@ export function httpConsentApi({
       signal?: AbortSignal;
     } = {},
   ): Promise<T> {
-    let res: Response;
+    let res: ApiReply;
     try {
-      res = await fetch(`${base}${path}`, {
+      res = await fetchProven(secret, `${base}${path}`, {
         method,
-        redirect: "manual",
         headers: {
           authorization: `Bearer ${signServiceToken(secret, "gateway")}`,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        body,
         signal: AbortSignal.any([
           AbortSignal.timeout(timeout),
           ...(signal ? [signal] : []),
@@ -111,7 +119,7 @@ export function httpConsentApi({
         ),
       );
     }
-    const json: unknown = await res.json().catch(() => undefined);
+    const { json } = res;
     if (res.status >= 500)
       throw new ApiUnreachableError(`${method} ${path}: HTTP ${res.status}`);
     if (!res.ok)
@@ -142,6 +150,9 @@ export function httpConsentApi({
       call("POST", `/actions/${id}/withdraw`, {
         ...(reason ? { body: { reason } } : {}),
       }),
+    killSwitch: async () =>
+      (await call("GET", "/kill-switch", { schema: KillSwitchStateSchema }))
+        .kill_switch,
     cancelHeld: () =>
       call("POST", "/actions/cancel-held", {
         schema: KillSwitchResponseSchema,
@@ -155,12 +166,19 @@ export function httpConsentApi({
         body: req,
         schema: RevisionViewSchema,
       }),
+    uploadTools: (req) =>
+      call("POST", "/tools/definitions", {
+        body: req,
+        schema: ToolUploadResponseSchema,
+        // It scans every definition.
+        timeout: 30_000,
+      }),
     effectivePolicies: () =>
       call("GET", "/policies/effective", { schema: EffectivePoliciesSchema }),
     health: async () => {
       try {
-        const res = await fetch(`${base}/health`, {
-          redirect: "manual",
+        const res = await fetchProven(secret, `${base}/health`, {
+          method: "GET",
           signal: AbortSignal.timeout(timeoutMs),
         });
         return res.ok;

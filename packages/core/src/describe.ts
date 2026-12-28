@@ -28,6 +28,8 @@ export interface ActionShown {
   reason: string;
   status: string;
   status_reason: string | null;
+  /** One line of counts and flags that the API made from the params (core summarize). */
+  summary?: string | null | undefined;
   params_preview: unknown;
   created_at: string | null;
   execute_at: string | null;
@@ -217,6 +219,7 @@ export function describeHeader(a: ActionShown): string[] {
     status += `, ${a.hook ? "retry after" : "runs"} ${when(a.execute_at)}`;
   if (a.status_reason) status += ` (${safe(a.status_reason)})`;
   return [
+    ...(a.summary ? [row("Summary", safe(a.summary, 300))] : []),
     row(
       "Action",
       `${safe(a.action)} (server "${safe(a.server)}", tool "${safe(a.tool)}")`,

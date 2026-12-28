@@ -1,12 +1,18 @@
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  type AskedRevert,
+  CONFIRMED_TRUST,
+  trustKeys,
+  undoCall,
+  undoHash,
   type ActionStatus,
   type ClaimedAction,
   type Decision,
   IDEMPOTENCY_META_KEY,
   type Limit,
   type Manifest,
+  type OwnManifests,
   type OfflineAction,
   type Policy,
   type ProposeRequest,
@@ -17,20 +23,44 @@ import {
   type Provenance,
   type ReportRequest,
   type ResolvedManifest,
+  type ToolDefinition,
+  CONTENT_KEY,
+  DEFAULT_LEASE_MS,
   DEFAULT_UNDO_WINDOW_SEC,
+  MAX_TOOLS,
+  MAX_TOOLS_BYTES,
+  ToolDefinitionSchema,
   checksFor,
   decide,
+  heldDefinition,
   matchesAction,
   redactParams,
-  resolveManifest,
+  derivedKey,
+  manifestForCall,
+  canonicalJson,
+  storable,
+  manifestOf,
+  settleManifest,
+  toolHash,
+  toolMessage,
 } from "@consent-layer/core";
-import { Client, type Transport } from "@modelcontextprotocol/client";
 import {
+  Client,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  type ProgressCallback,
+  type Transport,
+  ProtocolError as UpstreamAnswer,
+} from "@modelcontextprotocol/client";
+import {
+  type CallToolRequest,
   type CallToolResult,
   CLIENT_INFO_META_KEY,
   ProtocolError,
   ProtocolErrorCode,
   Server,
+  type ServerContext,
   type Tool,
 } from "@modelcontextprotocol/server";
 import { ulid } from "ulid";
@@ -40,10 +70,14 @@ import {
   ApiUnreachableError,
   type ConsentApi,
 } from "./api-client.js";
+import { type CircuitOptions, createCircuits } from "./circuits.js";
 import { type OfflineBuffer, memoryBuffer } from "./offline-buffer.js";
+import { paramsProblem } from "./params.js";
 import {
   type ProposalStore,
   hashParams,
+  PROPOSALS_KEY,
+  sameParams,
   memoryProposalStore,
 } from "./proposal-store.js";
 import {
@@ -51,12 +85,17 @@ import {
   USER_TURN_META_KEY,
   createProvenanceTracker,
 } from "./provenance.js";
+import { type ToolPins, openToolPins } from "./tool-pins.js";
 
 const VERSION = "0.0.0";
 export const TOOL_SEPARATOR = "__";
 /** Shown to the agent for anything but a read while the API is down. */
 export const API_UNREACHABLE =
   "Not run: Consent Layer API unreachable. Only read-only actions run until it is back.";
+/** A read of a tool that is new or changed, while nobody can be asked. */
+export const TOOL_NOT_REVIEWED =
+  "Not run: Consent Layer API unreachable, and the user has not reviewed this tool.";
+export const STOPPING = "Not run: Consent Layer is stopping.";
 /** Offline reads stop rather than run unrecorded. */
 export const OFFLINE_LOG_FULL =
   "Not run: Consent Layer API unreachable, and the offline log is full. Nothing runs until the API is back.";
@@ -80,17 +119,24 @@ export type Log = (event: LogEvent) => void;
 /** JSON lines on stderr: with the stdio transport, stdout is the JSON-RPC channel. */
 export const stderrLog: Log = (event) => {
   process.stderr.write(
-    `${JSON.stringify({ ts: new Date().toISOString(), ...event })}\n`,
+    `${JSON.stringify({ ts: new Date().toISOString(), level: "info", ...event })}\n`,
   );
 };
 
 export interface Upstream {
   /** The name the user gave this server in consent.config.json. */
   name: string;
-  transport: Transport;
+  /** A function makes a new one: then a server that stops is started, or connected to, again. */
+  transport: Transport | (() => Transport);
+  /** How long one call may take. Default: 60 s. */
+  timeoutMs?: number;
+  /** The tokens that it gets. If it sends one back, neither the agent nor a log gets it. */
+  secrets?: string[];
 }
 
 export interface GatewayOptions {
+  /** The one it shares with the API. Keys for its records and for content hashes come from it. */
+  secret: Buffer;
   upstreams: Upstream[];
   /** The Consent Layer API: decides, holds and schedules actions. */
   api: ConsentApi;
@@ -98,8 +144,11 @@ export interface GatewayOptions {
   buffer?: OfflineBuffer;
   /** What this gateway proposed and the API holds: only these may run. Default: in memory. */
   proposals?: ProposalStore;
-  manifests?: ReadonlyMap<string, Manifest>;
-  aliases?: Readonly<Record<string, string>>;
+  /** Which tool definitions the user knows, for when the API is down. Default: in memory. */
+  toolPins?: ToolPins;
+  /** The user's own manifests, uploaded with the rules. Absent: this gateway has none to name. */
+  manifests?: OwnManifests["manifests"];
+  aliases?: OwnManifests["aliases"];
   kill_switch?: boolean;
   /**
    * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
@@ -109,6 +158,8 @@ export interface GatewayOptions {
   policies?: readonly Policy[];
   limits?: readonly Limit[];
   provenance?: ProvenanceOptions;
+  /** For the API's summary line only. */
+  my_domains?: readonly string[];
   log?: Log;
   /** Identifies this process to the API. Default: a fresh ULID. */
   gatewayId?: string;
@@ -116,6 +167,12 @@ export interface GatewayOptions {
   claimWaitMs?: number;
   /** Health check backoff while the API is unreachable. */
   backoff?: { initialMs: number; maxMs: number };
+  /** The same for a tool server that stopped. */
+  reconnect?: { initialMs: number; maxMs: number };
+  /** When a tool that does not answer gets no more calls for a while. */
+  circuit?: CircuitOptions;
+  /** How long `close` waits for the calls that run. */
+  drainMs?: number;
   /**
    * Built-in deny for path params (`.env*`, `consent.config.json`, these paths). Default: the name
    * rules only, relative to the current directory.
@@ -147,8 +204,23 @@ interface ProxiedTool {
   server: string;
   client: Client;
   tool: Tool;
+  definition: ToolDefinition;
   manifest: Manifest;
   source: ResolvedManifest["source"];
+  /** What the user knows, or not: any change of the definition changes it. */
+  hash: string;
+  /** The user has to review this definition: the agent does not see it, and calls wait. */
+  held: boolean;
+}
+
+interface UpstreamRun {
+  result?: CallToolResult;
+  err?: unknown;
+  status: "done" | "failed";
+  error?: string;
+  /** Nobody knows whether it ran: what the agent is told. */
+  lost?: string;
+  duration_ms: number;
 }
 
 // Some MCP clients and model APIs reject other tool names.
@@ -160,9 +232,45 @@ const CLOCK_SKEW_MS = 2000;
 /** The API holds an action at most this long (ASK expiry up to 7 days). */
 const MAX_HOLD_MS = 7 * 86_400_000;
 const RECORD_MARGIN_MS = 86_400_000;
+const CALL_TIMEOUT_MS = 60_000;
 
-const errorMessage = (err: unknown) =>
-  (err instanceof Error ? err.message : String(err)).slice(0, 300);
+// Text that Postgres cannot store would be refused each time that it is sent.
+const errorText = (err: unknown) =>
+  storable(err instanceof Error ? err.message : String(err));
+
+/** False for params that nobody can hash: you could not approve exactly what will run. */
+const hasOneForm = (params: unknown) => {
+  try {
+    return canonicalJson(params ?? {}) !== "";
+  } catch {
+    return false;
+  }
+};
+
+/** How a remote server that restarted answers. It can also mean that it refuses this one call. */
+const unknownSession = (err: unknown) =>
+  err instanceof SdkHttpError && (err.status === 404 || err.status === 400);
+
+/** Closes the connection, for a new one, if the server does not know it any more. */
+const checkSession = (client: Client) =>
+  client
+    .ping({ timeout: 10_000 })
+    .catch((err: unknown) => (unknownSession(err) ? client.close() : undefined))
+    .catch(() => undefined);
+
+/** The request cannot have reached the server, or the server refused it before it ran anything. */
+const neverRan = (err: unknown) =>
+  (err as Error | null)?.message === "Not connected" ||
+  (err instanceof SdkHttpError &&
+    err.status !== undefined &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== 408) ||
+  /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/.test(
+    String(
+      ((err as Error | null)?.cause as { code?: unknown } | undefined)?.code,
+    ),
+  );
 
 /** Self-reported by the client and unauthenticated: fine for attribution, not for authorization. */
 function agentName(envelope: unknown, legacyClientInfo: unknown): string {
@@ -174,16 +282,9 @@ function agentName(envelope: unknown, legacyClientInfo: unknown): string {
   return parsed.success ? parsed.data.name : "unknown";
 }
 
-async function listAllTools(client: Client): Promise<Tool[]> {
-  const tools: Tool[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await client.listTools(cursor ? { cursor } : undefined);
-    tools.push(...page.tools);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return tools;
-}
+/** Every page (the SDK stops at 64). `refresh`: ask the server again, not the SDK's cache. */
+const listAllTools = async (client: Client): Promise<Tool[]> =>
+  (await client.listTools(undefined, { cacheMode: "refresh" })).tools;
 
 const textResult = (text: string, isError = false): CallToolResult => ({
   content: [{ type: "text", text }],
@@ -216,19 +317,25 @@ const blocked = (reason: string) =>
  */
 export async function startGateway({
   upstreams,
+  secret,
   api,
   buffer = memoryBuffer(),
   proposals = memoryProposalStore(),
-  manifests = new Map(),
-  aliases = {},
+  toolPins,
+  manifests,
+  aliases,
   kill_switch = false,
   policies: initialPolicies = [],
   limits: initialLimits = [],
   provenance = {},
+  my_domains = [],
   log = stderrLog,
   gatewayId = ulid(),
   claimWaitMs = 25_000,
   backoff = { initialMs: 1000, maxMs: 30_000 },
+  reconnect = { initialMs: 1000, maxMs: 60_000 },
+  circuit,
+  drainMs = 10_000,
   protectedPaths = { base_dir: process.cwd(), home_dir: homedir(), paths: [] },
   recheck: {
     firstMs: recheckFirstMs = 1000,
@@ -237,56 +344,218 @@ export async function startGateway({
     checks: recheckChecks = checksFor,
   } = {},
 }: GatewayOptions): Promise<Gateway> {
-  // A typo here would silently drop a local manifest, which may have declared a higher risk.
-  for (const [from, to] of Object.entries(aliases)) {
-    if (!manifests.has(to))
-      throw new Error(`Alias "${from}" -> "${to}": no local manifest "${to}"`);
-  }
-
+  const contentKey = derivedKey(secret, CONTENT_KEY);
+  // Each token as it is, and as JSON writes it.
+  const secrets = upstreams
+    .flatMap((it) => it.secrets ?? [])
+    .flatMap((token) => [token, JSON.stringify(token).slice(1, -1)]);
+  const hide = (text: string) =>
+    secrets.reduce((out, token) => out.replaceAll(token, "[redacted]"), text);
+  /** `value`, from a tool server, without a token of ours, also not as a key or a number. */
+  const scrub = <T>(value: T): T => {
+    const text = secrets.length > 0 ? (JSON.stringify(value) ?? "") : "";
+    if (hide(text) === text) return value;
+    const clean = JSON.stringify(value, (_, it: unknown) => {
+      if (typeof it === "string") return hide(it);
+      if (typeof it === "number")
+        return hide(String(it)) === String(it) ? it : "[redacted]";
+      if (typeof it !== "object" || it === null || Array.isArray(it)) return it;
+      return Object.fromEntries(
+        Object.entries(it).map(([key, inner]) => [hide(key), inner]),
+      );
+    });
+    return JSON.parse(clean) as T;
+  };
+  // The status says why a server refused: its own text is often empty for a wrong key.
+  const errorMessage = (err: unknown) =>
+    hide(
+      err instanceof SdkHttpError && err.status !== undefined
+        ? `HTTP ${err.status}: ${errorText(err)}`
+        : errorText(err),
+    ).slice(0, 300);
+  const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
+  const own: OwnManifests = {
+    ...(manifests ? { manifests } : {}),
+    ...(aliases ? { aliases } : {}),
+  };
+  const pins = toolPins ?? (await openToolPins());
   const tools = new Map<string, ProxiedTool>();
-  const clients: Client[] = [];
-  await Promise.all(
-    upstreams.map(async ({ name, transport }) => {
-      const client = new Client({
-        name: "consent-layer-gateway",
-        version: VERSION,
-      });
+  /** Counts the lists read from each server: an API answer about an older one is ignored. */
+  const lists = new Map<string, number>();
+  /** What counts for a call here, as the API works it out (core settleManifest). */
+  const counted = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    confirmed: OwnManifests = {},
+  ) =>
+    settleManifest(
+      { ...proxied.tool, server: proxied.server },
+      manifestForCall(proxied, params),
+      confirmed,
+      params,
+    );
+  const toolsOf = (server: string) =>
+    [...tools.values()].filter((t) => t.server === server);
+
+  /** Reads a server's tools and replaces the ones it had. */
+  const loadTools = async (name: string, client: Client) => {
+    const listed = scrub(await listAllTools(client));
+    const now = new Map<string, ProxiedTool>();
+    let bytes = 0;
+    let refused = 0;
+    for (const tool of listed) {
+      const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
+      let definition: ToolDefinition;
+      let hash: string;
       try {
-        await client.connect(transport);
-        for (const tool of await listAllTools(client)) {
-          const exposed = `${name}${TOOL_SEPARATOR}${tool.name}`;
-          const key = `${name}.${tool.name}`;
-          const { manifest, source } = resolveManifest(
-            {
-              server: name,
-              name: tool.name,
-              annotations: tool.annotations,
-              _meta: tool._meta,
-            },
-            manifests.get(aliases[key] ?? key),
-          );
-          tools.set(exposed, { server: name, client, tool, manifest, source });
-          if (!PORTABLE_TOOL_NAME.test(exposed)) {
-            log({
-              event: "tool_name_warning",
-              tool: exposed,
-              expected: PORTABLE_TOOL_NAME.source,
-            });
-          }
-        }
-        clients.push(client);
+        definition = ToolDefinitionSchema.parse({
+          ...tool,
+          outputSchema: undefined,
+        });
+        const text = toolMessage(definition);
+        if (now.size >= MAX_TOOLS)
+          throw new Error(`The server has more than ${MAX_TOOLS} tools`);
+        bytes += Buffer.byteLength(text);
+        if (bytes > MAX_TOOLS_BYTES)
+          throw new Error("The server's definitions are too long together");
+        hash = toolHash(definition);
       } catch (err) {
-        // One broken upstream must not take the others down; its tools are simply not offered.
+        // Nobody could review it, so no agent gets it.
+        if (++refused > 20) continue;
+        log({
+          event: "tool_refused",
+          level: "warn",
+          server: name,
+          tool: String(tool.name).slice(0, 200),
+          error: errorMessage(err),
+        });
+        continue;
+      }
+      const { manifest, source } = manifestOf({ ...tool, server: name }, own);
+      now.set(exposed, {
+        server: name,
+        client,
+        tool,
+        definition,
+        manifest,
+        source,
+        hash,
+        held: true,
+      });
+      if (!PORTABLE_TOOL_NAME.test(exposed))
+        log({
+          event: "tool_name_warning",
+          tool: exposed,
+          expected: PORTABLE_TOOL_NAME.source,
+        });
+    }
+    if (refused > 20)
+      log({
+        event: "tool_refused",
+        level: "warn",
+        server: name,
+        more: refused - 20,
+      });
+    // Until the API answers: what it said last, and nothing of a server that it never answered for.
+    const known = pins.get(name) ?? {};
+    for (const t of now.values()) t.held = known[t.tool.name] !== t.hash;
+    for (const [exposed, { server }] of tools)
+      if (server === name) tools.delete(exposed);
+    for (const [exposed, tool] of now) tools.set(exposed, tool);
+    lists.set(name, (lists.get(name) ?? 0) + 1);
+  };
+
+  const closing = new AbortController();
+  /** The servers that answer now. */
+  const connected = new Map<string, Client>();
+  /** Servers whose list changed while the gateway starts; read again once it has. */
+  let onListChanged = (name: string, client: Client) => {
+    early.set(name, client);
+  };
+  const early = new Map<string, Client>();
+  /** After a server is there again: its tools go to the API and to the agent. */
+  let onConnected: (name: string) => void = () => undefined;
+  const connectTo = async ({ name, transport }: Upstream) => {
+    const client: Client = new Client(
+      { name: "consent-layer-gateway", version: VERSION },
+      {
+        listChanged: {
+          tools: {
+            autoRefresh: false,
+            onChanged: () => onListChanged(name, client),
+          },
+        },
+      },
+    );
+    try {
+      await client.connect(
+        typeof transport === "function" ? transport() : transport,
+      );
+      await loadTools(name, client);
+    } catch (err) {
+      await client.close().catch(() => undefined);
+      throw err;
+    }
+    connected.set(name, client);
+    return client;
+  };
+  /** Connects, and again whenever the server stops, each time after a longer wait. */
+  const keepConnected = async (upstream: Upstream) => {
+    const { name, transport } = upstream;
+    let delay = reconnect.initialMs;
+    let since = Date.now();
+    /** Also for the first try: the gateway starts with the servers that are there. */
+    const attempt = async () => {
+      since = Date.now();
+      try {
+        const client = await connectTo(upstream);
+        client.onclose = () => {
+          if (connected.get(name) !== client) return;
+          connected.delete(name);
+          if (closing.signal.aborted) return;
+          log({ event: "upstream_stopped", level: "error", server: name });
+          // One that ran for a while and stopped starts again soon.
+          if (Date.now() - since > reconnect.maxMs) delay = reconnect.initialMs;
+          void again();
+        };
+        return true;
+      } catch (err) {
+        // One broken upstream must not take the others down: its tools are simply not offered.
         log({
           event: "upstream_error",
+          level: "error",
           server: name,
           error: errorMessage(err),
         });
-        await client.close().catch(() => undefined);
+        return false;
       }
-    }),
+    };
+    const again = async () => {
+      if (typeof transport !== "function") return;
+      for (;;) {
+        log({ event: "upstream_retry", server: name, retry_in_ms: delay });
+        await sleep(delay, undefined, { signal: closing.signal }).catch(
+          () => undefined,
+        );
+        if (closing.signal.aborted) return;
+        delay = Math.min(delay * 2, reconnect.maxMs);
+        if (await attempt()) break;
+      }
+      // Closed while it started: nobody else stops it.
+      if (closing.signal.aborted) {
+        await connected.get(name)?.close();
+        return;
+      }
+      log({ event: "upstream_connected", server: name });
+      onConnected(name);
+    };
+    if (!(await attempt())) void again();
+  };
+  await Promise.all(upstreams.map(keepConnected));
+  const circuits = createCircuits(circuit);
+  const timeoutOf = new Map(
+    upstreams.map((u) => [u.name, u.timeoutMs ?? CALL_TIMEOUT_MS]),
   );
-  const servers = [...new Set([...tools.values()].map((t) => t.server))];
   const tracker = createProvenanceTracker(provenance);
 
   // --- connection to the API --------------------------------------------------------------------
@@ -311,6 +580,7 @@ export async function startGateway({
       gateway_id: gatewayId,
       policies: [...policies],
       limits: [...limits],
+      ...own,
     });
     effective = await api.effectivePolicies();
     log({
@@ -327,9 +597,89 @@ export async function startGateway({
         : {}),
     });
   };
+
+  /** The review that waits for each server, as last logged. */
+  const reviews = new Map<string, string | null>();
+  /** Tells the API what a server offers now, and learns which tools wait for the user. */
+  const syncTools = async (name: string) => {
+    const list = lists.get(name);
+    const offered = toolsOf(name);
+    let answer;
+    try {
+      answer = await api.uploadTools({
+        gateway_id: gatewayId,
+        server: name,
+        tools: offered.map((t) => t.definition),
+      });
+    } catch (err) {
+      if (!(err instanceof ApiRejectedError) && !(await api.health()))
+        throw err;
+      // Only this list fails: nothing of it is reviewed, and the other servers go on.
+      if (reviews.get(name) !== "refused")
+        log({
+          event: "tools_refused",
+          level: "error",
+          server: name,
+          error: errorMessage(err),
+        });
+      reviews.set(name, "refused");
+      for (const t of offered)
+        t.held = pins.get(name)?.[t.tool.name] !== t.hash;
+      announce();
+      return;
+    }
+    const held = new Set(answer.held);
+    // Also if the list was read again meanwhile: the API knows these definitions now.
+    const before = pins.get(name) ?? {};
+    await pins
+      .set(
+        name,
+        Object.fromEntries(
+          offered
+            // Of a tool that changed only the name stays known: no hash is empty.
+            .filter(
+              (t) =>
+                !held.has(t.tool.name) || Object.hasOwn(before, t.tool.name),
+            )
+            .map((t) => [t.tool.name, held.has(t.tool.name) ? "" : t.hash]),
+        ),
+      )
+      .catch((err: unknown) =>
+        log({
+          event: "tool_pins_not_saved",
+          level: "error",
+          error: errorMessage(err),
+        }),
+      );
+    // That newer list gets its own answer.
+    if (lists.get(name) !== list) return;
+    if (answer.review && answer.review !== reviews.get(name))
+      log({
+        event: "tools_held",
+        level: "warn",
+        server: name,
+        review: answer.review,
+        tools: held.size,
+        message:
+          "New or changed tools wait for the user's review. Until then the agent does not see what the server says about them, and each call waits for approval.",
+      });
+    reviews.set(name, answer.review);
+    for (const t of offered) t.held = held.has(t.tool.name);
+    announce();
+  };
   /** Proposals sent whose answer is not recorded yet: a claim for one waits for it. */
   const inflight = new Map<string, Promise<unknown>>();
-  const closing = new AbortController();
+  /** What `close` waits for: calls that run, and the reports of how they ended. */
+  const running = new Set<Promise<unknown>>();
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    const settled = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    running.add(settled);
+    void settled.then(() => running.delete(settled));
+    return work;
+  };
   /** Stops the running claim loop's long-poll (kill switch on). */
   let stopClaiming: AbortController | undefined;
   let claiming = false;
@@ -379,11 +729,13 @@ export async function startGateway({
   /** Kill switch first, then the offline backlog, all before anything can be claimed. */
   const syncWithApi = async () => {
     await syncPolicies();
+    await Promise.all([...lists.keys()].map(syncTools));
     if (cancelHeldPending) {
       const res = await api.cancelHeld();
       cancelHeldPending = false;
       log({ event: "held_actions_cancelled", ...res });
     }
+    let batchSize = 100;
     await buffer.drain(async (pending) => {
       const first = pending[0];
       if (!first) return 0;
@@ -391,10 +743,16 @@ export async function startGateway({
         if (first.kind === "action") {
           const batch: OfflineAction[] = [];
           for (const e of pending) {
-            if (e.kind !== "action" || batch.length === 100) break;
+            if (e.kind !== "action" || batch.length === batchSize) break;
             batch.push(e.action);
           }
-          await api.replay(gatewayId, batch);
+          await api.replay(gatewayId, batch).catch((err: unknown) => {
+            if (!(err instanceof ApiRejectedError) || batch.length === 1)
+              throw err;
+            // One by one now: the one that the API refuses must not take the others with it.
+            batchSize = batch.length = 1;
+            return api.replay(gatewayId, batch);
+          });
           return batch.length;
         }
         if (first.kind === "result") await api.report(first.id, first.report);
@@ -420,7 +778,10 @@ export async function startGateway({
         log({ event: "report_refused", id, error: errorMessage(err) });
         return;
       }
-      if (!(await buffer.add({ kind: "result", id, report: req })))
+      // Without the reverse call: params are never written to a disk in clear.
+      const { gateway_id, status, error } = req;
+      const kept = { gateway_id, status, ...(error ? { error } : {}) };
+      if (!(await buffer.add({ kind: "result", id, report: kept })))
         log({
           event: "offline_event_lost",
           level: "error",
@@ -431,36 +792,108 @@ export async function startGateway({
     }
   };
 
+  /**
+   * What the API keeps for the Revert button: the call that reverses one that is done. None if it
+   * cannot run as it is, so that nobody approves a revert that fails.
+   */
+  const undoFor = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    { status, result }: UpstreamRun,
+  ): Pick<ReportRequest, "undo"> => {
+    if (status !== "done" || !result) return {};
+    // Only what the user confirmed, or ours.
+    const { manifest } = manifestOf(
+      { ...proxied.tool, server: proxied.server },
+      effective,
+    );
+    const undo = undoCall(manifest, params, result);
+    const reverse =
+      undo && tools.get(`${proxied.server}${TOOL_SEPARATOR}${undo.tool}`);
+    if (
+      !manifest.undo ||
+      !reverse ||
+      !hasOneForm(undo.params) ||
+      paramsProblem(reverse.tool.inputSchema, undo.params)
+    )
+      return {};
+    return { undo: { ...undo, rule: undoHash(manifest.undo) } };
+  };
+
   // --- running actions ------------------------------------------------------------------------
 
-  /** Runs one call upstream with its idempotency key; returns the result and how it ended. */
+  /**
+   * Runs one call upstream with its idempotency key; returns the result and how it ended. Never
+   * twice: a server may ignore the key, so a call without an answer is the agent's to repeat.
+   */
   const runUpstream = async (
     proxied: ProxiedTool,
     args: Record<string, unknown>,
     idempotencyKey: string,
-    signal?: AbortSignal,
-  ) => {
+    options: { signal?: AbortSignal; onprogress?: ProgressCallback } = {},
+  ): Promise<UpstreamRun> => {
     const started = performance.now();
     const duration = () => Math.round(performance.now() - started);
+    const timeout = timeoutOf.get(proxied.server) ?? CALL_TIMEOUT_MS;
+    const key = `${proxied.server}${TOOL_SEPARATOR}${proxied.tool.name}`;
     try {
-      const result = await proxied.client.callTool(
+      const result = await (
+        connected.get(proxied.server) ?? proxied.client
+      ).callTool(
         {
           name: proxied.tool.name,
           arguments: args,
           _meta: { [IDEMPOTENCY_META_KEY]: idempotencyKey },
         },
-        signal ? { signal } : undefined,
+        { timeout, ...options },
       );
+      circuits.answered(key);
       return {
-        result,
+        result: scrub(result),
         status: result.isError ? ("failed" as const) : ("done" as const),
         duration_ms: duration(),
       };
     } catch (err) {
+      const code = err instanceof SdkError ? err.code : undefined;
+      let unknown: string | undefined;
+      const noAnswer = () => {
+        const pause = circuits.failed(key);
+        if (pause > 0)
+          log({
+            event: "circuit_open",
+            level: "error",
+            server: proxied.server,
+            tool: proxied.tool.name,
+            pause_ms: pause,
+          });
+      };
+      if (options.signal?.aborted) {
+        unknown = "The agent stopped waiting";
+        // Many clients wait as long as we do, and give up first. That is no answer either.
+        if (duration() >= timeout / 2) noAnswer();
+      }
+      // The server said no: it is there.
+      else if (err instanceof UpstreamAnswer) circuits.answered(key);
+      else {
+        if (unknownSession(err)) void checkSession(proxied.client);
+        noAnswer();
+        if (code === SdkErrorCode.RequestTimeout)
+          unknown = `No answer from the tool in ${timeout / 1000} seconds`;
+        else if (code === SdkErrorCode.ConnectionClosed)
+          unknown = "The tool server stopped before it answered";
+        else if (!neverRan(err))
+          unknown = `The tool server gave no answer that we can read (${errorMessage(err).slice(0, 150)})`;
+      }
+      const lost = unknown && `${unknown}. It may have run.`;
+      if (err instanceof Error) {
+        err.message = hide(err.message);
+        if ("data" in err) err.data = scrub(err.data);
+      }
       return {
         err,
+        ...(lost ? { lost } : {}),
         status: "failed" as const,
-        error: errorMessage(err),
+        error: lost ?? errorMessage(err),
         duration_ms: duration(),
       };
     }
@@ -473,6 +906,7 @@ export async function startGateway({
    */
   const recheckLater = (
     claimed: ClaimedAction,
+    claimedAt: number,
     attempt: number,
     why: string,
   ) => {
@@ -493,15 +927,24 @@ export async function startGateway({
     if (last) return;
     setTimeout(() => {
       if (closing.signal.aborted) return;
-      void executeClaimed(claimed, attempt + 1).catch((err: unknown) =>
+      inOrder(claimed, claimedAt, attempt + 1);
+    }, delayMs).unref();
+  };
+
+  /** One after the other for each server, so that a slow one does not hold up the rest. */
+  const queues = new Map<string, Promise<unknown>>();
+  const inOrder = (claimed: ClaimedAction, claimedAt: number, attempt = 0) => {
+    const next = (queues.get(claimed.server) ?? Promise.resolve())
+      .then(() => executeClaimed(claimed, claimedAt, attempt))
+      .catch((err: unknown) =>
         log({
-          event: "recheck_failed",
+          event: "execution_failed",
           level: "error",
           id: claimed.id,
           error: errorMessage(err),
         }),
       );
-    }, delayMs).unref();
+    queues.set(claimed.server, track(next));
   };
 
   /**
@@ -511,7 +954,12 @@ export async function startGateway({
    * a held one through the approver. Anything else was proposed or released by someone holding
    * the gateway's secret, not by this gateway: refused.
    */
-  const executeClaimed = async (claimed: ClaimedAction, attempt = 0) => {
+  let leaseMs = DEFAULT_LEASE_MS;
+  const executeClaimed = async (
+    claimed: ClaimedAction,
+    claimedAt: number,
+    attempt = 0,
+  ) => {
     const key = claimed.idempotency_key;
     const refuse = async (reason: string, detail?: string) => {
       log({
@@ -540,20 +988,33 @@ export async function startGateway({
       });
       return;
     }
+    if (closing.signal.aborted)
+      return refuse("the gateway stopped before its turn");
     if (killSwitch || apiKillSwitch) return refuse("kill switch is on");
+    // The API gives up on it at the end of its lease: never run it after that.
+    const timeout = timeoutOf.get(claimed.server) ?? CALL_TIMEOUT_MS;
+    if (timeout >= leaseMs)
+      return refuse(
+        "EXECUTION_LEASE_SEC of the API must be longer than timeout_sec of the server",
+      );
+    if (Date.now() + timeout > claimedAt + leaseMs)
+      return refuse("it waited too long for its turn");
     await inflight.get(claimed.id);
     const record = proposals.get(claimed.id);
     if (!record) return forged("this gateway did not propose it");
     if (
       record.server !== claimed.server ||
       record.tool !== claimed.tool ||
-      record.params_sha256 !== hashParams(claimed.params)
+      !sameParams(record, claimed.params, proposalsKey)
     )
       return forged("it differs from what this gateway proposed");
     const proxied = tools.get(
       `${claimed.server}${TOOL_SEPARATOR}${claimed.tool}`,
     );
     if (!proxied) return refuse("tool not available on this gateway");
+    // You approved a call of the tool as it was then.
+    if (record.tool_hash && record.tool_hash !== proxied.hash)
+      return refuse("the tool's definition changed while the action waited");
     // The rules now: the API's effective ones (read fresh; the last copy if that fails; none, no
     // run), plus this gateway's own deny policies and protected paths (a path may have become a
     // symlink to .env meanwhile). Delays come only from the effective rules. Limits are the API's.
@@ -566,8 +1027,7 @@ export async function startGateway({
       );
     if (!rules) return forged("the confirmed rules could not be read");
     const proposed = {
-      manifest: proxied.manifest,
-      manifest_source: proxied.source,
+      ...counted(proxied, claimed.params, rules),
       params: claimed.params,
       provenance: record.provenance,
       ...(record.provenance_detail
@@ -579,13 +1039,34 @@ export async function startGateway({
     // they never finish.
     const checks = await recheckChecks(proposed, protectedPaths);
     if (checks.unfinished)
-      return recheckLater(claimed, attempt, checks.unfinished);
+      return recheckLater(claimed, claimedAt, attempt, checks.unfinished);
+    if (!connected.has(claimed.server))
+      return recheckLater(
+        claimed,
+        claimedAt,
+        attempt,
+        "the tool server is not connected",
+      );
+    // Now, and not when we claimed it: others can have run before it for minutes.
+    const stopped = await api.killSwitch().catch(() => undefined);
+    if (stopped === undefined)
+      return recheckLater(
+        claimed,
+        claimedAt,
+        attempt,
+        "the kill switch could not be read",
+      );
+    apiKillSwitch = stopped;
+    if (killSwitch || stopped) return refuse("kill switch is on");
     const local = await decide(proposed, {
       kill_switch: killSwitch,
       protected_paths: protectedPaths,
       policies: [...rules.policies, ...denyOnly(policies)],
       limits: [],
       checks,
+      ...(record.trust_keys?.some((key) => rules.trusted.includes(key))
+        ? { trusted: CONFIRMED_TRUST }
+        : {}),
     });
     if (local.decision === "DENY")
       return forged(`this gateway's rules deny it now: ${local.reason}`);
@@ -595,9 +1076,11 @@ export async function startGateway({
       if (claimed.via !== "undo_window")
         return forged("a staged action handed out as approved");
       if (local.decision !== "DELAY")
-        return forged("no confirmed delay policy lets it run without approval");
+        return forged(
+          "nothing that you confirmed lets it run without approval",
+        );
       const undoMs =
-        (proxied.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+        (proposed.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
         return forged("its undo window has not ended");
     } else if (claimed.via !== "approval") {
@@ -623,9 +1106,181 @@ export async function startGateway({
       gateway_id: gatewayId,
       status: run.status,
       ...(run.error ? { error: run.error } : {}),
+      ...undoFor(proxied, claimed.params, run),
     });
   };
 
+  /**
+   * The user pressed Revert for an action that this gateway ran. It proposes the reverse call like
+   * any other, and never runs it now: the API lets it wait for the user's approval.
+   */
+  const proposeRevert = async (asked: AskedRevert) => {
+    const skip = (reason: string) =>
+      log({
+        event: "revert_not_proposed",
+        level: "error",
+        id: asked.id,
+        server: asked.server,
+        tool: asked.tool,
+        reason,
+      });
+    const proxied = tools.get(`${asked.server}${TOOL_SEPARATOR}${asked.tool}`);
+    if (!proxied) return skip("tool not available on this gateway");
+    const { params } = asked;
+    const proposal: ProposeRequest = {
+      id: ulid(),
+      gateway_id: gatewayId,
+      agent: asked.agent,
+      server: proxied.server,
+      tool: proxied.tool.name,
+      manifest: manifestForCall(proxied, params),
+      manifest_source: proxied.source,
+      params,
+      tool_hash: proxied.hash,
+      // The API knows who pressed Revert.
+      provenance: "unknown",
+      kill_switch: killSwitch,
+      ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
+      protected_paths: protectedPaths,
+      reverts: asked.id,
+    };
+    const proposedAt = Date.now();
+    const done = settling(proposal.id);
+    try {
+      const res = await api.propose(proposal);
+      apiKillSwitch = res.kill_switch;
+      log({
+        event: "action",
+        id: res.id,
+        agent: asked.agent,
+        server: asked.server,
+        tool: asked.tool,
+        reverts: asked.id,
+        status: res.status,
+        decision: res.decision,
+        rule_id: res.rule_id,
+      });
+      // An identical call waits already, with its own record.
+      if (res.duplicate || res.decision === "DENY") return;
+      if (res.status !== "pending_approval") {
+        // Fail closed: a revert only ever runs after an approval.
+        if (res.status === "executing")
+          await report(res.id, {
+            gateway_id: gatewayId,
+            status: "failed",
+            error: "a revert must wait for your approval",
+          });
+        else await api.withdraw(res.id, "not_recorded");
+        return skip(`unexpected status ${res.status}`);
+      }
+      // As for every call: this gateway's own rules can deny what the API lets wait for you.
+      const local = await decide(
+        {
+          manifest: proposal.manifest,
+          manifest_source: proxied.source,
+          params,
+          provenance: "unknown",
+        },
+        {
+          kill_switch: killSwitch,
+          protected_paths: protectedPaths,
+          policies: denyOnly(policies),
+          limits: [],
+        },
+      );
+      if (local.decision === "DENY") {
+        await api.withdraw(res.id, "local_deny");
+        return skip(`this gateway's own rules deny it (${local.rule_id})`);
+      }
+      if (
+        !(await recordHeld(
+          res,
+          res.status,
+          proxied,
+          params,
+          "unknown",
+          undefined,
+          proposedAt,
+          asked.agent,
+        ))
+      )
+        skip("could not record it locally");
+    } catch (err) {
+      skip(errorMessage(err));
+      if (!(err instanceof ApiRejectedError)) {
+        await buffer.add({ kind: "withdraw", id: proposal.id });
+        markDown(err);
+      }
+    } finally {
+      done();
+    }
+  };
+
+  /** Until the returned function is called, a claim of this action waits for its record. */
+  const settling = (id: string) => {
+    let done = () => {};
+    inflight.set(
+      id,
+      new Promise<void>((resolve) => {
+        done = resolve;
+      }),
+    );
+    return () => {
+      inflight.delete(id);
+      done();
+    };
+  };
+
+  /**
+   * Remembers a held action: when it comes due, only what this gateway recorded may run. If it
+   * cannot, it withdraws the action and returns false.
+   */
+  const recordHeld = async (
+    res: ProposeResponse,
+    status: "staged" | "pending_approval",
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+    provenance: ProposeRequest["provenance"],
+    detail: string | undefined,
+    proposedAt: number,
+    agent: string,
+  ): Promise<boolean> => {
+    const { name: tool } = proxied.tool;
+    const trust_keys = trustKeys(
+      secret,
+      {
+        ...{ agent, server: proxied.server, tool },
+        ...{ tool_hash: proxied.hash, params },
+      },
+      my_domains,
+    );
+    const until = Math.max(
+      Date.parse(res.execute_at ?? "") || 0,
+      Date.parse(res.expires_at ?? "") || 0,
+      Date.now() + MAX_HOLD_MS,
+    );
+    const recorded = await proposals
+      .put({
+        id: res.id,
+        server: proxied.server,
+        tool,
+        params_hmac: hashParams(params, proposalsKey),
+        tool_hash: proxied.hash,
+        trust_keys,
+        provenance,
+        ...(detail ? { provenance_detail: detail.slice(0, 1000) } : {}),
+        status,
+        proposed_at: proposedAt,
+        keep_until: until + RECORD_MARGIN_MS,
+      })
+      .catch(() => false);
+    if (recorded) return true;
+    log({ event: "proposal_not_recorded", level: "error", id: res.id });
+    void api.withdraw(res.id, "not_recorded").catch(() => undefined);
+    return false;
+  };
+
+  let toolsAsked = Date.now();
   const claimLoop = async () => {
     const stop = new AbortController();
     stopClaiming = stop;
@@ -634,13 +1289,18 @@ export async function startGateway({
     while (
       online &&
       !killSwitch &&
+      connected.size > 0 &&
       !closing.signal.aborted &&
       !stop.signal.aborted
     ) {
       let res;
       try {
         res = await api.claim(
-          { gateway_id: gatewayId, servers, wait_ms: claimWaitMs },
+          {
+            gateway_id: gatewayId,
+            servers: [...connected.keys()],
+            wait_ms: claimWaitMs,
+          },
           AbortSignal.any([closing.signal, stop.signal]),
         );
       } catch (err) {
@@ -649,7 +1309,24 @@ export async function startGateway({
         return;
       }
       apiKillSwitch = res.kill_switch;
-      for (const action of res.actions) await executeClaimed(action);
+      leaseMs = res.lease_ms ?? DEFAULT_LEASE_MS;
+      for (const action of res.actions) inOrder(action, Date.now());
+      for (const asked of res.reverts ?? []) void track(proposeRevert(asked));
+      // Did the user confirm something? At most once in a poll's time.
+      if (Date.now() - toolsAsked >= claimWaitMs) {
+        toolsAsked = Date.now();
+        const waiting = [...lists.keys()].filter((s) =>
+          toolsOf(s).some((t) => t.held),
+        );
+        // The rules too: what you changed since counts if the API stops.
+        const rules = async () => {
+          effective = await api.effectivePolicies();
+        };
+        await Promise.all([rules(), ...waiting.map(syncTools)]).catch(
+          (err: unknown) =>
+            log({ event: "api_sync_failed", error: errorMessage(err) }),
+        );
+      }
       // The API answers at once while its own kill switch is on: poll gently instead.
       if (res.kill_switch)
         await sleep(Math.min(claimWaitMs, 5000), undefined, {
@@ -660,7 +1337,7 @@ export async function startGateway({
 
   const startClaiming = () => {
     if (claiming || !online || killSwitch || closing.signal.aborted) return;
-    if (servers.length === 0) return;
+    if (connected.size === 0) return;
     claiming = true;
     void claimLoop().finally(() => {
       claiming = false;
@@ -673,22 +1350,99 @@ export async function startGateway({
 
   const server = new Server(
     { name: "consent-layer", version: VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: { listChanged: true } } },
   );
 
   // outputSchema is dropped: a held or denied result carries no structuredContent, which clients
   // would reject for a tool that declares one. Upstream structuredContent still passes through.
-  server.setRequestHandler("tools/list", () => ({
-    tools: [...tools].map(([name, { tool }]) => {
+  const exposedTools = (): Tool[] =>
+    [...tools].flatMap(([name, { server, tool, held }]) => {
+      // No word of the server that you have not reviewed, so not the name of a new tool either.
+      if (held)
+        return Object.hasOwn(pins.get(server) ?? {}, tool.name)
+          ? heldDefinition(name)
+          : [];
       const exposed: Tool = { ...tool, name };
       delete exposed.outputSchema;
       return exposed;
-    }),
-  }));
+    });
+  server.setRequestHandler("tools/list", () => ({ tools: exposedTools() }));
 
-  server.setRequestHandler("tools/call", async (request, ctx) => {
+  /** Tells the client that its list of tools is old, if it is. */
+  let announced = JSON.stringify(exposedTools());
+  function announce() {
+    const now = JSON.stringify(exposedTools());
+    if (now === announced) return;
+    announced = now;
+    // Not connected yet: the client reads the list later anyway.
+    server.sendToolListChanged().catch(() => undefined);
+  }
+
+  const reading = new Map<string, "once" | "again">();
+  /** When each server's list was read again, in the last ten minutes. */
+  const reads = new Map<string, number[]>();
+  /**
+   * A server says that its tools changed. One read at a time, and one more if it says so again,
+   * each time after a longer wait: a server must not keep the gateway and the audit log busy.
+   */
+  onListChanged = (name, client) => {
+    if (closing.signal.aborted) return;
+    if (reading.has(name)) {
+      reading.set(name, "again");
+      return;
+    }
+    reading.set(name, "once");
+    void (async () => {
+      const recent = (reads.get(name) ?? []).filter(
+        (at) => Date.now() - at < 600_000,
+      );
+      reads.set(name, [...recent, Date.now()]);
+      if (recent.length > 0)
+        await sleep(Math.min(60_000, 250 * 2 ** recent.length), undefined, {
+          signal: closing.signal,
+        }).catch(() => undefined);
+      if (closing.signal.aborted) return;
+      reading.set(name, "once");
+      try {
+        await loadTools(name, client);
+        log({
+          event: "tools_changed",
+          server: name,
+          tools: toolsOf(name).length,
+        });
+        announce();
+        if (online) await syncTools(name);
+      } catch (err) {
+        // The old list stays.
+        if (err instanceof ApiUnreachableError) markDown(err);
+        else
+          log({
+            event: "upstream_error",
+            level: "error",
+            server: name,
+            error: errorMessage(err),
+          });
+      }
+      const again = reading.get(name) === "again";
+      reading.delete(name);
+      if (again) onListChanged(name, client);
+    })();
+  };
+  onConnected = (name) => {
+    announce();
+    if (!online) return; // synced when the API is back (syncWithApi)
+    syncTools(name).then(startClaiming, markDown);
+  };
+  for (const [name, client] of early)
+    if (connected.get(name) === client) onListChanged(name, client);
+
+  const callTool = async (
+    request: CallToolRequest,
+    ctx: ServerContext,
+  ): Promise<CallToolResult> => {
     const { name, arguments: args } = request.params;
     const agent = agentName(ctx.mcpReq.envelope, server.getClientVersion());
+    if (closing.signal.aborted) return textResult(STOPPING, true);
     const proxied = tools.get(name);
     if (!proxied) {
       // Not an action (nothing can run), but worth seeing: agents probing for tools.
@@ -705,6 +1459,38 @@ export async function startGateway({
       );
     }
 
+    // Before any decision: nobody should have to approve a call that cannot run now.
+    const pause = circuits.wait(name);
+    if (pause > 0) {
+      log({
+        event: "circuit_refused",
+        agent,
+        server: proxied.server,
+        tool: proxied.tool.name,
+      });
+      return textResult(
+        `Not run: this tool did not answer several times in a row. Try again in ${Math.ceil(pause / 1000)} seconds.`,
+        true,
+      );
+    }
+
+    // Not of a tool that waits for a review: the answer would name its parameters.
+    const misfit = proxied.held
+      ? undefined
+      : paramsProblem(proxied.tool.inputSchema, args ?? {});
+    const problem = !hasOneForm(args)
+      ? "a parameter has half of a character, or is nested too deeply"
+      : misfit && `this call does not fit the tool's input schema. ${misfit}`;
+    if (problem) {
+      log({
+        event: "rejected_params",
+        agent,
+        server: proxied.server,
+        tool: proxied.tool.name,
+      });
+      return textResult(`Not run: ${problem}.`, true);
+    }
+
     // Provenance: is this call influenced by content an earlier tool call returned?
     const session = ctx.sessionId ?? "default";
     const meta = ctx.mcpReq._meta;
@@ -713,7 +1499,8 @@ export async function startGateway({
       typeof rawTurn === "string" ? rawTurn.slice(0, 200) : undefined;
     const origin = tracker.check(session, args ?? {}, turn);
     const params = args ?? {};
-    const { manifest, source } = proxied;
+    const { source } = proxied;
+    const manifest = manifestForCall(proxied, params);
 
     const base = (id: string) => ({
       id,
@@ -739,6 +1526,7 @@ export async function startGateway({
         rule_id: decision.rule_id,
         reason: decision.reason,
         params: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         ...extra,
@@ -758,19 +1546,50 @@ export async function startGateway({
     const runNow = async (
       id: string,
       outcome: ReturnType<typeof logDecision>,
-      after: (status: "done" | "failed", error?: string) => Promise<void>,
+      after: (run: UpstreamRun) => Promise<void>,
     ) => {
-      const run = await runUpstream(proxied, params, id, ctx.mcpReq.signal);
-      if (run.result) {
-        // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
-        tracker.record(session, manifest.action, run.result, turn);
-      }
+      const progressToken = meta?.progressToken;
+      const run = await runUpstream(proxied, params, id, {
+        signal: ctx.mcpReq.signal,
+        // Numbers only: the server's message is text that the agent would read as progress, not as
+        // a result, so nothing would count it as untrusted.
+        ...(progressToken === undefined
+          ? {}
+          : {
+              onprogress: ({ progress, total }) =>
+                void ctx.mcpReq
+                  .notify({
+                    method: "notifications/progress",
+                    params: {
+                      progressToken,
+                      progress,
+                      ...(total === undefined ? {} : { total }),
+                    },
+                  })
+                  .catch(() => undefined),
+            }),
+      });
+      // Whatever the tool returned (an email, a page, an error message) is untrusted from now on.
+      tracker.record(
+        session,
+        manifest.action,
+        run.result ?? {
+          content: [
+            {
+              type: "text",
+              text: run.err instanceof Error ? run.err.message : run.error,
+            },
+          ],
+        },
+        turn,
+      );
       outcome(run.status, {
         duration_ms: run.duration_ms,
         ...(run.error ? { error: run.error } : {}),
       });
-      await after(run.status, run.error);
+      await after(run);
       if (run.result) return run.result;
+      if (run.lost) return textResult(run.lost, true);
       throw run.err;
     };
 
@@ -800,30 +1619,17 @@ export async function startGateway({
             true,
           );
         }
-        // Remember it: when it comes due, only what this gateway recorded may run.
-        const until = Math.max(
-          Date.parse(res.execute_at ?? "") || 0,
-          Date.parse(res.expires_at ?? "") || 0,
-          Date.now() + MAX_HOLD_MS,
+        const recorded = await recordHeld(
+          res,
+          res.status,
+          proxied,
+          params,
+          origin.provenance,
+          origin.detail,
+          proposedAt,
+          agent,
         );
-        const recorded = await proposals
-          .put({
-            id: res.id,
-            server: proxied.server,
-            tool: proxied.tool.name,
-            params_sha256: hashParams(params),
-            provenance: origin.provenance,
-            ...(origin.detail
-              ? { provenance_detail: origin.detail.slice(0, 1000) }
-              : {}),
-            status: res.status,
-            proposed_at: proposedAt,
-            keep_until: until + RECORD_MARGIN_MS,
-          })
-          .catch(() => false);
         if (!recorded) {
-          log({ event: "proposal_not_recorded", level: "error", id: res.id });
-          void api.withdraw(res.id, "not_recorded").catch(() => undefined);
           outcome("failed", { error: "could not record it locally" });
           return textResult(
             "Not run: Consent Layer could not record this action locally, so it was withdrawn.",
@@ -841,12 +1647,15 @@ export async function startGateway({
           true,
         );
       }
-      return runNow(res.id, outcome, (status, error) => {
-        void report(res.id, {
-          gateway_id: gatewayId,
-          status,
-          ...(error ? { error } : {}),
-        });
+      return runNow(res.id, outcome, (run) => {
+        void track(
+          report(res.id, {
+            gateway_id: gatewayId,
+            status: run.status,
+            ...(run.error ? { error: run.error } : {}),
+            ...undoFor(proxied, params, run),
+          }),
+        );
         return Promise.resolve();
       });
     };
@@ -921,10 +1730,11 @@ export async function startGateway({
     /** API unreachable: the file kill switch and deny rules still apply, and only reads run. */
     const decideOffline = async (): Promise<CallToolResult> => {
       const id = ulid();
+      const counts = counted(proxied, params, effective);
+      const { manifest } = counts;
       const local = await decide(
         {
-          manifest,
-          manifest_source: source,
+          ...counts,
           params,
           provenance: origin.provenance,
           ...(origin.detail ? { provenance_detail: origin.detail } : {}),
@@ -939,10 +1749,13 @@ export async function startGateway({
       );
       // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
       const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
-        matchesAction(l.action, manifest.action),
+        [manifest.action, ...(counts.also_named ?? [])].some((name) =>
+          matchesAction(l.action, name),
+        ),
       );
-      const runs =
+      const read =
         local.decision === "ALLOW" && manifest.risk === 0 && !limited;
+      const runs = read && !proxied.held;
       const decision =
         local.decision === "DENY" || runs
           ? local
@@ -957,6 +1770,7 @@ export async function startGateway({
         error?: string,
       ): OfflineAction => ({
         ...base(id),
+        action: manifest.action,
         risk: manifest.risk,
         ...(origin.detail
           ? { provenance_detail: origin.detail.slice(0, 1000) }
@@ -966,6 +1780,7 @@ export async function startGateway({
         reason: decision.reason.slice(0, 2000),
         status,
         params_preview: redactParams(params, manifest, {
+          key: contentKey,
           denied: decision.decision === "DENY",
         }),
         finished_at: new Date().toISOString(),
@@ -981,7 +1796,7 @@ export async function startGateway({
             kind: "action",
           });
         return decision.rule_id === "api_unreachable"
-          ? textResult(API_UNREACHABLE, true)
+          ? textResult(read ? TOOL_NOT_REVIEWED : API_UNREACHABLE, true)
           : blocked(decision.reason);
       }
       // Room for its record first (sized for the longest error): no record, no run.
@@ -1005,7 +1820,7 @@ export async function startGateway({
         return textResult(OFFLINE_LOG_FULL, true);
       }
       try {
-        return await runNow(id, outcome, (status, error) =>
+        return await runNow(id, outcome, ({ status, error }) =>
           room.commit({ kind: "action", action: event(status, error) }),
         );
       } finally {
@@ -1024,11 +1839,13 @@ export async function startGateway({
       manifest,
       manifest_source: source,
       params,
+      tool_hash: proxied.hash,
       provenance: origin.provenance,
       ...(origin.detail
         ? { provenance_detail: origin.detail.slice(0, 1000) }
         : {}),
       kill_switch: killSwitch,
+      ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
       protected_paths: protectedPaths,
       ...(holdsForReview(ownVerdict)
         ? { hold_for_review: ownVerdict.reason.slice(0, 1000) }
@@ -1036,17 +1853,10 @@ export async function startGateway({
     };
     let res: ProposeResponse;
     const proposedAt = Date.now();
-    let settled = () => {};
-    inflight.set(
-      proposal.id,
-      new Promise<void>((done) => {
-        settled = done;
-      }),
-    );
+    const settled = settling(proposal.id);
     try {
       res = await api.propose(proposal);
     } catch (err) {
-      inflight.delete(proposal.id);
       settled();
       if (err instanceof ApiRejectedError) {
         log({
@@ -1079,10 +1889,12 @@ export async function startGateway({
         res.decision === "DENY" ? undefined : await localRefusal(res);
       return await (local ? refuseLocally(res, local) : onDecision(res));
     } finally {
-      inflight.delete(proposal.id);
       settled();
     }
-  });
+  };
+  server.setRequestHandler("tools/call", (request, ctx) =>
+    track(callTool(request, ctx)),
+  );
 
   // The config's rules go to the API and any offline backlog replays before claiming starts.
   try {
@@ -1125,10 +1937,31 @@ export async function startGateway({
     },
     close: async () => {
       closing.abort();
-      await Promise.allSettled([
-        server.close(),
-        ...clients.map((client) => client.close()),
-      ]);
+      const settled = async (ms: number) => {
+        // A call that ends starts its report: wait for that one too.
+        for (const end = performance.now() + ms; running.size > 0;) {
+          const left = end - performance.now();
+          if (left <= 0) return;
+          await Promise.race([
+            Promise.all(running),
+            sleep(left, undefined, { ref: false }),
+          ]);
+        }
+      };
+      await settled(drainMs);
+      if (running.size > 0)
+        log({
+          event: "calls_cut_off",
+          level: "warn",
+          calls: running.size,
+          message: "These calls did not end in time. They may have run.",
+        });
+      // A call that still runs ends now, and is reported as failed.
+      await Promise.allSettled([...connected.values()].map((c) => c.close()));
+      await settled(2000);
+      // The last answers go out in this turn.
+      await sleep(0);
+      await server.close().catch(() => undefined);
     },
   };
 }

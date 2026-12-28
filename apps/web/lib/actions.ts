@@ -8,7 +8,7 @@ import { plain } from "./api";
 export { plain };
 
 /** The API's ids: a command the person pastes into their shell carries only one of these. */
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /** Longest text shown, in characters, for each kind of field the API sends. */
 export const CAP = {
@@ -34,10 +34,20 @@ export const ActionSchema = z.looseObject({
   reason: z.string(),
   status: z.string(),
   status_reason: z.nullable(z.string()),
+  summary: z.nullish(z.string()),
   params_preview: z.unknown(),
   created_at: z.nullable(z.string()),
   execute_at: z.nullable(z.string()),
   expires_at: z.nullable(z.string()),
+  /** The action that this one reverses. */
+  reverts: z.optional(z.string().check(z.regex(ULID))),
+  /**
+   * How far the revert of this one is (`ready`, `asked`, `unanswered`, `proposed`), and the last
+   * one's status.
+   */
+  revert: z.optional(
+    z.object({ state: z.string(), status: z.nullable(z.string()) }),
+  ),
 });
 export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);
@@ -236,11 +246,23 @@ export function outcome(now: Action): string {
   return `It is now ${words}${why}.`;
 }
 
-/** Deny is the standout when content the agent read asked, or a value needs review. */
-export const denyFirst = (a: Pick<Action, "provenance" | "rule_id">) =>
+/** The revert of this action is under way: it can change without a new action. */
+export const revertOpen = ({ revert }: Pick<Action, "revert">) =>
+  revert?.state === "asked" ||
+  (revert?.state === "proposed" && revert.status !== "done");
+
+/**
+ * Deny is the standout when content the agent read asked, a value needs review, or a revert has
+ * something that you did not press or choose yourself (its detail says what).
+ */
+export const denyFirst = (
+  a: Pick<Action, "provenance" | "rule_id" | "reverts" | "provenance_detail">,
+) =>
   a.provenance === "untrusted_content" ||
+  Boolean(a.reverts && a.provenance_detail) ||
   a.rule_id === "needs_review" ||
-  a.rule_id === "gateway_review";
+  a.rule_id === "gateway_review" ||
+  a.rule_id === "tool_review";
 
 /** True for one of the API's action ids (a ULID). */
 export const isActionId = (id: string) => ULID.test(id);
@@ -272,26 +294,20 @@ export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 
 /**
  * A fresh read of the newest page, merged with the older pages already loaded: the new page
- * first, then every loaded row older than its oldest. Ids are ULIDs, so they sort by time.
- * A full page that does not reach the newest loaded row may have skipped actions between the
- * two, so then only the new page is kept (`reloaded`): "Show older" reads on from it.
+ * first, then every loaded row after its last one. The API lists actions in the order in which it
+ * stored them, so a new one is always at the top. A full page without a loaded row at its end may
+ * have skipped actions between the two, so then only the new page is kept (`reloaded`): "Show
+ * older" reads on from it.
  */
 export function mergeFirstPage<T extends { id: string }>(
   first: T[],
   loaded: T[],
   pageSize: number,
 ): { rows: T[]; reloaded: boolean } {
-  const oldest = first.at(-1)?.id;
-  if (oldest === undefined) return { rows: [], reloaded: false };
-  const newestLoaded = loaded[0]?.id;
-  if (
-    first.length >= pageSize &&
-    newestLoaded !== undefined &&
-    oldest > newestLoaded
-  )
-    return { rows: first, reloaded: true };
-  return {
-    rows: [...first, ...loaded.filter((r) => r.id < oldest)],
-    reloaded: false,
-  };
+  // Not full: these are all.
+  if (first.length < pageSize) return { rows: first, reloaded: false };
+  const last = loaded.findIndex((r) => r.id === first.at(-1)!.id);
+  return last < 0
+    ? { rows: first, reloaded: loaded.length > 0 }
+    : { rows: [...first, ...loaded.slice(last + 1)], reloaded: false };
 }

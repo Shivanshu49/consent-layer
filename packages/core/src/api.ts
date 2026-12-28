@@ -6,8 +6,15 @@ import { heldParamsMessage } from "./phone.js";
 import { ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, PolicySchema } from "./policy.js";
-import { PolicySetSchema } from "./policy-set.js";
+import { OwnManifestsShape, PolicySetSchema } from "./policy-set.js";
 import { ProtectedPathsSchema } from "./protected-paths.js";
+import { MyDomains } from "./summary.js";
+import {
+  type ToolDefinition,
+  type ToolReviewContent,
+  toolMessage,
+  toolReviewMessage,
+} from "./tool-review.js";
 
 export const DECISION_KINDS = ["ALLOW", "DELAY", "ASK", "DENY"] as const;
 export const PROVENANCES = [
@@ -29,6 +36,11 @@ export const ProposeRequestSchema = z.strictObject({
   gateway_id: Ulid,
   /** Keyed fingerprint of a hook's session, working directory and exact tool call. */
   hook_key: HookKey.optional(),
+  /**
+   * A program that waits for this earlier action of its own asks how it stands. The answer is that
+   * action, also after you denied it: a program that waits must not ask you the same again.
+   */
+  waiting_for: Ulid.optional(),
   agent: Name,
   server: Name,
   tool: Name,
@@ -51,6 +63,18 @@ export const ProposeRequestSchema = z.strictObject({
    * the API holds the call for approval with this reason. It can only make a decision stricter.
    */
   hold_for_review: z.string().min(1).max(1000).optional(),
+  /**
+   * The definition the agent saw of this tool. The API holds the call if you never confirmed it.
+   * A Claude Code hook has none: it does not see the definitions.
+   */
+  tool_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
+  my_domains: MyDomains.optional(),
+  /** The user pressed Revert for this action, and this is its stored reverse call. */
+  reverts: Ulid.optional(),
 });
 export type ProposeRequest = z.infer<typeof ProposeRequestSchema>;
 
@@ -92,9 +116,25 @@ export const ClaimedActionSchema = z.strictObject({
 });
 export type ClaimedAction = z.infer<typeof ClaimedActionSchema>;
 
+/** The user pressed Revert: the gateway that ran the action proposes its reverse call. */
+export const AskedRevertSchema = z.strictObject({
+  /** The action to reverse. */
+  id: Ulid,
+  agent: Name,
+  server: Name,
+  tool: Name,
+  params: Params,
+});
+export type AskedRevert = z.infer<typeof AskedRevertSchema>;
+
+/** How long the API waits for the result of an action that it handed out. */
+export const DEFAULT_LEASE_MS = 600_000;
 export const ClaimResponseSchema = z.strictObject({
   kill_switch: z.boolean(),
   actions: z.array(ClaimedActionSchema),
+  reverts: z.array(AskedRevertSchema).optional(),
+  /** Only if it is not the default (EXECUTION_LEASE_SEC): older gateways do not know this. */
+  lease_ms: z.number().int().positive().optional(),
 });
 export type ClaimResponse = z.infer<typeof ClaimResponseSchema>;
 
@@ -102,6 +142,15 @@ export const ReportRequestSchema = z.strictObject({
   gateway_id: Ulid,
   status: z.enum(["done", "failed"]),
   error: z.string().max(300).optional(),
+  /** The call of the same server that reverses this one (core undoCall). Only if it is done. */
+  undo: z
+    .strictObject({
+      tool: Name,
+      params: Params,
+      /** undoHash() of the manifest's `undo` that made it. */
+      rule: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
 });
 export type ReportRequest = z.infer<typeof ReportRequestSchema>;
 
@@ -155,6 +204,9 @@ export const KillSwitchResponseSchema = z.strictObject({
 });
 export type KillSwitchResponse = z.infer<typeof KillSwitchResponseSchema>;
 
+/** What a gateway needs of `GET /kill-switch`. */
+export const KillSwitchStateSchema = z.object({ kill_switch: z.boolean() });
+
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";
 
@@ -184,8 +236,30 @@ export const EffectivePoliciesSchema = z.strictObject({
   confirmed_revision: Ulid.nullable(),
   /** One per gateway with an unconfirmed upload; every one of them tightens. */
   pending_revisions: z.array(Ulid),
+  /** Only those that you confirmed. */
+  ...OwnManifestsShape,
+  /** trustKey() of each kind of call that you confirmed needs no question. */
+  trusted: z.array(z.string().regex(/^[\w-]{43}$/)).default([]),
 });
 export type EffectivePolicies = z.infer<typeof EffectivePoliciesSchema>;
+
+/** `GET /trust`: a kind of call that you can stop to ask about, or did. */
+export const TrustViewSchema = z.strictObject({
+  id: Ulid,
+  agent: z.string(),
+  server: z.string(),
+  tool: z.string(),
+  tool_hash: z.string(),
+  targets: z.array(z.string()),
+  parameters: z.array(z.string()),
+  /** How often you approved one in TRUST_WINDOW_DAYS. */
+  approvals: z.int(),
+  approved_at: Instant,
+  confirmed_at: Instant.nullable(),
+  /** trustHash(): what a confirmation names. */
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type TrustView = z.infer<typeof TrustViewSchema>;
 
 /** Approver scope: name exactly the content reviewed. */
 export const ReviewedContentSchema = z.strictObject({
@@ -202,6 +276,55 @@ export function heldParamsHash(params: unknown): string | null {
     return null;
   }
 }
+
+/** Identifies one definition of a tool: anything the agent sees changes it. */
+export const toolHash = (tool: ToolDefinition): string =>
+  createHash("sha256").update(toolMessage(tool)).digest("hex");
+/** What `consent:tools <id> confirm` and the phone confirm. */
+export const toolReviewHash = (review: ToolReviewContent): string =>
+  createHash("sha256").update(toolReviewMessage(review)).digest("hex");
+
+export const ToolDefinitionSchema = z.looseObject({
+  name: z.string().regex(/^[\x21-\x7e]{1,200}$/),
+});
+/** What the gateway offers of one server, and the API takes: so many tools, in so many bytes. */
+export const MAX_TOOLS = 1000;
+export const MAX_TOOLS_BYTES = 4_000_000;
+/** A gateway's complete list of the tools that one server offers now. */
+export const ToolUploadSchema = z.strictObject({
+  gateway_id: Ulid,
+  server: Name,
+  tools: z
+    .array(ToolDefinitionSchema)
+    .max(MAX_TOOLS)
+    .refine(
+      (tools) => new Set(tools.map((t) => t.name)).size === tools.length,
+      "tool names must be unique",
+    ),
+});
+export type ToolUpload = z.infer<typeof ToolUploadSchema>;
+export const ToolUploadResponseSchema = z.strictObject({
+  /** The pending review, null if you know every definition. */
+  review: Ulid.nullable(),
+  /** Tools whose calls wait for you until you confirm that review. */
+  held: z.array(z.string()),
+});
+export type ToolUploadResponse = z.infer<typeof ToolUploadResponseSchema>;
+
+export const ToolReviewViewSchema = z.strictObject({
+  id: Ulid,
+  server: Name,
+  proposed_by: Ulid,
+  created_at: Instant,
+  content_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  tools: z.array(
+    z.strictObject({
+      definition: ToolDefinitionSchema,
+      previous: ToolDefinitionSchema.nullable(),
+    }),
+  ),
+});
+export type ToolReviewView = z.infer<typeof ToolReviewViewSchema>;
 
 /** The fields shown by consent:gateways, before local time formatting. */
 export function gatewayHash(

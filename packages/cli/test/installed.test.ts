@@ -13,11 +13,13 @@ import {
 import { basename, dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { keyDirectory } from "@consent-layer/core";
+import { keyDirectory, toolHash } from "@consent-layer/core";
+import { loadConfig } from "@consent-layer/gateway";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { makeCheckout } from "../../core/test/checkout.js";
 import { KEY_CLIS, forms, spellings } from "../../core/test/cli-spellings.js";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runInstaller } from "../src/install.js";
 import { newHome, pack } from "./pack.js";
 
@@ -28,6 +30,8 @@ const AGENT_NEVER = [
   "setup --rotate postgres-app.password",
   "setup --rotate redis.password",
   "delete-data",
+  "export ./all.jsonl",
+  "erase all",
 ];
 const homes: string[] = [];
 afterEach(() => {
@@ -113,7 +117,8 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
   homes.push(home);
   const keys = keyDirectory({}, home);
   mkdirSync(keys, { recursive: true, mode: 0o700 });
-  writeFileSync(join(keys, "service.key"), randomBytes(32).toString("base64"), {
+  const service = randomBytes(32);
+  writeFileSync(join(keys, "service.key"), service.toString("base64"), {
     mode: 0o600,
   });
   const cwd = join(home, "sample project");
@@ -140,9 +145,9 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
     writeFileSync(configFile, original);
   }
   // Only the installer sees this response. The child process cannot reach an API at port 1.
-  vi.stubGlobal("fetch", () =>
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
     Promise.resolve(
-      Response.json({
+      provenResponse(service, url, init, {
         confirmed_revision: null,
         pending_revisions: [],
         policies: [],
@@ -338,8 +343,49 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
     }
   };
 
+  // Without the API, the gateway offers what it knows from the API's last answer.
+  const direct = new Client({ name: "test", version: "1" });
+  await direct.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dirname, "upstream.ts")],
+      stderr: "ignore",
+    }),
+  );
+  const { tools } = await direct.listTools();
+  await direct.close();
+  const known = Object.fromEntries(tools.map((t) => [t.name, toolHash(t)]));
+  const knows = async (config: string, pins: Record<string, string>) => {
+    const { state_dir } = await loadConfig(config);
+    mkdirSync(join(state_dir, "tools"), { recursive: true });
+    writeFileSync(join(state_dir, "tools/fixture.json"), JSON.stringify(pins));
+  };
+  await knows(claudeLaunch.args[2]!, known);
   await verifyClient(claudeLaunch, home, claudeFile);
+  await knows(projectCursorLaunch.args[2]!, known);
   await verifyClient(projectCursorLaunch, cwd, ".cursor/mcp.json");
+
+  // This tool is not the one that you know.
+  await knows(projectCursorLaunch.args[2]!, { read_file: "0".repeat(64) });
+  const client = new Client({ name: "mcp-client", version: "1" });
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        ...projectCursorLaunch,
+        cwd,
+        env: { ...projectCursorLaunch.env, ...childEnvBase },
+        stderr: "ignore",
+      }),
+    );
+    const said = await client.callTool({
+      name: "fixture__read_file",
+      arguments: { path: "sample.txt" },
+    });
+    expect(said).toMatchObject({ isError: true });
+    expect(JSON.stringify(said)).toContain("has not reviewed this tool");
+  } finally {
+    await client.close();
+  }
 
   expect(
     await runInstaller(["uninstall"], {

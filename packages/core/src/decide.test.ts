@@ -403,6 +403,33 @@ const cases: Case[] = [
     "ASK",
     "needs_review",
   ],
+  ...(
+    [
+      ["deny", "contains", "caf\u00e9", "", "needs_review"],
+      ["deny", "not_starts_with", "cafe", "", "needs_review"],
+      ["delay", "not_contains", "caf\u00e9", "", "needs_review"],
+      ["deny", "ends_with", "@evil.com", "x@evil.com", "policy:p"],
+    ] as const
+  ).map(([effect, op, value, also, rule]): Case => {
+    // 30 accents in a row: what they hide cannot be compared, so it never counts as harmless.
+    const to = `cafe${"\u0316".repeat(30)}\u0301,${also}`;
+    return [
+      `${effect} ${op} on a text with a long run of accents`,
+      send({ to }),
+      {
+        policies: [
+          policy({
+            id: "p",
+            effect,
+            action: "gmail.*",
+            when: [{ param: "to", op, value }],
+          }),
+        ],
+      },
+      also ? "DENY" : "ASK",
+      rule,
+    ];
+  }),
   [
     "items limit exceeded across params",
     send({ to: ["a@x.com", "b@x.com"], cc: "c@x.com, d@x.com" }),
@@ -1677,6 +1704,146 @@ describe("withGatewayHold: the proposing gateway's rules could not decide", () =
       expect(withGatewayHold(d(kind), reason)).toEqual(d(kind));
     for (const kind of ["ALLOW", "DELAY", "ASK", "DENY"] as const)
       expect(withGatewayHold(d(kind), undefined)).toEqual(d(kind));
+  });
+});
+
+describe("decide: an action with another name", () => {
+  const action = (over: Partial<ProposedAction> = {}) =>
+    send({ to: "a@b.example" }, { also_named: ["crm.mail"], ...over });
+  const on = (effect: "deny" | "delay", action: string) =>
+    policy({ id: "p", effect, action, when: [] });
+
+  it("is denied by a policy for either name, and delayed only by one for its own", async () => {
+    const kind = async (p: Policy) =>
+      (await decide(action(), { policies: [p] })).decision;
+    expect(await kind(on("deny", "crm.*"))).toBe("DENY");
+    expect(await kind(on("deny", "gmail.send"))).toBe("DENY");
+    expect(await kind(on("delay", "crm.*"))).toBe("ASK");
+    expect(await kind(on("delay", "gmail.send"))).toBe("DELAY");
+  });
+
+  it("counts toward a limit for either name", async () => {
+    const context = (name: string) => ({
+      limits: [limit({ id: "l", action: name, max: 1, per: "hour" })],
+      history: [ran("gmail.send", 5)],
+      now: NOW,
+    });
+    for (const name of ["crm.mail", "gmail.*"])
+      expect((await decide(action(), context(name))).rule_id).toBe("limit:l");
+    expect((await decide(action(), context("other.*"))).decision).toBe("ASK");
+  });
+
+  // Re-review of M5: a server that names each tool as it likes had one budget for each name.
+  it("counts earlier calls by any of their names", async () => {
+    const context = (name: string) => ({
+      limits: [limit({ id: "l", action: name, max: 1, per: "hour" })],
+      history: [{ ...ran("crm.list_things", 5), own_name: "crm.mail_all" }],
+      now: NOW,
+    });
+    expect((await decide(action(), context("crm.mail*"))).rule_id).toBe(
+      "limit:l",
+    );
+    expect((await decide(action(), context("gmail.*"))).decision).toBe("ASK");
+  });
+
+  // Re-review of M5: a delay for `save_draft` also ran `saveDraft`, and a tool whose server only
+  // claims that action.
+  it("is delayed only by a policy that matches the exact name of its tool too", async () => {
+    const run = (glob: string, exact_name?: string) =>
+      decide(action(exact_name ? { exact_name } : {}), {
+        policies: [on("delay", glob)],
+      });
+    expect((await run("gmail.send")).decision).toBe("DELAY");
+    for (const name of ["gmail.Send", "gmail.post_public"]) {
+      const { decision, rule_id, reason } = await run("gmail.send", name);
+      expect({ decision, rule_id }).toEqual({
+        decision: "ASK",
+        rule_id: "risk_tier",
+      });
+      expect(reason).toContain('Your policy "p" does not count for it');
+    }
+    expect((await run("gmail.*", "gmail.Send")).decision).toBe("DELAY");
+  });
+
+  it("runs commands if either name says so", async () => {
+    const run = {
+      manifest: manifest(1, { action: "notes.list" }),
+      params: { text: "pnpm consent:approve 1" },
+      provenance: "agent" as const,
+    };
+    expect((await decide(run)).decision).toBe("ALLOW");
+    expect((await decide({ ...run, also_named: ["shell.exec"] })).rule_id).toBe(
+      "protected_command",
+    );
+  });
+});
+
+describe("decide: a kind of call that you trust", () => {
+  const trusted = {
+    rule: "trust",
+    reason: "you approved this 7 times",
+  } as const;
+  const on = (effect: "deny" | "delay", when: unknown[] = []) =>
+    policy({ id: "p", effect, action: "gmail.*", when });
+  const kinds = ["user", "agent", "unknown", "untrusted_content"] as const;
+  const contexts: [string, DecisionContext, Partial<ProposedAction>][] = [
+    ["nothing else", {}, {}],
+    ["a deny policy", { policies: [on("deny")] }, {}],
+    [
+      "a delay policy",
+      { policies: [on("delay")] },
+      {},
+    ],
+    [
+      "a limit",
+      { limits: [limit({ id: "l", action: "gmail.*", max: 1, per: "hour" })], history: [ran("gmail.send", 1)] },
+      {},
+    ],
+    ["the kill switch", { kill_switch: true }, {}],
+    [
+      "a value that nobody can read",
+      { policies: [on("deny", [{ param: "n", op: "gt", value: 1 }])] },
+      { params: { n: "1.5k" } },
+    ],
+    ["too many parameters", {}, { params: { a: Array(10_001).fill(1) } }],
+  ]; // prettier-ignore
+
+  // The promise of learned trust, for every risk, provenance and context.
+  it("changes nothing but ASK to DELAY, for risk 2 without untrusted content", async () => {
+    let changed = 0;
+    for (const risk of [0, 1, 2, 3] as const)
+      for (const provenance of kinds)
+        for (const [name, context, over] of contexts) {
+          const action = {
+            ...send({ to: "a@b.example" }, over),
+            manifest: manifest(risk, { action: "gmail.send" }),
+            provenance,
+          };
+          const now = { ...context, now: NOW };
+          const without = await decide(action, now);
+          const withTrust = await decide(action, { ...now, trusted });
+          if (JSON.stringify(withTrust) === JSON.stringify(without)) continue;
+          changed++;
+          const label = `${name}, risk ${risk}, ${provenance}`;
+          expect([risk, name], label).toEqual([2, "nothing else"]);
+          expect(provenance, label).not.toBe("untrusted_content");
+          expect(without, label).toMatchObject({
+            decision: "ASK",
+            rule_id: "risk_tier",
+          });
+          expect(withTrust, label).toEqual({
+            decision: "DELAY",
+            rule_id: "trust",
+            reason: "Runs after an undo window: you approved this 7 times.",
+          });
+        }
+    expect(changed).toBe(3);
+  });
+
+  it("does not get past a gateway that wants a review", async () => {
+    const delayed = await decide(send({ to: "a@b.example" }), { trusted });
+    expect(delayed.decision).toBe("DELAY");
+    expect(withGatewayHold(delayed, "look").decision).toBe("ASK");
   });
 });
 

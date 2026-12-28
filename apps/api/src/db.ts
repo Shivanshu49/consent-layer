@@ -1,8 +1,10 @@
+import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import {
   ACTION_STATUSES,
   DECISION_KINDS,
   type PolicySet,
+  type TrustSubject,
 } from "@consent-layer/core";
 import { DrizzleQueryError, max, sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -18,9 +20,11 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import pg from "pg";
 import { SASLPREP_ONLY, scramVerifier } from "./scram.js";
@@ -37,6 +41,11 @@ export const actions = pgTable(
   {
     /** ULID from the gateway; also the idempotency key handed to the executor. */
     id: text().primaryKey(),
+    /**
+     * The order in which the API stored them. The time in `id` is the gateway's: its clock can be
+     * wrong, and what ran offline comes later.
+     */
+    seq: bigint({ mode: "number" }).generatedByDefaultAsIdentity().notNull(),
     agent: text().notNull(),
     server: text().notNull(),
     tool: text().notNull(),
@@ -51,6 +60,10 @@ export const actions = pgTable(
     statusReason: text(),
     /** Redacted (core redactParams): safe to show and log. */
     paramsPreview: jsonb().$type<Record<string, unknown>>().notNull(),
+    /** One line of counts and flags (core summarize), null if there is nothing to count. */
+    summary: text(),
+    /** Keyed hashes of who gets it, to know later who is new. Null: none, or too many. */
+    recipients: text().array(),
     /** Only the params sum limits read (amounts), so spend limits work across restarts. */
     limitParams: jsonb().$type<Record<string, unknown>>().notNull(),
     paramsCiphertext: bytea(),
@@ -73,14 +86,36 @@ export const actions = pgTable(
     leaseExpiresAt: instant(),
     approvedAt: instant(),
     finishedAt: instant(),
+    /** The action that this one reverses. */
+    reverts: text(),
+    /** trustKey() of its kind (core), if you could stop being asked about it. */
+    trustKey: text(),
+    /** trustKey() of the same call to anybody in your own domains, if everybody is in one. */
+    trustWideKey: text(),
+    /** The tool's definition as the agent saw it. Not sent by v0.2 or by the hook. */
+    toolHash: text(),
   },
   (t) => [
     index("actions_status_idx").on(t.status),
     index("actions_created_at_idx").on(t.createdAt),
-    index("actions_agent_idx").on(t.agent, t.id),
+    uniqueIndex("actions_seq_idx").on(t.seq),
+    index("actions_agent_idx").on(t.agent, t.seq),
     index("actions_held_dedupe_idx")
       .on(t.dedupeKey)
       .where(sql`${t.status} in ('staged', 'pending_approval')`),
+    index("actions_trust_idx")
+      .on(t.trustKey)
+      .where(sql`${t.ruleId} = 'trust' and ${t.finishedAt} is null`),
+    index("actions_trust_wide_idx")
+      .on(t.trustWideKey, t.approvedAt)
+      .where(sql`${t.trustWideKey} is not null`),
+    // What you decided, for the trust model.
+    index("actions_asked_idx")
+      .on(t.seq)
+      .where(sql`${t.ruleId} = 'risk_tier' and ${t.decision} = 'ASK'`),
+    index("actions_recipients_idx")
+      .using("gin", t.recipients)
+      .where(sql`${t.status} = 'done'`),
   ],
 );
 
@@ -129,6 +164,44 @@ export const gateways = pgTable("gateways", {
   lastSeenAt: instant().notNull(),
 });
 
+/**
+ * The tool definitions that you know, by their hash: from a server's first use, or confirmed. A
+ * call with any other definition waits. JSON as text: a definition can hold a NUL, jsonb cannot.
+ */
+export const toolPins = pgTable(
+  "tool_pins",
+  {
+    server: text().notNull(),
+    tool: text().notNull(),
+    hash: text().notNull(),
+    definition: text().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.server, t.tool, t.hash] })],
+);
+
+/** Every server that ever sent a list, also an empty one: only its first list is trusted. */
+export const toolServers = pgTable("tool_servers", {
+  server: text().primaryKey(),
+  createdAt: instant().notNull(),
+});
+
+/** New and changed definitions that wait for you: one row for each gateway and server. */
+export const toolReviews = pgTable(
+  "tool_reviews",
+  {
+    id: text().primaryKey(),
+    gateway: text().notNull(),
+    server: text().notNull(),
+    /** JSON of a ToolReviewContent's `tools`. */
+    tools: text().notNull(),
+    count: smallint().notNull(),
+    contentHash: text().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [uniqueIndex("tool_reviews_gateway_idx").on(t.gateway, t.server)],
+);
+
 export const auditActor = pgEnum("audit_actor", ["agent", "user", "system"]);
 
 /**
@@ -162,6 +235,16 @@ export const auditEvents = pgTable(
     index("audit_events_occurred_idx").on(t.occurredAt),
   ],
 );
+
+/**
+ * What an event says about you or others, beside the chain: `payload.details_hash` is its salted
+ * hash. The runtime role can delete it (an erasure, which the log records) but never change it.
+ */
+export const auditDetails = pgTable("audit_details", {
+  seq: bigint({ mode: "number" }).primaryKey(),
+  salt: text().notNull(),
+  content: jsonb().$type<Record<string, unknown>>().notNull(),
+});
 
 /** Signed chain heads: HMAC(audit key, seq + head hash). The key is never in the database. */
 export const auditCheckpoints = pgTable("audit_checkpoints", {
@@ -271,6 +354,82 @@ export const authPasskey = pgTable(
       sql`${t.channel} in ('desktop', 'phone')`,
     ),
   ],
+);
+
+/** At most one row: the password of `consent:enroll --password`, and its authenticator secret. */
+export const authPassword = pgTable(
+  "auth_password",
+  {
+    id: integer().primaryKey(),
+    /** sha256 (hex). The password has 128 random bits. */
+    passwordHash: text().notNull(),
+    /** AES-256-GCM with the data key, like held params. */
+    secretCiphertext: bytea().notNull(),
+    secretNonce: bytea().notNull(),
+    keyVersion: integer().notNull(),
+    /** The time step of the newest code that was used: older ones never work again. */
+    lastStep: bigint({ mode: "number" }).notNull(),
+    wrongCodes: integer().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [check("auth_password_one_row", sql`${t.id} = 1`)],
+);
+
+/** How to reverse an action that is done: the call that the gateway made from its manifest. */
+export const undoCalls = pgTable(
+  "undo_calls",
+  {
+    /** The action to reverse. */
+    actionId: text().primaryKey(),
+    tool: text().notNull(),
+    /** undoHash() of the manifest's `undo` that made it: another one now, and it does not count. */
+    rule: text().notNull(),
+    /** AES-256-GCM like held params. */
+    paramsCiphertext: bytea().notNull(),
+    paramsNonce: bytea().notNull(),
+    keyVersion: smallint().notNull(),
+    createdAt: instant().notNull(),
+    /** When you asked for the revert, until a gateway proposed it. */
+    askedAt: instant(),
+    /** You asked with the approver key or a device proof, not only in a signed-in browser. */
+    askedByYou: boolean(),
+    /** When the gateway got it: each request goes out once. */
+    takenAt: instant(),
+    /** The newest action that reverses it. */
+    revertId: text(),
+  },
+  (t) => [index("undo_calls_created_at_idx").on(t.createdAt)],
+);
+
+/** Kinds of calls that you approve again and again (core TrustSubject): one row for each. */
+export const trust = pgTable(
+  "trust",
+  {
+    id: text().primaryKey(),
+    /** trustKey(): what the actions of this kind have. */
+    key: text().notNull(),
+    /** With the targets in clear, as in the previews. */
+    subject: jsonb().$type<TrustSubject>().notNull(),
+    /** When you approved one, in ms. Only the last TRUST_WINDOW_DAYS count. */
+    approvals: jsonb().$type<number[]>().notNull(),
+    approvedAt: instant().notNull(),
+    /** Until then you can confirm it. Null: too few approvals. */
+    offerUntil: instant(),
+    /** You confirmed that these calls wait for the undo window and not for you. */
+    confirmedAt: instant(),
+  },
+  (t) => [uniqueIndex("trust_key_idx").on(t.key)],
+);
+
+/** How many proposals each gateway made in this minute, for all processes of the API. */
+export const rateCounters = pgTable(
+  "rate_counters",
+  {
+    key: text().notNull(),
+    minute: bigint({ mode: "number" }).notNull(),
+    count: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.key, t.minute] })],
 );
 
 /** Better Auth's rate-limit counters, in the database so a restart does not reset them. */
@@ -404,6 +563,7 @@ export const schema = {
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
+export type UndoRow = typeof undoCalls.$inferSelect;
 
 const MIGRATIONS = fileURLToPath(new URL("../drizzle", import.meta.url));
 
@@ -424,13 +584,17 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert, update on actions, settings, policy_revisions, gateways to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
+    sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_password, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews, audit_details to ${r}`,
+  );
+  // Nothing deletes these: without them, a server's next list would count as its first.
+  await db.execute(
+    sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, update, delete on push_subscriptions to ${r}`,
+    sql`grant select, insert, update, delete on push_subscriptions, rate_counters, undo_calls, trust to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,
@@ -443,8 +607,41 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   await db.execute(sql`grant select on drizzle.__drizzle_migrations to ${r}`);
 }
 
-const connect = (connectionString: string, max: number) => {
-  const pool = new pg.Pool({ connectionString, max });
+/** Longer than statement_timeout: only a connection that is gone or hangs says nothing for so long. */
+const SILENT_MS = 12_000;
+type Connection = { stream: Socket };
+
+const connect = (connectionString: string, max: number, limits = false) => {
+  const pool = new pg.Pool({
+    connectionString,
+    max,
+    // A Postgres that hangs: the request fails, so the gateway fails closed. A session that never
+    // ends its transaction would keep the locks that every decision needs.
+    connectionTimeoutMillis: 5000,
+    ...(limits
+      ? {
+          statement_timeout: 10_000,
+          idle_in_transaction_session_timeout: 30_000,
+        }
+      : {}),
+  });
+  pool.on("connect", (client) => {
+    // pg's own query_timeout gives a connection back with its transaction still open, and the
+    // `commit` of the next request then commits it. So a silent connection is closed, never reused.
+    const { stream } = (client as unknown as { connection: Connection })
+      .connection;
+    if (limits) stream.setTimeout(SILENT_MS, () => stream.destroy());
+    // Drizzle does not give a client back if its `begin` fails: the pool would have one less.
+    client.on("error", () =>
+      setImmediate(() => {
+        try {
+          client.release(true);
+        } catch {
+          // Drizzle did.
+        }
+      }),
+    );
+  });
   // An idle client losing its connection must not crash the process.
   pool.on("error", () => undefined);
   return {
@@ -617,7 +814,7 @@ export async function checkDb(
 export async function openRuntimeDb(
   url: string,
 ): Promise<{ db: Db; close: () => Promise<void> }> {
-  const { db, close } = connect(url, 20);
+  const { db, close } = connect(url, 20, true);
   try {
     // session_user is who logged in. current_user can be another role (the URL's or PGOPTIONS'
     // `-c role=`, ALTER ROLE or ALTER DATABASE ... SET role) and is undone by RESET ROLE.
@@ -676,5 +873,5 @@ export async function openDb(
   }
   if (!migrationUrl) return owner;
   await owner.close();
-  return connect(url, 20);
+  return connect(url, 20, true);
 }

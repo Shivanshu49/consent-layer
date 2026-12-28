@@ -159,6 +159,7 @@ one update at the end of the window. Delivery can take longer if the phone is of
 
 If it fails:
 
+- To turn notifications off, use "Turn off notifications" below the inbox's list.
 - "Notifications are blocked for this site": allow them in the browser's site settings, then
   reload.
 - On an iPhone, "add Consent Layer to your Home Screen": you opened it in Safari. Open it from
@@ -182,6 +183,11 @@ your passkey and a signature from that phone. Cancelling the passkey prompt chan
 - In **Rules**, select **Gateways**. Check the ID and when the API first and last saw it.
   **Confirm gateway** lets the gateway share your limits. **Revoke gateway** gives it separate
   counters and cancels its held actions.
+- In **Rules**, select **Tools** and choose a server. Read what it tells your agent, and the
+  warnings. **Confirm tools** lets agents see these texts, and your rules then decide on the calls.
+- In **Rules**, select **Trust** and choose a kind of call that you always approve. Read who gets it
+  and what can be different each time. After you confirm, such calls are
+  [delayed and do not ask](./policies.md#learned-trust). **Ask me again** takes it back.
 
 If the details change, go back to the list and review them again. The desktop and terminal can
 still deny, cancel and stop actions. The terminal also lets you list, add and remove passkeys.

@@ -1,6 +1,12 @@
 import { DEVICE_HEADER, heldParamsMessage } from "@consent-layer/core/phone";
 import * as z from "zod/mini";
-import { ActionSchema, type Params, ParamsSchema } from "./actions";
+import {
+  type Action,
+  ActionSchema,
+  type Params,
+  ParamsSchema,
+  ULID,
+} from "./actions";
 import { ApiError, api } from "./api";
 import {
   type KeyStore,
@@ -93,6 +99,11 @@ export async function paramsHash(params: unknown): Promise<string> {
   return sha256hex(heldParamsMessage(params));
 }
 
+/** The API's answer to an approval: with it, a kind of call that you always approve. */
+const Approved = z.object({
+  ...ActionSchema.shape,
+  trust_offer: z.optional(z.string().check(z.regex(ULID))),
+});
 export type PhoneChange =
   | { op: "kill_switch_off"; target: "kill-switch" }
   | {
@@ -101,7 +112,9 @@ export type PhoneChange =
         | "confirm_revision"
         | "reject_revision"
         | "confirm_gateway"
-        | "revoke_gateway";
+        | "revoke_gateway"
+        | "confirm_tools"
+        | "confirm_trust";
       target: string;
       content_hash: string;
     };
@@ -110,6 +123,8 @@ export type PhoneChange =
 export async function prepareChange(
   body: PhoneChange,
   store: KeyStore = browserStore,
+  /** Called with the id of a kind of call that you always approve, if there is one to offer. */
+  offer?: (id: string) => void,
 ): Promise<Prepared> {
   if (!(await deviceKey(store))) throw noKey();
   requireSupport();
@@ -145,9 +160,15 @@ export async function prepareChange(
         device,
       };
       if (op === "approve") {
-        await api("POST", `/actions/${target}/approve`, ActionSchema, {
-          step_up,
-        });
+        const reply = await api(
+          "POST",
+          `/actions/${target}/approve`,
+          Approved,
+          {
+            step_up,
+          },
+        );
+        if (reply.trust_offer) offer?.(reply.trust_offer);
         void checkWaitingNotifications();
       } else if (op === "kill_switch_off") {
         await api(
@@ -168,6 +189,20 @@ export async function prepareChange(
           }),
           { content_hash: hash, step_up },
         );
+      } else if (op === "confirm_trust") {
+        await api(
+          "POST",
+          `/trust/${target}/confirm`,
+          z.object({ id: z.literal(target), confirmed_at: z.string() }),
+          { content_hash: hash, step_up },
+        );
+      } else if (op === "confirm_tools") {
+        await api(
+          "POST",
+          `/tools/reviews/${target}/confirm`,
+          z.object({ id: z.literal(target), confirmed: z.literal(true) }),
+          { content_hash: hash, step_up },
+        );
       } else {
         const confirm = op === "confirm_gateway";
         await api(
@@ -186,10 +221,12 @@ export function prepareApproval(
   id: string,
   shown: string,
   store: KeyStore = browserStore,
+  offer?: (id: string) => void,
 ) {
   return prepareChange(
     { op: "approve", target: id, content_hash: shown },
     store,
+    offer,
   );
 }
 
@@ -227,6 +264,25 @@ export async function denyWithPhone(
 }
 
 /** The API's VAPID public key, as the bytes `pushManager.subscribe` takes. */
+/**
+ * Asks for the revert of `id`. With a device key it carries the proof that it was you: without one,
+ * the displays say that only a signed-in browser asked. A key that the API refuses stops nothing.
+ */
+export async function askRevert(
+  id: string,
+  store: KeyStore = browserStore,
+): Promise<Action> {
+  const path = `/actions/${id}/revert`;
+  const send = (headers: Record<string, string> = {}) =>
+    api("POST", path, ActionSchema, {}, { headers });
+  try {
+    return await send(await proofHeaders("POST", path, {}, store));
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "DEVICE_KEY") return send();
+    throw err;
+  }
+}
+
 export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
   const { key } = await api("GET", "/push/key", z.object({ key: z.string() }));
   const binary = atob(key.replace(/-/g, "+").replace(/_/g, "/"));
@@ -234,12 +290,17 @@ export async function pushServerKey(): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /** Gives the API this phone's push endpoint, and nothing else, with its request proof. */
-export async function subscribeToPush(
+export const subscribeToPush = (endpoint: string, store?: KeyStore) =>
+  sendEndpoint("/push/subscriptions", endpoint, store);
+export const unsubscribeFromPush = (endpoint: string, store?: KeyStore) =>
+  sendEndpoint("/push/subscriptions/remove", endpoint, store);
+
+async function sendEndpoint(
+  path: string,
   endpoint: string,
   store: KeyStore = browserStore,
 ): Promise<void> {
   if (!(await deviceKey(store))) throw noKey();
-  const path = "/push/subscriptions";
   const body = { endpoint };
   await api("POST", path, z.object({ ok: z.literal(true) }), body, {
     headers: await proofHeaders("POST", path, body, store),

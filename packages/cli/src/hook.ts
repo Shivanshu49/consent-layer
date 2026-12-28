@@ -114,6 +114,13 @@ function rendering(text: string) {
   return (value: unknown) => JSON.stringify(value, null, indent) + end;
 }
 
+/** JSON without the spaces between its values. */
+const compact = (text: string) =>
+  text.replace(
+    /("(?:[^"\\]|\\.)*")|\s+/g,
+    (_, string?: string) => string ?? "",
+  );
+
 /** `hook install` and `hook uninstall`: Claude Code's hook in your own settings file. */
 export async function runHook(args: string[], io: Terminal): Promise<number> {
   const print = (line: string) =>
@@ -241,7 +248,13 @@ async function change(
     if (op) print(`${op < 0 ? "+" : "-"} ${line}`);
   if (now !== text)
     print(
-      "The file is also written again with standard JSON spacing. No other value changes.",
+      compact(text) === JSON.stringify(settings)
+        ? "The file is also written again with standard JSON spacing. No other value changes."
+        : "The file is also written again as standard JSON. That changes how some values are written (numbers such as 1.0, or escapes such as \\u0041). Of a key that is there twice, only the last one stays.",
+    );
+  if (runtime && settings.disableAllHooks === true)
+    print(
+      "disableAllHooks is true in this file, so Claude Code runs no hook, and Consent Layer checks nothing. Remove it when you want the checks.",
     );
   if (runtime) {
     print(`Backup  ${join(dir, "original")}`);

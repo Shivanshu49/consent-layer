@@ -38,6 +38,7 @@ interface EventView {
   agent: string | null;
   source: string;
   payload: Record<string, unknown>;
+  details: { salt: string; content: Record<string, unknown> } | null;
   occurred_at: string;
   prev_hash: string;
   hash: string;
@@ -54,6 +55,7 @@ const verify = async (t: TestApi) =>
     events: number;
     first_broken: { seq: number; problem: string } | null;
     problems: string[];
+    anchor_problems: { id: string; problem: string }[];
     warnings: string[];
   };
 const entries = (n: number, tag = "e") =>
@@ -127,7 +129,7 @@ describe("what the audit log records", () => {
     const text = JSON.stringify(log);
     expect(text).not.toContain(BODY);
     expect(
-      log.find((e) => e.event_type === "action.proposed")?.payload,
+      log.find((e) => e.event_type === "action.proposed")?.details?.content,
     ).toMatchObject({
       params_preview: {
         to: "bob@example.com",
@@ -370,6 +372,132 @@ describe("verify: tampering, deletion, truncation, rewrites", () => {
   });
 });
 
+describe("erasing private details", () => {
+  const before = (t: TestApi) => new Date(t.clock.now()).toISOString();
+  /** One finished call with an address and an error in it, then one that waits. */
+  async function used() {
+    const t = await fresh();
+    const { id } = await t.propose({ params: { to: "ann@old.example" } });
+    await t.approve(id);
+    await t.claimAll();
+    await t.call("POST", `/actions/${id}/result`, {
+      gateway_id: GATEWAY,
+      status: "failed",
+      error: "no mailbox for ann@old.example",
+    });
+    const waiting = await t.propose({ params: { to: "bea@new.example" } });
+    t.clock.advance(1000);
+    return { t, id, waiting: waiting.id };
+  }
+
+  it("removes them from the actions and the log, and the chain stays whole", async () => {
+    const { t, id, waiting } = await used();
+    const old = await events(t);
+    expect(JSON.stringify(old)).toContain("ann@old.example");
+    const { status, body } = await t.user("POST", "/data/erase", {
+      before: before(t),
+    });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ actions: 1, waiting: 1, kept: 0 });
+
+    const log = await events(t);
+    expect(JSON.stringify(log)).not.toMatch(/ann@|no mailbox/);
+    // The rest of each event is as it was, its hash too.
+    expect(
+      log.slice(0, old.length).map((e) => ({ ...e, details: null })),
+    ).toEqual(old.map((e) => ({ ...e, details: null })));
+    expect(log.at(-1)).toMatchObject({
+      event_type: "data.erased",
+      actor: "user",
+      payload: { through_seq: old.at(-1)!.seq, actions: 1, via: "token" },
+    });
+    const report = await verify(t);
+    expect(report).toMatchObject({ valid: true, problems: [] });
+    expect(report.warnings.join()).toContain(
+      `the details of the events up to ${old.at(-1)!.seq}`,
+    );
+
+    const { rows } = await t.sql.query("select * from actions where id = $1", [
+      id,
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/ann@|no mailbox/);
+    expect(rows[0]).toMatchObject({ status: "failed", recipients: null });
+    // What still waits keeps everything that you need to decide.
+    const held = await t.user("GET", `/actions/${waiting}`);
+    expect(JSON.stringify(held.body)).toContain("bea@new.example");
+    expect((await t.approve(waiting)).status).toBe(200);
+  });
+
+  it("leaves what came after the date", async () => {
+    const { t } = await used();
+    const at = before(t);
+    t.clock.advance(1000);
+    const later = await t.propose({ params: { to: "cid@late.example" } });
+    await t.user("POST", `/actions/${later.id}/deny`);
+    await t.user("POST", "/data/erase", { before: at });
+    const text = JSON.stringify(await events(t));
+    expect(text).toContain("cid@late.example");
+    expect(text).not.toContain("ann@old.example");
+    expect((await verify(t)).valid).toBe(true);
+  });
+
+  it("finds details that were edited, or removed without an erasure", async () => {
+    const { t } = await used();
+    await t.sql.query(
+      'alter table audit_details disable trigger user; update audit_details set content = \'{"reason": "x"}\' where seq = (select min(seq) from audit_details); alter table audit_details enable trigger user',
+    );
+    expect(await verify(t)).toMatchObject({
+      valid: false,
+      first_broken: { problem: expect.stringContaining("details") as string },
+    });
+    await t.sql.query(
+      "delete from audit_details where seq = (select min(seq) from audit_details)",
+    );
+    const report = await verify(t);
+    expect(report.valid).toBe(false);
+    expect(report.problems.join()).toMatch(/details of event \d+ are missing/);
+  });
+
+  it("does not take an erasure for more than it covers", async () => {
+    const { t } = await used();
+    await t.user("POST", "/data/erase", { before: before(t) });
+    const later = await t.propose({ params: { to: "cid@late.example" } });
+    await t.sql.query(
+      "delete from audit_details where seq in (select seq from audit_events where action_id = $1)",
+      [later.id],
+    );
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  it("is for the terminal only, and never for a date that has not come", async () => {
+    const t = await fresh();
+    expect(
+      (await t.call("POST", "/data/erase", { before: before(t) })).status,
+    ).toBe(403);
+    const future = new Date(t.clock.now() + 60_000).toISOString();
+    expect(
+      (await t.user("POST", "/data/erase", { before: future })).status,
+    ).toBe(400);
+    expect((await t.user("POST", "/data/erase", {})).status).toBe(400);
+  });
+
+  it("counts the events of an older version, which it cannot change", async () => {
+    const t = await fresh();
+    await t.service["audit"].appendNow([
+      {
+        event_type: "action.proposed",
+        actor: "agent",
+        payload: { params_preview: { to: "old@v1.example" } },
+      },
+    ]);
+    t.clock.advance(1000);
+    expect(
+      (await t.user("POST", "/data/erase", { before: before(t) })).body,
+    ).toMatchObject({ kept: 1 });
+    expect((await verify(t)).valid).toBe(true);
+  });
+});
+
 describe("checkpoints and concurrency", () => {
   it("signs a checkpoint every 100 events, and after 5 minutes for fewer", async () => {
     const t = await fresh();
@@ -499,7 +627,7 @@ describe("the anchor file: checkpoints outside the database", () => {
     const garbled = await verify(t);
     expect(garbled.valid).toBe(false);
     expect(garbled.problems).toEqual([
-      "1 unreadable line(s) in the anchor file",
+      "line 2 of the anchor file cannot be read",
     ]);
   });
 
@@ -513,6 +641,174 @@ describe("the anchor file: checkpoints outside the database", () => {
     expect((await verify(t)).problems).toContain(
       "anchor file entry at seq 3 has an invalid signature (not written with the audit key)",
     );
+  });
+});
+
+describe("acknowledging a problem of the anchor file", () => {
+  type Found = { id: string; problem: string }[];
+  const post = (t: TestApi, found: Found) =>
+    t.user("POST", "/audit/acknowledge", { ids: found.map((it) => it.id) });
+
+  it("is for one line, and the log keeps it", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    // A crash in the middle of a line.
+    await appendFile(t.env.auditAnchorFile, '{"seq": 1');
+    const found = (await verify(t)).anchor_problems;
+    expect(found.map((it) => it.problem)).toEqual([
+      "line 2 of the anchor file cannot be read",
+    ]);
+    expect((await post(t, [])).status).toBe(400);
+    expect(
+      (await post(t, [...found, { id: "0".repeat(64), problem: "x" }])).status,
+    ).toBe(409);
+    expect((await post(t, found)).body).toMatchObject({
+      valid: true,
+      problems: [],
+      anchor_problems: [],
+      warnings: [expect.stringMatching(/^you acknowledged on .*: line 2 of/)],
+    });
+    expect((await events(t)).at(-1)).toMatchObject({
+      event_type: "audit.acknowledged",
+      actor: "user",
+      payload: { via: "token" },
+    });
+    // The next checkpoints are readable, and another bad line fails the check again.
+    await t.audit.appendNow(entries(100));
+    expect((await verify(t)).valid).toBe(true);
+    await appendFile(t.env.auditAnchorFile, '{"seq": 2\n');
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  // Re-review of M5: the next checkpoint made the file again, and the check was happy.
+  it("is needed also after the next checkpoint made the file again", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(250));
+    await rm(t.env.auditAnchorFile);
+    const gone = await verify(t);
+    await t.audit.appendNow(entries(200));
+    const later = await verify(t);
+    expect(later.valid).toBe(false);
+    const [problem] = later.anchor_problems;
+    expect(problem?.problem).toMatch(
+      /^the anchor file does not have \d+ of the database's \d+ checkpoints \(seq \d+ to 250\): lines were removed/,
+    );
+    // Still the same problem, so an answer from before counts for it.
+    expect(later.anchor_problems.map((it) => it.id)).toEqual(
+      gone.anchor_problems.map((it) => it.id),
+    );
+    expect((await post(t, later.anchor_problems)).body).toMatchObject({
+      valid: true,
+    });
+    // One more line that goes is a new problem.
+    const lines = (await readFile(t.env.auditAnchorFile, "utf8")).split("\n");
+    await writeFile(t.env.auditAnchorFile, lines.slice(1).join("\n"));
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  it("does not cover the next time the file is gone", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    for (let i = 0; i < 2; i++) {
+      await rm(t.env.auditAnchorFile);
+      const { valid, anchor_problems: found } = await verify(t);
+      expect(valid).toBe(false);
+      expect((await post(t, found)).body).toMatchObject({ valid: true });
+      await t.audit.appendNow(entries(3));
+      expect((await verify(t)).valid).toBe(true);
+    }
+  });
+
+  // Review of M5: the newest checkpoint was the same one, so the old answer covered the attack.
+  it("does not cover a log that somebody cuts back to it", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await rm(t.env.auditAnchorFile);
+    const { anchor_problems: found } = await verify(t);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    await t.audit.appendNow(entries(350));
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 101");
+      await db.query("delete from audit_checkpoints where seq > 100");
+    });
+    await rm(t.env.auditAnchorFile);
+    const cut = await verify(t);
+    expect(cut.anchor_problems.map((it) => it.id)).toEqual(
+      found.map((it) => it.id),
+    );
+    expect(cut.valid).toBe(false);
+  });
+
+  it("covers each garbled line by its own place in the file", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await appendFile(t.env.auditAnchorFile, "garbled\ngarbled\n");
+    const { anchor_problems: found } = await verify(t);
+    expect(new Set(found.map((it) => it.id)).size).toBe(2);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    await appendFile(t.env.auditAnchorFile, "garbled\n");
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  it("lets the log go on after a restored backup", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 90");
+      await db.query("delete from audit_checkpoints where seq > 90");
+    });
+    const found = (await verify(t)).anchor_problems;
+    expect(found[0]?.problem).toMatch(/^truncated: .* ends at seq 90$/);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    // Also when the chain is longer again than the line that it does not have.
+    await t.audit.appendNow(entries(150));
+    expect(await verify(t)).toMatchObject({ valid: true, problems: [] });
+  });
+
+  it("is not for the chain, for a gateway or for whoever can write to the database", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await asAttacker(t, async (db) => {
+      await db.query("update audit_events set payload = '{}' where seq = 2");
+    });
+    await writeFile(t.env.auditAnchorFile, "garbled\n");
+    const { first_broken, anchor_problems: found } = await verify(t);
+    expect(first_broken?.seq).toBe(2);
+    const ids = found.map((it) => it.id);
+    // The line, and the checkpoint that was there before it.
+    expect(ids).toHaveLength(2);
+    expect((await t.call("POST", "/audit/acknowledge", { ids })).status).toBe(
+      403,
+    );
+    // Written by hand, without the audit key.
+    await t.audit.appendNow([
+      {
+        event_type: "audit.acknowledged",
+        actor: "user",
+        payload: { ids, mac: "0".repeat(64) },
+      },
+    ]);
+    expect((await verify(t)).anchor_problems).toEqual(found);
+    expect((await post(t, found)).body).toMatchObject({ valid: false });
+  });
+});
+
+describe("GET /audit/head", () => {
+  it("shows what a phone that remembers an event needs to know", async () => {
+    const t = await fresh();
+    const head = async (seen?: number) =>
+      (await t.user("GET", `/audit/head${seen ? `?seen=${seen}` : ""}`))
+        .body as { head: { seq: number; hash: string }; seen: string | null };
+    expect(await head()).toEqual({ head: null, seen: null });
+    await t.audit.appendNow(entries(5));
+    const { head: old } = await head();
+    expect(old.seq).toBe(5);
+    await t.audit.appendNow(entries(2));
+    expect(await head(5)).toMatchObject({ head: { seq: 7 }, seen: old.hash });
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 3");
+    });
+    expect(await head(5)).toMatchObject({ head: { seq: 3 }, seen: null });
   });
 });
 

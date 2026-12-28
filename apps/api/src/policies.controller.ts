@@ -1,4 +1,6 @@
 import {
+  type EffectivePolicies,
+  type OwnManifests,
   ReviewedContentSchema,
   RevisionUploadSchema,
   Ulid,
@@ -27,12 +29,25 @@ import {
 } from "./http.js";
 import { PoliciesService } from "./policies.service.js";
 import { PolicyCompiler } from "./policy-compiler.js";
+import { TrustService } from "./trust.service.js";
 
-const Page = z.strictObject({
+export const Page = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   after: Ulid.optional(),
 });
 const Pending = Page.extend({ status: z.literal("pending") });
+
+/**
+ * An older gateway refuses a whole reply that has your manifests, and would have no rules at all.
+ * It does not need them: the API decides each call with them.
+ */
+const forGateway = (
+  req: ScopedRequest,
+  reply: OwnManifests & Partial<Pick<EffectivePolicies, "trusted">>,
+): object =>
+  req.consentOlder
+    ? { ...reply, manifests: undefined, aliases: undefined, trusted: undefined }
+    : reply;
 
 /**
  * Policies and limits (P1.4b). Gateways upload their config as a pending revision and read the
@@ -44,6 +59,7 @@ export class PoliciesController {
     private readonly policies: PoliciesService,
     private readonly actions: ActionsService,
     private readonly compiler: PolicyCompiler,
+    private readonly trust: TrustService,
   ) {}
 
   @Post("policies/compile")
@@ -58,15 +74,19 @@ export class PoliciesController {
   @Post("policies/revisions")
   @HttpCode(200)
   @Scopes("gateway")
-  upload(@Body() body: unknown) {
-    return this.policies.upload(parse(RevisionUploadSchema, body));
+  async upload(@Body() body: unknown, @Req() req: ScopedRequest) {
+    const upload = parse(RevisionUploadSchema, body);
+    return forGateway(req, await this.policies.upload(upload));
   }
 
   @Get("policies/effective")
   @Scopes("gateway", "approver")
   @Effect("none")
-  effective() {
-    return this.policies.effective();
+  async effective(@Req() req: ScopedRequest) {
+    return forGateway(req, {
+      ...(await this.policies.effective()),
+      trusted: await this.trust.keys(),
+    });
   }
 
   @Get("policies/revisions")
@@ -74,6 +94,10 @@ export class PoliciesController {
   @Effect("none")
   list(@Query() query: Record<string, unknown>) {
     if (!Object.keys(query).length) return this.policies.list();
+    if (query.status === undefined) {
+      const { limit, after } = parse(Page, query);
+      return this.policies.list(limit, after);
+    }
     const { limit, after } = parse(Pending, query);
     return this.policies.pendingPage(limit, after);
   }

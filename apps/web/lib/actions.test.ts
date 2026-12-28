@@ -249,19 +249,24 @@ describe("ActionSchema", () => {
 });
 
 describe("denyFirst", () => {
+  const first = (provenance: string, rule_id: string, more = {}) =>
+    denyFirst({ provenance, rule_id, provenance_detail: null, ...more });
+
   it("is true for content the agent read and for values that need review", () => {
-    expect(denyFirst({ provenance: "untrusted_content", rule_id: "x" })).toBe(
+    expect(first("untrusted_content", "x")).toBe(true);
+    for (const rule_id of ["needs_review", "gateway_review", "tool_review"])
+      expect(first("agent", rule_id)).toBe(true);
+    expect(first("agent", "risk_tier")).toBe(false);
+  });
+
+  it("is true for a revert with something that you did not choose", () => {
+    const reverts = "01JZ0000000000000000000000";
+    const provenance_detail = "The tool server's answer gave id.";
+    expect(first("user", "risk_tier", { reverts, provenance_detail })).toBe(
       true,
     );
-    expect(denyFirst({ provenance: "agent", rule_id: "needs_review" })).toBe(
-      true,
-    );
-    expect(denyFirst({ provenance: "agent", rule_id: "gateway_review" })).toBe(
-      true,
-    );
-    expect(denyFirst({ provenance: "agent", rule_id: "risk_tier" })).toBe(
-      false,
-    );
+    expect(first("user", "risk_tier", { reverts })).toBe(false);
+    expect(first("agent", "risk_tier", { provenance_detail })).toBe(false);
   });
 });
 
@@ -308,6 +313,13 @@ describe("mergeFirstPage", () => {
     expect(
       mergeFirstPage([a("B", "cancelled"), a("A")], [a("B"), a("A")], 50).rows,
     ).toEqual([a("B", "cancelled"), a("A")]);
+  });
+
+  it("goes by the API's order, not by the time in an id", () => {
+    // Z ran offline, long ago: it is new here, and its id sorts first.
+    expect(
+      ids(mergeFirstPage([a("0"), a("D")], [a("D"), a("C"), a("B")], 2)),
+    ).toEqual({ ids: ["0", "D", "C", "B"], reloaded: false });
   });
 
   it("is empty when the first page is", () => {

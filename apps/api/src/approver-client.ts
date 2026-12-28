@@ -1,4 +1,6 @@
 import {
+  UnprovenReplyError,
+  fetchProven,
   forTerminal,
   requestBinding,
   signServiceToken,
@@ -27,6 +29,8 @@ export class ApiError extends Error {
 export function approverClient(
   apiUrl: string,
   approverSecret: Buffer,
+  /** service.key: only to check that the answers come from your API. */
+  serviceSecret: Buffer,
   { timeoutMs = 30_000 }: { timeoutMs?: number } = {},
 ) {
   const base = apiUrl.replace(/\/+$/, "");
@@ -52,21 +56,16 @@ export function approverClient(
       Date.now(),
       requestBinding(method, url.pathname + url.search, body),
     );
-    const res = await fetch(url, {
+    const res = await fetchProven(serviceSecret, url, {
       method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      headers: { authorization: `Bearer ${token}` },
+      body,
       signal,
-    }).catch(() => {
+    }).catch((err: unknown) => {
+      if (err instanceof UnprovenReplyError) throw err;
       throw signal.aborted ? noAnswer() : unreachable();
     });
-    const reply: unknown = await res.json().catch(() => {
-      if (signal.aborted) throw noAnswer();
-      return null;
-    });
+    const reply = res.json ?? null;
     if (!res.ok) {
       const message = z.object({ message: z.string() }).safeParse(reply);
       const reason = message.success

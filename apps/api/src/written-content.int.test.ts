@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Manifest } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +12,7 @@ beforeAll(async () => {
 afterAll(() => t.close());
 beforeEach(async () => {
   await t.reset();
+  await t.rules({ policies: [], limits: [], manifests: [WRITE] });
   const { rows } = await t.sql.query<{ seq: string | null }>(
     "select max(seq) as seq from audit_events",
   );
@@ -79,12 +81,16 @@ describe("written content never reaches the actions table or the audit log", () 
     );
   });
 
-  it("a held write keeps its content only encrypted: the preview has its size and sha256", async () => {
+  it("a held write keeps its content only encrypted: the preview has its size and a keyed hash", async () => {
     const res = await write("notes.txt", SECRET);
     expect(res.status).toBe("pending_approval");
     const kept = await stored();
     expect(kept).not.toContain("sk-live");
-    expect(kept).toMatch(/\[content: \d+ bytes, sha256 [0-9a-f]{64}\]/);
+    expect(kept).toMatch(/\[content: \d+ bytes, hmac [0-9a-f]{64}\]/);
+    // A plain hash would let a reader of the database test guesses.
+    expect(kept).not.toContain(
+      createHash("sha256").update(SECRET).digest("hex"),
+    );
   });
 });
 
@@ -147,6 +153,18 @@ describe("GET /actions pages with after", () => {
       )
     ).body as { id: string }[];
     expect(next.map((a) => a.id)).toEqual([ids[0]]);
+    // The order in which they arrived. An id can hold any time: a wrong clock, or an offline run.
+    const late = (await write("late.txt", "x", ulid(start - 86_400_000))).id;
+    const early = (await write("early.txt", "x", ulid(start + 86_400_000))).id;
+    const last = (await write("last.txt", "x", ulid(start))).id;
+    const list = async (query: string) =>
+      (
+        (await t.user("GET", `/actions?status=pending_approval${query}`))
+          .body as { id: string }[]
+      ).map((a) => a.id);
+    expect(await list("&limit=3")).toEqual([last, early, late]);
+    expect(await list(`&limit=2&after=${early}`)).toEqual([late, ids[2]]);
+    expect((await t.user("GET", `/actions?after=${ulid()}`)).status).toBe(404);
     expect(
       (await t.user("GET", `/actions?after=${ulid().toLowerCase()}`)).status,
     ).toBe(400);

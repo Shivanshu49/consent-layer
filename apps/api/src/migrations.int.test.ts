@@ -68,11 +68,11 @@ const runtime = (url: URL) =>
   as(url, inject("runtimeUser"), inject("runtimePassword"));
 
 /** An install from before 0010, as its own version left it: migrated, no grant on the journal. */
-async function olderInstall(url: URL) {
+const olderInstall = (url: URL) =>
+  migrateFolder(url, migrationsUpTo("0009_actions_agent_idx"));
+async function migrateFolder(url: URL, migrationsFolder: string) {
   const pool = new pg.Pool({ connectionString: url.toString() });
-  await migrate(drizzle(pool), {
-    migrationsFolder: migrationsUpTo("0009_actions_agent_idx"),
-  });
+  await migrate(drizzle(pool), { migrationsFolder });
   await pool.end();
 }
 
@@ -682,6 +682,27 @@ describe("upgrading from passkey activation (0007)", () => {
 });
 
 describe("upgrading to phone pairing (0010)", () => {
+  it("keeps the older actions in their order, before every new one (0018)", async () => {
+    const url = await freshDatabase();
+    await migrateFolder(url, migrationsUpTo("0017_audit_details"));
+    const ids = ["01B", "01D", "01A", "01C"];
+    for (const id of ids)
+      await admin(
+        `insert into actions (id, agent, server, tool, action, risk, provenance, decision, rule_id, reason, status, params_preview, limit_params, created_at, updated_at) values ('${id}', 'a', 's', 't', 's.t', 0, 'agent', 'ALLOW', 'r', 'r', 'done', '{}', '{}', now(), now())`,
+        url,
+      );
+    await migrateFolder(url, MIGRATIONS);
+    await admin(
+      `insert into actions (id, agent, server, tool, action, risk, provenance, decision, rule_id, reason, status, params_preview, limit_params, created_at, updated_at) values ('00Z', 'a', 's', 't', 's.t', 0, 'agent', 'ALLOW', 'r', 'r', 'done', '{}', '{}', now(), now())`,
+      url,
+    );
+    expect(
+      (await admin("select id from actions order by seq", url)).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["01A", "01B", "01C", "01D", "00Z"]);
+  });
+
   it("marks every passkey and enrolment from before it as a desktop one", async () => {
     const url = await freshDatabase();
 

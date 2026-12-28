@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
+  BearerOnly,
   DeviceProof,
   Effect,
   Scopes,
@@ -41,6 +42,11 @@ const ListQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Newest first; `after` is the last id of the previous page (the next page is older). */
   after: Ulid.optional(),
+});
+
+const EraseSchema = z.strictObject({
+  /** "now": by the API's own clock. */
+  before: z.union([z.literal("now"), z.iso.datetime({ offset: true })]),
 });
 
 interface ClosableResponse {
@@ -62,8 +68,11 @@ export class ActionsController {
   @Post("actions")
   @HttpCode(200)
   @Scopes("gateway")
-  propose(@Body() body: unknown) {
-    return this.actions.propose(parse(ProposeRequestSchema, body));
+  propose(@Body() body: unknown, @Req() req: ScopedRequest) {
+    return this.actions.propose(
+      parse(ProposeRequestSchema, body),
+      req.consentOlder,
+    );
   }
 
   /** The gateway's config-file kill switch turned on. */
@@ -113,10 +122,15 @@ export class ActionsController {
   claim(
     @Body() body: unknown,
     @Res({ passthrough: true }) res: ClosableResponse,
+    @Req() req: ScopedRequest,
   ) {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
-    return this.actions.claim(parse(ClaimRequestSchema, body), gone.signal);
+    return this.actions.claim(
+      parse(ClaimRequestSchema, body),
+      gone.signal,
+      req.consentOlder,
+    );
   }
 
   // --- the user (approver) --------------------------------------------------------------------
@@ -166,6 +180,19 @@ export class ActionsController {
     return this.actions.cancel(parse(Ulid, id), req.consentVia);
   }
 
+  /**
+   * Asks for the reverse of an action that is done. It runs nothing and loosens nothing: the
+   * gateway proposes the call, and that action waits for your approval.
+   */
+  @Post("actions/:id/revert")
+  @HttpCode(200)
+  @Scopes("approver")
+  @Effect("none")
+  @DeviceProof("optional")
+  revert(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.revert(parse(Ulid, id), req.consentVia);
+  }
+
   @Post("actions/:id/approve")
   @HttpCode(200)
   @Scopes("approver")
@@ -197,6 +224,19 @@ export class ActionsController {
   }
 
   // --- kill switch: anyone may stop, only the approver may resume ----------------------------
+
+  /** Terminal only: nobody can bring it back, so a browser must not do it. */
+  @Post("data/erase")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  erase(@Body() body: unknown, @Req() req: ScopedRequest) {
+    const { before } = parse(EraseSchema, body);
+    return this.actions.erase(
+      before === "now" ? undefined : new Date(before),
+      req.consentVia,
+    );
+  }
 
   @Get("kill-switch")
   @Scopes("gateway", "approver")

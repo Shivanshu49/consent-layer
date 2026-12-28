@@ -14,6 +14,7 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 
 ## Workflow
 
+- **On the branch `next`, [another workflow](#agreed-decisions-2026-12-27-everything-that-is-open-on-next) replaces the three lines about approval below.**
 - Work through PROMPTS.md in order; each prompt is one milestone.
 - Per milestone: plan the files, implement with tests, run `pnpm lint && pnpm typecheck && pnpm test && pnpm build` until green, then stop and report (what was built, diff summary, test results, deferrals and own decisions).
 - Wait for approval before committing and before starting the next milestone.
@@ -361,7 +362,7 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 - **PR 3a review:** a file that a tool call can make us read goes through core `readBounded` or `readBoundedAsync` (opened once without blocking, a regular file, never more than its size plus one byte, 1 MB by default): the size `stat` gives is a bound, not a fact (`/proc` files say 0 and some never end). Never a plain `readFile` in rules 1b and 1c, the hook or the config. What is read once at gateway start (`proposals.json`, `offline-events.jsonl`, `gateway-id`) stays as it is.
 - A nearer `package.json` with another name does not hide our code; one that cannot be read counts only where it could decide. `openRuntimeDb` also refuses `pg_execute_server_program`, `pg_write_server_files` and whoever can act as the owner of the `public` or `drizzle` schema.
 - **PR 3c (2026-12-23), rule 1c is frozen again.** Relative paths and names are resolved from the workspace, every `cwd`/`workdir`/`working_directory` param at any depth (as text; `~` and `$HOME` expanded) and every `cd`. The whole call is judged from the workspace first, then again from each `cwd`, each time with fresh limits, so looking from a `cwd` takes nothing from the workspace's check. The text of the `cwd` counts like any other string: a very long one given before the command can use up the path words, and then the answer is ASK, not DENY. Each command param is also judged as one line with the args beside it (`"command" with its arguments` in reasons); each string is still judged on its own, so nothing that was denied passes. Only strings the walk visited are joined, lists under `commands`/`cmds`/`scripts` are not, and the joined line counts against the 64 KB and the 2 MB. In that line braces are expanded word by word (`expandWords`), and an argument is quoted as a shell would quote it (`quoted`), so a backtick, `$` or space in it is plain text; an operator on its own (`|`, `;`) stays bare, because a tool may hand the whole line to a shell. The check for a runtime followed by a CLI's name ignores quotes, as it does in one string, so `git commit -m "Drop bun" -m "Passkeys work again."` is denied (accepted, rare). The lines are joined only after every string on its own was judged from the workspace, so long arguments cannot use up the time first. **Every regular expression that reads a call's text in rules 1b and 1c takes linear time (`protected-commands.ts`, `protected-paths.ts`, `tokenize`), and a glob is matched by `globOf`, never by a regex built from it:** keep it so. `forms()` in `packages/core/test/cli-spellings.ts` runs the shared table in every form on both gateways. New gaps: THREAT_MODEL only.
-- Core's test files that use the check pool wait for all three workers (`test/warm-checks.ts`) and run one at a time (`test:timed`); other packages' tests wait for core's (`^test`). A new test file that calls `decide()` or `protectedChecks()` belongs there: `src/decide.test.ts` or `src/protected-*.test.ts`.
+- Core's test files that use the check pool wait for all three workers (`test/warm-checks.ts`) and run one at a time (`test:timed`); other packages' tests wait for core's (`^test`). For the same reason, `examples/injection-demo` runs alone at the end of `pnpm test:integration`. A new test file that calls `decide()` or `protectedChecks()` belongs there: `src/decide.test.ts` or `src/protected-*.test.ts`.
 
 **PR 3b, the commands in the npm package (2026-12-23):**
 
@@ -467,3 +468,168 @@ An independent review found 1 medium, 6 low and 4 nits. All fixed before the pus
 | `docker.io/library/registry:3` | Apache-2.0 | CNCF Distribution 3.1.5, Docker official image, built 2026-12-22. Pinned by digest in `ci.yml`. Only the dry run uses it, on `127.0.0.1`. |
 
 `@playwright/test` (the pin above) is a dev dependency of `packages/cli` too, for its types.
+
+## Agreed decisions (2026-12-27, everything that is open, on `next`)
+
+Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15 ([PLAN.md, section 11](PLAN.md#11-now-the-milestones-on-next)). **For work on `next` only,** this replaces "wait for approval", "stop and report", "show me a diff summary before committing", "do not push or merge without my explicit approval" and the backlog's "do not build yet". All other rules stay.
+
+- **Each milestone:** a short plan in `docs/design/plans/`, small feature branches from `next`, failing tests first, all checks that apply, one independent read-only review in a fresh clone, fixes for high and medium findings, one re-review, docs in the same PR. Then a PR into `next`. Merge it only if CI is green and no high or medium finding is open.
+- **Never:** push to or merge into `main`, tag, publish, push images, or change GitHub's settings, secrets or environments. Never touch the real key directory, containers, volumes, MCP configurations or accounts. Never sign in anywhere, accept terms, spend money, send a message, or open a PR or an issue in another repository.
+- **If something is blocked,** or fails after three different tries, its PR stays a draft and the next milestone goes on. Never weaken or skip a test.
+- **Rules that no milestone may change:**
+  - Any error gives ASK, never ALLOW. Where an error gives DENY today (an unfinished rule 1b check on a read, or everything but a read while the API is unreachable), it stays DENY.
+  - Approving and every other loosening happens only on the paired phone or in the terminal. The desktop browser, chat bots, SDKs and adapters can only show and tighten.
+  - Learned trust can only change ASK to DELAY, only for risk 2. Never for risk 3, never for untrusted content, never to ALLOW. The user confirms each promotion on the phone or in the terminal, and can reset it.
+  - Rule 1c is frozen: only fail-open, crash and performance fixes. H1b and L3 of rule 1c stay in the backlog. So does the standalone SQLite runtime.
+  - No container gets `approver.key`.
+
+**M0, docs match the code:** `packages/cli/src/docs.test.ts` compares the docs with the code: relative links and headings, `pnpm` scripts, `CONSENT_*` variables and the API's routes. If you add a route, a variable or a `consent:` script, name it in the docs. A box in section 8 of PLAN.md is ticked only with its code and its tests beside it.
+
+**M2, manifests and the summary line:** [plan](docs/design/plans/2026-12-27-m2-manifests-and-summary.md).
+
+- A bundled manifest is found by the server's name alone, so the server's own claims can raise its risk (`resolveManifest(…, bundled)`). Only the user's own manifests are authoritative. Its risk must not be below the name inference (without the server's name in front), except for the tools listed in `packages/gateway/src/config.test.ts`. Drafts and labels stay at risk 2.
+- Core `summarize()` writes only counts, fixed words, file types from a fixed list and the tool's name. Never put a param's text into it. A recipient that it cannot read is counted or called "more recipients", never left out.
+- The API makes the line in `propose()`, before the transaction. It never decides, and no reply to the gateway has it, because the agent could read it there.
+- An address is known only after an ASK or a DELAY that can reach it ran (`external`, not a saved draft). `recipients` holds HMACs, at most 100 an action. The preview and the audit log show addresses in clear if the manifest lists them.
+- Text from a call or a tool server goes through core `nfkc()`, never plain `normalize("NFKC")`: that one takes quadratic time on a long run of accents. Rules 1b and 1c run in workers with a time limit and keep it.
+- Every regular expression or loop that reads a call's params must take linear time, also in `policy.ts` and `summary.ts`: the API reads them under its global lock.
+
+**M3, tool definitions:** [plan](docs/design/plans/2026-12-27-m3-tool-safety.md).
+
+- The API decides which definitions are known (`tool_pins`), scans by itself, and holds a call whose `tool_hash` it does not know (`tool_review`). The gateway only hides texts and keeps the last answer for offline reads.
+- First use is trusted, except what the scan finds. It is the first list that a server ever sends, also an empty one (`tool_servers`, no DELETE for the runtime role). Nothing else ever becomes known without the user: `confirm_tools` is the seventh loosening operation (typed word or phone step-up, bound to `toolReviewHash`).
+- `packages/core/src/tool-review.ts` has no Node modules and no Zod: the phone uses it. Its patterns must take linear time, because a tool server writes the text.
+- A definition's text goes to a display only through `describeToolReview()`, never to a log or the audit log. Those get names, counts and the hash.
+- A record in `proposals.json` has the `tool_hash` that the agent saw. If the tool has another one when the action comes due, it does not run.
+- An agent sees no word of a server about a tool that waits: a new tool is not listed, and a changed one is only `heldDefinition(name)`. Never add a name of a parameter or a value there, also not in an error message.
+- One server must not stop the others: `toolMessage()` refuses what is too long or too deep, the gateway cuts a list at the API's limits (`MAX_TOOLS`, `MAX_TOOLS_BYTES`), and a list that the API does not take holds only that server's tools.
+- `state_dir/tools/<server>.json` is one file for each server, because two gateways can share a `state_dir`.
+
+**M5, the rest of the backlog:** [plan](docs/design/plans/2026-12-28-m5-backlog.md). This changes four older decisions above.
+
+- **A user's own manifest counts only after the user confirmed it.** `settleManifest()` (core `settle-manifest.ts`) makes the manifest of a call from the one that the gateway sent, and what the API knows without it (confirmed, bundled or inferred). Where they differ, the stricter one wins, field by field. Never decide with `req.manifest` itself.
+- The bundled manifests are in `packages/core/src/manifests`, because the API, the gateway and the hook all need them. Nothing copies them any more.
+- `actionId(server, tool)` makes an action's name from a tool's name. Never build one by hand: our schema refuses capitals and slashes. Two tools can get the same action, so `manifestOf()` takes a manifest as it is only for the exact name (or an alias), and `toolAction()` gives deny policies the full name. Never cut a name that a rule reads.
+- A deny policy or a limit counts for any name of a tool (`also_named`, `own_name`). A delay counts only if it also matches the exact name (`exact_name`), or if the action is the tool's alias. A server's claim never makes a delay count.
+- A text from a tool server goes through `scrub()` or `errorMessage()` in the gateway, which remove the tokens that we gave to the servers.
+- A tool server's token comes only from `tools/` in the key directory (`toolToken()` in the gateway's config).
+- `fetchProven()` (core `reply.ts`) is the only way for the gateway, the hook and the terminal commands to talk to the API. An answer without the proof counts as no answer. A test with a fake API uses `packages/gateway/test/proves.ts`.
+- A hash of something that a person could guess has a key: `derivedKey(secret, purpose)`.
+- An acknowledgement of the audit log is bound to the exact line of the anchor file, never to a text or a kind of problem. A broken chain can never be acknowledged.
+- `GET /audit/head` answers with a hash, never with "intact". The device compares.
+- **A password session is a desktop session.** `POST /password` is `@BearerOnly`, and the counter and the last code are changed under a row lock. Only wrong codes with the right password count, so a stranger cannot lock you out. Its row has the id `password` in the list of passkeys, and `reset()` and `revoke()` take it away.
+- `security-key.ts` activates a passkey only if the API has exactly the credential that the key made.
+- `terminal.int.test.ts` runs the built commands in a real pty (Python). A new command that asks something gets a case there: the typed word, another word, Ctrl-C, Ctrl-D and piped input.
+- `actions.seq` is the order of the lists. Never page by id.
+- The gateway sends only numbers of a progress notification on: a server's text there would reach the model without a taint.
+- `taint_minutes` stays off by default. It is a guess, not a signal.
+
+**M6, Revert:** [plan](docs/design/plans/2026-12-28-m6-revert.md) and the [spec, version 0.2](spec/action-manifest-v0.2.md).
+
+- `POST /actions/:id/revert` only notes a wish, so a browser session can call it. The gateway proposes the call, the API compares it with the stored one (`askedRevert()`), and `asRevert()` turns ALLOW and DELAY into ASK. Never let a revert run without its own approval.
+- The displays must not say that the user asked if only a session did. `reversal()` in the API sets the provenance (`user` only with a device proof or the approver key) and the detail (the browser, and each value from the server's answer). What the gateway sends as provenance does not count.
+- A stored reverse call belongs to the `undo` that made it (`undoHash()`). If the user corrects the manifest, it is over.
+- Only a confirmed or bundled manifest can name an undo (`manifestOf()` without the server's claims). Both the gateway and the API check that.
+- The reverse call has the parameters in clear: `undo_calls` holds it encrypted, and the gateway never writes it to a disk or a log.
+- A bundled `undo` names a tool that has a bundled manifest too.
+- A new kind of undo (more steps, or a copy of the old state) needs a new version of the spec.
+
+**M7, learned trust:** [plan](docs/design/plans/2026-12-28-m7-trust.md).
+
+- `decide()` takes `trusted` only at the last step, where the risk tier would ask, for risk 2, and it gives DELAY. Every other reason to ask comes before it or is applied after it. Never move it up.
+- A kind of call (core `trustSubject()`) is bound to the agent, the tool's definition, all targets, and every parameter with its value. Only the names in `TEXT` can have another value. Never add a name there that can say who gets it, where it goes or what is done. What nobody can read, or what the preview does not show, has no kind. Neither has a call without a definition (the Claude Code hook, the SDKs), one with two parameters for people, or a header text with a line break (`LINE`). If you teach `trustSubject()` a new kind of target, the display must show it.
+- The API and the gateway each work out the key (`trustKey()`), and the gateway compares it again before it runs a staged call. A reset must stop calls that wait already.
+- Only approvals of a confirmed gateway count, only those that were asked because of the risk tier, and never those of a revert.
+- `confirm_trust` is the eighth loosening operation, bound to `trustHash()`. A reset only tightens.
+- Whatever ends a trust (deny, cancel, reset) takes the kill switch row `for update` first (`lockTrust()`), so no timer, claim or withdrawal runs beside it. It locks more actions after the audit log, which nothing else does. So whatever locks a `staged` or `executing` action and then writes to the audit log takes that row `for share` first.
+- A restore of a backup deletes the table `trust` (docs/up.md): the user can have ended some of it since.
+- **The trust model** ([docs](docs/trust-model.md), `apps/trust-ml`) counts only for a second, wider kind, "anybody at example.com" (`anybodySubject()`), that the user confirmed too, and only above `TRUST_MODEL_SURE` and below `TRUST_MODEL_UNCERTAINTY`. It has its own rule, `trust_model`.
+- The API asks the model before the transaction of the proposal, because a lock is global there, and then looks again in the transaction if the user still trusts the kind. Any trouble with the model means `undefined`, and so ASK.
+- The model gets numbers and flags only. Never send it an address, a name or a text.
+- `evaluate.py` has the rules of learned trust a second time, in short. If you change them in core, change them there. Zero unsafe calls for the careful user is required. Always say that the dataset is synthetic.
+- `pnpm test:python` runs Ruff, mypy and Pytest. `trust-model.int.test.ts` starts the real model with uv, so `pnpm test:integration` needs uv.
+
+| Package (Python, `apps/trust-ml`)       | Pinned                       | Licence           | Maintenance (checked 2026-12-28)                                                                     |
+| --------------------------------------- | ---------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `fastapi` (with `pydantic`)             | 0.169.1                      | MIT               | Active, frequent releases (0.169.1 on 2026-12-27). Pydantic 2.14.4 comes with it, pinned in uv.lock. |
+| `numpy`                                 | 2.5.5                        | BSD-3-Clause      | Active (2.5.5 on 2026-11-15). Instead of scikit-learn: the model is 40 lines, with a prior.          |
+| `uvicorn`                               | 0.58.0                       | BSD-3-Clause      | Active (0.58.0 on 2026-12-16). Serves the Unix socket.                                               |
+| `pytest`, `httpx`, `ruff`, `mypy` (dev) | 9.2.0, 0.29.0, 0.17.8, 2.5.0 | MIT, BSD-3-Clause | All active, newest releases of 2026-10 to 2026-12.                                                   |
+
+**M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
+
+- A tool call is never sent twice. A call without an answer is `failed`, and the agent is told that it may have run. Every error counts as "may have run", except the ones in `neverRan()`.
+- A database connection that is silent for 12 seconds is closed, never given back to the pool (`connect` in `db.ts`). Never use pg's `query_timeout`: it gives a connection back with its transaction open, and the next request then commits it.
+- Text from a tool server or an agent goes through core `storable()` before it is stored, or Postgres refuses it. Text that the API still cannot store is a 400, never a 503: the gateway sends again after a 503.
+- What a web address is stands in core `web-address.ts`, for the risk rule and for copy detection. Test a change there with the red-team suite.
+- `paramsProblem()` follows the params, never the server's schema. It must not run on a held tool, because its text names the server's params.
+- Private text goes into `AuditEntry.details`, never into `payload`: the chain has only its salted hash. A new event with an address, a preview, a reason or an error needs `details`.
+- `POST /data/erase` is `@BearerOnly`. It is no loosening, but nobody can undo it.
+- `red-team.test.ts` must stay at zero runs and zero delays, except its list of known gaps. If a change adds a gap, fix it or ask. Do not add it to the list on your own.
+- What a check on untrusted text cannot read is untrusted, never "not found". Every limit in `provenance.ts` has to say so.
+- `manifestForCall()` gives the risk of one call. Use it, not `resolveManifest()` alone, where a decision is made.
+- If a change breaks the interface between the gateway, the CLI or the app and the API, raise `API_VERSION`. The API still takes older gateways (`OLDEST_GATEWAY`), because an upgrade does not change the copies that MCP clients have. Their schemas refuse a field that they do not know: leave a new one out of a reply if `consentOlder` is set.
+- A log line is an object with `event`. If it is about an action, it has `id`.
+
+**M8, SDKs and adapters:** [plan](docs/design/plans/2026-12-28-m8-sdks.md).
+
+- An SDK starts `consent-layer guard` and gets JSON. It never reads a key, never talks to the API and never decides. Only `{"decision":"run"}` lets a function run.
+- `guard.ts` is shared by the Claude Code hook and the command. A new check goes there, not into one of the two.
+- The command puts `sdk:` in front of the agent's name. Never let a program choose the name of another client: the user decides by that name.
+- `waiting_for` names an earlier action of the same gateway and tool. It must never match an action that is allowed and runs: that one can have other parameters.
+- Without `--config`, the command uploads no rules. An empty set would ask the user to remove theirs.
+- `packages/sdk-python` and `packages/sdk-ts` have the same behaviour. If you change one, change the other, with the same test. `sdk.int.test.ts` runs the example of each against the real API.
+- What the user sees must be all that the function gets. The SDKs copy the parameters by an allowlist of types, and refuse everything else. A new type there needs a test that nothing of it stays hidden, and that two values never look the same.
+- A prompt in Claude Code is not always the user's: subagents, other sessions and planned prompts use the same event. The hook takes one as the user's only if nothing speaks against it.
+- The check before a held call runs uses the mark from when the user was asked (`untrusted` in the record).
+- `provenance` and `risk` in a call can only make it stricter. The SDK remembers a tool's result by itself, so a lost report cannot make a later call look trusted.
+
+| Package (Python SDK)    | Pinned                | Licence | Maintenance (checked 2026-12-28)                                                           |
+| ----------------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `pydantic`              | 2.10 to 2 (a library) | MIT     | Active. The only dependency of the SDK, the same as in `apps/trust-ml`. Pinned in uv.lock. |
+| `uv_build` (build only) | 0.12                  | MIT     | Astral, comes with uv. Pure Python packages only.                                          |
+
+**Adapters** (`packages/adapters`, [docs](docs/adapters.md)):
+
+- An adapter wraps the one place where its framework runs a tool, and uses `consent.run()` or `run_async()` there. If a framework has a second way to call a tool, it needs a test.
+- The user sees the arguments as the tool's own code gets them, after the framework's validation. Never let a framework validate them again after the question: a validator can change a value twice.
+- No adapter ends the untrusted mark. Only the program calls `user_turn()`.
+- What cannot ask is refused with an error, never passed on: a tool that runs elsewhere, or a function without a tool around it.
+- A saved agent that is restored must fail, not run without the question.
+- `test.sh` has an environment of its own for CrewAI, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.
+- The tests need no key and call no server but `localhost`.
+
+| Package (tests of the adapters)    | Pinned  | Licence | Maintenance (checked 2026-12-28)                                                                        |
+| ---------------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `langgraph`                        | 1.3.6   | MIT     | Active (2026-12-22).                                                                                    |
+| `crewai`                           | 1.15.56 | MIT     | Active, very frequent releases (2026-12-27).                                                            |
+| `openai-agents`                    | 0.30.0  | MIT     | Active (2026-12-24).                                                                                    |
+| `claude-agent-sdk`                 | 0.2.205 | MIT     | Active (2026-12-24). Comes with the Claude Code program, which has its own terms.                       |
+| `autogen-agentchat`, `autogen-ext` | 0.7.5   | MIT     | In maintenance mode: the last release is from 2025-09-30. Microsoft continues with the Agent Framework. |
+
+**M9, AIOS and Tilo:** [plan](docs/design/plans/2026-12-28-m9-aios-tilo.md).
+
+- `GuardedToolManager` asks before `load_tool_instance`, never after it: AIOS imports the code of a tool there.
+- It never waits (`wait=0`), because AIOS has one thread for all tools. `wait_ms` in a call of `consent-layer guard` says how long the command itself waits.
+- An AIOS action starts with `aios.tool/`, so the author's name can never be the word that makes it a read.
+- `packages/adapters/upstream` is our fix for AIOS. `test.sh` gets AIOS and Cerebrum at fixed commits into `.venv-aios`, and runs our tests before and after the fix. Never copy their code into this repository: the license file of AIOS is empty. Never open the pull request.
+- The manifests of a pending revision count at once where they are stricter, for every caller (`pendingManifests()`): an SDK has no file that could say so.
+- Without a configuration file, `guard` takes the user's manifests from the API, only the confirmed ones, and only while the API answers: a stored copy can be old. A claim from the name alone would win where it is stricter, and no confirmed manifest could count for an SDK.
+- After a tool of AIOS ran, no error may reach the kernel: its agent then waits forever.
+- Tilo reads the name of an action loosely (labels, short forms, spaces, backslashes). Never call a policy on `path` a barrier.
+- Tilo has no adapter code. A server named `tilo` gets the bundled manifests. `packages/gateway/src/tilo.test.ts` starts the gateway with the configuration that docs/tilo.md shows.
+
+| Package (test of AIOS) | Pinned | Licence    | Maintenance (checked 2026-12-28)                           |
+| ---------------------- | ------ | ---------- | ---------------------------------------------------------- |
+| `platformdirs`         | 4.16.0 | MIT        | Active (2026-12-18). AIOS and Cerebrum import these three. |
+| `pyyaml`               | 6.0.5  | MIT        | Active (2026-12-15).                                       |
+| `requests`             | 2.34.2 | Apache-2.0 | Active (2026-05-14).                                       |
+
+**M10, chat bots:** [plan](docs/design/plans/2026-12-28-m10-chat-bots.md), [docs](docs/chat.md).
+
+- An `Order` is `status`, `stop` or `deny`. Never add one that approves, turns the kill switch off or confirms anything. `requireTrustedDisplay()` refuses `via: "chat"` for all of these too.
+- `Chat.answer()` compares the user's ID first. A new way to give an order goes through it.
+- A message never has a parameter, the summary line or the agent's name: an agent with a chat tool can read it.
+- Outgoing connections only. The hosts are in `CHAT_HOSTS`, and no setting changes them: whoever picks the host gets the tokens.
+- A `ChatError` is the only error whose text goes to the log. The URL of a Telegram call has the token in it.
+- The tests use `apps/api/test/fake-chat.ts`. Never connect to the real services.

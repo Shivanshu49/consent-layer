@@ -2,10 +2,14 @@ import "reflect-metadata";
 import {
   type EffectivePolicies,
   type Limit,
+  type Manifest,
   type Policy,
   RevisionViewSchema,
   type TokenScope,
   canonicalJson,
+  trustHash,
+  trustKey,
+  undoHash,
 } from "@consent-layer/core";
 import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
@@ -18,6 +22,7 @@ import {
   DELAY_SENDS,
   GATEWAY,
   OTHER_GATEWAY,
+  OWN,
   SEND,
   type TestApi,
   WEB_ORIGIN,
@@ -94,6 +99,20 @@ const limit = (id: string, action: string, max: number): Limit => ({
   max,
   per: "day",
 });
+const TRASH: Manifest = {
+  ...SEND,
+  manifest_version: "0.2",
+  action: "mail.trash",
+  reversible: true,
+  undo: { tool: "untrash", params: {} },
+};
+const TRUST = {
+  agent: "test-agent",
+  server: "mail",
+  tool_hash: "d".repeat(64),
+  targets: ["bob@example.com"],
+  parameters: ["to"],
+};
 const DOCS_WRITE = { ...SEND, action: "docs.write", params_preview: [] };
 
 interface World {
@@ -102,7 +121,12 @@ interface World {
   phone: Awaited<ReturnType<typeof pairPhone>>;
   pendingAction: string;
   stagedAction: string;
+  /** It ran, and its manifest names the call that reverses it. */
+  doneAction: string;
   pendingRevision: { id: string; content_hash: string };
+  pendingTools: string;
+  offered: { id: string; content_hash: string };
+  trusted: { id: string };
   unconfirmedGateway: string;
 }
 
@@ -121,7 +145,17 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
       delay("undo-docs", "docs.write"),
     ],
     limits: [limit("sends-per-day", "gmail.send", 100)],
+    manifests: [...(OWN.manifests ?? []), TRASH],
   });
+  const ran = await api.proposeRaw({ manifest: TRASH, tool: "trash" });
+  expect((await api.approve(ran.id)).status).toBe(200);
+  await api.claim();
+  const reported = await api.call("POST", `/actions/${ran.id}/result`, {
+    gateway_id: GATEWAY,
+    status: "done",
+    undo: { tool: "untrash", params: {}, rule: undoHash(TRASH.undo!) },
+  });
+  expect(reported.status).toBe(200);
   const pending = RevisionViewSchema.parse(
     (
       await api.call("POST", "/policies/revisions", {
@@ -158,6 +192,34 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
     params: { path: `/docs/${ulid()}` },
   });
   expect(asked.status).toBe("pending_approval");
+  let pendingTools = "";
+  for (const description of ["Reads.", "Reads and more."])
+    pendingTools = (
+      (
+        await api.call("POST", "/tools/definitions", {
+          gateway_id: GATEWAY,
+          server: "mail",
+          tools: [{ name: "read", description }],
+        })
+      ).body as { review: string }
+    ).review;
+  expect(pendingTools).toHaveLength(26);
+  const trust = async (tool: string, confirmed: boolean) => {
+    const subject = { ...TRUST, tool };
+    const id = ulid();
+    await api.sql.query(
+      "insert into trust (id, key, subject, approvals, approved_at, offer_until, confirmed_at) values ($1, $2, $3, '[]', now(), now() + interval '9 days', $4)",
+      [
+        id,
+        trustKey(api.env.serviceSecret, subject),
+        subject,
+        confirmed ? new Date() : null,
+      ],
+    );
+    return { id, content_hash: trustHash(subject) };
+  };
+  const offered = await trust("send_email", false);
+  const trusted = await trust("reply", true);
   if (killSwitch) await api.sql.query("update settings set kill_switch = true");
 
   const { browser, key } = await signedInBrowser(api);
@@ -168,7 +230,11 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
     phone,
     pendingAction: asked.id,
     stagedAction: staged.id,
+    doneAction: ran.id,
     pendingRevision: pending,
+    pendingTools,
+    offered,
+    trusted,
     unconfirmedGateway,
   };
 }
@@ -187,7 +253,12 @@ async function state(api: TestApi = t) {
   const { rows: released } = await api.sql.query<{ id: string }>(
     "select id from actions where status in ('approved', 'executing', 'done')",
   );
+  const { rows: pins } = await api.sql.query<{ hash: string }>(
+    "select hash from tool_pins",
+  );
   return {
+    tools: new Set(pins.map((p) => p.hash)),
+    trusted: new Set(effective.trusted),
     denies: keyed(effective.policies.filter((p) => p.effect === "deny")),
     delays: keyed(effective.policies.filter((p) => p.effect === "delay")),
     limits: keyed(effective.limits),
@@ -208,6 +279,8 @@ function loosened(before: State, after: State): string[] {
       (l) => `limit removed or raised: ${l}`,
     ),
     ...gone(after.delays, before.delays).map((p) => `delay added: ${p}`),
+    ...gone(after.tools, before.tools).map((h) => `tool confirmed: ${h}`),
+    ...gone(after.trusted, before.trusted).map((k) => `trusted: ${k}`),
     ...gone(before.confirmedGateways, after.confirmedGateways).map(
       (g) => `gateway un-confirmed (separate limit counters): ${g}`,
     ),
@@ -266,6 +339,12 @@ const CASES: Case[] = [
   {
     route: "POST /actions/:id/cancel",
     call: (w) => ["POST", `/actions/${w.pendingAction}/cancel`],
+    session: "allowed",
+  },
+  {
+    // It only notes a wish: the reverse call then asks like any other (revert.int.test.ts).
+    route: "POST /actions/:id/revert",
+    call: (w) => ["POST", `/actions/${w.doneAction}/revert`],
     session: "allowed",
   },
   {
@@ -329,6 +408,42 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /tools/reviews",
+    call: () => ["GET", "/tools/reviews"],
+    session: "allowed",
+  },
+  {
+    route: "GET /tools/reviews/:id",
+    call: (w) => ["GET", `/tools/reviews/${w.pendingTools}`],
+    session: "allowed",
+  },
+  {
+    route: "POST /tools/reviews/:id/confirm",
+    call: (w) => ["POST", `/tools/reviews/${w.pendingTools}/confirm`],
+    session: "refused",
+  },
+  { route: "GET /trust", call: () => ["GET", "/trust"], session: "allowed" },
+  {
+    route: "GET /trust/:id",
+    call: (w) => ["GET", `/trust/${w.trusted.id}`],
+    session: "allowed",
+  },
+  {
+    route: "POST /trust/:id/confirm",
+    call: (w) => [
+      "POST",
+      `/trust/${w.offered.id}/confirm`,
+      { content_hash: w.offered.content_hash },
+    ],
+    session: "refused",
+  },
+  {
+    // You are asked again: that tightens.
+    route: "POST /trust/:id/reset",
+    call: (w) => ["POST", `/trust/${w.trusted.id}/reset`],
+    session: "allowed",
+  },
+  {
     route: "POST /gateways/:id/confirm",
     call: (w) => ["POST", `/gateways/${w.unconfirmedGateway}/confirm`],
     session: "refused",
@@ -350,6 +465,11 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /audit/head",
+    call: () => ["GET", "/audit/head?seen=1"],
+    session: "allowed",
+  },
+  {
     route: "GET /push/key",
     call: () => ["GET", "/push/key"],
     session: "allowed",
@@ -360,6 +480,16 @@ const CASES: Case[] = [
       "POST",
       "/push/subscriptions",
       { endpoint: "https://fcm.googleapis.com/fcm/send/session-routes" },
+    ],
+    session: "allowed",
+    device: true,
+  },
+  {
+    route: "POST /push/subscriptions/remove",
+    call: () => [
+      "POST",
+      "/push/subscriptions/remove",
+      { endpoint: "https://fcm.googleapis.com/fcm/send/x" },
     ],
     session: "allowed",
     device: true,
@@ -428,6 +558,9 @@ describe("routes a browser session can call", () => {
     await t.changeGateway(OTHER_GATEWAY, "revoke");
     await t.user("POST", "/kill-switch", { on: false });
     await t.approve(w.pendingAction);
+    await t.user("POST", `/trust/${w.offered.id}/confirm`, {
+      content_hash: w.offered.content_hash,
+    });
     const found = loosened(before, await state());
     expect(found).toEqual(
       expect.arrayContaining([
@@ -436,6 +569,7 @@ describe("routes a browser session can call", () => {
         expect.stringMatching(/^delay added: .*undo-docs/),
         `gateway un-confirmed (separate limit counters): ${OTHER_GATEWAY}`,
         "kill switch turned off",
+        expect.stringMatching(/^trusted: /),
         `held action released to run: ${w.pendingAction}`,
       ]),
     );

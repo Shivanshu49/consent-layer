@@ -2,7 +2,7 @@
 
 `consent-layer up` starts Postgres, Redis, the API and the approvals app in containers. You need no checkout, only Node.js 24 and Docker or Podman.
 
-**Not published yet.** It comes with v0.2.0. Until then a build has no container images, and `up` says so. To try it from a checkout, run [the tests](../CONTRIBUTING.md#tests-for-up).
+It needs v0.2.0 or newer: `npm view consent-layer version` shows the newest one. A package that you build from a checkout has no container images, and `up` says so. To try it there, run [the tests](../CONTRIBUTING.md#tests-for-up).
 
 |                    | Supported                                                                                                                     |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -29,6 +29,8 @@ Then make your passkey and protect your MCP servers:
 ~/.config/consent-layer/bin/consent-layer init
 ```
 
+If you want messages in Telegram, Slack or Discord, add [your own bot](./chat.md).
+
 `up` puts the command in your key directory. Use that path from now on: the other commands [run from there only](./installer.md#the-commands-in-the-npm-package). You can run `up` again at any time. It changes only what is not right, and starts a container again if one of its key files changed.
 
 To use other ports or a [phone's address](./phone.md#3-set-the-apps-address), set them for one `up`. It saves them.
@@ -40,6 +42,22 @@ CONSENT_WEB_ORIGINS=http://localhost:3100 API_PORT=3101 ~/.config/consent-layer/
 With only a phone's address, the app always uses port 3000. If you change the API's port, MCP clients that you connected before still use the old one: run `uninstall`, then `init` (and `hook uninstall`, then `hook install`).
 
 With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`; it saves this too.
+
+## Update
+
+```sh
+cd ~
+npx consent-layer@latest up
+```
+
+This updates the containers and the command in `~/.config/consent-layer/bin`. Each MCP client and the Claude Code hook have a copy of the gateway of their own. To update these copies too:
+
+1. Approve or deny the actions that wait. The new copy cannot run what the old one asked for.
+2. Close the clients.
+3. Run `~/.config/consent-layer/bin/consent-layer uninstall`, then `init`. In a project with its own `.cursor/mcp.json`, do this in that project.
+4. For Claude Code, run `~/.config/consent-layer/bin/consent-layer hook uninstall`, then `hook install`.
+5. Start the clients again. Each new copy starts with the rules that the API uses now, and is a new gateway.
+6. After its first call, confirm it: `~/.config/consent-layer/bin/consent-layer gateways` shows the ID, and `gateways <id> confirm` confirms it. Until then it can make only 20 calls a minute.
 
 ## What it does
 
@@ -150,6 +168,9 @@ UPDATE actions
     dedupe_key = NULL, lease_expires_at = NULL
   WHERE status IN ('staged', 'pending_approval', 'approved', 'executing');
 DELETE FROM auth_session;
+DO $$ BEGIN
+  IF to_regclass('public.trust') IS NOT NULL THEN DELETE FROM trust; END IF;
+END $$;
 SQL
 
   $engine exec --interactive "$postgres" psql --username "$owner" --dbname postgres \
@@ -173,7 +194,7 @@ Then look before agents may act again:
 
 1. Run `consent-layer audit`. It must say that the log is valid: always restore the database and the log together.
 2. Run `consent-layer passkeys list`. A phone or passkey that you removed after the backup works again. Remove it again.
-3. Run `consent-layer revisions` and `consent-layer gateways`: these are the rules of that time. Restart your MCP clients, so that they send their rules again.
+3. Run `consent-layer revisions` and `consent-layer gateways`: these are the rules of that time. Restart your MCP clients, so that they send their rules again. The restore removes your [learned trust](./policies.md#learned-trust), because you can have ended some of it since.
 4. Turn the kill switch off: `consent-layer kill-switch off`, or on your paired phone.
 
 The database of before is still in the volume as `before-…`, and its log is next to the new one.

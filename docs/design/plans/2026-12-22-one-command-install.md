@@ -2,7 +2,7 @@
 
 `npx consent-layer up` starts Postgres, Redis, the API and the approvals app from pinned images, with no checkout.
 
-**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1 to 5 are merged (3 and 5 in three parts each). PR 6 is open as a draft PR. Each later PR comes for review first. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
+**Status:** approved with the changes of the PR 1 review, which are in this version. PRs 1 to 6 are merged (3 and 5 in three parts each). PR 7 is [milestone M1](2026-12-27-m1-readme-and-guide.md) on `next`. The password part of PR 5 is approved (2026-12-23), with the three conditions listed there.
 
 ## Decisions (2026-12-22)
 

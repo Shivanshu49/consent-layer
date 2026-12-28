@@ -1,12 +1,13 @@
 "use client";
 
 import { type RefObject, useEffect, useRef, useState } from "react";
-import { ApiError } from "../lib/api";
+import { ApiError, reasonOf } from "../lib/api";
 import { iosOutsideHomeScreen } from "../lib/device";
 import {
   pushServerKey,
   pushSubscribed,
   subscribeToPush,
+  unsubscribeFromPush,
 } from "../lib/phone-actions";
 import { Button } from "./Button";
 import { StatusIcon } from "./StatusIcon";
@@ -26,7 +27,7 @@ export type State =
   | { kind: "unsupported"; text: string }
   | { kind: "off" }
   | { kind: "pending" }
-  | { kind: "on" }
+  | { kind: "on"; error?: string; pending?: boolean }
   | { kind: "blocked" }
   | { kind: "failed"; text: string };
 
@@ -73,6 +74,17 @@ async function turnOn(): Promise<State> {
   return { kind: "on" };
 }
 
+/** The API first: if it fails, this phone still gets its notifications, and the page says so. */
+async function turnOff(): Promise<State> {
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager.getSubscription();
+  if (subscription) {
+    await unsubscribeFromPush(subscription.endpoint);
+    await subscription.unsubscribe().catch(() => undefined);
+  }
+  return { kind: "off" };
+}
+
 const failure = (err: unknown): State => ({
   kind: "failed",
   text:
@@ -84,12 +96,13 @@ const failure = (err: unknown): State => ({
 export interface NotificationsSwitch {
   state: State;
   turnOn: () => void;
+  turnOff: () => void;
   /** Set by a tap; whoever renders the result takes the focus once, then clears it. */
   tapped: RefObject<boolean>;
 }
 
 /**
- * The phone's notifications switch (on in one tap, off in the browser's settings), checked once
+ * The phone's notifications switch (on or off in one tap), checked once
  * `enabled` (a paired phone). One state for the two places that show it.
  */
 export function useNotifications(enabled: boolean): NotificationsSwitch {
@@ -113,7 +126,17 @@ export function useNotifications(enabled: boolean): NotificationsSwitch {
     setState({ kind: "pending" });
     turnOn().catch(failure).then(setState, setState);
   };
-  return { state, turnOn: press, tapped };
+  const off = () => {
+    tapped.current = true;
+    setState({ kind: "on", pending: true });
+    turnOff().then(setState, (err: unknown) =>
+      setState({
+        kind: "on",
+        error: `Couldn't turn them off. ${reasonOf(err)}`,
+      }),
+    );
+  };
+  return { state, turnOn: press, turnOff: off, tapped };
 }
 
 /**
@@ -127,11 +150,10 @@ export function NotificationsPrompt({
 }) {
   const textRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    // A tap that ends with the button gone (blocked): the focus goes to what replaced it.
-    if (tapped.current && state.kind === "blocked") {
-      tapped.current = false;
-      textRef.current?.focus();
-    }
+    // A tap that ends with its button gone (blocked, or turned off): the focus goes to the text.
+    if (!tapped.current || !["blocked", "off"].includes(state.kind)) return;
+    tapped.current = false;
+    if (document.activeElement === document.body) textRef.current?.focus();
   }, [state.kind, tapped]);
 
   if (state.kind === "checking" || state.kind === "on") return null;
@@ -168,24 +190,39 @@ export function NotificationsPrompt({
 
 /** Below the list once the API confirms this phone's subscription: one small line. */
 export function NotificationsOn({
-  notifications: { state, tapped },
+  notifications: { state, turnOff: press, tapped },
 }: {
   notifications: NotificationsSwitch;
 }) {
   const ref = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     // Turned on by a tap: the prompt (and its button) went, so the focus comes here.
-    if (tapped.current && state.kind === "on") {
+    if (tapped.current && state.kind === "on" && !state.pending) {
       tapped.current = false;
       ref.current?.focus();
     }
-  }, [state.kind, tapped]);
+  }, [state, tapped]);
 
   if (state.kind !== "on") return null;
   return (
-    <p ref={ref} tabIndex={-1} className={styles.on}>
-      <StatusIcon status="done" className={styles.icon} />
-      {ON}
-    </p>
+    <div className={styles.on}>
+      <p ref={ref} tabIndex={-1} className={styles.status}>
+        <StatusIcon status="done" className={styles.icon} />
+        {ON}
+      </p>
+      <Button
+        variant="quiet"
+        pending={state.pending}
+        pendingLabel="Turning off…"
+        onClick={press}
+      >
+        Turn off notifications
+      </Button>
+      {state.error && (
+        <p role="alert" className={styles.alert}>
+          {state.error}
+        </p>
+      )}
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { gatewayHash } from "@consent-layer/core";
+import { gatewayHash, heldParamsHash, undoHash } from "@consent-layer/core";
 import { type IncomingHttpHeaders, request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
@@ -416,6 +416,12 @@ export function ulid(): string {
 }
 
 const GATEWAY_ID = ulid();
+const SEND = {
+  reversible: false,
+  external: true,
+  affects: ["people"],
+  description: "Send an email.",
+};
 
 export interface HeldOptions {
   agent?: string;
@@ -429,6 +435,8 @@ export interface HeldOptions {
   risk?: 2 | 3;
   /** The gateway's own rules could not read a value: the API holds the call (gateway_review). */
   hold_for_review?: string;
+  /** Other fields of the proposal, as the gateway sends them. */
+  raw?: Record<string, unknown>;
 }
 
 /**
@@ -443,6 +451,29 @@ export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
   return res.id;
 }
 
+/** What reverses mail.trash. */
+const UNTRASH = { tool: "untrash", params: { id: { param: "id" } } };
+/** What a call's manifest says beyond these counts only where it is stricter. */
+export const OWN = {
+  manifests: [
+    ...["mail.send", "gmail.send"].map((action) => ({
+      ...SEND,
+      action,
+      risk: 2,
+      params_preview: "to subject html note lines hidden big".split(" "),
+    })),
+    {
+      ...SEND,
+      manifest_version: "0.2",
+      action: "mail.trash",
+      risk: 2,
+      reversible: true,
+      external: false,
+      undo: UNTRASH,
+    },
+  ],
+  aliases: { "mail.send_email": "mail.send", "gmail.send_email": "gmail.send" },
+};
 let delaySends: Promise<void> | undefined;
 
 /**
@@ -458,6 +489,7 @@ export function confirmDelayPolicy(): Promise<void> {
         { id: "undo-sends", effect: "delay", action: "gmail.send", when: [] },
       ],
       limits: [],
+      ...OWN,
     });
     expect(up.status).toBe(200);
     const revision = up.body as {
@@ -515,20 +547,40 @@ export async function proposeStaged(
   return { id: res.id, execute_at: res.execute_at ?? "" };
 }
 
-/** What the gateway does with an approved action: claims it, then reports how running it went. */
-export async function reportResult(
-  id: string,
-  status: "done" | "failed",
-): Promise<void> {
+/** What the API has for this run's gateway now. */
+export async function claimWork() {
   const claim = await gateway("POST", "/executions/claim", {
     gateway_id: GATEWAY_ID,
     servers: ["mail", "gmail"],
     wait_ms: 0,
   });
   expect(claim.status).toBe(200);
+  return claim.body as { reverts?: Record<string, unknown>[] };
+}
+
+/** The user approves an action in the terminal. */
+export async function approve(id: string): Promise<void> {
+  const { body } = await approver("GET", `/actions/${id}/params`);
+  const { status } = await approver("POST", `/actions/${id}/approve`, {
+    content_hash: heldParamsHash((body as { params: object }).params),
+  });
+  expect(status).toBe(200);
+}
+
+/** What the gateway does with an approved action: claims it, then reports how running it went. */
+export async function reportResult(
+  id: string,
+  status: "done" | "failed",
+  /** The values for the call that UNTRASH names. */
+  undo?: Record<string, unknown>,
+): Promise<void> {
+  await claimWork();
   const res = await gateway("POST", `/actions/${id}/result`, {
     gateway_id: GATEWAY_ID,
     status,
+    ...(undo
+      ? { undo: { tool: UNTRASH.tool, params: undo, rule: undoHash(UNTRASH) } }
+      : {}),
   });
   expect(res.status).toBe(200);
 }
@@ -549,7 +601,7 @@ export async function auditOf(agent: string): Promise<AuditEvent[]> {
   return (res.body as { events: AuditEvent[] }).events;
 }
 
-async function propose(
+export async function propose(
   server: "mail" | "gmail",
   over: HeldOptions,
 ): Promise<{ id: string; execute_at?: string }> {
@@ -561,13 +613,10 @@ async function propose(
     server,
     tool: "send_email",
     manifest: {
+      ...SEND,
       action: `${server}.send`,
       risk: over.risk ?? 3,
-      reversible: false,
-      external: true,
-      affects: ["people"],
       params_preview: over.preview ?? ["to"],
-      description: "Send an email.",
     },
     manifest_source: "local",
     // Each call its own: the API treats an identical held call as the same action.
@@ -579,6 +628,7 @@ async function propose(
     ...(over.hold_for_review ? { hold_for_review: over.hold_for_review } : {}),
     kill_switch: false,
     protected_paths: { base_dir: "/work", home_dir: "/home/e2e", paths: [] },
+    ...over.raw,
   });
   expect(res.status).toBe(200);
   return res.body as { id: string; execute_at?: string };

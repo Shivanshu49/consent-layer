@@ -1,0 +1,92 @@
+[
+  {
+    "action": "tilo.tilo_ls",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "paths", "kind"],
+    "description": "List apps, resources or actions."
+  },
+  {
+    "action": "tilo.tilo_read",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "paths"],
+    "description": "Read a resource."
+  },
+  {
+    "action": "tilo.tilo_view",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "picture"],
+    "description": "Read the controls that an app shows."
+  },
+  {
+    "action": "tilo.tilo_find",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["query", "app", "limit"],
+    "description": "Search the workspace."
+  },
+  {
+    "action": "tilo.tilo_watch",
+    "risk": 0,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path"],
+    "description": "Wait for changes, and read them."
+  },
+  {
+    "action": "tilo.tilo_link",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["path", "mode"],
+    "description": "Get a link to a resource for the members of the workspace."
+  },
+  {
+    "action": "tilo.tilo_status",
+    "risk": 2,
+    "reversible": true,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": ["invocation_id", "cancel", "undo"],
+    "description": "Check, stop or undo a call."
+  },
+  {
+    "action": "tilo.tilo_ask",
+    "risk": 2,
+    "reversible": false,
+    "external": false,
+    "affects": ["data"],
+    "params_preview": [],
+    "description": "Ask you to pick an answer in Tilo."
+  },
+  {
+    "action": "tilo.tilo_do",
+    "risk": 2,
+    "reversible": false,
+    "external": true,
+    "affects": ["data"],
+    "params_preview": ["path", "invocation_id"],
+    "description": "Run one or more actions of an app. Some send data out of the workspace."
+  },
+  {
+    "action": "tilo.tilo",
+    "risk": 3,
+    "reversible": false,
+    "external": true,
+    "affects": ["data", "access"],
+    "params_preview": [],
+    "description": "Run a tilolang program. It can use every action of every app."
+  }
+]

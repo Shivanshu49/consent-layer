@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,16 +10,19 @@ import {
   KillSwitchResponseSchema,
   type Manifest,
   type Policy,
+  type OwnManifests,
   type PolicySet,
   type ProposeRequest,
   type ProposeResponse,
   ProposeResponseSchema,
   RevisionViewSchema,
+  SERVICE_TOKEN_TTL_MS,
   gatewayHash,
   heldParamsHash,
   requestBinding,
   approverPublicKey,
   signServiceToken,
+  toolHash,
 } from "@consent-layer/core";
 import pg from "pg";
 import { ulid } from "ulid";
@@ -27,6 +30,7 @@ import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import { migrateDb } from "../src/db.js";
+import type { ChatOptions } from "../src/chat.js";
 import type { ApiEnv } from "../src/env.js";
 import type { LLMProvider } from "../src/policy-compiler.js";
 import type { PushTransport } from "../src/push.js";
@@ -54,6 +58,14 @@ export const READ: Manifest = {
   external: false,
   affects: ["data"],
   description: "Read mail.",
+};
+/** Your own manifests, as `setRules` confirms them: without that they make nothing looser. */
+export const OWN: OwnManifests = {
+  manifests: [SEND, READ],
+  aliases: {
+    "mail.send_email": SEND.action,
+    "mail.list_messages": READ.action,
+  },
 };
 /** A read call: its own tool and params, so it never matches a held send. */
 export const READ_CALL = {
@@ -120,6 +132,7 @@ export async function startTestApi({
   realTimers = false,
   freshDatabase = false,
   pushTransport,
+  chatOptions,
   llm,
 }: {
   env?: Partial<ApiEnv>;
@@ -128,6 +141,7 @@ export async function startTestApi({
   freshDatabase?: boolean;
   /** Where the API's pushes go; the real fetch by default (no test subscribes). */
   pushTransport?: PushTransport;
+  chatOptions?: ChatOptions;
   llm?: LLMProvider;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
@@ -165,6 +179,10 @@ export async function startTestApi({
       mkdtempSync(join(tmpdir(), "consent-anchor-")),
       "audit-checkpoints.log",
     ),
+    trustModelSocket: join(
+      mkdtempSync(join(tmpdir(), "consent-model-")),
+      "trust-model.sock",
+    ),
     askExpiryMs: 3_600_000,
     leaseMs: 600_000,
     // Generous for the test gateway (confirmed); the defaults for unconfirmed ones.
@@ -185,6 +203,7 @@ export async function startTestApi({
   const api = await createApi(env, {
     logLevels: ["error", "warn"],
     llm,
+    chatOptions,
     ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });
@@ -197,6 +216,20 @@ export async function startTestApi({
   // Approver tokens are bound to their one request, as the CLIs sign them.
   const tokens = {
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
+    /** As the gateway of v0.1.0 signs its requests. */
+    old: () => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: "gateway",
+          iat: Date.now(),
+          exp: Date.now() + SERVICE_TOKEN_TTL_MS,
+        }),
+      ).toString("base64url");
+      const mac = createHmac("sha256", env.serviceSecret)
+        .update(`consent-layer/token/v1/gateway\n${payload}`)
+        .digest("base64url");
+      return `${payload}.${mac}`;
+    },
     approver: (method: string, path: string, body?: unknown) =>
       signServiceToken(
         approverSecret,
@@ -231,7 +264,7 @@ export async function startTestApi({
     method: "GET" | "POST",
     path: string,
     body?: unknown,
-    as: keyof typeof tokens = "gateway",
+    as: "gateway" | "approver" = "gateway",
   ) => {
     const reply = await call(
       method,
@@ -253,7 +286,8 @@ export async function startTestApi({
   ): Promise<ProposeResponse> =>
     ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over)));
   let activeRules = "";
-  const setRules = async (set: PolicySet, gateway_id = GATEWAY) => {
+  const setRules = async (rules: PolicySet, gateway_id = GATEWAY) => {
+    const set = { ...OWN, ...rules };
     const key = JSON.stringify(set);
     if (key === activeRules) return;
     const revision = RevisionViewSchema.parse(
@@ -318,13 +352,26 @@ export async function startTestApi({
     propose: async ({
       policies,
       limits,
+      manifests = OWN.manifests!,
       ...over
     }: Partial<ProposeRequest> &
       Partial<PolicySet> = {}): Promise<ProposeResponse> => {
-      await setRules({ policies: policies ?? [], limits: limits ?? [] });
+      await setRules({
+        policies: policies ?? [],
+        limits: limits ?? [],
+        manifests,
+      });
       return proposeRaw(over);
     },
     proposeRaw,
+    /** The definition of send_email as a gateway uploads it: the first one is known at once. */
+    define: async (description = "Sends.", server = "mail") => {
+      const tool = { name: "send_email", description };
+      const { review } = (await ok("POST", "/tools/definitions", {
+        ...{ gateway_id: OTHER_GATEWAY, server, tools: [tool] },
+      })) as { review: string | null };
+      return { review, tool_hash: toolHash(tool) };
+    },
     get: async (id: string) =>
       (await ok("GET", `/actions/${id}`, undefined, "approver")) as ActionView,
     claim: async (gateway_id = GATEWAY, wait_ms = 0): Promise<ClaimResponse> =>
@@ -408,9 +455,11 @@ export async function startTestApi({
       }
     },
     reset: async () => {
-      await sql.query("truncate actions, policy_revisions, gateways");
       await sql.query(
-        "truncate push_subscriptions, auth_session, auth_passkey, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
+        "truncate actions, undo_calls, trust, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
+      );
+      await sql.query(
+        "truncate push_subscriptions, auth_session, auth_passkey, auth_password, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",
       );
       await sql.query("update settings set kill_switch = false");
       // The test gateway is one the user has confirmed: it shares the user's limits.

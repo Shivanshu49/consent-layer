@@ -8,7 +8,7 @@ import {
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { toNodeHandler } from "better-auth/node";
-import { lte } from "drizzle-orm";
+import { lt, lte } from "drizzle-orm";
 import { ActionsController } from "./actions.controller.js";
 import { AuditController } from "./audit.controller.js";
 import { AuthController, WEB_ORIGIN } from "./auth.controller.js";
@@ -20,8 +20,10 @@ import {
   createAuth,
   getSession,
 } from "./auth.js";
+import { Chat, type ChatOptions } from "./chat.js";
 import { DeviceKeys } from "./device.js";
 import { Enrollments } from "./enrollments.js";
+import { Passwords } from "./password.js";
 import { StepUps } from "./step-up.js";
 import { ActionsService, type Timers } from "./actions.service.js";
 import {
@@ -29,6 +31,7 @@ import {
   approverTokensSeen,
   authSession,
   authVerification,
+  rateCounters,
   openDb,
   openRuntimeDb,
 } from "./db.js";
@@ -39,14 +42,21 @@ import {
   type SessionLookup,
   TokenGuard,
   bodyErrorHandler,
+  hashBody,
   requestLog,
+  signReplies,
 } from "./http.js";
+import { JsonLog } from "./log.js";
 import { PoliciesController } from "./policies.controller.js";
 import { type LLMProvider, PolicyCompiler } from "./policy-compiler.js";
 import { PushController } from "./push.controller.js";
 import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
-import { BullTimers, startTimerWorker } from "./timers.js";
+import { BullTimers, closeSoon, startTimerWorker } from "./timers.js";
+import { ToolsController } from "./tools.controller.js";
+import { ToolsService } from "./tools.service.js";
+import { TrustController } from "./trust.controller.js";
+import { TrustService } from "./trust.service.js";
 
 const SWEEP_MS = 60_000;
 
@@ -55,6 +65,8 @@ export const CONTROLLERS = [
   HealthController,
   ActionsController,
   PoliciesController,
+  ToolsController,
+  TrustController,
   AuditController,
   AuthController,
   PushController,
@@ -71,12 +83,15 @@ export class AppModule {
       sessions: SessionLookup;
       webOrigins: readonly string[];
       enrollments: Enrollments;
+      passwords: Passwords;
       stepUps: StepUps;
       devices: DeviceKeys;
       push: Push;
     },
     db?: Db,
     compiler = new PolicyCompiler(),
+    tools?: ToolsService,
+    trust?: TrustService,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -84,9 +99,12 @@ export class AppModule {
       providers: [
         { provide: ActionsService, useValue: service },
         { provide: PoliciesService, useValue: policies },
+        { provide: ToolsService, useValue: tools },
+        { provide: TrustService, useValue: trust },
         { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
+        { provide: Passwords, useValue: browser?.passwords },
         { provide: StepUps, useValue: browser?.stepUps },
         { provide: Push, useValue: browser?.push },
         { provide: WEB_ORIGIN, useValue: browser?.webOrigins[0] },
@@ -133,6 +151,7 @@ export async function createApi(
     now,
     logLevels = ["error", "warn", "log"],
     pushTransport,
+    chatOptions,
     llm,
   }: {
     timers?: Timers;
@@ -140,6 +159,8 @@ export async function createApi(
     logLevels?: LogLevel[];
     /** Where pushes go (tests record them); fetch by default. */
     pushTransport?: PushTransport;
+    /** Fake chat services and short waits, in tests only. */
+    chatOptions?: ChatOptions;
     llm?: LLMProvider;
   } = {},
 ): Promise<Api> {
@@ -149,7 +170,15 @@ export async function createApi(
   const bull = timers ? undefined : new BullTimers(env.redisUrl);
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
-  const limiter = new ProposalRateLimiter(env.rates, now);
+  const tools = new ToolsService(db, audit, policies, now);
+  const trust = new TrustService(
+    db,
+    audit,
+    env.serviceSecret,
+    env.trustModelSocket,
+    now,
+  );
+  const limiter = new ProposalRateLimiter(db, "proposals", env.rates, now);
   const push = new Push(
     db,
     audit,
@@ -163,14 +192,29 @@ export async function createApi(
     env,
     timers ?? bull!,
     policies,
+    tools,
+    trust,
     limiter,
     audit,
     now,
-    (exceptPasskeyId) => push.notify(exceptPasskeyId),
+    (exceptPasskeyId) => {
+      push.notify(exceptPasskeyId);
+      chat?.notify();
+    },
   );
+  const chat =
+    env.chat && new Chat(db, service, env.chat, env.webOrigins, chatOptions);
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
-  const auth = createAuth(db, env, enrollments, audit, signInFailures);
+  const passwords = new Passwords(db, audit, env.dataKey, now);
+  const auth = createAuth(
+    db,
+    env,
+    enrollments,
+    audit,
+    passwords,
+    signInFailures,
+  );
   const stepUps = new StepUps(db, audit, env, now);
   const devices = new DeviceKeys(db, now);
   const logger = new Logger("Sweep");
@@ -201,6 +245,15 @@ export async function createApi(
         .delete(approverTokensSeen)
         .where(lte(approverTokensSeen.expiresAt, new Date()))
         .catch(warn),
+      db
+        .delete(rateCounters)
+        .where(
+          lt(
+            rateCounters.minute,
+            Math.floor((now?.() ?? Date.now()) / 60_000) - 1,
+          ),
+        )
+        .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),
       // Expired owner sessions no longer authenticate anything.
@@ -227,18 +280,22 @@ export async function createApi(
         sessions: (headers) => getSession(auth, headers),
         webOrigins: env.webOrigins,
         enrollments,
+        passwords,
         stepUps,
         devices,
         push,
       },
       db,
       new PolicyCompiler(llm, now),
+      tools,
+      trust,
     ),
-    { logger: logLevels },
+    { logger: new JsonLog(logLevels) },
   );
   const authHandler = toNodeHandler(auth);
   // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
   app.use(requestLog());
+  app.use(signReplies(env.serviceSecret));
   app.use(
     authMiddleware(
       authHandler,
@@ -248,7 +305,7 @@ export async function createApi(
     ),
   );
   // Tool params (file contents, email bodies) can exceed the 100 kB default.
-  app.useBodyParser("json", { limit: "5mb" });
+  app.useBodyParser("json", { limit: "5mb", verify: hashBody });
   app.use(bodyErrorHandler);
 
   // A recovered push or an overdue expiry can prompt an immediate GET /push/waiting.
@@ -264,6 +321,7 @@ export async function createApi(
     void runSweep();
     if (bull) worker = startTimerWorker(env.redisUrl, service);
     sweep = setInterval(() => void runSweep(), SWEEP_MS).unref();
+    chat?.start();
   });
 
   return {
@@ -276,10 +334,10 @@ export async function createApi(
     close: async () => {
       clearInterval(sweep);
       push.close();
+      chat?.close();
       service.close();
       await app.close();
-      await worker?.close();
-      await bull?.close();
+      await Promise.all([worker && closeSoon(worker), bull?.close()]);
       await activeSweep;
       await service.flushRefusals().catch(() => undefined);
       await flushFailures(true).catch(() => undefined);

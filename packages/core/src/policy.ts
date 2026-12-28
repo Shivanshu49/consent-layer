@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LONG_RUN, nfkc } from "./nfkc.js";
 
 const Id = z
   .string()
@@ -117,11 +118,25 @@ const param = (params: Record<string, unknown>, name: string) =>
   Object.hasOwn(params, name) ? params[name] : undefined;
 
 const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
-const clean = (text: string) =>
-  text.normalize("NFKC").replace(ZERO_WIDTH, "").trim();
+const clean = (text: string) => nfkc(text).replace(ZERO_WIDTH, "").trim();
 const SEPARATOR = /[,;\n\r]/;
-const DISPLAY_ADDRESS = /^(?:"[^"]*"|[^<>@"]*)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/;
-const ADDRESS_LIKE = /[^\s<>"',;]+@[^\s<>"',;]+/g;
+
+// An agent chooses these texts, and a policy reads them while the API holds its lock: each reader
+// here takes linear time. No pattern with two repeats that can match the same characters.
+/** An @ with something on both sides, in a text without spaces. */
+const hasAddress = (text: string) => /.@./su.test(text);
+/** `x@y` in `Name <x@y>` or `"Name" <x@y>`; undefined for anything else. */
+function displayAddress(text: string): string | undefined {
+  const open = text.lastIndexOf("<");
+  if (open < 0 || !text.endsWith(">")) return undefined;
+  const name = text.slice(0, open).trimEnd();
+  const address = text.slice(open + 1, -1).trim();
+  return (/^"[^"]*"$/.test(name) || !/[<>@"]/.test(name)) &&
+    !/[<>\s]/.test(address) &&
+    hasAddress(address)
+    ? address
+    : undefined;
+}
 
 /**
  * Splits a list string on `,`, `;` and line breaks, but not inside "quoted names" or <addresses>.
@@ -153,9 +168,10 @@ export function splitList(text: string): string[] {
       // More than one address that is not a single clean `Name <addr>`: take every address in it,
       // so "Bob <x@evil.com> me@company.com" is two recipients, not one string ending in
       // "@company.com".
-      return addresses > 1 && !DISPLAY_ADDRESS.test(clean(trimmed))
-        ? (trimmed.match(ADDRESS_LIKE) ?? [trimmed])
-        : [trimmed];
+      if (addresses < 2 || displayAddress(clean(trimmed)) !== undefined)
+        return [trimmed];
+      const found = trimmed.split(/[\s<>"',;]/).filter(hasAddress);
+      return found.length > 0 ? found : [trimmed];
     })
     .filter(Boolean);
 }
@@ -166,7 +182,7 @@ export function splitList(text: string): string[] {
  */
 export function normalizeText(text: string): string {
   const value = clean(text);
-  const address = DISPLAY_ADDRESS.exec(value)?.[1] ?? value;
+  const address = displayAddress(value) ?? value;
   return address
     .replace(/^(["'])(.*)\1$/s, "$2")
     .trim()
@@ -185,8 +201,12 @@ function addressLeaves(value: unknown, depth = 0): string[] {
   return Object.values(value).flatMap((item) => addressLeaves(item, depth + 1));
 }
 
-const textValues = (text: string) =>
-  splitList(text).map(normalizeText).filter(Boolean);
+/** A cut run is not the text that was sent, so such a value counts as one that nobody can read. */
+const UNREADABLE = {};
+const textValues = (text: string): unknown[] =>
+  splitList(text)
+    .map((item) => (LONG_RUN.test(item) ? UNREADABLE : normalizeText(item)))
+    .filter(Boolean);
 
 /**
  * The values of a param for text matching and item counts: array items and list strings,

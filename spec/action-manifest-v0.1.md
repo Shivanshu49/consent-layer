@@ -94,10 +94,10 @@ The `_meta` key may change to a reverse-DNS form once the project domain is fina
 
 Manifests come from two levels of trust:
 
-| Source                                                                   | Trust                                                                                                          | How the gateway uses it                                                                                                                                  |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **User-local** (manifests directory, section 6)                          | Authoritative: the user wrote or chose it                                                                      | Used as-is. It MAY set any risk, including lower than name inference (section 5) would give. Embedded manifests and MCP hints for that tool are ignored. |
-| **Server-embedded** (`_meta`) and **standard MCP hints** (`annotations`) | Untrusted: the server is describing itself, and a malicious or buggy server could call a dangerous tool risk 0 | MAY only RAISE risk above what fallback inference gives.                                                                                                 |
+| Source                                                                   | Trust                                                                                                          | How the gateway uses it                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **User-local** (manifests directory, section 6)                          | Authoritative: the user wrote or chose it                                                                      | Used as-is. It MAY set any risk, including lower than name inference (section 5) would give. Embedded manifests and MCP hints for that tool are ignored. An agent may be able to write to the directory, so a gateway SHOULD let the user confirm these files first. |
+| **Server-embedded** (`_meta`) and **standard MCP hints** (`annotations`) | Untrusted: the server is describing itself, and a malicious or buggy server could call a dangerous tool risk 0 | MAY only RAISE risk above what fallback inference gives.                                                                                                                                                                                                             |
 
 Without a user-local manifest, the gateway starts from fallback inference and applies the server's claims:
 
@@ -140,6 +140,8 @@ The gateway infers a manifest from the tool name, erring towards asking.
 | `browser_evaluate`   | browser, evaluate    | 3 (`evaluate` runs code)                    |
 | `get_shell_history`  | get, shell, history  | 3 (a read verb does not make a shell safe)  |
 | `list_commands`      | list, commands       | 0 (nothing runs)                            |
+
+**Reads that name a web address.** A tool that is risk 0 only by its name is risk 2 for a call that names a web address: a parameter holds `http:` or `https:`, or its name has a word such as `url`, `uri`, `link`, `domain`, `host` or `endpoint` (a `file:` address does not count). `get_page` can carry data out in the address, just like `fetch`.
 
 Inferred manifests use `action: "<server>.<tool>"`, `reversible: false`, `external: true`, `affects: ["data"]`, no `params_preview` (all parameters redacted), and a description saying the risk was inferred. Decision reasons SHOULD say when a manifest was inferred.
 

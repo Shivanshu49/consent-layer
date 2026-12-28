@@ -4,6 +4,11 @@ import {
   policyMessage,
   reviewLines,
 } from "@consent-layer/core/policy-review";
+import {
+  describeToolReview,
+  toolReviewMessage,
+} from "@consent-layer/core/tool-review";
+import { describeTrust, trustMessage } from "@consent-layer/core/trust-review";
 import * as z from "zod/mini";
 import { ApiError, api } from "./api";
 import { sha256hex } from "./device";
@@ -17,6 +22,22 @@ const Gateway = z.object({
   first_seen_at: DateTime,
   last_seen_at: DateTime,
 });
+const ToolReview = z.object({ ...Pending.shape, server: z.string() });
+const texts = z.array(z.string());
+const Trust = z.object({
+  id: Id,
+  agent: z.string(),
+  server: z.string(),
+  tool: z.string(),
+  tool_hash: z.string(),
+  targets: texts,
+  parameters: texts,
+  approvals: z.int(),
+  confirmed_at: z.nullable(DateTime),
+  content_hash: z.string(),
+});
+export type Trust = z.infer<typeof Trust>;
+export type ToolReview = z.infer<typeof ToolReview>;
 export type Pending = z.infer<typeof Pending>;
 export type Gateway = z.infer<typeof Gateway>;
 
@@ -69,6 +90,35 @@ const limit = z.union([
     items: z.array(param).check(z.minLength(1), z.maxLength(10)),
   }),
 ]);
+const action = z
+  .string()
+  .check(z.maxLength(128), z.regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/));
+const undoText = (max: number) => z.string().check(z.maxLength(max));
+const undo = z.strictObject({
+  tool: z.string().check(z.regex(/^[\x21-\x7e]{1,200}$/)),
+  params: z.record(
+    param,
+    z.union([
+      z.strictObject({ param }),
+      z.strictObject({ result: undoText(200) }),
+      z.strictObject({
+        value: z.union([undoText(1000), z.number(), z.boolean()]),
+      }),
+    ]),
+  ),
+});
+const manifest = z.strictObject({
+  manifest_version: z.optional(z.literal(["0.1", "0.2"])),
+  action,
+  risk: z.literal([0, 1, 2, 3]),
+  reversible: z.boolean(),
+  undo_window_sec: z.optional(z.int().check(z.nonnegative())),
+  external: z.boolean(),
+  affects: z.array(z.enum(["money", "data", "people", "access"])),
+  params_preview: z.optional(z.array(param)),
+  description: z.string().check(z.minLength(1), z.maxLength(500)),
+  undo: z.optional(undo),
+});
 const Revision = z.object({
   ...Pending.shape,
   status: z.enum(["pending", "confirmed", "superseded"]),
@@ -76,12 +126,31 @@ const Revision = z.object({
   confirmed_revision: z.nullable(Id),
   policies: z.array(policy).check(z.maxLength(1000)),
   limits: z.array(limit).check(z.maxLength(1000)),
+  manifests: z.optional(z.array(manifest).check(z.maxLength(1000))),
+  aliases: z.optional(
+    z.record(z.string().check(z.minLength(1), z.maxLength(400)), action),
+  ),
 });
 
 export const PAGE_SIZE = 20;
-export type Section = "Revisions" | "Gateways";
-export function readPage(section: Section, after?: string) {
+export type Section = "Revisions" | "Gateways" | "Tools" | "Trust";
+export function readPage(
+  section: Section,
+  after?: string,
+): Promise<(Pending | Gateway | ToolReview | Trust)[]> {
   const page = `limit=${PAGE_SIZE}${after ? `&after=${after}` : ""}`;
+  if (section === "Trust")
+    return api(
+      "GET",
+      `/trust?${page}`,
+      z.array(Trust).check(z.maxLength(PAGE_SIZE)),
+    );
+  if (section === "Tools")
+    return api(
+      "GET",
+      `/tools/reviews?${page}`,
+      z.array(ToolReview).check(z.maxLength(PAGE_SIZE)),
+    );
   return section === "Revisions"
     ? api(
         "GET",
@@ -129,6 +198,57 @@ export async function readRevision(selected: Pending) {
     against,
     hash: row.content_hash,
   };
+}
+
+const Definition = z.looseObject({ name: z.string() });
+const ToolReviewShown = z.object({
+  ...ToolReview.shape,
+  content_hash: z.string(),
+  tools: z.array(
+    z.strictObject({
+      definition: Definition,
+      previous: z.nullable(Definition),
+    }),
+  ),
+});
+/** The definitions as the terminal shows them, and the hash of exactly what is shown. */
+export async function readTools(selected: ToolReview) {
+  const row = await api(
+    "GET",
+    `/tools/reviews/${selected.id}`,
+    ToolReviewShown,
+  );
+  const hash = await sha256hex(toolReviewMessage(row));
+  if (
+    row.id !== selected.id ||
+    row.server !== selected.server ||
+    hash !== row.content_hash
+  )
+    throw new ApiError(
+      409,
+      "The tools changed. Reload the list and review them again.",
+    );
+  return { tools: describeToolReview(row), hash };
+}
+
+/** One kind of call as the terminal shows it, and the hash of exactly what is shown. */
+export async function readTrust(id: string) {
+  const row = await api("GET", `/trust/${id}`, Trust);
+  const hash = await sha256hex(trustMessage(row));
+  if (row.id !== id || hash !== row.content_hash)
+    throw new ApiError(409, "This changed. Reload the list and read it again.");
+  return { trust: describeTrust(row), confirmed: !!row.confirmed_at, hash };
+}
+
+/** You are asked about these calls again. It only tightens: no passkey. Returns what it stopped. */
+export async function resetTrust(id: string): Promise<number> {
+  const { cancelled, failed } = await api(
+    "POST",
+    `/trust/${id}/reset`,
+    z.object({ cancelled: z.int(), failed: z.int() }),
+    {},
+  );
+  return cancelled + failed;
 }
 
 export const reviewGateway = (g: Gateway) => sha256hex(gatewayMessage(g));

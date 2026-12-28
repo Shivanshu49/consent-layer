@@ -30,6 +30,25 @@ export function RiskAndSource({ action }: { action: Action }) {
   const untrusted = action.provenance === "untrusted_content";
   return (
     <dl className={styles.facts}>
+      {action.reverts && (
+        <div>
+          <dt>Revert</dt>
+          <dd>
+            {action.provenance === "user" && "You asked for this. "}
+            It reverses action <code>{action.reverts}</code>.{" "}
+            {action.provenance_detail &&
+              plain(action.provenance_detail, CAP.reason)}
+          </dd>
+        </div>
+      )}
+      {action.summary && (
+        <div>
+          <dt>Summary</dt>
+          <dd className={styles.summary}>
+            {plain(action.summary, CAP.message)}
+          </dd>
+        </div>
+      )}
       <div>
         <dt>Risk</dt>
         <dd>
@@ -143,6 +162,14 @@ export function WhyAsked({
         <div>
           <dt>Status note</dt>
           <dd>{plain(action.status_reason, CAP.reason)}</dd>
+        </div>
+      )}
+      {action.reverts && (
+        <div>
+          <dt>Reverts action</dt>
+          <dd>
+            <code>{action.reverts}</code>
+          </dd>
         </div>
       )}
       {record && (

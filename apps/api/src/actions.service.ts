@@ -3,15 +3,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   ACTION_STATUSES,
   type ActionStatus,
+  type AskedRevert,
   type ClaimRequest,
   type ClaimResponse,
   type ClaimedAction,
   type CountedAction,
   DEFAULT_UNDO_WINDOW_SEC,
+  type Decision,
   type DecisionKind,
   type KillSwitchResponse,
   type Limit,
+  type Manifest,
   type OfflineAction,
+  type OwnManifests,
   type ProposeRequest,
   type ProposeResponse,
   type ReportRequest,
@@ -19,19 +23,33 @@ import {
   WINDOW_MS,
   assertTransition,
   canTransition,
+  canonicalJson,
   checksFor,
+  consentCommand,
+  DEFAULT_LEASE_MS,
   decide,
   withGatewayHold,
   isTerminal,
   heldParamsHash,
+  isWide,
   maskCredentials,
   TOO_LARGE,
   omittedValues,
   secretsFilesIn,
+  recipientsOf,
+  sendsDraft,
+  CONTENT_KEY,
+  derivedKey,
+  manifestOf,
+  undoHash,
   redactParams,
+  storable,
+  settleManifest,
   statusesThatCanBecome,
+  summarize,
+  toolAction,
 } from "@consent-layer/core";
-import { Logger } from "@nestjs/common";
+import { BadRequestException, Logger } from "@nestjs/common";
 import {
   type SQL,
   and,
@@ -45,23 +63,38 @@ import {
   like,
   lt,
   lte,
+  ne,
   notInArray,
   notLike,
   or,
   sql,
 } from "drizzle-orm";
-import type { PgColumn } from "drizzle-orm/pg-core";
+import { type PgColumn, alias } from "drizzle-orm/pg-core";
 import {
   type Actor,
   type AuditEntry,
   type AuditLog,
   RefusalTally,
 } from "./audit.js";
-import { dedupeKey, openParams, sealParams } from "./crypto.js";
-import { type ActionRow, type Db, actions, gateways, settings } from "./db.js";
+import { dedupeKey, openParams, recipientKeys, sealParams } from "./crypto.js";
+import {
+  type ActionRow,
+  type Db,
+  type UndoRow,
+  actions,
+  gateways,
+  settings,
+  undoCalls,
+} from "./db.js";
 import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
+import type { ToolsService } from "./tools.service.js";
+import {
+  PROPOSE_LOCK,
+  type TrustRow,
+  type TrustService,
+} from "./trust.service.js";
 
 import {
   ConflictError,
@@ -91,6 +124,8 @@ const STATUS_FOR: Record<DecisionKind, ActionStatus> = {
   DENY: "denied",
 };
 const HELD: ActionStatus[] = ["staged", "pending_approval"];
+/** Above this, the summary line only counts recipients: it does not say who is new. */
+const MAX_KNOWN_RECIPIENTS = 100;
 const awaitingHook = (row: ActionRow) =>
   !row.gatewayId && row.dedupeKey?.startsWith("hook:");
 /** GET /agents lists at most this many. */
@@ -99,10 +134,19 @@ const MAX_AGENTS = 200;
 /** Actions in these states no longer count towards limits. */
 const RELEASED: ActionStatus[] = ["denied", "cancelled", "expired"];
 const TERMINAL = ACTION_STATUSES.filter(isTerminal);
+/** Instead of the reason of an action whose details you erased. */
+const ERASED = "You erased the details of this action.";
+/** Rows for each statement: one statement for all of them could take longer than it may. */
+const ERASE_BATCH = 5000;
 const LONGEST_WINDOW_MS = Math.max(...Object.values(WINDOW_MS));
-// ponytail: one global lock makes "count, decide, insert" atomic for limits; per-user when multi-user.
-const PROPOSE_LOCK = 0x434c0001;
 const CLAIM_BATCH = 10;
+/** How long the gateway has to propose a revert that you asked for. Then you can ask again. */
+const REVERT_WAIT_MS = 120_000;
+/** How long you can reverse an action. */
+const UNDO_KEPT_MS = 30 * 86_400_000;
+const undoAad = (actionId: string) => `${actionId}:undo`;
+/** The action that reverses another one. */
+const reverting = alias(actions, "reverting");
 const SWEEP_BATCH = 100;
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -153,9 +197,9 @@ function transition(
       to: row.status,
       ...(row.statusReason ? { status_reason: row.statusReason } : {}),
       ...via,
-      ...(row.error ? { error: row.error } : {}),
       ...(row.gatewayId ? { gateway_id: row.gatewayId } : {}),
     },
+    ...(row.error ? { details: { error: row.error } } : {}),
   };
 }
 
@@ -174,21 +218,88 @@ function proposedEntry(
       ...actionRef(row),
       risk: row.risk,
       provenance: row.provenance,
+      decision: row.decision,
+      rule_id: row.ruleId,
+      status: row.status,
+      ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
+      ...(row.reverts ? { reverts: row.reverts } : {}),
+    },
+    details: {
       ...(row.provenanceDetail
         ? { provenance_detail: row.provenanceDetail }
         : {}),
-      decision: row.decision,
-      rule_id: row.ruleId,
       reason: row.reason,
-      status: row.status,
       params_preview: row.paramsPreview,
-      ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
     },
   };
 }
 
+type Undo = NonNullable<Manifest["undo"]>;
+const undoOf = (row: ActionRow, own: OwnManifests): Undo | undefined =>
+  manifestOf({ server: row.server, name: row.tool }, own).manifest.undo;
+/** False once you corrected the manifest: the call that it made before does not count any more. */
+const sameRule = (undo: UndoRow, rule: Undo | undefined) =>
+  rule !== undefined && undo.rule === undoHash(rule);
+
+/** A revert that a gateway proposes, and who pressed the button as far as we can prove it. */
+interface Reversal {
+  row: ActionRow;
+  provenance: "user" | "unknown";
+  /** What you have to know before you approve it. */
+  detail?: string;
+}
+/**
+ * An agent can drive a signed-in browser, and a tool server writes its own answer. So the displays
+ * say where the press and each value came from.
+ */
+function reversal(row: ActionRow, byYou: boolean, undo: Undo): Reversal {
+  const answered = Object.entries(undo.params)
+    .filter(([, from]) => "result" in from)
+    .map(([name]) => name);
+  const detail = [
+    ...(byYou
+      ? []
+      : [
+          "Revert was pressed in a signed-in browser. An agent that controls this browser can press it too.",
+        ]),
+    ...(answered.length > 0
+      ? [
+          `The tool server's answer gave ${answered.join(", ")}: make sure that it names the right thing.`,
+        ]
+      : []),
+  ].join(" ");
+  return {
+    row,
+    provenance: byYou ? "user" : "unknown",
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** A revert always asks, whatever a policy says: a browser can request one. A DENY stands. */
+function asRevert(decision: Decision, { row, provenance }: Reversal): Decision {
+  const asked =
+    provenance === "user"
+      ? `You asked to reverse ${row.action} (action ${row.id}).`
+      : `Revert was pressed for ${row.action} (action ${row.id}).`;
+  return decision.decision === "ASK"
+    ? { ...decision, reason: `${asked} ${decision.reason}` }
+    : withGatewayHold(decision, asked, "revert");
+}
+
+/** How far the revert of a finished action is. Only the list and `GET /actions/:id` have it. */
+export interface RevertView {
+  /**
+   * asked: the gateway did not propose it yet. unanswered: nor will it, ask again. proposed: see
+   * the action `id`.
+   */
+  state: "ready" | "asked" | "unanswered" | "proposed";
+  /** The newest action that reverses it, also one that you denied or that failed. */
+  id: string | null;
+  status: ActionStatus | null;
+}
+
 /** What callers may see of an action: never params or ciphertext. */
-export function view(row: ActionRow) {
+export function view(row: ActionRow, revert?: RevertView | null) {
   return {
     id: row.id,
     ...(awaitingHook(row) ? { hook: true } : {}),
@@ -204,6 +315,7 @@ export function view(row: ActionRow) {
     reason: row.reason,
     status: row.status,
     status_reason: row.statusReason,
+    summary: row.summary,
     params_preview: row.paramsPreview,
     error: row.error,
     created_at: iso(row.createdAt),
@@ -211,9 +323,17 @@ export function view(row: ActionRow) {
     expires_at: iso(row.expiresAt),
     approved_at: iso(row.approvedAt),
     finished_at: iso(row.finishedAt),
+    ...(row.reverts ? { reverts: row.reverts } : {}),
+    ...(revert ? { revert } : {}),
   };
 }
 export type ActionView = ReturnType<typeof view>;
+/** Without the summary: it says which addresses you know, and an agent could ask the gateway. */
+function gatewayView(row: ActionRow): Omit<ActionView, "summary"> {
+  const shown: Partial<ActionView> = view(row);
+  delete shown.summary;
+  return shown as ActionView;
+}
 
 const WITHDRAWN: Record<WithdrawReason, string> = {
   lost_reply:
@@ -241,6 +361,8 @@ export class ActionsService {
     private readonly env: ApiEnv,
     private readonly timers: Timers,
     private readonly policies: PoliciesService,
+    private readonly tools: ToolsService,
+    private readonly trust: TrustService,
     private readonly limiter: ProposalRateLimiter,
     private readonly audit: AuditLog,
     private readonly now: () => number = Date.now,
@@ -295,8 +417,19 @@ export class ActionsService {
       .where(and(eq(actions.id, row.id), eq(actions.status, row.status)))
       .returning();
     if (!updated) throw new ConflictError(`Action ${row.id} changed meanwhile`);
+    this.logStatus(updated);
     await this.audit.append(tx, [transition(updated, row.status, actor, via)]);
     return updated;
+  }
+
+  /** With the gateway's lines and the request line, all there is about one action, by its id. */
+  private logStatus(row: ActionRow): void {
+    this.logger.log({
+      event: "action_status",
+      id: row.id,
+      status: row.status,
+      ...(row.statusReason ? { reason: row.statusReason.slice(0, 200) } : {}),
+    });
   }
 
   /** Bulk form of `move` for the kill switch, checked against the same transition table. */
@@ -321,6 +454,7 @@ export class ActionsService {
       })
       .where(and(inArray(actions.status, from), where))
       .returning();
+    moved.forEach((row) => this.logStatus(row));
     // A bulk move has no single "from": each row's comes from the transition table's sources.
     await this.audit.append(
       tx,
@@ -365,6 +499,8 @@ export class ActionsService {
     const rows = await tx
       .select({
         id: actions.id,
+        server: actions.server,
+        tool: actions.tool,
         action: actions.action,
         createdAt: actions.createdAt,
         limitParams: actions.limitParams,
@@ -382,6 +518,7 @@ export class ActionsService {
     return rows.map((r) => ({
       id: r.id,
       action: r.action,
+      own_name: toolAction(r.server, r.tool),
       at: r.createdAt.getTime(),
       params: r.limitParams,
     }));
@@ -391,11 +528,15 @@ export class ActionsService {
    * Decides one tools/call with the API's own rules (core decide, limits counted from Postgres)
    * and records it. Rate-limited per gateway; unconfirmed gateways tightly.
    */
-  async propose(req: ProposeRequest): Promise<ProposeResponse> {
+  async propose(
+    req: ProposeRequest,
+    /** An older gateway does not know learned trust: it would refuse what that let through. */
+    older = false,
+  ): Promise<ProposeResponse> {
     const confirmedGateway = await this.policies.isConfirmedGateway(
       req.gateway_id,
     );
-    if (!this.limiter.take(req.gateway_id, confirmedGateway)) {
+    if (!(await this.limiter.take(req.gateway_id, confirmedGateway))) {
       this.refusals.record(req.gateway_id, confirmedGateway, this.now());
       this.logger.warn(
         `Proposal refused: gateway ${req.gateway_id} (${confirmedGateway ? "confirmed" : "unconfirmed"}) is over its rate limit`,
@@ -404,18 +545,72 @@ export class ActionsService {
         "Too many proposals from this gateway; try again in a minute",
       );
     }
+    let callHash: string;
+    try {
+      callHash = dedupeKey(this.env.dataKey, req.server, req.tool, req.params);
+    } catch {
+      // Not 503: the gateway would take the API for unreachable.
+      throw new BadRequestException(
+        "A parameter has half of a character, or is nested too deeply",
+      );
+    }
+    // The gateway's manifest, and one that waits for you, count only where they are stricter than
+    // what you confirmed. Pending first: one that you confirm in between counts twice then.
+    const pending = await this.policies.pendingManifests();
+    const definition =
+      req.tool_hash &&
+      (await this.tools.definition(req.server, req.tool, req.tool_hash));
+    const own = await this.policies.confirmedManifests();
+    const { manifest, unconfirmed, ...named } = settleManifest(
+      { server: req.server, name: req.tool, ...(definition || {}) },
+      req.manifest,
+      own,
+      req.params,
+      pending,
+    );
     // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
     // transaction, so the global lock is never held while they run.
-    const checks = await checksFor(req, req.protected_paths);
-    const now = this.now();
-    const callHash = dedupeKey(
-      this.env.dataKey,
-      req.server,
-      req.tool,
-      req.params,
+    const checks = await checksFor(
+      { manifest, params: req.params, ...named },
+      req.protected_paths,
     );
+    const now = this.now();
+    // Read once, and before the transaction: it can take a while, and the lock is global.
+    const who = recipientsOf(req.params);
+    const keys =
+      who.addresses.length > 0 && who.addresses.length <= MAX_KNOWN_RECIPIENTS
+        ? recipientKeys(this.env.dataKey, who.addresses)
+        : null;
+    // Only a call that can reach these people makes them known.
+    const reaches =
+      manifest.external && !sendsDraft(req.server, req.tool, req.params);
+    const previewOf = (denied: boolean) =>
+      redactParams(req.params, manifest, {
+        key: derivedKey(this.env.serviceSecret, CONTENT_KEY),
+        denied,
+      });
+    // Only a call that you could stop to be asked about has a kind.
+    const asked =
+      confirmedGateway && !older && manifest.risk === 2 && !req.reverts
+        ? this.trust.keysOf(req, previewOf(false))
+        : { trustKey: null, trustWideKey: null };
+    const sure = await this.trust.sure({
+      ...{ agent: req.agent, server: req.server, tool: req.tool },
+      ...{ provenance: req.provenance, approvedAt: null },
+      ...{ createdAt: new Date(now), ...asked },
+    });
+    const summary = summarize({
+      server: req.server,
+      tool: req.tool,
+      params: req.params,
+      recipients: who,
+      my_domains: req.my_domains ?? [],
+      provenance: req.provenance,
+      first_time: keys ? await this.newRecipients(keys) : 0,
+    });
     // A regular dedupe key is base64url. A hook also binds an exact retry to its session.
     const dedupe = req.hook_key ? `hook:${req.hook_key}:${callHash}` : callHash;
+    let released = false;
     const { row, duplicate, apiKill, created } = await this.db.transaction(
       async (tx) => {
         const apiKill = await this.killSwitch(tx, "share");
@@ -429,7 +624,48 @@ export class ActionsService {
           .where(eq(actions.id, req.id));
         if (same)
           return { row: same, duplicate: false, apiKill, created: false };
+        if (req.waiting_for) {
+          const [row] = await tx
+            .select()
+            .from(actions)
+            .where(
+              and(
+                eq(actions.id, req.waiting_for),
+                eq(actions.proposedBy, req.gateway_id),
+                or(
+                  eq(actions.dedupeKey, dedupe),
+                  // An action that ended has no key any more. Its status lets nothing run. Never
+                  // take one without a key that did not end: it was allowed, for other params.
+                  and(
+                    inArray(actions.status, TERMINAL),
+                    eq(actions.server, req.server),
+                    eq(actions.tool, req.tool),
+                  ),
+                ),
+              ),
+            );
+          if (!row) throw new NotFoundError("No such call waits here.");
+          return { row, duplicate: true, apiKill, created: false };
+        }
 
+        const reversed = req.reverts
+          ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
+          : undefined;
+        // Again under the lock: you can have revoked the gateway since.
+        const kinds = (await this.policies.isConfirmedGateway(
+          req.gateway_id,
+          tx,
+        ))
+          ? asked
+          : { trustKey: null, trustWideKey: null };
+        const trusted = await this.trust.promoted(tx, kinds, sure);
+        const { provenance, detail } = reversed ?? {
+          provenance: req.provenance,
+          detail: req.provenance_detail,
+        };
+        const reviewed =
+          !req.tool_hash ||
+          (await this.tools.known(tx, req.server, req.tool, req.tool_hash));
         const killSwitch = apiKill || req.kill_switch;
         if (!killSwitch) {
           const [held] = await tx
@@ -462,20 +698,28 @@ export class ActionsService {
             )
             .orderBy(asc(actions.createdAt))
             .limit(1);
-          if (held)
+          // It waited only for a review of its tool: the same call now gets its own decision.
+          if (held?.ruleId === "tool_review" && req.tool_hash && reviewed) {
+            released = true;
+            await this.move(tx, held, "cancelled", {
+              statusReason:
+                "you reviewed the tool, and the call was made again",
+            });
+          } else if (held) {
+            if (reversed)
+              await this.revertProposed(tx, reversed.row.id, held.id);
             return { row: held, duplicate: true, apiKill, created: false };
+          }
         }
 
-        const decision = withGatewayHold(
+        const ruled = withGatewayHold(
           await decide(
             {
-              manifest: req.manifest,
-              manifest_source: req.manifest_source,
+              manifest,
+              ...named,
               params: req.params,
-              provenance: req.provenance,
-              ...(req.provenance_detail
-                ? { provenance_detail: req.provenance_detail }
-                : {}),
+              provenance,
+              ...(detail ? { provenance_detail: detail } : {}),
             },
             {
               kill_switch: killSwitch,
@@ -483,6 +727,7 @@ export class ActionsService {
               limits: rules.limits,
               protected_paths: req.protected_paths,
               checks,
+              ...(trusted ? { trusted } : {}),
               history:
                 rules.limits.length > 0
                   ? await this.history(
@@ -497,12 +742,28 @@ export class ActionsService {
           ),
           req.hold_for_review,
         );
+        const decided = reversed ? asRevert(ruled, reversed) : ruled;
+        if (unconfirmed && decided.decision === "ASK")
+          decided.reason += ` You have a manifest for this tool that you did not confirm. You can do that under Rules on your paired phone, or with ${consentCommand("revisions")}.`;
+        const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
+        const decision = reviewed
+          ? decided
+          : decided.decision === "ASK"
+            ? {
+                ...decided,
+                // First, so that no long reason hides it.
+                reason: `${note} ${decided.reason}`,
+                ...(decided.rule_id === "risk_tier"
+                  ? { rule_id: "tool_review" }
+                  : {}),
+              }
+            : withGatewayHold(decided, note, "tool_review");
         const status = STATUS_FOR[decision.decision];
         assertTransition("proposed", status);
         const held = HELD.includes(status);
         const at = new Date(now);
         const undoMs =
-          (req.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
+          (manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
         const [row] = await tx
           .insert(actions)
           .values({
@@ -510,18 +771,18 @@ export class ActionsService {
             agent: req.agent,
             server: req.server,
             tool: req.tool,
-            action: req.manifest.action,
-            risk: req.manifest.risk,
-            provenance: req.provenance,
-            provenanceDetail: req.provenance_detail ?? null,
+            action: manifest.action,
+            risk: manifest.risk,
+            provenance,
+            provenanceDetail: storable(detail ?? null),
             decision: decision.decision,
             ruleId: decision.rule_id,
-            reason: decision.reason,
+            reason: storable(decision.reason),
             status,
-            paramsPreview: redactParams(req.params, req.manifest, {
-              denied: decision.decision === "DENY",
-            }),
-            limitParams: limitParams(rules.limits, req.params),
+            paramsPreview: previewOf(decision.decision === "DENY"),
+            summary,
+            recipients: reaches ? keys : null,
+            limitParams: storable(limitParams(rules.limits, req.params)),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,
             proposedBy: req.gateway_id,
@@ -537,16 +798,21 @@ export class ActionsService {
             leaseExpiresAt:
               status === "executing" ? new Date(now + this.env.leaseMs) : null,
             finishedAt: status === "denied" ? at : null,
+            reverts: reversed?.row.id ?? null,
+            ...kinds,
+            toolHash: req.tool_hash ?? null,
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
+        if (reversed) await this.revertProposed(tx, reversed.row.id, row.id);
         await this.audit.append(tx, [proposedEntry(row)]);
         return { row, duplicate: false, apiKill, created: true };
       },
     );
 
     if (created) this.schedule(row);
-    if (created && row.status === "pending_approval") this.notify();
+    if (released || (created && row.status === "pending_approval"))
+      this.notify();
     return {
       id: row.id,
       decision: row.decision,
@@ -559,6 +825,23 @@ export class ActionsService {
       expires_at: iso(row.expiresAt),
       idempotency_key: row.id,
     };
+  }
+
+  /**
+   * How many of these never got an action that ran after you could stop it. An ALLOW does not
+   * count: an agent could make an address known with a call that only reads.
+   */
+  private async newRecipients(keys: string[]): Promise<number> {
+    const { rows } = await this.db.execute<{ n: number }>(sql`
+      select count(*)::int as n
+      from unnest(${sql.param(keys)}::text[]) as key
+      where not exists (
+        select 1 from ${actions}
+        where ${actions.recipients} @> array[key]
+          and ${actions.status} = 'done'
+          and ${actions.decision} in ('ASK', 'DELAY')
+      )`);
+    return rows[0]!.n;
   }
 
   private schedule(row: ActionRow): void {
@@ -590,13 +873,15 @@ export class ActionsService {
   /** Undo a staged action (or withdraw a pending one) before it runs. */
   async cancel(id: string, via?: Via): Promise<ActionView> {
     const row = await this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
       const row = await this.lock(tx, id);
       if (!canTransition(row.status, "cancelled"))
         throw new ConflictError(
           `Cannot cancel: the action is ${row.status}`,
           row.status,
         );
-      return this.move(
+      const dropped = await this.trust.drop(tx, row);
+      const cancelled = await this.move(
         tx,
         row,
         "cancelled",
@@ -604,6 +889,8 @@ export class ActionsService {
         "user",
         via,
       );
+      await this.untrusted(tx, dropped, "cancelled", via);
+      return cancelled;
     });
     if (row.decision === "ASK") this.notify();
     return view(row);
@@ -617,8 +904,9 @@ export class ActionsService {
   async withdraw(
     id: string,
     reason: WithdrawReason = "lost_reply",
-  ): Promise<ActionView> {
+  ): Promise<Omit<ActionView, "summary">> {
     const row = await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (!HELD.includes(row.status))
         throw new ConflictError(
@@ -634,7 +922,7 @@ export class ActionsService {
       );
     });
     if (row.decision === "ASK") this.notify();
-    return view(row);
+    return gatewayView(row);
   }
 
   /**
@@ -646,8 +934,8 @@ export class ActionsService {
     via?: Via,
     shown?: string,
     passkeyId?: string,
-  ): Promise<ActionView> {
-    const { row, conflict, expired } = await this.db.transaction(async (tx) => {
+  ): Promise<ActionView & { trust_offer?: string }> {
+    const result = await this.db.transaction(async (tx) => {
       await requireTrustedDisplay(tx, via);
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
@@ -681,6 +969,9 @@ export class ActionsService {
           row,
           conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
         };
+      const offer = await this.trust.approved(tx, row, () =>
+        openParams(this.env.dataKey, row.id, row),
+      );
       const approved = await this.move(
         tx,
         row,
@@ -697,18 +988,77 @@ export class ActionsService {
           { leaseExpiresAt: new Date(this.now() + this.env.leaseMs) },
           "user",
         ),
-        conflict: undefined,
+        offer,
       };
     });
-    if (expired) this.notify();
+    const { row, conflict, offer } = result;
+    if (result.expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
     this.notify(passkeyId);
     this.ready.emit("ready");
-    return view(row);
+    return { ...view(row), ...(offer ? { trust_offer: offer } : {}) };
+  }
+
+  /**
+   * Before the row of an action that you deny or cancel: that can end your trust in its kind, and
+   * no proposal may count on it meanwhile. The same order everywhere: settings, this lock, rows.
+   */
+  private async lockTrust(tx: Tx): Promise<void> {
+    // No timer and no claim beside it: they lock an action, then the audit log. One denial locks
+    // the audit log, and then more actions.
+    await this.killSwitch(tx, "update");
+    await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
+  }
+
+  /** After trust.drop(): what waits only because you trusted its kind never runs. */
+  private async untrusted(
+    tx: Tx,
+    dropped: TrustRow[],
+    reason: "reset" | "denied" | "cancelled",
+    via?: Via,
+  ) {
+    const all = { cancelled: 0, failed: 0 };
+    for (const it of dropped) {
+      if (!it.confirmedAt) continue;
+      const mine = and(
+        ...(isWide(it.subject)
+          ? [
+              eq(actions.trustWideKey, it.key),
+              eq(actions.ruleId, "trust_model"),
+            ]
+          : [eq(actions.trustKey, it.key), eq(actions.ruleId, "trust")]),
+        isNull(actions.finishedAt),
+      );
+      const set = { statusReason: "you do not trust such calls any more" };
+      const stop = (from: ActionStatus, to: ActionStatus, where = mine) =>
+        this.moveAll(tx, [from], to, where, set, "user", via);
+      const cancelled = (await stop("staged", "cancelled")).length;
+      const failed = (
+        await stop("executing", "failed", and(mine, isNull(actions.gatewayId)))
+      ).length;
+      const counts = { cancelled, failed };
+      await this.trust.record(tx, "trust.reset", it, {
+        ...{ reason, ...counts, ...via },
+      });
+      all.cancelled += cancelled;
+      all.failed += failed;
+    }
+    return all;
+  }
+
+  /** Tightens: you want to be asked again. */
+  async resetTrust(id: string, via?: Via) {
+    return this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
+      const row = await this.trust.row(id, tx);
+      const dropped = await this.trust.drop(tx, this.trust.covering(row));
+      return { id, ...(await this.untrusted(tx, dropped, "reset", via)) };
+    });
   }
 
   async deny(id: string, via?: Via, passkeyId?: string): Promise<ActionView> {
     const { row, conflict, expired } = await this.db.transaction(async (tx) => {
+      await this.lockTrust(tx);
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
         return { row, conflict: `Cannot deny: the action is ${row.status}` };
@@ -718,17 +1068,17 @@ export class ActionsService {
           expired: true,
           conflict: "Cannot deny: the approval window has closed",
         };
-      return {
-        row: await this.move(
-          tx,
-          row,
-          "denied",
-          { statusReason: "denied by the user" },
-          "user",
-          via,
-        ),
-        conflict: undefined,
-      };
+      const dropped = await this.trust.drop(tx, row);
+      const denied = await this.move(
+        tx,
+        row,
+        "denied",
+        { statusReason: "denied by the user" },
+        "user",
+        via,
+      );
+      await this.untrusted(tx, dropped, "denied", via);
+      return { row: denied, conflict: undefined };
     });
     if (expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
@@ -781,6 +1131,7 @@ export class ActionsService {
 
   private async failLapsed(id: string): Promise<void> {
     await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (row.status !== "executing" || !this.isPast(row.leaseExpiresAt))
         return;
@@ -839,6 +1190,10 @@ export class ActionsService {
         ),
       );
     await this.db
+      .delete(undoCalls)
+      .where(lte(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS)));
+    await this.trust.sweep();
+    await this.db
       .update(actions)
       .set({ limitParams: {} })
       .where(
@@ -855,16 +1210,22 @@ export class ActionsService {
    * Hands actions whose time has come (undo window over, or approved) to a gateway, each exactly
    * once: the row is locked and stamped with the gateway's id. Long-polls up to `wait_ms`.
    */
-  async claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse> {
+  async claim(
+    req: ClaimRequest,
+    signal?: AbortSignal,
+    /** A gateway of an older version refuses a reply that has fields it does not know. */
+    older = false,
+  ): Promise<ClaimResponse> {
     const deadline = performance.now() + req.wait_ms;
     for (;;) {
       // A gateway that hung up gets nothing: what it was handed would never run.
       if (signal?.aborted || this.closing.signal.aborted)
         return { kill_switch: false, actions: [] };
-      const result = await this.tryClaim(req);
+      const result = await this.tryClaim(req, older);
       const left = deadline - performance.now();
       if (
         result.actions.length > 0 ||
+        result.reverts ||
         result.kill_switch ||
         left <= 0 ||
         signal?.aborted ||
@@ -894,11 +1255,10 @@ export class ActionsService {
     }
   }
 
-  private async tryClaim({
-    gateway_id,
-    servers,
-    hook,
-  }: ClaimRequest): Promise<ClaimResponse> {
+  private async tryClaim(
+    { gateway_id, servers, hook }: ClaimRequest,
+    older: boolean,
+  ): Promise<ClaimResponse> {
     return this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       if (killSwitch || servers.length === 0)
@@ -970,12 +1330,26 @@ export class ActionsService {
             payload: { ...actionRef(row), gateway_id },
           })),
       );
-      return { kill_switch: false, actions: claimed };
+      const reverts =
+        hook || older ? [] : await this.takeReverts(tx, gateway_id, servers);
+      return {
+        kill_switch: false,
+        actions: claimed,
+        ...(reverts.length > 0 ? { reverts } : {}),
+        ...(older || this.env.leaseMs === DEFAULT_LEASE_MS
+          ? {}
+          : { lease_ms: this.env.leaseMs }),
+      };
     });
   }
 
   /** executing -> done | failed, only from the gateway that holds the action. */
-  async report(id: string, req: ReportRequest): Promise<ActionView> {
+  async report(
+    id: string,
+    req: ReportRequest,
+  ): Promise<Omit<ActionView, "summary">> {
+    // Before the transaction: with a second connection for each, many reports would block the API.
+    const own = req.undo ? await this.policies.confirmedManifests() : {};
     const row = await this.db.transaction(async (tx) => {
       const row = await this.lock(tx, id);
       if (row.status !== "executing")
@@ -988,6 +1362,8 @@ export class ActionsService {
           "Cannot report: another gateway holds this action",
           row.status,
         );
+      if (req.undo && req.status === "done")
+        await this.keepUndo(tx, row, req.undo, own);
       return this.move(
         tx,
         row,
@@ -1001,7 +1377,7 @@ export class ActionsService {
         "agent",
       );
     });
-    return view(row);
+    return gatewayView(row);
   }
 
   /** Actions a gateway ran (risk 0) or refused on its own while the API was unreachable. */
@@ -1095,6 +1471,20 @@ export class ActionsService {
       actor,
       via,
     );
+    // Nor a revert that no gateway has proposed yet.
+    await tx
+      .update(undoCalls)
+      .set({ askedAt: null, askedByYou: null, takenAt: null })
+      .where(
+        and(
+          isNotNull(undoCalls.askedAt),
+          where &&
+            inArray(
+              undoCalls.actionId,
+              tx.select({ id: actions.id }).from(actions).where(where),
+            ),
+        ),
+      );
     return {
       counts: { cancelled: cancelled.length, failed: failed.length },
       waitingChanged: cancelled.some((row) => row.decision === "ASK"),
@@ -1200,12 +1590,307 @@ export class ActionsService {
   // --- reads ----------------------------------------------------------------------------------
 
   async get(id: string): Promise<ActionView> {
-    const [row] = await this.db
+    const [row] = await this.withUndo().where(eq(actions.id, id));
+    if (!row) throw new NotFoundError(`No action ${id}`);
+    return view(row.actions, this.revertOf(row));
+  }
+
+  private withUndo() {
+    return this.db
       .select()
       .from(actions)
-      .where(eq(actions.id, id));
-    if (!row) throw new NotFoundError(`No action ${id}`);
-    return view(row);
+      .leftJoin(
+        undoCalls,
+        and(eq(undoCalls.actionId, actions.id), this.undoKept()),
+      )
+      .leftJoin(reverting, eq(reverting.id, undoCalls.revertId))
+      .$dynamic();
+  }
+
+  private revertOf({
+    undo_calls: undo,
+    reverting: by,
+  }: {
+    undo_calls: UndoRow | null;
+    reverting: ActionRow | null;
+  }): RevertView | null {
+    if (!undo) return null;
+    const state = this.isAsked(undo)
+      ? "asked"
+      : undo.askedAt
+        ? "unanswered"
+        : by && (by.status === "done" || !isTerminal(by.status))
+          ? "proposed"
+          : "ready";
+    return { state, id: by?.id ?? null, status: by?.status ?? null };
+  }
+
+  /** SQL: not too old. The sweep deletes the others a little later. */
+  private undoKept() {
+    return gt(undoCalls.createdAt, new Date(this.now() - UNDO_KEPT_MS));
+  }
+
+  /** The reverse call's params. None if data.key was replaced since. */
+  private openUndo(undo: UndoRow): Record<string, unknown> | undefined {
+    try {
+      return openParams(this.env.dataKey, undoAad(undo.actionId), undo);
+    } catch (err) {
+      this.logger.warn({
+        event: "undo_unreadable",
+        id: undo.actionId,
+        error: errorText(err),
+      });
+      return undefined;
+    }
+  }
+
+  private isAsked({ askedAt }: UndoRow): boolean {
+    return askedAt !== null && askedAt.getTime() > this.now() - REVERT_WAIT_MS;
+  }
+
+  /**
+   * Keeps the call that reverses a finished action. Only your confirmed manifests and the bundled
+   * ones name one: neither a tool server nor a program with the gateway's key can add another.
+   */
+  private async keepUndo(
+    tx: Tx,
+    row: ActionRow,
+    undo: NonNullable<ReportRequest["undo"]>,
+    own: OwnManifests,
+  ): Promise<void> {
+    const rule = undoOf(row, own);
+    // Also if you corrected it since: the gateway then made the call from the rule of before.
+    if (rule?.tool !== undo.tool || undoHash(rule) !== undo.rule) {
+      this.logger.warn({ event: "undo_refused", id: row.id });
+      return;
+    }
+    const sealed = sealParams(this.env.dataKey, undoAad(row.id), undo.params);
+    await tx.insert(undoCalls).values({
+      actionId: row.id,
+      tool: undo.tool,
+      rule: undo.rule,
+      ...sealed,
+      createdAt: new Date(this.now()),
+    });
+  }
+
+  /**
+   * You want to reverse an action that is done. This only notes it. The gateway that ran the action
+   * proposes the reverse call, and `propose` lets it wait for your approval.
+   */
+  async revert(id: string, via?: Via): Promise<ActionView> {
+    const own = await this.policies.confirmedManifests();
+    await this.db.transaction(async (tx) => {
+      if (await this.killSwitch(tx, "share"))
+        throw new ConflictError("Cannot revert: the kill switch is on");
+      const row = await this.lock(tx, id);
+      const [undo] = await tx
+        .select()
+        .from(undoCalls)
+        .where(and(eq(undoCalls.actionId, id), this.undoKept()))
+        .for("update");
+      if (!undo)
+        throw new ConflictError(
+          "Cannot revert: Consent Layer has no call that reverses this action",
+          row.status,
+        );
+      if (!sameRule(undo, undoOf(row, own)))
+        throw new ConflictError(
+          "Cannot revert: the tool's manifest names another reverse call now",
+          row.status,
+        );
+      if (!this.openUndo(undo))
+        throw new ConflictError(
+          "Cannot revert: the reverse call was stored with an older data.key",
+          row.status,
+        );
+      if (this.isAsked(undo))
+        throw new ConflictError(
+          "Revert was asked for already. Your gateway proposes it next.",
+          row.status,
+        );
+      const [by] = await tx
+        .select()
+        .from(actions)
+        .where(eq(actions.id, undo.revertId ?? ""));
+      if (by && (by.status === "done" || !isTerminal(by.status)))
+        throw new ConflictError(
+          `Cannot revert: action ${by.id} does it already, and is ${by.status}`,
+          row.status,
+        );
+      await tx
+        .update(undoCalls)
+        .set({
+          askedAt: new Date(this.now()),
+          askedByYou: via !== undefined && via.via !== "session",
+          takenAt: null,
+        })
+        .where(eq(undoCalls.actionId, id));
+      await this.audit.append(tx, [
+        {
+          event_type: "action.revert_asked",
+          actor: "user",
+          action_id: id,
+          agent: row.agent,
+          payload: { ...actionRef(row), undo_tool: undo.tool, ...via },
+        },
+      ]);
+    });
+    this.ready.emit("ready");
+    return this.get(id);
+  }
+
+  /** The reverts that you asked for, of actions that this gateway ran. Each goes out once. */
+  private async takeReverts(
+    tx: Tx,
+    gatewayId: string,
+    servers: string[],
+  ): Promise<AskedRevert[]> {
+    const now = this.now();
+    const rows = await tx
+      .select()
+      .from(undoCalls)
+      .innerJoin(actions, eq(actions.id, undoCalls.actionId))
+      .where(
+        and(
+          gt(undoCalls.askedAt, new Date(now - REVERT_WAIT_MS)),
+          isNull(undoCalls.takenAt),
+          eq(actions.gatewayId, gatewayId),
+          inArray(actions.server, servers),
+        ),
+      )
+      .orderBy(asc(undoCalls.askedAt))
+      .limit(CLAIM_BATCH)
+      .for("update", { of: undoCalls, skipLocked: true });
+    if (rows.length === 0) return [];
+    await tx
+      .update(undoCalls)
+      .set({ takenAt: new Date(now) })
+      .where(
+        inArray(
+          undoCalls.actionId,
+          rows.map((row) => row.undo_calls.actionId),
+        ),
+      );
+    // One that cannot be read must not stop the claim: approved actions wait for it.
+    return rows.flatMap(({ undo_calls: undo, actions: row }) => {
+      const params = this.openUndo(undo);
+      if (!params) return [];
+      const { id, agent, server } = row;
+      return [{ id, agent, server, tool: undo.tool, params }];
+    });
+  }
+
+  /** The action that a proposal reverses, if you asked for exactly this call. */
+  private async askedRevert(
+    tx: Tx,
+    req: ProposeRequest & { reverts: string },
+    own: OwnManifests,
+  ): Promise<Reversal> {
+    const [found] = await tx
+      .select()
+      .from(undoCalls)
+      .innerJoin(actions, eq(actions.id, undoCalls.actionId))
+      .where(eq(undoCalls.actionId, req.reverts))
+      .for("update", { of: undoCalls });
+    const rule = found && undoOf(found.actions, own);
+    if (
+      !rule ||
+      !sameRule(found.undo_calls, rule) ||
+      !this.isAsked(found.undo_calls) ||
+      found.undo_calls.tool !== req.tool ||
+      found.actions.server !== req.server ||
+      found.actions.gatewayId !== req.gateway_id ||
+      canonicalJson(this.openUndo(found.undo_calls) ?? null) !==
+        canonicalJson(req.params)
+    )
+      throw new ConflictError("You did not ask for this revert");
+    return reversal(found.actions, found.undo_calls.askedByYou === true, rule);
+  }
+
+  private async revertProposed(
+    tx: Tx,
+    reverts: string,
+    id: string,
+  ): Promise<void> {
+    await tx
+      .update(undoCalls)
+      .set({ revertId: id, askedAt: null, askedByYou: null, takenAt: null })
+      .where(eq(undoCalls.actionId, reverts));
+  }
+
+  /**
+   * Erases what finished actions and the audit log say about you and others, up to `before`. What
+   * still waits keeps it: you need it to decide.
+   */
+  async erase(before = new Date(this.now()), via?: Via) {
+    if (before.getTime() > this.now())
+      throw new BadRequestException("`before` is in the future.");
+    return this.db.transaction(async (tx) => {
+      let erased = 0;
+      for (let count = ERASE_BATCH; count === ERASE_BATCH; erased += count) {
+        const batch = tx
+          .select({ id: actions.id })
+          .from(actions)
+          .where(
+            and(
+              inArray(actions.status, TERMINAL),
+              lt(actions.createdAt, before),
+              ne(actions.reason, ERASED),
+            ),
+          )
+          .limit(ERASE_BATCH);
+        const { rowCount } = await tx
+          .update(actions)
+          .set({
+            reason: ERASED,
+            paramsPreview: {},
+            provenanceDetail: null,
+            summary: null,
+            recipients: null,
+            trustKey: null,
+            trustWideKey: null,
+            error: null,
+          })
+          .where(inArray(actions.id, batch));
+        count = rowCount ?? 0;
+      }
+      await this.trust.erase(tx, before);
+      // By the action's time, like its details: the call itself can have ended after `before`.
+      await tx
+        .delete(undoCalls)
+        .where(
+          inArray(
+            undoCalls.actionId,
+            tx
+              .select({ id: actions.id })
+              .from(actions)
+              .where(lt(actions.createdAt, before)),
+          ),
+        );
+      const waiting = await tx.$count(
+        actions,
+        and(
+          notInArray(actions.status, TERMINAL),
+          lt(actions.createdAt, before),
+        ),
+      );
+      const { through, events, kept } = await this.audit.erase(tx, before);
+      const counts = { actions: erased, events, waiting, kept };
+      await this.audit.append(tx, [
+        {
+          event_type: "data.erased",
+          actor: "user",
+          payload: {
+            before: before.toISOString(),
+            through_seq: through,
+            ...counts,
+            ...via,
+          },
+        },
+      ]);
+      return counts;
+    });
   }
 
   /** Newest first (by id); `after` is the last id of the previous page. */
@@ -1215,19 +1900,26 @@ export class ActionsService {
     after?: string,
     agent?: string,
   ): Promise<ActionView[]> {
-    const rows = await this.db
-      .select()
-      .from(actions)
+    let before: number | undefined;
+    if (after) {
+      const [row] = await this.db
+        .select({ seq: actions.seq })
+        .from(actions)
+        .where(eq(actions.id, after));
+      if (!row) throw new NotFoundError(`No action ${after}`);
+      before = row.seq;
+    }
+    const rows = await this.withUndo()
       .where(
         and(
           status ? eq(actions.status, status) : undefined,
           agent ? eq(actions.agent, agent) : undefined,
-          after ? lt(actions.id, after) : undefined,
+          before === undefined ? undefined : lt(actions.seq, before),
         ),
       )
-      .orderBy(desc(actions.id))
+      .orderBy(desc(actions.seq))
       .limit(limit);
-    return rows.map(view);
+    return rows.map((row) => view(row.actions, this.revertOf(row)));
   }
 
   /** Every agent with an action, sorted, the first 200; `truncated` when there are more. */

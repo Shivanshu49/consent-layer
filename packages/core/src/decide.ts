@@ -3,6 +3,7 @@ import {
   DEFAULT_UNDO_WINDOW_SEC,
   type Manifest,
   type ResolvedManifest,
+  runsCommands,
 } from "./manifest.js";
 import { type ProtectedChecks, protectedChecks } from "./protected-checks.js";
 import type { ProtectedPaths } from "./protected-paths.js";
@@ -35,18 +36,23 @@ export interface Decision {
 export function withGatewayHold(
   decision: Decision,
   reason: string | undefined,
+  rule_id = "gateway_review",
 ): Decision {
   if (
     !reason ||
     (decision.decision !== "ALLOW" && decision.decision !== "DELAY")
   )
     return decision;
-  return { decision: "ASK", rule_id: "gateway_review", reason };
+  return { decision: "ASK", rule_id, reason };
 }
 
 export interface ProposedAction {
   manifest: Manifest;
   manifest_source?: ResolvedManifest["source"];
+  /** Other names of the action (settleManifest). Deny policies and limits count for each. */
+  also_named?: readonly string[];
+  /** The tool's name, if the action is not exactly it (settleManifest). Delays must match both. */
+  exact_name?: string;
   params: Record<string, unknown>;
   provenance: Provenance;
   /**
@@ -58,12 +64,14 @@ export interface ProposedAction {
 
 /**
  * An action that counts towards windowed limits: one that ran, or that is staged (DELAY) or
- * waiting for approval (ASK), so an agent cannot queue past a limit.
- * TODO(P1.4): remove the entry when its action is cancelled, denied by the user or expires.
+ * waiting for approval (ASK), so an agent cannot queue past a limit. The API releases the count
+ * when an action is cancelled, denied by the user or expires.
  */
 export interface CountedAction {
   id?: string;
   action: string;
+  /** The tool's own full name (toolAction), if it can be another one. */
+  own_name?: string;
   at: number;
   /** Only the params that sum limits read. */
   params: Record<string, unknown>;
@@ -83,6 +91,11 @@ export interface DecisionContext {
    * protectedChecks()), e.g. before taking a lock. Absent: decide() runs them itself.
    */
   checks?: ProtectedChecks;
+  /**
+   * You confirmed that this kind of call needs no question (core trustKey), and why, such as "you
+   * approved this 7 times". It turns only the ASK of risk 2 into DELAY.
+   */
+  trusted?: { rule: "trust" | "trust_model"; reason: string };
 }
 
 const READ_FROM =
@@ -112,11 +125,15 @@ const withNotes = (reason: string, notes: readonly string[]) =>
  * the result to decide() as `checks` to run them outside a lock or transaction.
  */
 export const checksFor = (
-  { manifest, params }: Pick<ProposedAction, "manifest" | "params">,
+  {
+    manifest,
+    params,
+    also_named = [],
+  }: Pick<ProposedAction, "manifest" | "params" | "also_named">,
   protected_paths?: ProtectedPaths,
 ): Promise<ProtectedChecks> =>
   protectedChecks({
-    action: manifest.action,
+    action: also_named.find(runsCommands) ?? manifest.action,
     params,
     protected_paths,
     risk: manifest.risk,
@@ -132,7 +149,8 @@ export const checksFor = (
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
  * 4c. a value a rule could not read, or params too large for the trusted displays to show in
  *     full (REVIEW_LIMITS) -> ASK (needs_review): never ALLOW, never a silent DENY.
- * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 6. any error -> ASK (fail closed). Never rejects.
+ * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 5b. risk 2, not untrusted, and you confirmed this kind of
+ *     call (`trusted`): DELAY. 6. any error -> ASK (fail closed). Never rejects.
  * Rules 1b and 1c run in a worker under CHECK_BUDGET_MS: past it, a read still in rule 1b is
  * denied and anything else asked about ("check took too long"). The event loop never waits on them.
  */
@@ -168,6 +186,8 @@ function evaluate(
   {
     manifest,
     manifest_source = "local",
+    also_named = [],
+    exact_name,
     params,
     provenance,
     provenance_detail,
@@ -177,10 +197,12 @@ function evaluate(
     limits = [],
     history = [],
     now = Date.now(),
+    trusted,
   }: DecisionContext,
   { path: hit, command }: ProtectedChecks,
 ): Decision {
   const { action, risk } = manifest;
+  const names = [action, ...also_named];
   if (hit) {
     const param = hit.param.slice(0, 64);
     return {
@@ -215,20 +237,33 @@ function evaluate(
 
   for (const policy of policies) {
     if (policy.effect !== "deny") continue;
-    const { result, notes } = evaluatePolicy(policy, action, params);
-    if (result === "yes") {
-      return {
-        decision: "DENY",
-        rule_id: `policy:${policy.id}`,
-        reason: policy.reason ?? `Blocked by your policy "${policy.id}".`,
-      };
+    for (const name of names) {
+      const { result, notes } = evaluatePolicy(policy, name, params);
+      if (result === "yes") {
+        return {
+          decision: "DENY",
+          rule_id: `policy:${policy.id}`,
+          reason: policy.reason ?? `Blocked by your policy "${policy.id}".`,
+        };
+      }
+      review.push(...notes);
     }
-    review.push(...notes);
   }
 
   for (const limit of limits) {
-    if (!matchesAction(limit.action, action)) continue;
-    const check = checkLimit(limit, params, history, now);
+    if (!names.some((name) => matchesAction(limit.action, name))) continue;
+    const check = checkLimit(
+      limit,
+      params,
+      // Each earlier call counts by any of its names too, or a server that names each tool as it
+      // likes gets one budget for each name.
+      history.filter((h) =>
+        [h.action, h.own_name ?? h.action].some(
+          (name) => name === action || matchesAction(limit.action, name),
+        ),
+      ),
+      now,
+    );
     if (check.exceeded) {
       return {
         decision: "DENY",
@@ -265,10 +300,19 @@ function evaluate(
 
   // Agreed rule: a delay policy may replace a prompt for risk <= 2, never for risk 3, and never
   // for a call with values that need review.
+  let otherName = "";
   if (risk <= 2) {
     for (const policy of policies) {
       if (policy.effect !== "delay") continue;
       const { result, notes } = evaluatePolicy(policy, action, params);
+      if (
+        result === "yes" &&
+        exact_name !== undefined &&
+        !matchesAction(policy.action, exact_name)
+      ) {
+        otherName = ` Your policy "${policy.id}" does not count for it, because the tool's exact name is another one. An alias can say that they are the same.`;
+        continue;
+      }
       if (result === "yes" && review.length === 0) {
         const seconds = manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC;
         return {
@@ -292,11 +336,19 @@ function evaluate(
     };
   }
 
+  // Untrusted content never gets here with risk 2. It is said again, because this loosens.
+  if (trusted && risk === 2 && provenance !== "untrusted_content")
+    return {
+      decision: "DELAY",
+      rule_id: trusted.rule,
+      reason: `Runs after an undo window: ${trusted.reason}.`,
+    };
+
   const [decision, reason] = TIERS[risk];
   return {
     decision,
     rule_id: "risk_tier",
-    reason: reason + SOURCE_NOTE[manifest_source],
+    reason: reason + SOURCE_NOTE[manifest_source] + otherName,
   };
 }
 
@@ -333,9 +385,7 @@ function checkLimit(
 
   // ponytail: linear scan of in-memory history; fine for one user, Postgres takes over in P1.4.
   const since = now - WINDOW_MS[limit.per];
-  const recent = history.filter(
-    (h) => h.at > since && matchesAction(limit.action, h.action),
-  );
+  const recent = history.filter((h) => h.at > since);
 
   if ("sum" in limit) {
     // An amount that cannot be read must never pass a spend limit: it needs review instead.

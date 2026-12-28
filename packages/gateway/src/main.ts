@@ -4,37 +4,20 @@ import { parseArgs } from "node:util";
 import { isMainThread } from "node:worker_threads";
 import { z } from "zod";
 import { loadServiceSecret } from "@consent-layer/core";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
-  type ServerConfig,
   assertNoApproverSecret,
-  loadAllManifests,
+  loadOwnManifests,
   loadConfig,
   protectedPathsFor,
-  serverEnv,
   watchKillSwitch,
 } from "./config.js";
 import { httpConsentApi } from "./api-client.js";
-import { type Upstream, startGateway, stderrLog } from "./gateway.js";
+import { startGateway, stderrLog } from "./gateway.js";
 import { openOfflineBuffer } from "./offline-buffer.js";
 import { loadGatewayId, openProposalStore } from "./proposal-store.js";
-
-function upstream(server: ServerConfig, cwd: string): Upstream {
-  // Credential files are read now: a missing or readable-by-others one stops the start.
-  const env = serverEnv(server);
-  const transport =
-    "url" in server
-      ? new StreamableHTTPClientTransport(new URL(server.url))
-      : new StdioClientTransport({
-          command: server.command,
-          args: server.args,
-          ...(env ? { env } : {}),
-          cwd,
-        });
-  return { name: server.name, transport };
-}
+import { openToolPins } from "./tool-pins.js";
+import { upstream } from "./upstream.js";
 
 async function main() {
   const { values } = parseArgs({
@@ -63,12 +46,14 @@ async function main() {
       level: "error",
       message: config.secret_warning,
     });
-  const manifests = await loadAllManifests(config.manifests_dir);
+  const own = await loadOwnManifests(config);
   const buffer = await openOfflineBuffer(
     join(config.state_dir, "offline-events.jsonl"),
     stderrLog,
   );
   const gateway = await startGateway({
+    toolPins: await openToolPins(join(config.state_dir, "tools"), stderrLog),
+    secret,
     api: httpConsentApi({ url: config.api_url, secret }),
     buffer,
     // Persistent, so actions held before a restart still come back to this gateway and run.
@@ -85,12 +70,12 @@ async function main() {
       cwd,
     ),
     upstreams: config.servers.map((server) => upstream(server, cwd)),
-    manifests,
-    aliases: config.aliases,
+    ...own,
     kill_switch: config.kill_switch,
     policies: config.policies,
     limits: config.limits,
     provenance: config.provenance,
+    my_domains: config.my_domains,
   });
 
   const stopWatching = watchKillSwitch(

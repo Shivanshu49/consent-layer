@@ -9,6 +9,9 @@ it("ships one executable without requiring private workspace packages", () => {
   const pkg: unknown = JSON.parse(readFileSync(file, "utf8"));
   expect(pkg).toMatchObject({
     name: "consent-layer",
+    // Shivanshu's words for the npm page (2026-12-27).
+    description:
+      "Approve your AI agent's risky actions before they run. A local permission layer for MCP tools, with phone approval, delay and an audit log.",
     bin: { "consent-layer": "dist/consent-layer.mjs" },
     files: ["dist"],
     // npm compares it with where the package was built, letter by letter.

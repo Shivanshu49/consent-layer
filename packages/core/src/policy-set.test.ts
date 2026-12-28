@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { EffectivePoliciesSchema } from "./api.js";
+import type { Manifest } from "./manifest.js";
 import type { Limit, Policy } from "./policy.js";
+import { reviewLines } from "./policy-review.js";
 import {
   type PolicySet,
   PolicySetSchema,
@@ -128,6 +130,126 @@ describe("diffPolicySets", () => {
     ]);
     expect(diff.added_limits.map((c) => c.applies)).toEqual(["now"]);
     expect(diff.removed_limits.map((c) => c.applies)).toEqual(["on_confirm"]);
+  });
+});
+
+const manifest = (action: string, risk: Manifest["risk"] = 0): Manifest => ({
+  action,
+  risk,
+  reversible: true,
+  external: false,
+  affects: ["data"],
+  params_preview: ["id", "a<b"],
+  description: "Reads a record.",
+});
+
+describe("your own manifests", () => {
+  const own = {
+    ...set([deny("a")]),
+    manifests: [manifest("crm.get")],
+    aliases: { "crm.fetch": "crm.get" },
+  };
+
+  it("count only from the confirmed revision", () => {
+    const pending = { ...set([deny("b")]), manifests: [manifest("crm.pay")] };
+    expect(effectivePolicySet(own, [pending])).toMatchObject({
+      manifests: own.manifests,
+      aliases: own.aliases,
+    });
+    expect(effectivePolicySet(undefined, [own])).toEqual(set([deny("a")]));
+  });
+
+  it("are a part of what you confirm, and a set without any keeps its old hash", () => {
+    const plain = set([deny("a")]);
+    const hash = policySetHash(plain);
+    expect(policySetHash({ ...plain, manifests: [], aliases: {} })).toBe(hash);
+    const hashes = [
+      hash,
+      policySetHash(own),
+      policySetHash({ ...own, manifests: [manifest("crm.get", 1)] }),
+      policySetHash({ ...own, aliases: { "crm.fetch": "crm.put" } }),
+    ];
+    expect(new Set(hashes).size).toBe(4);
+  });
+
+  it("are shown whole, with what they change", () => {
+    const next = {
+      ...own,
+      manifests: [manifest("crm.get", 1)],
+      aliases: { "crm.\u202efetch": "crm.get" },
+    };
+    const { rules, changes } = reviewLines(next, diffPolicySets(own, next));
+    expect(rules.join("\n")).toContain(
+      "manifest for crm.get: risk 1, stays on this computer or account, can be undone",
+    );
+    expect(rules.join("\n")).toContain("shows in logs: id, a<U+003C>b");
+    expect(rules.join("\n")).toContain("says: Reads a record.");
+    const text = changes.join("\n");
+    expect(text).toContain(
+      "- manifest for crm.get: risk 0, stays on this computer or account, can be undone  (applies on confirm)",
+    );
+    expect(text).toContain(
+      "+ manifest for crm.get: risk 1, stays on this computer or account, can be undone  (applies on confirm, until then only where it is stricter)",
+    );
+    expect(text).toContain(
+      "+ the tool crm.<U+202E>fetch uses the manifest for crm.get",
+    );
+    expect(text).not.toContain("\u202e");
+  });
+
+  it("say when they lower the risk that a tool has without them", () => {
+    const of = (own: Partial<PolicySet>) => {
+      const next = { ...set([]), ...own };
+      const { rules, changes } = reviewLines(
+        next,
+        diffPolicySets(set([]), next),
+      );
+      expect(changes.join().split("LOWERS")).toHaveLength(
+        rules.join().split("LOWERS").length,
+      );
+      return rules.filter((line) => line.includes("LOWERS THE RISK"));
+    };
+    const line = (risk: number) =>
+      `      LOWERS THE RISK: without this, Consent Layer gives the tool risk ${risk}`;
+    // Without a manifest, a read that names a web address is risk 2: the address can carry data out.
+    const web =
+      "      LOWERS THE RISK of a call that names a web address: without this, such a call is risk 2";
+    expect(of({ manifests: [manifest("crm.pay", 1)] })).toEqual([line(3)]);
+    // Ours says 2, and its name too.
+    expect(of({ manifests: [manifest("gmail.send_message", 1)] })).toEqual([
+      line(2),
+    ]);
+    expect(of({ manifests: [manifest("shell.get", 0)] })).toEqual([line(3)]);
+    expect(
+      of({ manifests: [manifest("crm.pay", 3), manifest("crm.get", 0)] }),
+    ).toEqual([web]);
+    expect(of({ manifests: [manifest("crm.get", 2)] })).toEqual([]);
+    // One of ours already says so without you.
+    expect(of({ manifests: [manifest("filesystem.read_file", 0)] })).toEqual(
+      [],
+    );
+    // A name of its own, and the manifest of a harmless tool.
+    expect(
+      of({
+        manifests: [manifest("crm.get", 0)],
+        aliases: { "crm.deleteAll": "crm.get", "crm.fetch": "crm.get" },
+      }),
+    ).toEqual([web, line(3), line(2)]);
+    expect(of({ aliases: { "crm.pay": "filesystem.read_file" } })).toEqual([
+      line(3),
+    ]);
+    // What goes away lowers nothing.
+    const old = { ...set([]), manifests: [manifest("crm.pay", 0)] };
+    expect(
+      reviewLines(set([]), diffPolicySets(old, set([]))).changes.join(),
+    ).not.toContain("LOWERS");
+  });
+
+  it("refuses two manifests for one action", () => {
+    const twice = [manifest("crm.get"), manifest("crm.get", 3)];
+    expect(
+      PolicySetSchema.safeParse({ ...own, manifests: twice }).success,
+    ).toBe(false);
   });
 });
 

@@ -24,8 +24,10 @@ import {
   VerifyReportSchema,
   mergeFirstPage,
   plain,
+  revertOpen,
 } from "../../../lib/actions";
 import { ApiError, api } from "../../../lib/api";
+import { askRevert } from "../../../lib/phone-actions";
 import { usePolling } from "../../../lib/use-polling";
 import styles from "./Timeline.module.css";
 
@@ -34,6 +36,10 @@ const CANCELLED = "Cancelled before it ran.";
 const RELOADED = "Newer actions arrived. Older rows were reloaded.";
 /** An agent's name in the filter: short enough that one long name cannot stretch the control. */
 const OPTION_MAX = 60;
+const NO_ANSWER =
+  "Your gateway did not propose it. Start your MCP client, then try again.";
+/** Older rows with an open revert that are read again each time. */
+const MAX_OPEN = 10;
 /** Audit problems and warnings listed; the rest are counted. */
 const MAX_LISTED = 20;
 
@@ -51,6 +57,25 @@ function whenOf(iso: string | null): string {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const statusWords = (status: string) =>
+  STATUS_WORDS.get(status) ?? plain(status, CAP.name);
+
+/** What to say when a gateway took up the revert of a row that was `asked` before, or did not. */
+function revertNews(before: Action[], now: Action[]): string {
+  const asked = new Set(
+    before.filter((a) => a.revert?.state === "asked").map((a) => a.id),
+  );
+  return now
+    .filter((a) => asked.has(a.id) && a.revert?.state !== "asked")
+    .map(({ action, revert }) => {
+      const name = plain(action, CAP.name);
+      if (revert?.state === "unanswered") return `Revert ${name}. ${NO_ANSWER}`;
+      return revert?.status === "pending_approval"
+        ? `The revert of ${name} waits in the inbox.`
+        : `The revert of ${name}: ${statusWords(revert?.status ?? "cancelled")}.`;
+    })
+    .join(" ");
+}
 
 const CheckIcon = () => (
   <svg className={styles.icon} viewBox="0 0 20 20" aria-hidden="true">
@@ -66,7 +91,7 @@ const CheckIcon = () => (
 );
 
 type Focus =
-  | { to: "name" | "status"; id: string }
+  | { to: "name" | "status" | "revert"; id: string }
   | { to: "end" }
   | { to: "alert" }
   // Rows were dropped: if focus was on one of them, it goes to the notice that says so.
@@ -74,7 +99,8 @@ type Focus =
 
 /**
  * Every action, newest first, 50 at a time. Staged actions count down to their run and can be
- * cancelled; waiting ones point to the inbox. Nothing is shown as done until the API says so.
+ * cancelled; waiting ones point to the inbox; a finished one may have a Revert, which only asks for
+ * a new action that waits like any other. Nothing is shown as done until the API says so.
  */
 export function Timeline() {
   const [rows, setRows] = useState<Action[] | null>(null);
@@ -114,7 +140,15 @@ export function Timeline() {
   const fresh = useRef(true);
   // Cancel replies: they win over a read that left before the cancel landed, until a read agrees.
   const settled = useRef(new Map<string, Action>());
-  const busy = useRef({ older: false, cancel: false, agents: false });
+  const busy = useRef({
+    older: false,
+    cancel: false,
+    revert: false,
+    agents: false,
+  });
+  const [reverting, setReverting] = useState<string | null>(null);
+  // Bumped when a revert is asked for: a read that left before it still offers the button.
+  const reverts = useRef(0);
   const focus = useRef<Focus | null>(null);
   const names = useRef(new Map<string, HTMLElement>());
   const statuses = useRef(new Map<string, HTMLElement>());
@@ -151,10 +185,30 @@ export function Timeline() {
 
   const load = useCallback(async () => {
     const mine = generation.current;
+    const revertsBefore = reverts.current;
     try {
       const page = await api("GET", query(), ActionListSchema);
-      if (mine !== generation.current) return;
+      if (mine !== generation.current || revertsBefore !== reverts.current)
+        return;
+      const loaded = rowsRef.current ?? [];
+      const first = new Set(page.map((a) => a.id));
+      const open = loaded.filter((a) => revertOpen(a) && !first.has(a.id));
+      const again = await Promise.all(
+        open
+          .slice(0, MAX_OPEN)
+          .map((a) =>
+            api("GET", `/actions/${a.id}`, ActionSchema).catch(() => a),
+          ),
+      );
+      if (mine !== generation.current || revertsBefore !== reverts.current)
+        return;
       const merged = mergeFirstPage(overlay(page), rowsRef.current ?? [], PAGE);
+      for (const read of again) {
+        const at = merged.rows.findIndex((a) => a.id === read.id);
+        if (at >= 0) merged.rows[at] = read;
+      }
+      const news = revertNews(loaded, merged.rows);
+      if (news) announce(news);
       if (merged.reloaded) {
         reloads.current += 1;
         if (listRef.current?.contains(document.activeElement) && !focus.current)
@@ -164,6 +218,8 @@ export function Timeline() {
         if (!reloadedRef.current) announce(RELOADED);
         reloadedRef.current = true;
       }
+      const at = document.activeElement?.closest("[id^=revert-]")?.id;
+      if (at) focus.current ??= { to: "revert", id: at.slice(7) };
       commit(merged.rows);
       if (fresh.current) {
         fresh.current = false;
@@ -210,6 +266,10 @@ export function Timeline() {
     else if (target.to === "notice") {
       // Only if the focused row was dropped (focus fell back to the page).
       if (document.activeElement === document.body) noticeRef.current?.focus();
+    } else if (target.to === "revert") {
+      // Only if what had the focus is gone.
+      if (document.activeElement === document.body)
+        document.getElementById(`revert-${target.id}`)?.focus();
     } else
       (target.to === "name" ? names : statuses).current.get(target.id)?.focus();
   }, [rows, end, cancelled, actionError]);
@@ -300,6 +360,30 @@ export function Timeline() {
     }
   }
 
+  async function revert(action: Action) {
+    if (busy.current.revert) return;
+    busy.current.revert = true;
+    setReverting(action.id);
+    setActionError("");
+    const name = plain(action.action, CAP.name);
+    try {
+      const reply = await askRevert(action.id);
+      reverts.current += 1;
+      focus.current = { to: "revert", id: reply.id };
+      commit(
+        rowsRef.current?.map((a) => (a.id === reply.id ? reply : a)) ?? null,
+      );
+      announce(`You asked to revert ${name}. Your gateway proposes it next.`);
+    } catch (err) {
+      setActionError(`Couldn't revert ${name}. ${reasonOf(err)}`);
+      focus.current = { to: "alert" };
+    } finally {
+      refresh();
+      busy.current.revert = false;
+      setReverting(null);
+    }
+  }
+
   const alert = [actionError, loadError, agentsError].filter(Boolean).join(" ");
   const selected = agent === null ? "" : String(options.indexOf(agent));
 
@@ -377,6 +461,8 @@ export function Timeline() {
                 cancelledHere={cancelled.has(a.id) && a.status === "cancelled"}
                 cancelling={cancelling === a.id}
                 onCancel={() => void cancel(a)}
+                reverting={reverting === a.id}
+                onRevert={() => void revert(a)}
                 onDue={refresh}
                 announce={announce}
                 nameRef={(el) => {
@@ -418,6 +504,8 @@ function Row({
   cancelledHere,
   cancelling,
   onCancel,
+  reverting,
+  onRevert,
   onDue,
   announce,
   nameRef,
@@ -427,6 +515,8 @@ function Row({
   cancelledHere: boolean;
   cancelling: boolean;
   onCancel: () => void;
+  reverting: boolean;
+  onRevert: () => void;
   onDue: () => void;
   announce: (text: string) => void;
   nameRef: (el: HTMLElement | null) => void;
@@ -437,7 +527,7 @@ function Row({
   const words =
     action.hook && action.status === "executing"
       ? HOOK_WAITING
-      : (STATUS_WORDS.get(action.status) ?? plain(action.status, CAP.name));
+      : statusWords(action.status);
   return (
     <li className={styles.row}>
       <p ref={statusRef} tabIndex={-1} className={styles.status}>
@@ -450,6 +540,7 @@ function Row({
         </p>
         <p className={styles.meta}>
           {plain(action.agent, CAP.name)}, {when}
+          {action.reverts && ", reverts an earlier action"}
         </p>
       </div>
       {action.status === "staged" && action.execute_at && (
@@ -486,6 +577,17 @@ function Row({
           </Link>
         </div>
       )}
+      {action.revert && (
+        // It takes the focus after a press: what is in it changes, and it stays.
+        <div id={`revert-${action.id}`} tabIndex={-1} className={styles.side}>
+          <RevertState
+            name={name}
+            revert={action.revert}
+            pending={reverting}
+            onRevert={onRevert}
+          />
+        </div>
+      )}
       <details className={styles.details}>
         <summary>
           Details
@@ -501,6 +603,48 @@ function Row({
         </div>
       </details>
     </li>
+  );
+}
+
+/** "Revert" on a finished action, or how far its revert is. */
+function RevertState({
+  name,
+  revert: { state, status },
+  pending,
+  onRevert,
+}: {
+  name: string;
+  revert: NonNullable<Action["revert"]>;
+  pending: boolean;
+  onRevert: () => void;
+}) {
+  if (state === "asked") return "Asked. Waiting for your gateway.";
+  if (state === "proposed") {
+    if (status === "done") return "Reverted";
+    return status === "pending_approval" ? (
+      <Link href="/" className={styles.inboxLink}>
+        Revert waiting in the inbox
+      </Link>
+    ) : (
+      `Revert: ${statusWords(status ?? "")}`
+    );
+  }
+  return (
+    <>
+      <span className={styles.meta}>
+        {state === "unanswered"
+          ? NO_ANSWER
+          : status && `Last revert: ${statusWords(status)}`}
+      </span>
+      <Button
+        variant="secondary"
+        pending={pending}
+        pendingLabel="Asking…"
+        onClick={onRevert}
+      >
+        Revert<span className="sr-only"> {name}</span>
+      </Button>
+    </>
   );
 }
 

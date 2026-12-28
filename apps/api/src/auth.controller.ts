@@ -22,6 +22,7 @@ import {
   type ScopedRequest,
   parse,
 } from "./http.js";
+import { PasswordSchema, Passwords } from "./password.js";
 import { StepUps } from "./step-up.js";
 
 export const WEB_ORIGIN = "consent-layer/web-origin";
@@ -48,6 +49,7 @@ const PasskeyId = z.string().regex(/^[\w-]{1,100}$/);
 export class AuthController {
   constructor(
     private readonly enrollments: Enrollments,
+    private readonly passwords: Passwords,
     private readonly stepUps: StepUps,
     @Inject(WEB_ORIGIN) private readonly webOrigin: string,
   ) {}
@@ -122,6 +124,16 @@ export class AuthController {
   @BearerOnly()
   discard(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.enrollments.discard(parse(Ulid, id), req.consentVia);
+  }
+
+  /** `pnpm consent:enroll --password`: sets the password, or replaces the one of before. */
+  @Post("password")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  async setPassword(@Body() body: unknown, @Req() req: ScopedRequest) {
+    await this.passwords.set(parse(PasswordSchema, body), req.consentVia);
+    return { ok: true };
   }
 
   /** `pnpm consent:passkeys list`: every passkey, active or waiting. */

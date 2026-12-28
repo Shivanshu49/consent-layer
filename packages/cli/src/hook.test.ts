@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { keyDirectory, PromptAborted } from "@consent-layer/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runHook } from "./hook.js";
 import type { Terminal } from "./install.js";
 
@@ -73,9 +74,10 @@ const run = (word: string, overrides: Partial<Terminal> = {}) =>
   });
 const clients = () =>
   existsSync(join(keys, "clients")) ? readdirSync(join(keys, "clients")) : [];
-const fetchApi = vi.fn(() =>
+const service = randomBytes(32);
+const fetchApi = vi.fn((url: string, init?: RequestInit) =>
   Promise.resolve(
-    Response.json({
+    provenResponse(service, url, init, {
       confirmed_revision: null,
       pending_revisions: [],
       limits: [],
@@ -101,10 +103,9 @@ beforeEach(() => {
   settings = join(home, ".claude", "settings.json");
   assets = join(home, "runtime");
   output = [];
-  file(join(keys, "service.key"), randomBytes(32).toString("base64"));
+  file(join(keys, "service.key"), service.toString("base64"));
   file(join(assets, "claude-code.mjs"), "hook");
   file(join(assets, "protected-checks.mjs"), "checks");
-  file(join(assets, "manifests", "test.json"), "{}");
   vi.stubGlobal("fetch", fetchApi);
 });
 afterEach(() => {
@@ -174,7 +175,6 @@ it("adds the hook after the others, keeps every setting and its order, and saves
   expect(read(join(runtime, "original"))).toBe(text);
   expect(read(join(runtime, "dist", "claude-code.mjs"))).toBe("hook");
   expect(existsSync(join(runtime, "dist", "protected-checks.mjs"))).toBe(true);
-  expect(existsSync(join(runtime, "manifests", "test.json"))).toBe(true);
   expect(JSON.parse(read(join(runtime, "consent.config.json")))).toMatchObject({
     servers: [],
     api_url: "http://127.0.0.1:3001",
@@ -460,4 +460,43 @@ it("takes install or uninstall only", async () => {
         ask: () => Promise.reject(new Error("asked")),
       }),
     ).toBe(2);
+});
+
+it("says it when writing the file again changes how values are written", async () => {
+  const clean = "No other value changes.";
+  const changed = "That changes how some values are written";
+  for (const [text, said] of [
+    ['{ "a": "x  y\\" ",\n"b": [1, {"c": null}] }', clean],
+    ['{ "a": 1.0 }', changed],
+    ['{ "a": 12345678901234567890 }', changed],
+    ['{ "a": "\\u0041" }', changed],
+    ['{ "a": 1, "a": 2 }', changed],
+  ] as const) {
+    file(settings, text);
+    output = [];
+    expect(await run("install", { ask: () => Promise.resolve("no") })).toBe(1);
+    expect(output.join("\n"), text).toContain(said);
+    expect(read()).toBe(text);
+  }
+});
+
+it("says that no hook runs while disableAllHooks is on", async () => {
+  const warning = "Claude Code runs no hook";
+  for (const [disableAllHooks, warned] of [
+    [true, true],
+    [false, false],
+  ] as const) {
+    file(settings, JSON.stringify({ disableAllHooks }));
+    output = [];
+    await run("install", { ask: () => Promise.resolve("no") });
+    expect(output.join("\n").includes(warning)).toBe(warned);
+  }
+});
+
+it("leaves no copy of the settings behind if the installation fails", async () => {
+  file(settings, JSON.stringify({ env: { TOKEN: "secret" } }));
+  rmSync(join(assets, "protected-checks.mjs"));
+  expect(await run("install")).toBe(1);
+  expect(clients()).toEqual([]);
+  expect(parsed()).toEqual({ env: { TOKEN: "secret" } });
 });
