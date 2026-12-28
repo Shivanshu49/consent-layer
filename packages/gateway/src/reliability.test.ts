@@ -568,6 +568,22 @@ describe("a tool server that sends its token back", () => {
   });
 });
 
+// Re-review of M5: the token was replaced in the JSON text, which was no JSON any more.
+it("a token of digits does not break an answer that has the number", async () => {
+  const web = toolServer("web");
+  const { agent } = await connect([{ ...web.upstream, secrets: ["20261228"] }]);
+  web.state.answer = () => ({
+    content: [{ type: "text", text: "day 20261228" }],
+    structuredContent: { day: 20261228, 20261228: true, count: 3 },
+  });
+  const result = await agent.callTool({ name: "web__get_page", arguments: {} });
+  expect(result).toMatchObject({
+    content: [{ type: "text", text: "day [redacted]" }],
+    structuredContent: { day: "[redacted]", "[redacted]": true, count: 3 },
+  });
+  expect(result.isError).toBeFalsy();
+});
+
 describe("rules that you confirm while the gateway runs", () => {
   it("count when the API stops later", async () => {
     const web = toolServer("web");

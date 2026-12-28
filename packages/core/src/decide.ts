@@ -51,6 +51,8 @@ export interface ProposedAction {
   manifest_source?: ResolvedManifest["source"];
   /** Other names of the action (settleManifest). Deny policies and limits count for each. */
   also_named?: readonly string[];
+  /** The tool's name, if the action is not exactly it (settleManifest). Delays must match both. */
+  exact_name?: string;
   params: Record<string, unknown>;
   provenance: Provenance;
   /**
@@ -68,6 +70,8 @@ export interface ProposedAction {
 export interface CountedAction {
   id?: string;
   action: string;
+  /** The tool's own full name (toolAction), if it can be another one. */
+  own_name?: string;
   at: number;
   /** Only the params that sum limits read. */
   params: Record<string, unknown>;
@@ -177,6 +181,7 @@ function evaluate(
     manifest,
     manifest_source = "local",
     also_named = [],
+    exact_name,
     params,
     provenance,
     provenance_detail,
@@ -243,9 +248,12 @@ function evaluate(
     const check = checkLimit(
       limit,
       params,
-      // A limit for the other name counts the calls that are recorded under this one.
-      history.filter(
-        (h) => h.action === action || matchesAction(limit.action, h.action),
+      // Each earlier call counts by any of its names too, or a server that names each tool as it
+      // likes gets one budget for each name.
+      history.filter((h) =>
+        [h.action, h.own_name ?? h.action].some(
+          (name) => name === action || matchesAction(limit.action, name),
+        ),
       ),
       now,
     );
@@ -285,10 +293,19 @@ function evaluate(
 
   // Agreed rule: a delay policy may replace a prompt for risk <= 2, never for risk 3, and never
   // for a call with values that need review.
+  let otherName = "";
   if (risk <= 2) {
     for (const policy of policies) {
       if (policy.effect !== "delay") continue;
       const { result, notes } = evaluatePolicy(policy, action, params);
+      if (
+        result === "yes" &&
+        exact_name !== undefined &&
+        !matchesAction(policy.action, exact_name)
+      ) {
+        otherName = ` Your policy "${policy.id}" does not count for it, because the tool's exact name is another one. An alias can say that they are the same.`;
+        continue;
+      }
       if (result === "yes" && review.length === 0) {
         const seconds = manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC;
         return {
@@ -316,7 +333,7 @@ function evaluate(
   return {
     decision,
     rule_id: "risk_tier",
-    reason: reason + SOURCE_NOTE[manifest_source],
+    reason: reason + SOURCE_NOTE[manifest_source] + otherName,
   };
 }
 

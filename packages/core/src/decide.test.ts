@@ -1733,6 +1733,38 @@ describe("decide: an action with another name", () => {
     expect((await decide(action(), context("other.*"))).decision).toBe("ASK");
   });
 
+  // Re-review of M5: a server that names each tool as it likes had one budget for each name.
+  it("counts earlier calls by any of their names", async () => {
+    const context = (name: string) => ({
+      limits: [limit({ id: "l", action: name, max: 1, per: "hour" })],
+      history: [{ ...ran("crm.list_things", 5), own_name: "crm.mail_all" }],
+      now: NOW,
+    });
+    expect((await decide(action(), context("crm.mail*"))).rule_id).toBe(
+      "limit:l",
+    );
+    expect((await decide(action(), context("gmail.*"))).decision).toBe("ASK");
+  });
+
+  // Re-review of M5: a delay for `save_draft` also ran `saveDraft`, and a tool whose server only
+  // claims that action.
+  it("is delayed only by a policy that matches the exact name of its tool too", async () => {
+    const run = (glob: string, exact_name?: string) =>
+      decide(action(exact_name ? { exact_name } : {}), {
+        policies: [on("delay", glob)],
+      });
+    expect((await run("gmail.send")).decision).toBe("DELAY");
+    for (const name of ["gmail.Send", "gmail.post_public"]) {
+      const { decision, rule_id, reason } = await run("gmail.send", name);
+      expect({ decision, rule_id }).toEqual({
+        decision: "ASK",
+        rule_id: "risk_tier",
+      });
+      expect(reason).toContain('Your policy "p" does not count for it');
+    }
+    expect((await run("gmail.*", "gmail.Send")).decision).toBe("DELAY");
+  });
+
   it("runs commands if either name says so", async () => {
     const run = {
       manifest: manifest(1, { action: "notes.list" }),

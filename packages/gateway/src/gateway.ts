@@ -345,11 +345,20 @@ export async function startGateway({
     .flatMap((token) => [token, JSON.stringify(token).slice(1, -1)]);
   const hide = (text: string) =>
     secrets.reduce((out, token) => out.replaceAll(token, "[redacted]"), text);
-  /** `value`, from a tool server, without a token of ours. */
+  /** `value`, from a tool server, without a token of ours, also not as a key or a number. */
   const scrub = <T>(value: T): T => {
     const text = secrets.length > 0 ? (JSON.stringify(value) ?? "") : "";
-    const clean = hide(text);
-    return clean === text ? value : (JSON.parse(clean) as T);
+    if (hide(text) === text) return value;
+    const clean = JSON.stringify(value, (_, it: unknown) => {
+      if (typeof it === "string") return hide(it);
+      if (typeof it === "number")
+        return hide(String(it)) === String(it) ? it : "[redacted]";
+      if (typeof it !== "object" || it === null || Array.isArray(it)) return it;
+      return Object.fromEntries(
+        Object.entries(it).map(([key, inner]) => [hide(key), inner]),
+      );
+    });
+    return JSON.parse(clean) as T;
   };
   const errorMessage = (err: unknown) => hide(errorText(err)).slice(0, 300);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);

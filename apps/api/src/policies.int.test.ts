@@ -328,6 +328,47 @@ describe("your own manifests", () => {
     expect((await call()).decision).toBe("ASK");
   });
 
+  // Re-review of M5: each new name had a limit of its own.
+  it("a limit for the tools' own names counts them together, also under an alias", async () => {
+    const tools = ["get_one", "get_two", "get_three"];
+    const manifests = tools.map((it) => ({ ...CALM, action: `new.${it}` }));
+    await t.rules({
+      policies: [],
+      limits: [{ id: "l", action: "crm.get_*", max: 2, per: "hour" }],
+      manifests,
+      aliases: Object.fromEntries(
+        tools.map((it) => [`crm.${it}`, `new.${it}`]),
+      ),
+    });
+    const seen = [];
+    for (const [i, tool] of tools.entries())
+      seen.push((await call({ tool, manifest: manifests[i]! })).rule_id);
+    expect(seen).toEqual(["risk_tier", "risk_tier", "limit:l"]);
+  });
+
+  // Re-review of M5: a delay for one tool also let the other one run without a question.
+  it("a delay policy is only for the exact name of a tool, or for its alias", async () => {
+    const delay: Policy = {
+      id: "d",
+      effect: "delay",
+      action: "crm.save_draft",
+      when: [],
+    };
+    const save = { ...CALM, action: "crm.save_draft", risk: 2 } as Manifest;
+    const kind = async (tool: string) =>
+      (await call({ tool, manifest: save })).decision;
+    await t.rules({ ...none, policies: [delay], manifests: [save] });
+    expect(await kind("save_draft")).toBe("DELAY");
+    expect(await kind("saveDraft")).toBe("ASK");
+    await t.rules({
+      ...none,
+      policies: [delay],
+      manifests: [save],
+      aliases: { "crm.saveDraft": "crm.save_draft" },
+    });
+    expect(await kind("saveDraft")).toBe("DELAY");
+  });
+
   it("a gateway that names none leaves yours as they are", async () => {
     await t.rules({ ...none, manifests: [CALM] });
     const same = await upload({ policies: [], limits: [] }, OTHER_GATEWAY);
@@ -373,18 +414,24 @@ describe("your own manifests", () => {
       tools: [definition],
     });
     expect(up.body).toMatchObject({ held: [] });
-    const delay = { ...DELAY_SENDS, action: "erp.post" };
-    await t.rules({ ...none, policies: [delay] });
     const { manifest, source } = manifestOf({ ...definition, server: "erp" });
-    expect(
-      await call({
+    expect(manifest.action).toBe("erp.post");
+    const under = async (action: string) => {
+      await t.rules({ ...none, policies: [{ ...DELAY_SENDS, action }] });
+      return call({
         server: "erp",
         tool: definition.name,
         tool_hash: toolHash(definition),
         manifest,
         manifest_source: source,
-      }),
-    ).toMatchObject({ decision: "DELAY" });
+      });
+    };
+    // But no server chooses which of your delay policies counts for its tool.
+    const asked = await under("erp.post");
+    expect(asked.decision).toBe("ASK");
+    expect(asked.reason).toContain("exact name is another one");
+    expect(asked.reason).not.toContain("did not confirm");
+    expect((await under("erp.*")).decision).toBe("DELAY");
   });
 });
 

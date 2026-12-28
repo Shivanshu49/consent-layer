@@ -206,7 +206,9 @@ A manifest in your own `manifests_dir` with the same `action` replaces the bundl
 
 An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it.
 
-Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims.
+Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims. A limit counts earlier calls by the action in the log and by the tool's own name.
+
+A delay policy lets a call run without a question, so it is stricter. It counts only if its `action` matches the exact name of the tool or its alias. A policy for `crm.save_draft` does not delay the tool `saveDraft`, and one for `crm.*` does.
 
 A manifest counts for exactly the tool that it names. An action has only small letters, digits, `_` and `-`, so the log shows the tool `sendMail` of the server `crm` as `crm.send_mail`. Your manifest for `crm.send_mail` can raise the risk of `sendMail`, but it cannot lower it. If you mean `sendMail`, add an alias with its exact name: `"aliases": { "crm.sendMail": "crm.send_mail" }`.
 
