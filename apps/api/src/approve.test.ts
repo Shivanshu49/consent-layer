@@ -1255,7 +1255,7 @@ describe("consent:trust: kinds of calls that need no question", () => {
       "sam@example.com",
       "body, subject, to",
       "do not ask you any more",
-      "new text or another file counts as the same kind",
+      "another text is the same kind of call",
     ])
       expect(text).toContain(part);
     expect(t.posts()).toEqual([

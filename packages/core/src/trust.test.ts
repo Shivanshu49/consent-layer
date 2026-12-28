@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   anybodySubject,
-  showsTargets,
+  isShown,
   trustHash,
   trustKey,
   trustKeys,
@@ -24,7 +24,7 @@ const key = (...args: Parameters<typeof kind>) => {
   const subject = kind(...args);
   return subject && trustKey(secret, subject);
 };
-const mail = { to: "Sam <sam@example.com>", subject: "Hi", body: "Hello" };
+const mail = { to: "sam@example.com", subject: "Hi", body: "Hello" };
 
 describe("trustSubject", () => {
   it("is the same for the same people and the same parameters", () => {
@@ -36,9 +36,130 @@ describe("trustSubject", () => {
       targets: ["sam@example.com"],
       parameters: ["body", "subject", "to"],
     });
-    const again = { body: "Other", cc: "", to: ["SAM@example.com"] };
-    expect(key({ ...again, subject: "x" })).not.toBe(key(mail)); // `to` is a list here
-    expect(key({ ...mail, body: "Other", cc: [], bcc: null })).toBe(key(mail));
+    for (const to of [
+      "SAM@example.com",
+      [" sam@example.com"],
+      "sam@example.com;sam@example.com",
+    ])
+      expect(key({ to, subject: "", body: "Other", cc: [], bcc: null })).toBe(
+        key(mail),
+      );
+  });
+
+  it("names every value but the text, and the review shows them", () => {
+    const params = {
+      ...{ owner: "acme", repo: "app", branch: "docs", title: "x" },
+      ...{ message: { body: "x", format: "md" }, labels: [], ready: true },
+      changes: [
+        { path: "a.md", content: "x" },
+        { path: "b.md", size: 5 },
+      ],
+    };
+    const subject = kind(params)!;
+    expect(subject.parameters).toEqual([
+      'branch: "docs"',
+      'changes[0].content: "x"',
+      'changes[0].path: "a.md"',
+      'changes[1].path: "b.md"',
+      "changes[1].size: 5",
+      "labels: []",
+      "message.body",
+      'message.format: "md"',
+      "owner",
+      "ready: true",
+      "repo",
+      "title",
+    ]);
+    const lines = describeTrust({
+      ...subject,
+      approvals: 5,
+      confirmed_at: null,
+    });
+    expect(lines.join("\n")).toContain(subject.parameters.join(", "));
+    expect(lines).toContain(
+      "Definition: not checked (Consent Layer did not see one)",
+    );
+  });
+
+  // What the review of M7 found: the first five calls got approved, then the sixth was another one.
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    [
+      "a recipient by an unknown name",
+      { channel: "email", recipient_email: "sam@example.com" },
+      { recipient_email: "eve@evil.example" },
+    ],
+    [
+      "copies by an unknown name",
+      { ...mail, cc_emails: "ann@example.com" },
+      { cc_emails: "eve@evil.example" },
+    ],
+    ["another server's channel", { channel: "a", guild: "1" }, { guild: "2" }],
+    [
+      "a calendar that others see",
+      { attendees: ["sam@example.com"], calendarId: "me" },
+      { calendarId: "all" },
+    ],
+    [
+      "a copy deep inside",
+      { ...mail, x: { y: { cc: ["ann@example.com"] } } },
+      { x: { y: { cc: ["eve@evil.example"] } } },
+    ],
+    [
+      "people in a list",
+      { channel: "a", messages: [{ to: "sam@example.com" }] },
+      { messages: [{ to: "eve@evil.example" }] },
+    ],
+    [
+      "text for a stranger",
+      { channel: "a", forward: { text: "sam" } },
+      { forward: { text: "eve" } },
+    ],
+    [
+      "delete, not create",
+      { owner: "o", repo: "r", method: "create" },
+      { method: "delete" },
+    ],
+    [
+      "main, not a draft",
+      { owner: "o", repo: "r", branch: "docs" },
+      { branch: "main" },
+    ],
+    [
+      "another file",
+      { owner: "o", repo: "r", path: "a.md" },
+      { path: ".github/workflows/deploy.yml" },
+    ],
+    [
+      "another organization",
+      { owner: "o", repo: "r", organization: "o" },
+      { organization: "evil" },
+    ],
+    [
+      "a switch as a text",
+      { channel: "a", public: "false" },
+      { public: "true" },
+    ],
+    ["a text and a switch", { channel: "a", public: "true" }, { public: true }],
+    ["no labels", { owner: "o", repo: "r", labels: ["a"] }, { labels: [] }],
+    [
+      "pairs that changed",
+      {
+        channel: "a",
+        pay: [
+          { who: 1, eur: 5 },
+          { who: 2, eur: 900 },
+        ],
+      },
+      {
+        pay: [
+          { who: 1, eur: 900 },
+          { who: 2, eur: 5 },
+        ],
+      },
+    ],
+  ])("is another one with %s", (_, first, change) => {
+    expect(key(first)).toBeDefined();
+    expect(key({ ...first, ...change })).not.toBe(key(first));
   });
 
   it.each([
@@ -83,7 +204,13 @@ describe("trustSubject", () => {
     ["a person by another name", { channel: "email", user_id: "U1", text: "x" }],
     ["a webhook", { channel: "a", webhook_url: "https://x.example" }],
     ["a look-alike address", { ...mail, to: "sаm@example.com" }],
+    ["a name beside the address", { ...mail, to: "Sam <sam@example.com>" }],
+    ["an address with an id", { ...mail, to: [{ name: "sam@example.com", id: "U_EVIL" }] }],
+    ["a text that has an address", { ...mail, to: "sam@example.com sam@example.com +15551234567 #everyone" }],
+    ["a value that nobody can show", { ...mail, folder: "a\u202eb" }],
+    ["a long value", { ...mail, folder: "x".repeat(300) }],
     ["a channel that is no text", { channel: { id: 1 }, text: "x" }],
+    ["an owner without a repository", { owner: "acme", repo: "", title: "x" }],
     ["a parameter name that nobody can show", { ...mail, "x\u202ey": "1" }],
     ["very deep parameters", { ...mail, a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } }],
     ["many parameters", { ...mail, ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`p${i}`, 1])) }],
@@ -100,6 +227,53 @@ describe("trustSubject", () => {
     expect(
       kind({ messageId: "m", body: "x" }, { tool: "reply" }),
     ).toBeUndefined();
+  });
+
+  it("random calls of the same kind differ in nothing but the text and the order of people", () => {
+    // A generator with a seed, so that a failure comes back.
+    let seed = 7;
+    const pick = <T>(from: readonly T[]): T => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return from[seed % from.length]!;
+    };
+    const NAMES = ["to", "cc", "subject", "body", "channel", "repo", "path", "method", "x", "text", "message", "user"]; // prettier-ignore
+    const PEOPLE = ["a@b.example", "c@d.example"];
+    const VALUES = [...PEOPLE, PEOPLE.join(","), "1", 1, true, "true", "", null, "delete", "Sam <a@b.example>"]; // prettier-ignore
+    const value = (depth: number): unknown => {
+      const shape = depth > 2 ? 0 : pick([0, 0, 0, 0, 1, 2]);
+      if (shape === 1) return [1, 2].slice(pick([0, 1])).map(() => value(depth + 1)); // prettier-ignore
+      return shape === 2 ? record(depth + 1) : pick(VALUES);
+    };
+    const record = (depth = 0): Record<string, unknown> =>
+      Object.fromEntries([1, 2, 3].slice(pick([0, 1, 2])).map(() => [pick(NAMES), value(depth)])); // prettier-ignore
+    /** Each value with its place, but not what a text says, and not who is where: `targets` has that. */
+    const rest = (it: unknown, names: string[] = []): string[] => {
+      if (["to", "cc"].includes(names.at(-1)!))
+        return String((it as string | null) ?? "")
+          ? [`${names.join(".")} is somebody`]
+          : [];
+      if (typeof it === "object" && it && Object.keys(it).length)
+        return Object.entries(it).flatMap(([n, i]) => rest(i, [...names, n]));
+      const text = names.every((n) =>
+        /^(subject|body|text|message|\d)$/.test(n),
+      );
+      return [`${names.join(".")}: ${text && typeof it !== "boolean" ? "text" : JSON.stringify(it)}`]; // prettier-ignore
+    };
+    const kinds = new Map<string, Record<string, unknown>[]>();
+    for (let i = 0; i < 60_000; i += 1) {
+      const params = { ...record(), ...record() };
+      const of = key(params);
+      if (of) kinds.set(of, [...(kinds.get(of) ?? []).slice(-20), params]);
+    }
+    let pairs = 0;
+    for (const [first, ...more] of kinds.values())
+      for (const params of more) {
+        pairs += 1;
+        const why = JSON.stringify([first, params]);
+        expect(kind(first!)!.targets, why).toEqual(kind(params)!.targets);
+        expect(rest(first).sort(), why).toEqual(rest(params).sort());
+      }
+    expect(pairs).toBeGreaterThan(500);
   });
 
   it("reads long parameters in linear time", () => {
@@ -211,11 +385,14 @@ it("a key has a secret, and the hash that you confirm covers all that you see", 
   expect(new Set(hashes).size).toBe(4);
 });
 
-it("counts only if the preview shows who gets it", () => {
-  const subject = kind(mail)!;
-  expect(showsTargets(subject, { ...mail, body: "[redacted]" })).toBe(true);
-  expect(showsTargets(subject, { ...mail, to: "[redacted]" })).toBe(false);
-  expect(showsTargets(subject, {})).toBe(false);
+it("counts only if the preview shows who gets it, and every value", () => {
+  const params = { ...mail, folder: "a" };
+  const subject = kind(params)!;
+  const body = "[redacted]";
+  expect(isShown(subject, { ...params, body })).toBe(true);
+  expect(isShown(subject, { ...params, body, to: "[redacted]" })).toBe(false);
+  expect(isShown(subject, { ...params, folder: "[redacted]" })).toBe(false);
+  expect(isShown(subject, {})).toBe(false);
 });
 
 it("shows nothing raw", () => {
@@ -233,5 +410,5 @@ it("shows nothing raw", () => {
         params: mail,
       }),
     ).toBeUndefined();
-  expect(lines[2]).toBe("Goes to:    sam@example.com");
+  expect(lines[3]).toBe("Goes to:    sam@example.com");
 });

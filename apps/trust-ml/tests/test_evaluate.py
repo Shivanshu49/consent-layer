@@ -18,10 +18,15 @@ def test_a_careful_user_never_gets_a_call_that_they_would_refuse(seed: int) -> N
     assert more > results["careful, v1"]["fewer_questions"]
 
 
-def test_the_model_stops_most_of_what_a_careless_confirmation_lets_through() -> None:
-    results = evaluation.evaluate(1, users=40)
+@pytest.mark.parametrize("seed", [1, 2])
+def test_the_model_stops_most_of_what_a_careless_confirmation_lets_through(seed: int) -> None:
+    results = evaluation.evaluate(seed, users=100)
     without = results["confirms everything, v2 without the model"]["unsafe"]
-    assert results["confirms everything, v1 and v2"]["unsafe"] < without / 2
+    unsafe = results["confirms everything, v1 and v2"]["unsafe"]
+    assert unsafe < without / 2
+    # The model has no part in the calls to somebody whom you trust already. Of the others:
+    exact = results["confirms everything, v1"]["unsafe"]
+    assert unsafe - exact < (without - exact) / 4
 
 
 def test_the_same_seed_gives_the_same_numbers() -> None:

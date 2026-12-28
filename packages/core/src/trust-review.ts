@@ -14,7 +14,7 @@ export interface TrustSubject {
   tool_hash: string | null;
   /** Who or what gets it, such as "sam@example.com" or "channel C0123". */
   targets: string[];
-  /** The parameters that are set, and the value of each that is true or false. */
+  /** The parameters that are set, such as `branch: "main"`. Without a value: it can be any text. */
   parameters: string[];
 }
 
@@ -65,20 +65,20 @@ export function describeTrust(
     `Tool:       ${safe(it.tool, 200)} of the server "${safe(it.server, 200)}"`,
     ...(it.tool_hash
       ? [`Definition: ${safe(it.tool_hash.slice(0, 16), 16)}`]
-      : []),
+      : ["Definition: not checked (Consent Layer did not see one)"]),
     `Goes to:    ${list(it.targets)}`,
     `Parameters: ${list(it.parameters)}`,
     `Approved:   ${it.approvals} times, and never denied since then`,
     "",
     ...(wide
       ? [
-          "This is wider: it also counts for people that you never approved. The trust model on your computer looks at each call. If it is not running, or not at least 95% sure that you would approve, you are asked.",
+          "This is wider: it also counts for people that you never approved, for one or for many of them at once. The trust model on your computer looks at each call. If it is not running, or not at least 95% sure that you would approve, you are asked.",
         ]
       : []),
     it.confirmed_at
       ? "These calls do not ask you. Each waits for its undo window first, so that you can cancel it."
       : "If you confirm, these calls do not ask you any more. Each waits for its undo window first (2 minutes, if its manifest says nothing else), so that you can cancel it.",
-    "What the parameters say can be anything, at any time of the day: a new text or another file counts as the same kind of call.",
+    "A parameter without a value in this list can say anything, at any time of the day: another text is the same kind of call.",
     "You are still asked if content that the agent read is behind the call, or if anything else in this list is different, also the tool's definition. If you deny or cancel one of these calls, all of them ask again.",
   ];
 }

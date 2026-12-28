@@ -94,6 +94,8 @@ export async function askModel(
         },
       );
       req.on("error", reject);
+      // Whatever else ends it, such as "101 Switching Protocols". After an answer this does nothing.
+      req.on("close", () => reject(new Error("closed")));
       req.end(body);
     });
     const { p_approve, uncertainty } = Answer.parse(JSON.parse(text));

@@ -2,7 +2,8 @@
 
 EVERYTHING HERE IS SYNTHETIC. The users, their agents and their habits come from a random number
 generator, and the rules of Consent Layer are written again in `Rules`, in short. So the numbers
-show that the design works as intended. They do not show what real people will see.
+compare settings with each other. They do not show what real people will see, and they do not test
+the real code: `trust.test.ts` in packages/core does that for what counts as the same kind.
 
     uv run python evaluate.py
 """
@@ -182,9 +183,11 @@ class Rules:
         return not (self.v2 and it.own and self.wide(it) in self.trusted and self.is_sure(it))
 
     def learn(self, it: Event, approved: bool) -> None:
-        if it.untrusted or it.risk != 2:
+        # A denial of an untrusted call ends the trust in its kind too. An approval adds nothing.
+        if it.risk != 2 or (it.untrusted and approved):
             return
-        self.decisions.append((it, approved))
+        if not it.untrusted:
+            self.decisions.append((it, approved))
         kinds = [(self.exact(it), False)] + ([(self.wide(it), True)] if it.own else [])
         for kind, wide in kinds:
             if not approved:

@@ -101,6 +101,7 @@ describe("askModel", () => {
     ["an error", says({ p_approve: 0.99, uncertainty: 1 }, 500)],
     ["a redirect", (_, res) => res.writeHead(302, { location: "/x" }).end()],
     ["a cut connection", (_, res) => res.destroy()],
+    ["another protocol", (_, res) => res.writeHead(101, { upgrade: "x", connection: "upgrade" }).end()],
     ["an endless answer", (_, res) => {
       const write = () => { while (!res.destroyed && res.write(" ".repeat(10_000))); };
       res.on("drain", write);

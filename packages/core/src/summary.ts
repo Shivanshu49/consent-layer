@@ -29,7 +29,7 @@ export const MyDomains = z
   )
   .max(20);
 
-const RECIPIENTS =
+export const RECIPIENTS =
   /^(to|cc|bcc|(to|cc|bcc)?recipients?|(added)?attendee(s|emails)|invitees|guests)$/;
 const ATTACHMENTS = /^(attachments?|fileids)$/;
 const FILES = /^(files|paths|filepaths)$/;
@@ -44,7 +44,7 @@ const TYPES = new Set(
   ),
 );
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The params with a name that `names` matches: at the top, or one level down (`message: { to }`). */

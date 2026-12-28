@@ -3,11 +3,14 @@ import {
   type ProposeRequest,
   TRUST_APPROVALS,
   type TrustView,
+  gatewayHash,
   toolHash,
   trustHash,
   trustKey,
   trustSubject,
 } from "@consent-layer/core";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { pairPhone, signedInBrowser } from "../test/enrol.js";
@@ -329,11 +332,11 @@ describe("trust ends", () => {
     const [it] = await list();
     expect((await confirm(it!)).status).toBe(200);
     // Untrusted content asks although you trust the kind; your deny says something about both.
+    expect((await send()).decision).toBe("DELAY");
     const tainted = await send({ provenance: "untrusted_content" });
-    if (tainted.status === "pending_approval") {
-      await t.user("POST", `/actions/${tainted.id}/deny`);
-      expect((await send()).decision).toBe("ASK");
-    }
+    expect(tainted.status).toBe("pending_approval");
+    await t.user("POST", `/actions/${tainted.id}/deny`);
+    expect((await send()).decision).toBe("ASK");
   });
 
   it("not when one expires, and a call that a policy delays stays", async () => {
@@ -343,6 +346,86 @@ describe("trust ends", () => {
     expect(ruled.rule_id).toBe(`policy:${DELAY_SENDS.id}`);
     await reset(it.id);
     expect((await t.get(ruled.id)).status).toBe("staged");
+  });
+
+  /** Holds a lock while `work` starts more. Its argument waits until so many of them wait. */
+  async function holding(
+    lock: string,
+    work: (waiting: (n: number) => Promise<void>) => Promise<() => unknown>,
+  ) {
+    const other = await t.sql.connect();
+    try {
+      await other.query("begin");
+      await other.query(lock);
+      const rest = await work((n) =>
+        expect
+          .poll(async () => {
+            const { rows } = await t.sql.query<{ n: number }>(
+              "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+            );
+            return rows[0]!.n;
+          })
+          .toBe(n),
+      );
+      await other.query("commit");
+      await rest();
+    } finally {
+      other.release();
+    }
+  }
+
+  it("when you revoke the gateway while its call waits", async () => {
+    await trusted();
+    const all = (await t.user("GET", "/gateways")).body as Parameters<
+      typeof gatewayHash
+    >[0][];
+    const content_hash = gatewayHash(all.find(({ id }) => id === GATEWAY)!);
+    await holding("select 1 from settings for update", async (waiting) => {
+      const path = `/gateways/${GATEWAY}/revoke`;
+      const revoke = t.user("POST", path, { content_hash });
+      await waiting(1);
+      const call = send();
+      await waiting(2);
+      return async () => {
+        expect((await revoke).status).toBe(200);
+        expect((await call).decision).toBe("ASK");
+      };
+    });
+  });
+
+  it("when you restore a backup, as docs/up.md says", async () => {
+    const it = await trusted();
+    const text = readFileSync(
+      join(import.meta.dirname, "../../../docs/up.md"),
+      "utf8",
+    );
+    const [, sql] = /<<'SQL'\n(INSERT INTO settings[^]*?)\nSQL\n/.exec(text)!;
+    await t.sql.query(sql!);
+    expect(await list()).toEqual([]);
+    expect((await confirm(it)).status).toBe(404);
+    await t.killSwitch(false);
+    expect((await send()).decision).toBe("ASK");
+  });
+
+  it("without a deadlock when a timer fires at the same moment", async () => {
+    await trusted();
+    const [one, two] = [await send(), await send()];
+    t.clock.advance(125_000);
+    // The audit log's lock. The cancel is the first to wait for it, and then needs the other action.
+    await holding(
+      "select pg_advisory_xact_lock(x'434c0003'::bigint)",
+      async (waiting) => {
+        const cancel = t.user("POST", `/actions/${one.id}/cancel`);
+        await waiting(1);
+        const fired = t.service.fire(two.id);
+        await waiting(2);
+        return async () => {
+          expect((await cancel).status).toBe(200);
+          expect(await fired).toBe("skipped");
+          expect((await t.get(two.id)).status).toBe("cancelled");
+        };
+      },
+    );
   });
 
   it("stays right when approvals, denials and confirmations race", async () => {

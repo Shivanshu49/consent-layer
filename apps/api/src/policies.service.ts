@@ -98,8 +98,8 @@ export class PoliciesService {
     return Boolean(row?.confirmedAt);
   }
 
-  async isConfirmedGateway(id: string): Promise<boolean> {
-    const [row] = await this.db
+  async isConfirmedGateway(id: string, db: Reader = this.db): Promise<boolean> {
+    const [row] = await db
       .select({ confirmedAt: gateways.confirmedAt })
       .from(gateways)
       .where(eq(gateways.id, id));
