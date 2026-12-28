@@ -15,7 +15,7 @@ import {
 } from "drizzle-orm";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, actions, authPasskey, pushSubscriptions } from "./db.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import type { Via } from "./step-up.js";
 import { vapidAuthorization, vapidPublicKey } from "./web-push.js";
 

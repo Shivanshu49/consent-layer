@@ -9,7 +9,7 @@ import {
   enroll,
   enrollmentLink,
 } from "./enroll.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 
 /** Runs one of libfido2's programs. It asks for the PIN on the terminal by itself. */
 export type Run = (

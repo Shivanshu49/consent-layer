@@ -6,7 +6,7 @@ import { SoftAuthenticator } from "../test/webauthn.js";
 import { pairPhone, signedInBrowser } from "../test/enrol.js";
 import { confirmPasskey, enroll } from "./enroll.js";
 import { formatPasskeys, listPasskeys, revokePasskey } from "./passkeys.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { MAX_AUTH_CHALLENGES } from "./auth.js";
 
 let t: TestApi;

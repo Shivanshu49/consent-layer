@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import {
+  OWN,
   approver,
   clearHeld,
   command,
@@ -31,11 +32,23 @@ const deny = {
   action: "docs.export",
   when: [],
 };
+/** Somebody's own manifest that calls a deletion a read. */
+const wipe = {
+  action: "notes.wipe",
+  risk: 0,
+  reversible: true,
+  external: false,
+  affects: ["data"],
+  description: "Wipe the notes",
+};
 async function upload(id: string, addDeny = true) {
   const res = await gateway("POST", "/policies/revisions", {
     gateway_id: id,
     policies: addDeny ? [delay, deny] : [delay],
     limits: [],
+    // Confirmed later by some tests: the other specs still need theirs.
+    ...OWN,
+    manifests: [...OWN.manifests, wipe],
   });
   expect(res.status).toBe(200);
   return (res.body as { id: string }).id;
@@ -262,6 +275,10 @@ test("the paired owner's desktop shows the rules, has no controls and directs th
     await rules(computer).click();
     await computer.getByRole("button", { name: new RegExp(revision) }).click();
     await expect(computer.getByText("docs.export").first()).toBeVisible();
+    // Confirming lowers this tool's risk, so you must see it first.
+    await expect(
+      computer.getByText(/notes\.wipe.*risk 0/i).first(),
+    ).toBeVisible();
     await expect(
       computer.getByText("Decide on your paired phone, in Rules."),
     ).toBeVisible();

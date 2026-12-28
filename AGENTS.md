@@ -513,6 +513,14 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - A tool server's token comes only from `tools/` in the key directory (`toolToken()` in the gateway's config).
 - `fetchProven()` (core `reply.ts`) is the only way for the gateway, the hook and the terminal commands to talk to the API. An answer without the proof counts as no answer. A test with a fake API uses `packages/core/test/proves.ts`.
 - A hash of something that a person could guess has a key: `derivedKey(secret, purpose)`.
+- An acknowledgement of the audit log is bound to the exact line of the anchor file, never to a text or a kind of problem. A broken chain can never be acknowledged.
+- `GET /audit/head` answers with a hash, never with "intact". The device compares.
+- **A password session is a desktop session.** `POST /password` is `@BearerOnly`, and the counter and the last code are changed under a row lock. Only wrong codes with the right password count, so a stranger cannot lock you out. Its row has the id `password` in the list of passkeys, and `reset()` and `revoke()` take it away.
+- `security-key.ts` activates a passkey only if the API has exactly the credential that the key made.
+- `terminal.int.test.ts` runs the built commands in a real pty (Python). A new command that asks something gets a case there: the typed word, another word, Ctrl-C, Ctrl-D and piped input.
+- `actions.seq` is the order of the lists. Never page by id.
+- The gateway sends only numbers of a progress notification on: a server's text there would reach the model without a taint.
+- `taint_minutes` stays off by default. It is a guess, not a signal.
 
 **M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
 

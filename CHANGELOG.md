@@ -34,6 +34,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.
+- The limit on proposals of a gateway counts in Postgres. A restart does not reset it, and two API processes share it.
+- `hook install` says when Claude Code runs no hooks at all (`disableAllHooks`), and when the new file writes some values in another way. If it fails, it leaves no copy of your settings. `consent-layer export` leaves no half of a file when it is stopped.
 - A tool with a capital letter or a slash in its name (`getPage`, `API-post-page`) could not run at all.
 - Two `consent:setup` at the same time no longer remove each other's temporary files. `pnpm infra:up` ignores a relative `XDG_CONFIG_HOME`, like setup.
 - A tool error with a NUL character no longer blocks the gateway until you delete its buffer. Before, the API could not store it and the gateway sent it again for ever. Parameters that nobody can hash (half an emoji, very deep nesting) are refused at once.
@@ -43,6 +46,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- `pnpm consent:enroll --security-key` adds a USB security key [in the terminal](./docs/api.md#signing-in-to-the-approvals-app), without a browser. `--password` sets a password and an authenticator app, for a computer without a passkey manager. Both sign in to the desktop app, which approves nothing. Migration `0019` adds a table.
+- Your phone and your browsers remember the newest event of the audit log that they saw, and warn if the log no longer has it. `consent-layer audit acknowledge` records [a problem of the anchor file that you know about](./docs/api.md#the-audit-log).
+- The approvals app: "Turn off notifications" on the phone, a field for the enrolment link so that the browser's history does not keep it, and Rules on the desktop, without the buttons.
+- `taint_minutes` ends [a session's taint](./docs/provenance.md#configuration) after a pause, for clients that do not say when you wrote a new message. Off by default.
+- The gateway forwards a tool's progress to the MCP client: the numbers, never the server's text.
 - Remote tool servers can get a token: `headers` in the config, with the value [from a file](./docs/claude-desktop.md). `init` keeps the headers of a remote server and moves its token to a file.
 - `consent-layer export` writes [everything about you](./docs/privacy.md#export) to a file. `consent-layer erase` [erases private details](./docs/privacy.md#erase-details) of old actions and of the audit log, and the check of the log still works.
 - [Time limits](./docs/operations.md#if-a-tool-server-does-not-answer) for tool calls (`timeout_sec`, 60 seconds by default), and a pause for a tool that does not answer five times in a row. The gateway starts a tool server again when it stops, and waits for running calls when it stops itself.

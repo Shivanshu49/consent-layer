@@ -21,7 +21,8 @@ import {
 import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import { type Db, OWNER_ID, authSchema, authVerification } from "./db.js";
-import { ENROLLMENT_REFUSED, type Enrollments, ref } from "./enrollments.js";
+import { ENROLLMENT_REFUSED, type Enrollments } from "./enrollments.js";
+import { ref } from "./ref.js";
 import type { ApiEnv } from "./env.js";
 import { FailureTally } from "./failures.js";
 import { redactSecrets, safeMessage, sameOrigin } from "./http.js";

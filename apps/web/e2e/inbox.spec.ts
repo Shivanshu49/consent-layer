@@ -577,7 +577,7 @@ test("Stop everything clears the inbox at once, without waiting for the next rea
   }
 });
 
-test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async ({
+test("Tab order: skip link, Stop everything, Inbox, Timeline, Rules, Sign out", async ({
   page,
 }) => {
   await page.goto("/");
@@ -589,6 +589,7 @@ test("Tab order: skip link, Stop everything, Inbox, Timeline, Sign out", async (
     page.getByRole("button", { name: "Stop everything" }),
     page.getByRole("link", { name: "Inbox" }),
     page.getByRole("link", { name: "Timeline" }),
+    page.getByRole("link", { name: "Rules" }),
     page.getByRole("button", { name: "Sign out" }),
   ]) {
     await page.keyboard.press("Tab");

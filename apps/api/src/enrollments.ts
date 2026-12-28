@@ -36,6 +36,7 @@ import {
 } from "./db.js";
 import { parseDevicePublicKey } from "./device.js";
 import { ConflictError, NotFoundError } from "./errors.js";
+import { ref } from "./ref.js";
 import { providerName } from "./passkey-providers.js";
 import { PASSWORD_ID } from "./password.js";
 import type { Via } from "./step-up.js";
@@ -167,9 +168,6 @@ const uniqueViolation = (err: unknown): boolean =>
   err !== null &&
   ((err as { code?: unknown }).code === "23505" ||
     uniqueViolation((err as { cause?: unknown }).cause));
-
-/** A short, stable reference for the audit log (a passkey, a session): never the id itself. */
-export const ref = (id: string) => hashOf(id).slice(0, 16);
 
 /**
  * One-time enrolment codes. Only the approver key's holder can get one (POST /enrollments takes an

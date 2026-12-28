@@ -11,7 +11,8 @@ import { type TestApi, startTestApi } from "../test/harness.js";
 import { SoftAuthenticator } from "../test/webauthn.js";
 import { approverClient } from "./approver-client.js";
 import { confirmPairing, enroll, sendPairingCode } from "./enroll.js";
-import { ENROLLMENT_REFUSED, ref } from "./enrollments.js";
+import { ENROLLMENT_REFUSED } from "./enrollments.js";
+import { ref } from "./ref.js";
 
 let t: TestApi;
 let mark = 0;

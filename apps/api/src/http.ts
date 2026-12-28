@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
 import { type Db, approverTokensSeen } from "./db.js";
 import { type DeviceKeys, deviceKeyRefused } from "./device.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { type LooseningOp, NAMED, type StepUps, type Via } from "./step-up.js";
 import {
   ConflictError,

@@ -159,6 +159,7 @@ one update at the end of the window. Delivery can take longer if the phone is of
 
 If it fails:
 
+- To turn notifications off, use "Turn off notifications" below the inbox's list.
 - "Notifications are blocked for this site": allow them in the browser's site settings, then
   reload.
 - On an iPhone, "add Consent Layer to your Home Screen": you opened it in Safari. Open it from

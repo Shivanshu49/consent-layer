@@ -22,7 +22,7 @@ import {
   startTestApi,
 } from "../test/harness.js";
 import { createApi } from "./app.module.js";
-import { ref } from "./enrollments.js";
+import { ref } from "./ref.js";
 import { type PushTransport, type Waiting, fetchTransport } from "./push.js";
 import { vapidPublicKey } from "./web-push.js";
 

@@ -450,7 +450,7 @@ export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
 }
 
 /** What a call's manifest says beyond these counts only where it is stricter. */
-const OWN = {
+export const OWN = {
   manifests: ["mail.send", "gmail.send"].map((action) => ({
     ...SEND,
     action,
