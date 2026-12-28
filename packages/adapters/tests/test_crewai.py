@@ -8,6 +8,7 @@ from conftest import RUN, WAIT, Fake
 from consent_layer import Consent
 from crewai import Agent, BaseLLM, Crew, Task
 from crewai.tools import BaseTool
+from pydantic import BaseModel, field_validator
 
 from consent_layer_adapters.crewai import ask_first
 
@@ -84,6 +85,36 @@ def test_every_way_to_call_a_tool_asks(fake: Fake) -> None:
     with pytest.raises(RuntimeError):
         bad.run(text="bad")
     assert fake.calls() == [("pad.note", {"text": "bad"}), ("pad.note", False)]
+
+
+def test_the_tool_gets_the_values_that_the_user_saw(fake: Fake) -> None:
+    class Euros(BaseModel):
+        amount: float
+
+        @field_validator("amount")
+        @classmethod
+        def cents(cls, amount: float) -> float:
+            return amount * 100
+
+    class Pay(BaseTool):
+        name: str = "pay"
+        description: str = "Pays."
+        args_schema: type[BaseModel] = Euros
+
+        def _run(self, amount: float) -> str:
+            return f"paid {amount}"
+
+        async def _arun(self, amount: float) -> str:
+            return self._run(amount)
+
+    class Later(Pay):
+        async def _run(self, amount: float) -> str:  # type: ignore[override]
+            return f"paid {amount}"
+
+    (pay, later) = ask_first(fake.consent, "bank", [Pay(), Later()])
+    ways = [pay.run(amount=5), asyncio.run(pay.arun(amount=5)), later.run(amount=5)]
+    assert ways == ["paid 500.0"] * 3
+    assert fake.calls() == [("bank.pay", {"amount": 500.0}), ("bank.pay", True)] * 3
 
 
 def test_a_saved_crew_cannot_lose_the_question(fake: Fake) -> None:

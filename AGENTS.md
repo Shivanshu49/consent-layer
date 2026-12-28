@@ -592,6 +592,8 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **Adapters** (`packages/adapters`, [docs](docs/adapters.md)):
 
 - An adapter wraps the one place where its framework runs a tool, and uses `consent.run()` or `run_async()` there. If a framework has a second way to call a tool, it needs a test.
+- The user sees the arguments as the tool's own code gets them, after the framework's validation. Never let a framework validate them again after the question: a validator can change a value twice.
+- No adapter ends the untrusted mark. Only the program calls `user_turn()`.
 - What cannot ask is refused with an error, never passed on: a tool that runs elsewhere, or a function without a tool around it.
 - A saved agent that is restored must fail, not run without the question.
 - `test.sh` has two environments, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.

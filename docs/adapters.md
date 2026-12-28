@@ -42,7 +42,7 @@ from consent_layer_adapters.crewai import ask_first
 Agent(tools=ask_first(consent, "gmail", [SendMessage()]), ...)
 ```
 
-Always give `Consent` a `wait` here. CrewAI can refuse a call that is the same as the one before it, so the agent cannot always try again after your approval. CrewAI never answers a wrapped tool from its cache. [The complete example](../packages/adapters/examples/crewai_mail.py).
+Always give `Consent` a `wait` here. CrewAI can refuse a call that is the same as the one before it, so the agent cannot always try again after your approval. CrewAI does not keep the answer of a wrapped tool in its cache. If the same crew also has the tool without the adapter, CrewAI can give that tool's old answer without a question. Nothing runs then. [The complete example](../packages/adapters/examples/crewai_mail.py).
 
 ### OpenAI Agents SDK
 
@@ -62,7 +62,7 @@ from consent_layer_adapters.claude_agent_sdk import ask_first
 ClaudeAgentOptions(hooks=ask_first(consent))
 ```
 
-This covers every tool, also Claude's own ones such as `Bash`, and those of subagents. `mcp__gmail__send_message` is the action `gmail.send_message`, and `Bash` is `claude.Bash`, as in the [hook for Claude Code](./claude-code.md). Claude's own permission rules still count: the adapter never allows a call that they refuse. Do not add another hook that changes the input of a tool.
+This covers every tool, also Claude's own ones such as `Bash`, and those of subagents. `mcp__gmail__send_message` is the action `gmail.send_message`, and `Bash` is `claude.Bash`, as in the [hook for Claude Code](./claude-code.md). Claude's own permission rules still count: the adapter never allows a call that they refuse. Do not change the input of a tool in another hook or in `can_use_tool`: you would not see the change.
 
 If you have hooks of your own, add theirs to these lists. If your agent uses the Consent Layer gateway as an MCP server too, you are asked twice for its tools. [The complete example](../packages/adapters/examples/claude_agent_mail.py).
 
@@ -79,12 +79,13 @@ AutoGen is in maintenance mode: its last release is from September 2025. For a n
 
 ## 3. Say when the user writes
 
-Call `consent.user_turn()` for each new message of your user, before you give it to the agent. The adapter for the Claude Agent SDK does this by itself. Without it, all calls after the first result of a tool count as [untrusted](./provenance.md), and you are asked more often.
+Call `consent.user_turn()` for each new message of your user, before you give it to the agent. No adapter does this by itself: in the Claude Agent SDK, a text that no user wrote also comes as a prompt, such as the result of a background task. Without it, all calls after the first result of a tool count as [untrusted](./provenance.md), and you are asked more often.
 
 ## Limits
 
 - **An adapter covers only the tools that you give it.** Tools of an MCP server that the framework connects by itself are not covered, except in the Claude Agent SDK. Use the [gateway](./installer.md) for them.
 - **You see what the model sent.** A default value in the code of a tool, or a value that the framework adds, is not in the question.
+- **A tool that hides its error counts as done.** If a tool returns its error as a text, the audit log says that it ran. A `function_tool` of the OpenAI Agents SDK does this unless you set `failure_error_function=None`.
 - **A saved agent has no adapter in it.** If you restore a crew or an AutoGen agent from a file, wrap its tools again. Until then, a wrapped tool fails and does not run.
 - The other [limits of the SDKs](./sdks.md#limits-of-the-sdks) count too.
 

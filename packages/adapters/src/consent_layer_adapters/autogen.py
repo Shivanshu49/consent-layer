@@ -1,6 +1,6 @@
 """AutoGen: `AssistantAgent(tools=ask_first(consent, "gmail", [send_message]))`."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from autogen_core import CancellationToken
@@ -53,14 +53,16 @@ class _Guarded(BaseTool[Any, Any]):
         cancellation_token: CancellationToken,
         call_id: str | None = None,
     ) -> Any:
-        try:
-            return await self._consent.run_async(
-                self._action,
-                args,
-                lambda: self._tool.run_json(args, cancellation_token, call_id=call_id),
-            )
-        except ConsentError as error:
-            return NotRun(error)
+        return await self._ask(
+            args, lambda: self._tool.run_json(args, cancellation_token, call_id=call_id)
+        )
 
     async def run(self, args: BaseModel, cancellation_token: CancellationToken) -> Any:
-        return await self.run_json(args.model_dump(), cancellation_token)
+        # Not run_json(): a validator can change a value a second time.
+        return await self._ask(dict(args), lambda: self._tool.run(args, cancellation_token))
+
+    async def _ask(self, params: Mapping[str, Any], call: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            return await self._consent.run_async(self._action, params, call)
+        except ConsentError as error:
+            return NotRun(error)

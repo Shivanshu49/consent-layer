@@ -15,6 +15,19 @@ __all__ = ["Wrappers", "ask_first"]
 Result = ToolMessage | Command[Any]
 
 
+class _Failed(Exception):
+    """The tool ran and failed. LangGraph made a message of it."""
+
+    def __init__(self, message: ToolMessage) -> None:
+        self.message = message
+
+
+def _checked(result: Result) -> Result:
+    if isinstance(result, ToolMessage) and result.status == "error":
+        raise _Failed(result)
+    return result
+
+
 class Wrappers(TypedDict):
     """Two arguments of `ToolNode`."""
 
@@ -40,8 +53,10 @@ def ask_first(
             return consent.run(
                 action_of(server, call["name"], actions),
                 call["args"],
-                lambda: execute(request),
+                lambda: _checked(execute(request)),
             )
+        except _Failed as failed:
+            return failed.message
         except ConsentError as error:
             return not_run(request, error)
 
@@ -50,12 +65,16 @@ def ask_first(
         execute: Callable[[ToolCallRequest], Awaitable[Result]],
     ) -> Result:
         call = request.tool_call
+
+        async def run() -> Result:
+            return _checked(await execute(request))
+
         try:
             return await consent.run_async(
-                action_of(server, call["name"], actions),
-                call["args"],
-                lambda: execute(request),
+                action_of(server, call["name"], actions), call["args"], run
             )
+        except _Failed as failed:
+            return failed.message
         except ConsentError as error:
             return not_run(request, error)
 

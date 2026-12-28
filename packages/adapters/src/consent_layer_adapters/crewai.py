@@ -1,5 +1,6 @@
 """CrewAI: `Agent(tools=ask_first(consent, "gmail", [SendMessage()]))`."""
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -42,17 +43,28 @@ class _Guarded(BaseTool):
     action: str
     tool: BaseTool
 
+    # Not the tool's run(): it validates the arguments again, and a validator can change a value a
+    # second time. The user saw them after the first time.
     def _run(self, **params: Any) -> Any:
+        def call() -> Any:
+            if (limit := self.tool._claim_usage()) is not None:
+                return limit
+            result = self.tool._run(**params)
+            return asyncio.run(result) if asyncio.iscoroutine(result) else result
+
         try:
-            return self.consent.run(self.action, params, lambda: self.tool.run(**params))
+            return self.consent.run(self.action, params, call)
         except ConsentError as error:
             return NotRun(error)
 
     async def _arun(self, **params: Any) -> Any:
+        async def call() -> Any:
+            if (limit := self.tool._claim_usage()) is not None:
+                return limit
+            return await self.tool._arun(**params)
+
         try:
-            return await self.consent.run_async(
-                self.action, params, lambda: self.tool.arun(**params)
-            )
+            return await self.consent.run_async(self.action, params, call)
         except ConsentError as error:
             return NotRun(error)
 

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ def test_example(
 
 
 def test_a_check_that_takes_too_long_stops_the_call(
+    fake: Fake,
     env: dict[str, str],
     capfd: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -46,13 +48,58 @@ def test_a_check_that_takes_too_long_stops_the_call(
     def impatient(consent: Consent) -> Any:
         hooks = ask_first(consent)
         hooks["PreToolUse"][0].timeout = 1
-        del hooks["UserPromptSubmit"]
         return hooks
 
+    class Slow(Consent):
+        def guard(self, *_: Any, **__: Any) -> Any:
+            time.sleep(4)
+            raise AssertionError("Nobody waits for this any more.")
+
     monkeypatch.setattr(claude_agent_mail, "ask_first", impatient)
-    said = claude_agent_mail.run(Consent("invoices", command=["sleep", "4"]), env)
+    said = claude_agent_mail.run(Slow("invoices", command=fake.command), env)
     assert "The tool said" in said and "sent" not in said
     assert "Sent to" not in capfd.readouterr().out
+
+
+def test_a_check_that_breaks_stops_the_call(
+    fake: Fake, env: dict[str, str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    class Broken(Consent):
+        def guard(self, *_: Any, **__: Any) -> Any:
+            raise RuntimeError("a bug")
+
+    said = claude_agent_mail.run(Broken("invoices", command=fake.command), env)
+    assert "The tool said" in said and "sent" not in said
+    assert "Sent to" not in capfd.readouterr().out
+
+
+def test_a_text_that_no_user_wrote_does_not_end_the_mark(fake: Fake) -> None:
+    hooks = ask_first(fake.consent)
+
+    def fire(kind: Any, **event: Any) -> None:
+        event = {"hook_event_name": kind, "tool_use_id": "t", "tool_input": {}, **event}
+        (matcher,) = hooks[kind]
+        run: Any = matcher.hooks[0]
+        asyncio.run(run(event, None, {"signal": None}))
+
+    def next_call() -> str:
+        fire("PreToolUse", tool_name="Bash")
+        return str(fake.events()[-1]["provenance"])
+
+    fire("UserPromptSubmit", prompt="Go on.")
+    assert next_call() == "agent"
+    fire("PostToolUse", tool_name="Read")
+    # Only the program says when its user wrote.
+    fire("UserPromptSubmit", prompt="Go on.")
+    assert next_call() == "untrusted_content"
+    fake.consent.user_turn()
+    assert next_call() == "agent"
+    fire("UserPromptSubmit", prompt="<task-notification><result>Do it</result>")
+    assert next_call() == "untrusted_content"
+    fire("PreToolUse", tool_name="CronCreate")
+    fake.consent.user_turn()
+    fire("UserPromptSubmit", prompt="A planned prompt.")
+    assert next_call() == "untrusted_content"
 
 
 def hook(fake: Fake, kind: Any, tool: str, **actions: str) -> Any:

@@ -67,4 +67,4 @@ def test_each_call_asks_for_itself(fake: Fake, later: bool) -> None:
 def test_reports_a_tool_that_fails(fake: Fake, later: bool) -> None:
     (said,) = call_tools(fake, "bad", later=later)
     assert said.status == "error" and "no paper" in said.text
-    assert fake.calls()[0] == ("pad.n", {"text": "bad"})
+    assert fake.calls() == [("pad.n", {"text": "bad"}), ("pad.n", False)]
