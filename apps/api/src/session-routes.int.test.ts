@@ -7,6 +7,7 @@ import {
   RevisionViewSchema,
   type TokenScope,
   canonicalJson,
+  undoHash,
 } from "@consent-layer/core";
 import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
@@ -141,7 +142,7 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
   const reported = await api.call("POST", `/actions/${ran.id}/result`, {
     gateway_id: GATEWAY,
     status: "done",
-    undo: { tool: "untrash", params: {} },
+    undo: { tool: "untrash", params: {}, rule: undoHash(TRASH.undo!) },
   });
   expect(reported.status).toBe(200);
   const pending = RevisionViewSchema.parse(

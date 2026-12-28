@@ -35,7 +35,7 @@ Nothing runs without a decision in any of these cases. The tests cut the connect
 
 The terminal commands, the approvals app and the API must come from the same version. Each request names the version of the interface. If they are different, the API refuses the request: "This program and this API are from different versions of Consent Layer." The approvals app says it in other words. Update all of them, and restart your MCP client.
 
-A gateway can be older than the API, because each MCP client and the Claude Code hook have a copy of their own. It works as before, but without what is new in the API. [Update these copies](up.md#update) when you can. A gateway can never be newer than the API.
+A gateway can be older than the API, because each MCP client and the Claude Code hook have a copy of their own. It works as before, but without what is new in the API. For example, its calls do not wait for [your review of a new or changed tool](policies.md#tool-definitions), and there is no Revert. [Update these copies](up.md#update) soon. A gateway can never be newer than the API.
 
 ## Logs
 

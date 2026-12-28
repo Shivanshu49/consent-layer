@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   type AskedRevert,
   undoCall,
+  undoHash,
   type ActionStatus,
   type ClaimedAction,
   type Decision,
@@ -802,12 +803,13 @@ export async function startGateway({
     const reverse =
       undo && tools.get(`${proxied.server}${TOOL_SEPARATOR}${undo.tool}`);
     if (
+      !manifest.undo ||
       !reverse ||
       !hasOneForm(undo.params) ||
       paramsProblem(reverse.tool.inputSchema, undo.params)
     )
       return {};
-    return { undo };
+    return { undo: { ...undo, rule: undoHash(manifest.undo) } };
   };
 
   // --- running actions ------------------------------------------------------------------------

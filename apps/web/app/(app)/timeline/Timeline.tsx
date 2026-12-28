@@ -218,6 +218,8 @@ export function Timeline() {
         if (!reloadedRef.current) announce(RELOADED);
         reloadedRef.current = true;
       }
+      const at = document.activeElement?.closest("[id^=revert-]")?.id;
+      if (at) focus.current ??= { to: "revert", id: at.slice(7) };
       commit(merged.rows);
       if (fresh.current) {
         fresh.current = false;
@@ -264,9 +266,11 @@ export function Timeline() {
     else if (target.to === "notice") {
       // Only if the focused row was dropped (focus fell back to the page).
       if (document.activeElement === document.body) noticeRef.current?.focus();
-    } else if (target.to === "revert")
-      document.getElementById(`revert-${target.id}`)?.focus();
-    else
+    } else if (target.to === "revert") {
+      // Only if what had the focus is gone.
+      if (document.activeElement === document.body)
+        document.getElementById(`revert-${target.id}`)?.focus();
+    } else
       (target.to === "name" ? names : statuses).current.get(target.id)?.focus();
   }, [rows, end, cancelled, actionError]);
 

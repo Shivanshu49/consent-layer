@@ -5,13 +5,11 @@ import {
   type PolicySet,
   type ProposeRequest,
   RevisionViewSchema,
-  SERVICE_TOKEN_TTL_MS,
   gatewayHash,
   manifestOf,
   policySetHash,
   toolHash,
 } from "@consent-layer/core";
-import { createHmac } from "node:crypto";
 import { ulid } from "ulid";
 import { pairPhone } from "../test/enrol.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -292,17 +290,7 @@ describe("your own manifests", () => {
 
   it("are left out for a gateway of before, which refuses a reply that has them", async () => {
     await t.rules({ ...none, manifests: [CALM] });
-    const payload = Buffer.from(
-      JSON.stringify({
-        sub: "gateway",
-        iat: Date.now(),
-        exp: Date.now() + SERVICE_TOKEN_TTL_MS,
-      }),
-    ).toString("base64url");
-    const mac = createHmac("sha256", t.env.serviceSecret)
-      .update(`consent-layer/token/v1/gateway\n${payload}`)
-      .digest("base64url");
-    const old = `${payload}.${mac}`;
+    const old = t.tokens.old();
     const rules = await t.call("GET", "/policies/effective", undefined, old);
     // The keys of v0.1.0's strict schemas.
     expect(rules.status).toBe(200);

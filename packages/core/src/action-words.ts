@@ -14,7 +14,7 @@ export const ASKED_BY_WORDS: ReadonlyMap<string, string> = new Map([
   ["user", "you"],
   ["agent", "the agent"],
   ["untrusted_content", "content the agent read (an email, page or file), not you"],
-  ["unknown", "unknown (no provenance tracking)"],
+  ["unknown", "unknown"],
 ]); // prettier-ignore
 
 export const STATUS_WORDS: ReadonlyMap<string, string> = new Map([

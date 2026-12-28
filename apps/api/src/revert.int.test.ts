@@ -1,4 +1,8 @@
-import type { Manifest, ProposeResponse } from "@consent-layer/core";
+import {
+  type Manifest,
+  type ProposeResponse,
+  undoHash,
+} from "@consent-layer/core";
 import { ulid } from "ulid";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -38,11 +42,17 @@ const UNTRASH = trash({
 const REVERSE = { tool: "untrash", params: { id: "m1" } };
 const day = 86_400_000;
 
-const report = (id: string, undo?: object, gateway_id = GATEWAY) =>
+/** `by` is the manifest that the gateway made the reverse call from. */
+const report = (
+  id: string,
+  undo?: object,
+  gateway_id = GATEWAY,
+  by: Manifest = TRASH,
+) =>
   t.call("POST", `/actions/${id}/result`, {
     gateway_id,
     status: "done",
-    ...(undo ? { undo } : {}),
+    ...(undo ? { undo: { ...undo, rule: undoHash(by.undo!) } } : {}),
   });
 /** An action that asked, was approved, ran, and can be reversed. */
 async function finished(
@@ -123,7 +133,8 @@ describe("a revert", () => {
     expect((await t.claim()).actions).toMatchObject([
       { id: res.id, tool: "untrash", params: { id: "m1" } },
     ]);
-    await report(res.id, { tool: "trash", params: { id: "m1" } });
+    const back = { tool: "trash", params: { id: "m1" } };
+    await report(res.id, back, GATEWAY, UNTRASH);
     expect((await t.get(id)).revert).toMatchObject({ status: "done" });
     expect((await press(id)).status, "it is reversed").toBe(409);
     expect((await press(res.id)).status, "and that one can be, too").toBe(200);
@@ -225,7 +236,7 @@ describe("a revert", () => {
       const { id } = await t.proposeRaw(call);
       await t.approve(id);
       await t.claim();
-      expect((await report(id, answer)).status).toBe(200);
+      expect((await report(id, answer, GATEWAY, draft)).status).toBe(200);
       return `/actions/${id}/revert`;
     };
     const paths = [await make(), await make()] as const;
@@ -275,6 +286,50 @@ describe("a revert", () => {
     const again = await press(id);
     expect(again.status).toBe(409);
     expect(JSON.stringify(again.body)).toContain("names another reverse call");
+  });
+
+  it("is not offered if the gateway made the call from the rule of before", async () => {
+    const { id } = await t.propose({
+      manifests: [TRASH, UNTRASH],
+      ...{ tool: "trash", manifest: TRASH, params: { id: "m1" } },
+    });
+    await t.approve(id);
+    await t.claim();
+    // You correct the values while the action runs. The tool is the same.
+    const other = trash({
+      undo: { tool: "untrash", params: { id: { result: "id" } } },
+    });
+    await t.rules({ policies: [], limits: [], manifests: [other, UNTRASH] });
+    expect((await report(id, REVERSE)).status).toBe(200);
+    expect(await t.get(id)).toMatchObject({ status: "done" });
+    expect((await t.get(id)).revert).toBeUndefined();
+    expect((await press(id)).status).toBe(409);
+  });
+
+  it("does not go to a gateway of v0.1.0, which could not read the rest of the reply", async () => {
+    const id = await finished();
+    await press(id);
+    const { id: next } = await t.proposeRaw({
+      params: { to: "x@example.com" },
+    });
+    await t.approve(next);
+    const claimed = await t.call(
+      "POST",
+      "/executions/claim",
+      { gateway_id: GATEWAY, servers: ["mail"], wait_ms: 0 },
+      t.tokens.old(),
+    );
+    expect(claimed).toMatchObject({
+      status: 200,
+      body: { actions: [{ id: next }] },
+    });
+    // The keys of v0.1.0's strict schema.
+    expect(Object.keys(claimed.body as object).sort()).toEqual([
+      "actions",
+      "kill_switch",
+    ]);
+    // It is still there for the updated gateway.
+    expect((await t.claim()).reverts).toHaveLength(1);
   });
 
   it("does not stop the other actions if its call cannot be read", async () => {

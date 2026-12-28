@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -41,6 +40,7 @@ import {
   CONTENT_KEY,
   derivedKey,
   manifestOf,
+  undoHash,
   redactParams,
   storable,
   settleManifest,
@@ -231,9 +231,6 @@ function proposedEntry(
 }
 
 type Undo = NonNullable<Manifest["undo"]>;
-const undoHash = (undo: Undo) =>
-  createHash("sha256").update(canonicalJson(undo)).digest("hex");
-
 const undoOf = (row: ActionRow, own: OwnManifests): Undo | undefined =>
   manifestOf({ server: row.server, name: row.tool }, own).manifest.undo;
 /** False once you corrected the manifest: the call that it made before does not count any more. */
@@ -1090,13 +1087,18 @@ export class ActionsService {
    * Hands actions whose time has come (undo window over, or approved) to a gateway, each exactly
    * once: the row is locked and stamped with the gateway's id. Long-polls up to `wait_ms`.
    */
-  async claim(req: ClaimRequest, signal?: AbortSignal): Promise<ClaimResponse> {
+  async claim(
+    req: ClaimRequest,
+    signal?: AbortSignal,
+    /** A gateway of an older version refuses a reply that has fields it does not know. */
+    older = false,
+  ): Promise<ClaimResponse> {
     const deadline = performance.now() + req.wait_ms;
     for (;;) {
       // A gateway that hung up gets nothing: what it was handed would never run.
       if (signal?.aborted || this.closing.signal.aborted)
         return { kill_switch: false, actions: [] };
-      const result = await this.tryClaim(req);
+      const result = await this.tryClaim(req, older);
       const left = deadline - performance.now();
       if (
         result.actions.length > 0 ||
@@ -1130,11 +1132,10 @@ export class ActionsService {
     }
   }
 
-  private async tryClaim({
-    gateway_id,
-    servers,
-    hook,
-  }: ClaimRequest): Promise<ClaimResponse> {
+  private async tryClaim(
+    { gateway_id, servers, hook }: ClaimRequest,
+    older: boolean,
+  ): Promise<ClaimResponse> {
     return this.db.transaction(async (tx) => {
       const killSwitch = await this.killSwitch(tx, "share");
       if (killSwitch || servers.length === 0)
@@ -1206,14 +1207,13 @@ export class ActionsService {
             payload: { ...actionRef(row), gateway_id },
           })),
       );
-      const reverts = hook
-        ? []
-        : await this.takeReverts(tx, gateway_id, servers);
+      const reverts =
+        hook || older ? [] : await this.takeReverts(tx, gateway_id, servers);
       return {
         kill_switch: false,
         actions: claimed,
         ...(reverts.length > 0 ? { reverts } : {}),
-        ...(this.env.leaseMs === DEFAULT_LEASE_MS
+        ...(older || this.env.leaseMs === DEFAULT_LEASE_MS
           ? {}
           : { lease_ms: this.env.leaseMs }),
       };
@@ -1536,7 +1536,8 @@ export class ActionsService {
     own: OwnManifests,
   ): Promise<void> {
     const rule = undoOf(row, own);
-    if (rule?.tool !== undo.tool) {
+    // Also if you corrected it since: the gateway then made the call from the rule of before.
+    if (rule?.tool !== undo.tool || undoHash(rule) !== undo.rule) {
       this.logger.warn({ event: "undo_refused", id: row.id });
       return;
     }
@@ -1544,7 +1545,7 @@ export class ActionsService {
     await tx.insert(undoCalls).values({
       actionId: row.id,
       tool: undo.tool,
-      rule: undoHash(rule),
+      rule: undo.rule,
       ...sealed,
       createdAt: new Date(this.now()),
     });
@@ -1581,7 +1582,10 @@ export class ActionsService {
           row.status,
         );
       if (this.isAsked(undo))
-        throw new ConflictError("You asked for this already", row.status);
+        throw new ConflictError(
+          "Revert was asked for already. Your gateway proposes it next.",
+          row.status,
+        );
       const [by] = await tx
         .select()
         .from(actions)

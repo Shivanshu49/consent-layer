@@ -1,4 +1,4 @@
-import { gatewayHash, heldParamsHash } from "@consent-layer/core";
+import { gatewayHash, heldParamsHash, undoHash } from "@consent-layer/core";
 import { type IncomingHttpHeaders, request } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
@@ -451,6 +451,8 @@ export async function proposeHeld(over: HeldOptions = {}): Promise<string> {
   return res.id;
 }
 
+/** What reverses mail.trash. */
+const UNTRASH = { tool: "untrash", params: { id: { param: "id" } } };
 /** What a call's manifest says beyond these counts only where it is stricter. */
 export const OWN = {
   manifests: [
@@ -467,7 +469,7 @@ export const OWN = {
       risk: 2,
       reversible: true,
       external: false,
-      undo: { tool: "untrash", params: { id: { param: "id" } } },
+      undo: UNTRASH,
     },
   ],
   aliases: { "mail.send_email": "mail.send", "gmail.send_email": "gmail.send" },
@@ -569,13 +571,16 @@ export async function approve(id: string): Promise<void> {
 export async function reportResult(
   id: string,
   status: "done" | "failed",
-  undo?: { tool: string; params: Record<string, unknown> },
+  /** The values for the call that UNTRASH names. */
+  undo?: Record<string, unknown>,
 ): Promise<void> {
   await claimWork();
   const res = await gateway("POST", `/actions/${id}/result`, {
     gateway_id: GATEWAY_ID,
     status,
-    ...(undo ? { undo } : {}),
+    ...(undo
+      ? { undo: { tool: UNTRASH.tool, params: undo, rule: undoHash(UNTRASH) } }
+      : {}),
   });
   expect(res.status).toBe(200);
 }

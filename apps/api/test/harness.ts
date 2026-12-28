@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
   type ProposeResponse,
   ProposeResponseSchema,
   RevisionViewSchema,
+  SERVICE_TOKEN_TTL_MS,
   gatewayHash,
   heldParamsHash,
   requestBinding,
@@ -206,6 +207,20 @@ export async function startTestApi({
   // Approver tokens are bound to their one request, as the CLIs sign them.
   const tokens = {
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
+    /** As the gateway of v0.1.0 signs its requests. */
+    old: () => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: "gateway",
+          iat: Date.now(),
+          exp: Date.now() + SERVICE_TOKEN_TTL_MS,
+        }),
+      ).toString("base64url");
+      const mac = createHmac("sha256", env.serviceSecret)
+        .update(`consent-layer/token/v1/gateway\n${payload}`)
+        .digest("base64url");
+      return `${payload}.${mac}`;
+    },
     approver: (method: string, path: string, body?: unknown) =>
       signServiceToken(
         approverSecret,
@@ -240,7 +255,7 @@ export async function startTestApi({
     method: "GET" | "POST",
     path: string,
     body?: unknown,
-    as: keyof typeof tokens = "gateway",
+    as: "gateway" | "approver" = "gateway",
   ) => {
     const reply = await call(
       method,
