@@ -118,7 +118,7 @@ describe("learned trust", () => {
     const { kill_switch } = await t.claim();
     expect(kill_switch).toBe(false);
     expect((await t.get(staged.id)).status).toBe("staged");
-    const [event] = await events("trust.confirmed");
+    const event = (await events("trust.confirmed")).at(-1);
     expect(event).toMatchObject({
       actor: "user",
       payload: {
