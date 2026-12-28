@@ -20,6 +20,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The API refuses a database that a newer version of Consent Layer has migrated, and changes nothing. Update Consent Layer, or restore the backup from before the update.
 - `pnpm infra:up` stops if a container of another project uses the database volumes, for example one of `consent-layer up`. Two servers on the same data destroy it.
 - The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
+- The API still works with the older gateways that your MCP clients have after an update. They do not get your confirmed manifests, but the API decides each call with them. The terminal commands and the approvals app must be from the API's version.
 
 ### Security
 

@@ -546,5 +546,5 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `red-team.test.ts` must stay at zero runs and zero delays, except its list of known gaps. If a change adds a gap, fix it or ask. Do not add it to the list on your own.
 - What a check on untrusted text cannot read is untrusted, never "not found". Every limit in `provenance.ts` has to say so.
 - `manifestForCall()` gives the risk of one call. Use it, not `resolveManifest()` alone, where a decision is made.
-- If a change breaks the interface between the gateway, the CLI or the app and the API, raise `API_VERSION`.
+- If a change breaks the interface between the gateway, the CLI or the app and the API, raise `API_VERSION`. The API still takes older gateways (`OLDEST_GATEWAY`), because an upgrade does not change the copies that MCP clients have. Their schemas refuse a field that they do not know: leave a new one out of a reply if `consentOlder` is set.
 - A log line is an object with `event`. If it is about an action, it has `id`.
