@@ -23,7 +23,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Security
 
-- **Your own manifests now need your confirmation, like your policies.** The gateway uploads `manifests_dir` and `aliases`. Confirm them with `consent:revisions`, or on the phone. Until then, a manifest counts [only where it is stricter](./docs/policies.md#your-own-manifests). Before, whoever could write to that folder could lower a risk.
+- **Your own manifests now need your confirmation, like your policies.** The gateway uploads `manifests_dir` and `aliases`. Confirm them with `consent:revisions`, or on the phone. Until then, a manifest counts [only where it is stricter](./docs/policies.md#your-own-manifests). Before, whoever could write to that folder could lower a risk. A manifest also counts only for [exactly the tool that it names](./docs/policies.md#your-own-manifests). If you have one for a tool of Claude Code with a capital in its name (`WebFetch`), add an alias.
+- Your deny policies and limits hold for the tool's own name too, also if an alias or its server gives it another one.
 - **Move the tokens of your tool servers to `~/.config/consent-layer/tools`.** The gateway takes them only from there, so it cannot hand one of Consent Layer's own keys to a tool server. If a file is still at the old place, the gateway stops and prints the command that moves it. `init` writes new files there.
 - The API proves each answer with a key made from `service.key`. The gateway, the Claude Code hook and the terminal commands refuse an answer without the proof. So another program on the API's port cannot allow a call.
 - The hash of written content (in previews and the audit log) and of held parameters (in `state_dir`) now has a key. Nobody can test guesses for a short secret against it.
@@ -51,7 +52,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The approvals app: "Turn off notifications" on the phone, a field for the enrolment link so that the browser's history does not keep it, and Rules on the desktop, without the buttons.
 - `taint_minutes` ends [a session's taint](./docs/provenance.md#configuration) after a pause, for clients that do not say when you wrote a new message. Off by default.
 - The gateway forwards a tool's progress to the MCP client: the numbers, never the server's text.
-- Remote tool servers can get a token: `headers` in the config, with the value [from a file](./docs/claude-desktop.md). `init` keeps the headers of a remote server and moves its token to a file.
+- Remote tool servers can get a token: `headers` in the config, with the value [from a file](./docs/claude-desktop.md). `init` keeps the headers of a remote server and moves its token to a file. If a tool server sends its token back, neither the agent nor a log gets it.
 - `consent-layer export` writes [everything about you](./docs/privacy.md#export) to a file. `consent-layer erase` [erases private details](./docs/privacy.md#erase-details) of old actions and of the audit log, and the check of the log still works.
 - [Time limits](./docs/operations.md#if-a-tool-server-does-not-answer) for tool calls (`timeout_sec`, 60 seconds by default), and a pause for a tool that does not answer five times in a row. The gateway starts a tool server again when it stops, and waits for running calls when it stops itself.
 - A call that does not fit the tool's input schema goes back to the agent, and you are not asked.

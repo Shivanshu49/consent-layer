@@ -125,6 +125,8 @@ export interface Upstream {
   transport: Transport | (() => Transport);
   /** How long one call may take. Default: 60 s. */
   timeoutMs?: number;
+  /** The tokens that it gets. If it sends one back, neither the agent nor a log gets it. */
+  secrets?: string[];
 }
 
 export interface GatewayOptions {
@@ -228,8 +230,8 @@ const RECORD_MARGIN_MS = 86_400_000;
 const CALL_TIMEOUT_MS = 60_000;
 
 // Text that Postgres cannot store would be refused each time that it is sent.
-const errorMessage = (err: unknown) =>
-  storable((err instanceof Error ? err.message : String(err)).slice(0, 300));
+const errorText = (err: unknown) =>
+  storable(err instanceof Error ? err.message : String(err));
 
 /** False for params that nobody can hash: you could not approve exactly what will run. */
 const hasOneForm = (params: unknown) => {
@@ -338,6 +340,19 @@ export async function startGateway({
   } = {},
 }: GatewayOptions): Promise<Gateway> {
   const contentKey = derivedKey(secret, CONTENT_KEY);
+  // Each token as it is, and as JSON writes it.
+  const secrets = upstreams
+    .flatMap((it) => it.secrets ?? [])
+    .flatMap((token) => [token, JSON.stringify(token).slice(1, -1)]);
+  const hide = (text: string) =>
+    secrets.reduce((out, token) => out.replaceAll(token, "[redacted]"), text);
+  /** `value`, from a tool server, without a token of ours. */
+  const scrub = <T>(value: T): T => {
+    const text = secrets.length > 0 ? (JSON.stringify(value) ?? "") : "";
+    const clean = hide(text);
+    return clean === text ? value : (JSON.parse(clean) as T);
+  };
+  const errorMessage = (err: unknown) => hide(errorText(err)).slice(0, 300);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   const own: OwnManifests = {
     ...(manifests ? { manifests } : {}),
@@ -364,7 +379,7 @@ export async function startGateway({
 
   /** Reads a server's tools and replaces the ones it had. */
   const loadTools = async (name: string, client: Client) => {
-    const listed = await listAllTools(client);
+    const listed = scrub(await listAllTools(client));
     const now = new Map<string, ProxiedTool>();
     let bytes = 0;
     let refused = 0;
@@ -783,7 +798,7 @@ export async function startGateway({
       );
       circuits.answered(key);
       return {
-        result,
+        result: scrub(result),
         status: result.isError ? ("failed" as const) : ("done" as const),
         duration_ms: duration(),
       };
@@ -819,6 +834,10 @@ export async function startGateway({
           unknown = `The tool server gave no answer that we can read (${errorMessage(err).slice(0, 150)})`;
       }
       const lost = unknown && `${unknown}. It may have run.`;
+      if (err instanceof Error) {
+        err.message = hide(err.message);
+        if ("data" in err) err.data = scrub(err.data);
+      }
       return {
         err,
         ...(lost ? { lost } : {}),
@@ -1065,14 +1084,19 @@ export async function startGateway({
       apiKillSwitch = res.kill_switch;
       leaseMs = res.lease_ms ?? DEFAULT_LEASE_MS;
       for (const action of res.actions) inOrder(action, Date.now());
-      // Did the user confirm the tools that wait? At most once in a poll's time.
+      // Did the user confirm something? At most once in a poll's time.
       if (Date.now() - toolsAsked >= claimWaitMs) {
         toolsAsked = Date.now();
         const waiting = [...lists.keys()].filter((s) =>
           toolsOf(s).some((t) => t.held),
         );
-        await Promise.all(waiting.map(syncTools)).catch((err: unknown) =>
-          log({ event: "api_sync_failed", error: errorMessage(err) }),
+        // The rules too: what you changed since counts if the API stops.
+        const rules = async () => {
+          effective = await api.effectivePolicies();
+        };
+        await Promise.all([rules(), ...waiting.map(syncTools)]).catch(
+          (err: unknown) =>
+            log({ event: "api_sync_failed", error: errorMessage(err) }),
         );
       }
       // The API answers at once while its own kill switch is on: poll gently instead.
@@ -1510,7 +1534,7 @@ export async function startGateway({
       );
       // Limits need the API's history: a call one applies to cannot be checked, so it does not run.
       const limited = [...limits, ...(effective?.limits ?? [])].some((l) =>
-        [manifest.action, counts.also_named ?? ""].some((name) =>
+        [manifest.action, ...(counts.also_named ?? [])].some((name) =>
           matchesAction(l.action, name),
         ),
       );

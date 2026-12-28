@@ -1709,7 +1709,7 @@ describe("withGatewayHold: the proposing gateway's rules could not decide", () =
 
 describe("decide: an action with another name", () => {
   const action = (over: Partial<ProposedAction> = {}) =>
-    send({ to: "a@b.example" }, { also_named: "crm.mail", ...over });
+    send({ to: "a@b.example" }, { also_named: ["crm.mail"], ...over });
   const on = (effect: "deny" | "delay", action: string) =>
     policy({ id: "p", effect, action, when: [] });
 
@@ -1740,7 +1740,7 @@ describe("decide: an action with another name", () => {
       provenance: "agent" as const,
     };
     expect((await decide(run)).decision).toBe("ALLOW");
-    expect((await decide({ ...run, also_named: "shell.exec" })).rule_id).toBe(
+    expect((await decide({ ...run, also_named: ["shell.exec"] })).rule_id).toBe(
       "protected_command",
     );
   });

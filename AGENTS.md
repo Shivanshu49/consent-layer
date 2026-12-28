@@ -509,7 +509,8 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 
 - **A user's own manifest counts only after the user confirmed it.** `settleManifest()` (core `settle-manifest.ts`) makes the manifest of a call from the one that the gateway sent, and what the API knows without it (confirmed, bundled or inferred). Where they differ, the stricter one wins, field by field. Never decide with `req.manifest` itself.
 - The bundled manifests are in `packages/core/src/manifests`, because the API, the gateway and the hook all need them. Nothing copies them any more.
-- `actionId(server, tool)` makes an action's name from a tool's name. Never build one by hand: our schema refuses capitals and slashes.
+- `actionId(server, tool)` makes an action's name from a tool's name. Never build one by hand: our schema refuses capitals and slashes. Two tools can get the same action, so `manifestOf()` takes a manifest as it is only for the exact name (or an alias), and `toolAction()` gives deny policies the full name. Never cut a name that a rule reads.
+- A text from a tool server goes through `scrub()` or `errorMessage()` in the gateway, which remove the tokens that we gave to the servers.
 - A tool server's token comes only from `tools/` in the key directory (`toolToken()` in the gateway's config).
 - `fetchProven()` (core `reply.ts`) is the only way for the gateway, the hook and the terminal commands to talk to the API. An answer without the proof counts as no answer. A test with a fake API uses `packages/gateway/test/proves.ts`.
 - A hash of something that a person could guess has a key: `derivedKey(secret, purpose)`.

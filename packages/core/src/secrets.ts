@@ -465,7 +465,7 @@ const MAX_SKEW_MS = 30_000;
  * The version of the API that the gateway, the terminal and the app speak. Increase it with a
  * change that an older one of them cannot work with. Each token names it; without a name it is 1.
  */
-export const API_VERSION: number = 1;
+export const API_VERSION: number = 2;
 const Claims = z.strictObject({
   v: z.int().optional(),
   sub: z.enum(["gateway", "approver", "forwarder"]),

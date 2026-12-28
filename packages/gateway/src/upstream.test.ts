@@ -56,7 +56,7 @@ function connect(url: string) {
   const tools = join(home, "consent-layer", "tools");
   mkdirSync(tools, { recursive: true });
   writeFileSync(join(tools, "docs.token"), "t0ken\n", { mode: 0o600 });
-  const { transport } = upstream(
+  const { transport, secrets } = upstream(
     {
       name: "docs",
       url,
@@ -68,6 +68,7 @@ function connect(url: string) {
     home,
     { XDG_CONFIG_HOME: home },
   );
+  expect(secrets).toEqual(["t0ken"]);
   const client = new Client({ name: "test", version: "1" });
   ends.push(() => void client.close());
   return client

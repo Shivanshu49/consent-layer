@@ -10,9 +10,10 @@ import {
   ManifestSchema,
   type ResolvedManifest,
   type UpstreamTool,
-  actionId,
   manifestForCall,
+  actionId,
   resolveManifest,
+  toolAction,
 } from "./manifest.js";
 import filesystem from "./manifests/filesystem.json" with { type: "json" };
 import github from "./manifests/github.json" with { type: "json" };
@@ -28,20 +29,31 @@ export const BUNDLED_MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
   }),
 );
 
-/** The manifest of a tool: yours, else ours, else what its server says and its name. */
+/**
+ * The manifest of a tool: yours, else ours, else what its server says and its name. A manifest
+ * counts as it is only for exactly the tool that it names, or that an alias names. For one whose
+ * name only becomes the same action (`sendMail`, `send_mail`) it counts where it is stricter, so
+ * it never lowers the risk of another tool.
+ */
 export function manifestOf(
   tool: UpstreamTool,
   { manifests = [], aliases = {} }: OwnManifests = {},
 ): ResolvedManifest {
-  const id = actionId(tool.server, tool.name);
-  const alias = [`${tool.server}.${tool.name}`, id].find((name) =>
-    Object.hasOwn(aliases, name),
-  );
-  const action = alias === undefined ? id : aliases[alias];
-  const own = manifests.find((m) => m.action === action);
-  return own
-    ? resolveManifest(tool, own)
-    : resolveManifest(tool, BUNDLED_MANIFESTS.get(action ?? id), true);
+  const named = (name: string) => {
+    const action = Object.hasOwn(aliases, name) ? aliases[name] : name;
+    const own = manifests.find((m) => m.action === action);
+    const found = own ?? BUNDLED_MANIFESTS.get(action ?? name);
+    return found && resolveManifest(tool, found, !own);
+  };
+  const name = `${tool.server}.${tool.name}`;
+  const exact = named(name);
+  if (exact) return exact;
+  const plain = resolveManifest(tool);
+  const similar = named(actionId(tool.server, tool.name));
+  if (!similar) return plain;
+  const { action } = similar.manifest;
+  const manifest = { ...stricter(similar.manifest, plain.manifest), action };
+  return { ...plain, manifest };
 }
 
 /** Each field as the stricter of the two has it. The name and the text are those of `floor`. */
@@ -66,8 +78,11 @@ function stricter(claimed: Manifest, floor: Manifest): Manifest {
 export interface SettledManifest {
   manifest: Manifest;
   manifest_source: ResolvedManifest["source"];
-  /** The name that an unconfirmed manifest gives the tool: your deny policies count for it too. */
-  also_named?: string;
+  /**
+   * The tool's own full name, and the one that an unconfirmed manifest gives it, if the action is
+   * another one: your deny policies and limits count for these too.
+   */
+  also_named?: string[];
   /** The gateway has a manifest for this tool that you did not confirm. */
   unconfirmed: boolean;
 }
@@ -84,16 +99,14 @@ export function settleManifest(
 ): SettledManifest {
   const resolved = manifestOf(tool, confirmed);
   const floor = manifestForCall(resolved, params);
-  if (canonicalJson(claimed) === canonicalJson(floor))
-    return {
-      manifest: floor,
-      manifest_source: resolved.source,
-      unconfirmed: false,
-    };
+  const unconfirmed = canonicalJson(claimed) !== canonicalJson(floor);
+  const names = [
+    ...new Set([toolAction(tool.server, tool.name), claimed.action]),
+  ].filter((name) => name !== floor.action);
   return {
-    manifest: stricter(claimed, floor),
+    manifest: unconfirmed ? stricter(claimed, floor) : floor,
     manifest_source: resolved.source,
-    ...(claimed.action === floor.action ? {} : { also_named: claimed.action }),
-    unconfirmed: true,
+    ...(names.length > 0 ? { also_named: names } : {}),
+    unconfirmed,
   };
 }

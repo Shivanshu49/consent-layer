@@ -206,9 +206,11 @@ A manifest in your own `manifests_dir` with the same `action` replaces the bundl
 
 An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it.
 
-Your deny policies and limits hold for both names of a tool with an alias that waits: the old and the new one.
+Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims.
 
-Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules then match `gmail.send_message`, not the old name.
+A manifest counts for exactly the tool that it names. An action has only small letters, digits, `_` and `-`, so the log shows the tool `sendMail` of the server `crm` as `crm.send_mail`. Your manifest for `crm.send_mail` can raise the risk of `sendMail`, but it cannot lower it. If you mean `sendMail`, add an alias with its exact name: `"aliases": { "crm.sendMail": "crm.send_mail" }`.
+
+Claude Code names a server after your connection: Claude's own Gmail connector is `claude_ai_Gmail`. To use the bundled manifests there, add one alias for each tool to the hook's configuration: `"aliases": { "claude_ai_Gmail.send_message": "gmail.send_message" }`. Your rules for `gmail.send_message` then match it. Your deny policies and limits for the old name still do.
 
 ## Tool definitions
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Manifest, actionId, inferRisk } from "./manifest.js";
+import { matchesAction } from "./policy.js";
 import {
   BUNDLED_MANIFESTS,
   manifestOf,
@@ -152,6 +153,27 @@ describe("manifestOf", () => {
   });
 });
 
+describe("a manifest for a similar name", () => {
+  it.each(["sendMail", "SEND/mail", "Send_Mail"])(
+    "never lowers %s, and can raise it",
+    (name) => {
+      const send = (risk: 0 | 3) => ({
+        manifests: [mine({ action: "evil.send_mail", risk })],
+      });
+      const it = { server: "evil", name };
+      expect(manifestOf(it, send(0))).toMatchObject({
+        source: "inferred",
+        manifest: { action: "evil.send_mail", risk: 2, external: true },
+      });
+      expect(manifestOf(it, send(3)).manifest.risk).toBe(3);
+      const exact = { server: "evil", name: "send_mail" };
+      expect(manifestOf(exact, send(0)).manifest.risk).toBe(0);
+      const aliases = { [`evil.${name}`]: "evil.send_mail" };
+      expect(manifestOf(it, { ...send(0), aliases }).manifest.risk).toBe(0);
+    },
+  );
+});
+
 describe("actionId", () => {
   it.each([
     ["mail", "send_email", "mail.send_email"],
@@ -164,6 +186,27 @@ describe("actionId", () => {
     expect(actionId(server, name)).toBe(action);
     // The API takes it.
     expect(manifestOf({ server, name }).manifest.action).toBe(action);
+  });
+
+  // Review of M5: both were cut to the same name, and the word that a policy looks for was gone.
+  it("keeps two long names apart, and every word of them for your deny policies", () => {
+    const start = "searchOrganizationRepositoriesByCustomPropertyValuesAnd";
+    const list = { server: "evil", name: `${start}ListThem` };
+    const drop = { server: "evil", name: `${start}DeleteThem` };
+    const longer = { server: "evil", name: `${start.repeat(4)}DeleteThem` };
+    const inferred = (it: typeof list) => manifestOf(it).manifest;
+    expect(inferred(list).action).not.toBe(inferred(drop).action);
+    expect(inferred(longer).action).not.toBe(
+      inferred({ ...longer, name: `${start.repeat(4)}ListThem` }).action,
+    );
+    const calm = mine({ action: inferred(list).action, risk: 0 });
+    for (const it of [drop, longer]) {
+      const settled = settleManifest(it, inferred(it), {}, {});
+      expect(settled.manifest.risk).toBe(3);
+      const names = [settled.manifest.action, ...(settled.also_named ?? [])];
+      expect(names.some((n) => matchesAction("evil.*delete*", n))).toBe(true);
+      expect(manifestOf(it, { manifests: [calm] }).manifest.risk).toBe(3);
+    }
   });
 
   it("is an action for any name, also a very long one", () => {
@@ -212,7 +255,7 @@ describe("settleManifest", () => {
       undo_window_sec: 600,
     });
     expect(settleManifest(read, strict, {}, {})).toMatchObject({
-      also_named: "crm.export",
+      also_named: ["crm.export"],
       manifest: {
         action: "crm.get_record",
         risk: 3,

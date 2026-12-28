@@ -1,6 +1,11 @@
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { type ServerConfig, serverEnv, serverHeaders } from "./config.js";
+import {
+  type ServerConfig,
+  serverEnv,
+  serverHeaders,
+  serverSecrets,
+} from "./config.js";
 import type { Upstream } from "./gateway.js";
 
 /** How to start, or to reach, one tool server of the config. */
@@ -28,6 +33,7 @@ export function upstream(
   return {
     name: server.name,
     transport,
+    secrets: serverSecrets(server, from),
     ...(server.timeout_sec ? { timeoutMs: server.timeout_sec * 1000 } : {}),
   };
 }

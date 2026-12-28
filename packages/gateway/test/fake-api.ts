@@ -60,6 +60,7 @@ export function fakeApi() {
     withdrawals: [] as string[],
     withdrawReasons: [] as (WithdrawReason | undefined)[],
     cancelHeld: 0,
+    effective: 0,
     replayed: [] as OfflineAction[],
     uploads: [] as RevisionUpload[],
     toolUploads: [] as ToolUpload[],
@@ -309,6 +310,7 @@ export function fakeApi() {
     },
     effectivePolicies() {
       check();
+      calls.effective += 1;
       if (state.failEffective) throw new ApiUnreachableError("effective lost");
       return Promise.resolve({
         ...rules(),
