@@ -24,11 +24,20 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock
 from decimal import Decimal
 from enum import Enum
+from ipaddress import (
+    IPv4Address,
+    IPv4Interface,
+    IPv4Network,
+    IPv6Address,
+    IPv6Interface,
+    IPv6Network,
+)
 from pathlib import Path, PurePath
 from typing import Any, Literal, ParamSpec, TypeVar, cast
 from uuid import UUID, uuid4
@@ -48,7 +57,8 @@ Risk = Literal[1, 2, 3]
 _TIMEOUT = 40.0
 # From here on, JavaScript rounds a whole number. The command, the app and the API use it.
 _EXACT = 2**53
-_AS_TEXT = (date, clock, timedelta, Decimal, UUID, PurePath, AnyUrl, bytes)
+_IP = (IPv4Address, IPv4Interface, IPv4Network, IPv6Address, IPv6Interface, IPv6Network)
+_AS_TEXT = (date, clock, timedelta, Decimal, UUID, PurePath, AnyUrl, bytes, *_IP)
 _log = logging.getLogger(__name__)
 
 
@@ -110,9 +120,20 @@ def _same(params: Mapping[str, object], shown: dict[str, Any]) -> None:
 def _plain(params: Mapping[str, object]) -> dict[str, Any]:
     """The parameters as JSON has them. The user sees exactly these."""
     try:
-        return cast(dict[str, Any], _json(params))
+        shown = _json(params)
+        if not isinstance(shown, dict):
+            raise TypeError("they have no names")
+        return cast(dict[str, Any], shown)
     except (PydanticSerializationError, TypeError, ValueError, RecursionError) as error:
         raise ConsentError(f"The user cannot see these parameters: {error}") from None
+
+
+def _nothing_else(value: object, shown: Collection[str] = ()) -> None:
+    """Refuses an attribute that JSON would leave out: a function can use it."""
+    slots = [it.__dict__.get("__slots__", ()) for it in type(value).__mro__]
+    names = {name for it in slots for name in ([it] if isinstance(it, str) else it)}
+    for name in {*getattr(value, "__dict__", ()), *names} - {"__dict__", "__weakref__", *shown}:
+        raise TypeError(f"{type(value).__name__} has {name!r}, which is no field")
 
 
 def _json(value: Any) -> Any:
@@ -122,14 +143,19 @@ def _json(value: Any) -> Any:
     if isinstance(value, Enum):
         return _json(value.value)
     if isinstance(value, str):
+        _nothing_else(value)
         return str.__str__(value)
     if isinstance(value, int):
+        _nothing_else(value)
         return int(value) if abs(value) < _EXACT else int.__repr__(value)
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("JSON has no NaN and no infinite number")
+        _nothing_else(value)
         return float(value)
     if isinstance(value, _AS_TEXT):
+        if set(getattr(value, "__dict__", ())) - {"_url"}:
+            raise TypeError(f"{type(value).__name__} has attributes of its own")
         return to_jsonable_python(value)
     if isinstance(value, BaseModel):
         if value.__pydantic_private__:
@@ -137,14 +163,19 @@ def _json(value: Any) -> Any:
         # All that it has, also what its class or a serializer hides.
         return _json({**value.__dict__, **(value.__pydantic_extra__ or {})})
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {it.name: _json(getattr(value, it.name)) for it in dataclasses.fields(value)}
+        names = [it.name for it in dataclasses.fields(value)]
+        _nothing_else(value, names)
+        return {name: _json(getattr(value, name)) for name in names}
     if isinstance(value, Mapping):
+        _nothing_else(value)
         if not all(isinstance(key, str) for key in value):
             raise TypeError("a name in it is no text")
         return {str.__str__(key): _json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, deque)):
+        _nothing_else(value)
         return [_json(item) for item in value]
     if isinstance(value, (set, frozenset)):
+        _nothing_else(value)
         return sorted((_json(item) for item in value), key=json.dumps)
     raise TypeError(f"{type(value).__name__} cannot be shown")
 
@@ -155,7 +186,9 @@ def _ended(result: R) -> R:
     elif not (inspect.isgenerator(result) or inspect.isasyncgen(result)):
         return result
     # It would run later, after the report that it ended.
-    raise TypeError("The function returned something that runs later. Nothing of that ran.")
+    raise TypeError(
+        "The function ran, but it returned something that runs later. That part did not run."
+    )
 
 
 class Consent:
@@ -231,7 +264,8 @@ class Consent:
             pause = 1.0
             if decision.retry_at:
                 pause = max(pause, (decision.retry_at - datetime.now(UTC)).total_seconds())
-            given_up.wait(min(pause, left))
+            if given_up.wait(min(pause, left)):
+                return decision
 
     def finished(self, action: str, call: str, ok: bool = True) -> None:
         """Say how a call ended. Always do this: what it returned can now be behind the next call.
@@ -289,7 +323,7 @@ class Consent:
     ) -> R:
         """`run` for a function that returns something to await."""
         call, shown = uuid4().hex, _plain(params)
-        _must(await self._ask_async(action, shown, provenance, call, risk, wait))
+        _must(await self.guard_async(action, shown, provenance, call=call, risk=risk, wait=wait))
         ok = False
         try:
             _same(params, shown)
@@ -300,16 +334,17 @@ class Consent:
             # Also if somebody cancels this task: the report still goes out.
             await asyncio.shield(asyncio.to_thread(self.finished, action, call, ok))
 
-    async def _ask_async(
+    async def guard_async(
         self,
         action: str,
         params: Mapping[str, object],
-        provenance: Provenance,
+        provenance: Provenance = "agent",
+        *,
         call: str,
-        risk: Risk | None,
-        wait: float | None,
+        risk: Risk | None = None,
+        wait: float | None = None,
     ) -> Decision:
-        """If somebody cancels this task, its thread stops asking. A late "run" is reported."""
+        """`guard` in a thread. If somebody cancels it, it stops asking and reports a late "run"."""
         given_up, first = threading.Event(), threading.Lock()
         said: list[Decision] = []
 

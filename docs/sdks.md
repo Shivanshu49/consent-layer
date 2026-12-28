@@ -70,7 +70,7 @@ A tool takes one object. It gets the copy that you saw, so nothing can change th
 
 - **The agent's name** is what you see when you are asked. Consent Layer puts `sdk:` in front of it, so a program cannot look like one of your other clients.
 - **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#bundled-manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
-- **The parameters** are what you see and approve. If something cannot be shown, such as an open file, `NaN`, a `SecretStr` or a private attribute of a model, the SDK refuses the call. Python also sends the default values and the hidden fields of a model. A date, a path and a number above 2^53 are shown as text.
+- **The parameters** are what you see and approve. If something cannot be shown, such as an open file, `NaN`, a `SecretStr` or a private attribute of a model, the SDK refuses the call. Python also sends the default values and the hidden fields of a model. It refuses an attribute that is no field. If a field was not set, you see its default value, so your function must not make a difference between the two. A date, a path and a number above 2^53 are shown as text.
 
 You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write [your own manifest](./policies.md#your-own-manifests) and confirm it.
 
@@ -90,7 +90,7 @@ The call after an approval must be the same: the same session, agent, folder, ac
 
 Make one `Consent` object for each conversation. After a tool returned something, all later calls of that object count as [untrusted](./provenance.md): what the tool returned can be behind them. Consent Layer asks about more of them, and a delay policy does not count.
 
-When your user writes a new message, call `consent.user_turn()` (Python) or `consent.userTurn()` (TypeScript). Never call it for a text that a tool returned, a subagent wrote or your program made.
+When your user writes a new message, call `consent.user_turn()` (Python) or `consent.userTurn()` (TypeScript). Never call it for a text that a tool returned, a subagent wrote or your program made. If the agent still works, wait until it ends. Else its next call can come from what a tool returned, and count as an idea of your user.
 
 If your program continues a conversation in another process, give both the same `session`. The mark then stays for eight days after the last result.
 
