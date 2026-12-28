@@ -281,6 +281,9 @@ def test_what_would_be_hidden_is_refused(fake: Fake) -> None:
     for value in [Hides(name="Ada"), SecretStr("x"), {1: "evil", "1": "good"}, {None: 1}]:
         with pytest.raises(ConsentError, match="cannot see these parameters"):
             fake.consent().guard("bank.pay", {"payment": value})
+    nothing: Any = None
+    with pytest.raises(ConsentError, match="cannot see these parameters"):
+        fake.consent().guard("bank.pay", nothing)
     assert fake.events == []
 
 
