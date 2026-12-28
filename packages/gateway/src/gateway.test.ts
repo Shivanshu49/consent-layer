@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   mkdtempSync,
   realpathSync,
@@ -18,6 +19,8 @@ import {
   PolicySchema,
   checksFor,
   decide,
+  trustKey,
+  trustSubject,
 } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -1839,7 +1842,7 @@ describe("gateway: runs only its own proposals (forged or unknown actions are re
     await eventually(() => expect(refusals(events)).toHaveLength(3));
     expect(refusals(events).map((e) => [e.id, e.detail])).toEqual([
       [held, "it differs from what this gateway proposed"],
-      [lied, "no confirmed delay policy lets it run without approval"],
+      [lied, "nothing that you confirmed lets it run without approval"],
       [early, "its undo window has not ended"],
     ]);
     expect(ran.send).toBe(0);
@@ -2010,11 +2013,62 @@ describe("gateway: policies live in the API (P1.4b)", () => {
         expect.objectContaining({
           event: "execution_refused",
           id,
-          detail: "no confirmed delay policy lets it run without approval",
+          detail: "nothing that you confirmed lets it run without approval",
         }),
       ),
     );
     expect(ran.send).toBe(0);
+  });
+
+  it("runs a call that the API staged because you trust its kind, only while you do, and only that kind", async () => {
+    const { upstream, ran } = await fakeMail();
+    const fake = fakeApi();
+    const secret = randomBytes(32);
+    const { agent, events } = await connect(
+      [upstream],
+      { ...asGmail(gmailSend({ undo_window_sec: 0 })), secret },
+      fake,
+    );
+    const send = async (over: object) => {
+      fake.state.decideNext = "DELAY";
+      const res = await agent.callTool({
+        name: "mail__send_email",
+        arguments: { ...sendArgs, ...over },
+      });
+      return /action ([0-9A-Z]{26})/.exec(text(res))?.[1] ?? "";
+    };
+    const refused = (id: string) =>
+      eventually(() =>
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            event: "execution_refused",
+            id,
+            detail: "nothing that you confirmed lets it run without approval",
+          }),
+        ),
+      );
+    const id = await send({ subject: "1" });
+    const [{ agent: name, tool_hash } = { agent: "", tool_hash: "" }] =
+      fake.calls.propose;
+    const key = trustKey(
+      secret,
+      trustSubject({
+        ...{ agent: name, server: "mail", tool: "send_email" },
+        ...{ tool_hash, params: sendArgs },
+      })!,
+    );
+    fake.state.trusted = [key];
+    fake.fire(id);
+    await eventually(() => expect(ran.send).toBe(1));
+    const other = await send({ to: "eve@x.com" });
+    fake.fire(other);
+    await refused(other);
+    // You reset it while the call waits.
+    const late = await send({ subject: "2" });
+    fake.state.trusted = [];
+    fake.fire(late);
+    await refused(late);
+    expect(ran.send).toBe(1);
   });
 
   it("uses its last copy of the rules if reading them fails", async () => {
@@ -2105,7 +2159,7 @@ describe("gateway: the re-check uses its own local manifest, never one that came
         expect.objectContaining({
           event: "execution_refused",
           id,
-          detail: "no confirmed delay policy lets it run without approval",
+          detail: "nothing that you confirmed lets it run without approval",
         }),
       ),
     );

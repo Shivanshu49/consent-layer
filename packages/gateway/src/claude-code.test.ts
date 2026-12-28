@@ -13,6 +13,8 @@ import {
   type ProposeRequest,
   type ProposeResponse,
   decide,
+  trustKey,
+  trustSubject,
 } from "@consent-layer/core";
 import { ulid } from "ulid";
 import { describe, expect, it, vi } from "vitest";
@@ -46,6 +48,7 @@ function setup() {
     limits: [],
     confirmed_revision: null,
     pending_revisions: [],
+    trusted: [] as string[],
   };
   const proposed = vi.fn(
     async (req: ProposeRequest): Promise<ProposeResponse> => {
@@ -101,6 +104,7 @@ function setup() {
     report,
     upload,
     replay,
+    rules,
   };
 }
 const blocked = {
@@ -407,6 +411,7 @@ describe("Claude Code tool permissions", () => {
       aliases: { "claude.Write": "claude.write" },
       pending_revisions: [],
       confirmed_revision: null,
+      trusted: [],
     });
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -455,6 +460,61 @@ describe("Claude Code tool permissions", () => {
       expect(await run({ tool_use_id: "due" })).toEqual({});
       expect(claim).toHaveBeenCalledOnce();
       expect(await run({ tool_use_id: "again" })).toMatchObject(blocked);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("runs a call whose kind you trust after its window, and not after you reset that", async () => {
+    const { run, api, proposed, claim, rules, key, report } = setup();
+    const secret = Buffer.from(readFileSync(key, "utf8"), "base64");
+    const mail = {
+      tool_name: "mcp__gmail__send_message",
+      tool_input: { to: "sam@example.com", subject: "Hi", body: "Hello" },
+    };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const due = async (trusted: (kind: string) => string[]) => {
+      clock.mockReturnValue(now);
+      proposed.mockImplementationOnce((req) =>
+        Promise.resolve({
+          id: req.id,
+          idempotency_key: req.id,
+          decision: "DELAY",
+          status: "staged",
+          rule_id: "trust",
+          reason: "you trust it",
+          duplicate: false,
+          kill_switch: false,
+          execute_at: new Date(now + 120_000).toISOString(),
+          expires_at: null,
+        }),
+      );
+      const call = { ...mail, session_id: ulid() };
+      expect(await run(call)).toMatchObject(blocked);
+      const req = proposed.mock.lastCall![0];
+      api.effectivePolicies.mockResolvedValue({
+        ...rules,
+        trusted: trusted(trustKey(secret, trustSubject(req)!)),
+      });
+      const { id, server, tool, params } = req;
+      const ref = { id, idempotency_key: id };
+      proposed.mockResolvedValueOnce({
+        ...((await proposed.mock.results.at(-1)!.value) as ProposeResponse),
+        status: "executing",
+        duplicate: true,
+      });
+      claim.mockResolvedValueOnce({
+        kill_switch: false,
+        actions: [{ ...ref, server, tool, params, via: "undo_window" }],
+      });
+      clock.mockReturnValue(now + 120_000);
+      return run({ ...call, tool_use_id: ulid() });
+    };
+    try {
+      expect(await due((kind) => [kind])).toEqual({});
+      expect(await due(() => [])).toMatchObject(blocked);
+      expect(report.mock.lastCall![1]).toMatchObject({ status: "failed" });
     } finally {
       clock.mockRestore();
     }

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { canonicalJson } from "./canonical-json.js";
 import type { Manifest } from "./manifest.js";
 
 /** The call that reverses another one, on the same server. */
@@ -5,6 +7,10 @@ export interface UndoCall {
   tool: string;
   params: Record<string, unknown>;
 }
+
+/** Names the `undo` that made a call. After you correct the manifest, that call does not count. */
+export const undoHash = (undo: NonNullable<Manifest["undo"]>): string =>
+  createHash("sha256").update(canonicalJson(undo)).digest("hex");
 
 /** What an MCP tool answered, as far as we read it. */
 interface Result {

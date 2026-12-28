@@ -89,6 +89,8 @@ function Review({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [detail, setDetail] = useState("");
   const [status, setStatus] = useState("");
+  // A kind of call that you always approve: the page offers to stop asking about it.
+  const [offer, setOffer] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState({ text: "", id: 0 });
   const statusRef = useRef<HTMLParagraphElement>(null);
   const linesRef = useRef<HTMLPreElement>(null);
@@ -213,7 +215,9 @@ function Review({ id }: { id: string }) {
     setError("");
     setDetail("");
     try {
-      await runPrepared(prepared, () => prepareApproval(id, shown));
+      await runPrepared(prepared, () =>
+        prepareApproval(id, shown, undefined, setOffer),
+      );
       // The decision succeeded even if the next status poll cannot reach the API.
       if (action) setAction({ ...action, status: "executing" });
       settle("approved", action?.hook ? HOOK_APPROVED : "Approved. Running…");
@@ -320,6 +324,14 @@ function Review({ id }: { id: string }) {
             {status && (
               <p ref={statusRef} tabIndex={-1} className={styles.status}>
                 {status}
+              </p>
+            )}
+            {offer && (
+              <p>
+                You always approve such calls.{" "}
+                <Link href={`/rules?trust=${offer}`}>
+                  Read what happens if you stop being asked
+                </Link>
               </p>
             )}
             {deciding && hasKey && tooLarge && (

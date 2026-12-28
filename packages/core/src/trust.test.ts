@@ -125,8 +125,19 @@ it("counts only if the preview shows who gets it", () => {
 });
 
 it("shows nothing raw", () => {
-  const subject = { ...kind(mail)!, agent: "a\u001b[2Jb\nc" };
+  const agent = "a\u001b[2Jb\nc";
+  const subject = { ...kind(mail)!, agent };
   const lines = describeTrust({ ...subject, approvals: 5, confirmed_at: null });
-  expect(lines.join("")).not.toMatch(/[\u0000-\u001f]/);
+  expect(lines[0]).toBe("Agent:      ab ⏎ c");
+  // Such a name, or a look-alike letter, gets no trust at all.
+  for (const name of [agent, "cl\u0430ude", "x".repeat(201)])
+    expect(
+      trustSubject({
+        agent: name,
+        server: "gmail",
+        tool: "send",
+        params: mail,
+      }),
+    ).toBeUndefined();
   expect(lines[2]).toBe("Goes to:    sam@example.com");
 });

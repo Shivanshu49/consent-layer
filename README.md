@@ -92,6 +92,7 @@ The API applies your [rules and limits](./docs/policies.md#how-a-decision-is-mad
 - [Limits](./docs/policies.md#limits) can restrict the number of emails, the total spend or the number of recipients.
 - The approval view shows the whole request and the reason. Review it in your terminal or on a [paired phone](./docs/phone.md).
 - The timeline shows the history of each agent. You can cancel a delayed action before it runs, [revert](docs/policies.md#revert-a-finished-action) some finished ones, and verify the audit log.
+- If you always approve one kind of call, you can [confirm that it asks no more](docs/policies.md#learned-trust). It then waits for its undo window. The text of the call can be different each time.
 - The kill switch blocks new calls, and cancels waiting and delayed actions. It cannot reverse a completed action.
 - Write a rule [by hand](./docs/policies.md#where-the-rules-live), or [draft it from a sentence](./docs/policies.md#draft-a-policy-from-a-sentence) in a checkout.
 
@@ -171,7 +172,7 @@ infra/       Docker Compose for a checkout
 
 ## Roadmap
 
-[`PLAN.md`](./PLAN.md) lists future work, including learned trust, the Python SDK and more adapters.
+[`PLAN.md`](./PLAN.md) lists future work, including the Python SDK and more adapters.
 
 ## License
 

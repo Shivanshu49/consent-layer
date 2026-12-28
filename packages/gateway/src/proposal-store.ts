@@ -29,6 +29,11 @@ export const ProposalRecordSchema = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  /** trustKey() of its kind, if it has one. */
+  trust_key: z
+    .string()
+    .regex(/^[\w-]{43}$/)
+    .optional(),
   provenance: z.enum(PROVENANCES),
   provenance_detail: z.string().max(1000).optional(),
   status: z.enum(["staged", "pending_approval"]),

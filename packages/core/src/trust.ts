@@ -16,6 +16,8 @@ const MAX_DEPTH = 8;
 const MAX_PARAMETERS = 100;
 /** What a display shows as it is. A name that it cannot show gets no trust. */
 const PLAIN = /^[\x21-\x7e]{1,200}$/;
+/** The same for the agent, the server and the tool. "Claude Code" has a space. */
+const NAME = /^[\x20-\x7e]{1,200}$/;
 const PARAMETER = /^[\w-]{1,64}$/;
 
 /** Who or what gets it: undefined if there is nobody, or if we cannot tell who all are. */
@@ -24,22 +26,17 @@ function targetsOf(params: Record<string, unknown>): string[] | undefined {
   if (unread > 0 || more || valuesNamed(params, OTHER).length > 0)
     return undefined;
   const one = (values: unknown[]) => (values.length === 1 ? values[0] : NaN);
-  const targets: unknown[] = [...addresses];
+  const targets: [string, unknown][] = addresses.map((it) => ["", it]);
   const channels = valuesNamed(params, CHANNEL);
-  if (channels.length > 0) targets.push(["channel", one(channels)]);
+  if (channels.length > 0) targets.push(["channel ", one(channels)]);
   const repo = valuesNamed(params, /^repo(sitory)?(name)?$/);
   const owner = valuesNamed(params, /^(repo)?owner$/);
-  if (repo.length > 0) targets.push(["repository", one(repo)]);
-  if (owner.length > 0) targets.push(["owner", one(owner)]);
+  if (repo.length > 0) targets.push(["repository ", one(repo)]);
+  if (owner.length > 0) targets.push(["owner ", one(owner)]);
   if (targets.length === 0 || targets.length > MAX_TARGETS) return undefined;
-  const shown = targets.map((target) => {
-    const [word, value] = Array.isArray(target)
-      ? [`${target[0]} `, target[1]]
-      : ["", target];
-    return typeof value === "string" && PLAIN.test(value)
-      ? word + value
-      : undefined;
-  });
+  const shown = targets.map(([word, value]) =>
+    typeof value === "string" && PLAIN.test(value) ? word + value : undefined,
+  );
   return shown.every((it) => it !== undefined) ? shown.sort() : undefined;
 }
 
@@ -76,6 +73,7 @@ export function trustSubject(call: {
   const { agent, server, tool, tool_hash = null, params } = call;
   // Also to people that the call does not name.
   if (openTargets(server, tool, params)) return undefined;
+  if (![agent, server, tool].every((it) => NAME.test(it))) return undefined;
   const targets = targetsOf(params);
   const parameters = targets && parametersOf(params);
   return parameters && { agent, server, tool, tool_hash, targets, parameters };

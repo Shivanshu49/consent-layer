@@ -45,7 +45,7 @@ export const trustMessage = ({
 export function describeTrust(
   it: TrustSubject & { approvals: number; confirmed_at: string | null },
 ): string[] {
-  const list = (items: string[]) => items.map((i) => safe(i, 300)).join(", ");
+  const list = (items: string[]) => items.map((i) => safe(i, 1000)).join(", ");
   return [
     `Agent:      ${safe(it.agent, 200)}`,
     `Tool:       ${safe(it.tool, 200)} of the server "${safe(it.server, 200)}"`,

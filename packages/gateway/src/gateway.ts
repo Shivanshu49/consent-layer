@@ -2,7 +2,10 @@ import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type AskedRevert,
+  trustKey,
+  trustSubject,
   undoCall,
+  undoHash,
   type ActionStatus,
   type ClaimedAction,
   type Decision,
@@ -802,12 +805,13 @@ export async function startGateway({
     const reverse =
       undo && tools.get(`${proxied.server}${TOOL_SEPARATOR}${undo.tool}`);
     if (
+      !manifest.undo ||
       !reverse ||
       !hasOneForm(undo.params) ||
       paramsProblem(reverse.tool.inputSchema, undo.params)
     )
       return {};
-    return { undo };
+    return { undo: { ...undo, rule: undoHash(manifest.undo) } };
   };
 
   // --- running actions ------------------------------------------------------------------------
@@ -1054,6 +1058,9 @@ export async function startGateway({
       policies: [...rules.policies, ...denyOnly(policies)],
       limits: [],
       checks,
+      ...(record.trust_key && rules.trusted.includes(record.trust_key)
+        ? { trusted: "you confirmed that such calls need no question" }
+        : {}),
     });
     if (local.decision === "DENY")
       return forged(`this gateway's rules deny it now: ${local.reason}`);
@@ -1063,7 +1070,9 @@ export async function startGateway({
       if (claimed.via !== "undo_window")
         return forged("a staged action handed out as approved");
       if (local.decision !== "DELAY")
-        return forged("no confirmed delay policy lets it run without approval");
+        return forged(
+          "nothing that you confirmed lets it run without approval",
+        );
       const undoMs =
         (proposed.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
@@ -1186,6 +1195,7 @@ export async function startGateway({
           "unknown",
           undefined,
           proposedAt,
+          asked.agent,
         ))
       )
         skip("could not record it locally");
@@ -1227,7 +1237,13 @@ export async function startGateway({
     provenance: ProposeRequest["provenance"],
     detail: string | undefined,
     proposedAt: number,
+    agent: string,
   ): Promise<boolean> => {
+    const { name: tool } = proxied.tool;
+    const kind = trustSubject({
+      ...{ agent, server: proxied.server, tool },
+      ...{ tool_hash: proxied.hash, params },
+    });
     const until = Math.max(
       Date.parse(res.execute_at ?? "") || 0,
       Date.parse(res.expires_at ?? "") || 0,
@@ -1237,9 +1253,10 @@ export async function startGateway({
       .put({
         id: res.id,
         server: proxied.server,
-        tool: proxied.tool.name,
+        tool,
         params_hmac: hashParams(params, proposalsKey),
         tool_hash: proxied.hash,
+        ...(kind ? { trust_key: trustKey(secret, kind) } : {}),
         provenance,
         ...(detail ? { provenance_detail: detail.slice(0, 1000) } : {}),
         status,
@@ -1600,6 +1617,7 @@ export async function startGateway({
           origin.provenance,
           origin.detail,
           proposedAt,
+          agent,
         );
         if (!recorded) {
           outcome("failed", { error: "could not record it locally" });

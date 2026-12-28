@@ -93,6 +93,8 @@ export function fakeApi() {
     beforeHandOut: undefined as (() => void) | undefined,
     /** Confirm uploaded revisions at once (true) or leave them pending (false). */
     autoConfirm: true,
+    /** trustKey() of what the user confirmed. A call of such a kind is delayed. */
+    trusted: [] as string[],
     /** Fail reads of the effective rules (the re-check then uses its last copy). */
     failEffective: false,
     /** Answer the next proposal with this decision whatever the rules say (a lying API). */
@@ -323,6 +325,7 @@ export function fakeApi() {
         ...rules(),
         confirmed_revision: revisions.confirmed ? ulid() : null,
         pending_revisions: revisions.pending ? [ulid()] : [],
+        trusted: state.trusted,
       });
     },
     health: () => Promise.resolve(!state.down),

@@ -538,7 +538,7 @@ test("Revert asks for a new action that waits in the inbox; nothing is reversed 
     },
   });
   await approve(id);
-  await reportResult(id, "done", undo);
+  await reportResult(id, "done", undo.params);
 
   await page.goto("/timeline");
   const row = rowOf(page, agent).last();
@@ -673,7 +673,7 @@ test("a Revert that the API refuses says why", async ({ page }) => {
     raw: { tool: "trash", manifest: TRASH },
   });
   await approve(id);
-  await reportResult(id, "done", { tool: "untrash", params: { id: agent } });
+  await reportResult(id, "done", { id: agent });
   await page.route("**/api/actions/*/revert", (route) =>
     route.fulfill({
       status: 409,

@@ -119,10 +119,15 @@ export class ActionsController {
   claim(
     @Body() body: unknown,
     @Res({ passthrough: true }) res: ClosableResponse,
+    @Req() req: ScopedRequest,
   ) {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
-    return this.actions.claim(parse(ClaimRequestSchema, body), gone.signal);
+    return this.actions.claim(
+      parse(ClaimRequestSchema, body),
+      gone.signal,
+      req.consentOlder,
+    );
   }
 
   // --- the user (approver) --------------------------------------------------------------------

@@ -138,7 +138,14 @@ export const ReportRequestSchema = z.strictObject({
   status: z.enum(["done", "failed"]),
   error: z.string().max(300).optional(),
   /** The call of the same server that reverses this one (core undoCall). Only if it is done. */
-  undo: z.strictObject({ tool: Name, params: Params }).optional(),
+  undo: z
+    .strictObject({
+      tool: Name,
+      params: Params,
+      /** undoHash() of the manifest's `undo` that made it. */
+      rule: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
 });
 export type ReportRequest = z.infer<typeof ReportRequestSchema>;
 

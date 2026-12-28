@@ -8,6 +8,7 @@ import {
   describeToolReview,
   toolReviewMessage,
 } from "@consent-layer/core/tool-review";
+import { describeTrust, trustMessage } from "@consent-layer/core/trust-review";
 import * as z from "zod/mini";
 import { ApiError, api } from "./api";
 import { sha256hex } from "./device";
@@ -22,6 +23,20 @@ const Gateway = z.object({
   last_seen_at: DateTime,
 });
 const ToolReview = z.object({ ...Pending.shape, server: z.string() });
+const texts = z.array(z.string());
+const Trust = z.object({
+  id: Id,
+  agent: z.string(),
+  server: z.string(),
+  tool: z.string(),
+  tool_hash: z.nullable(z.string()),
+  targets: texts,
+  parameters: texts,
+  approvals: z.int(),
+  confirmed_at: z.nullable(DateTime),
+  content_hash: z.string(),
+});
+export type Trust = z.infer<typeof Trust>;
 export type ToolReview = z.infer<typeof ToolReview>;
 export type Pending = z.infer<typeof Pending>;
 export type Gateway = z.infer<typeof Gateway>;
@@ -118,12 +133,18 @@ const Revision = z.object({
 });
 
 export const PAGE_SIZE = 20;
-export type Section = "Revisions" | "Gateways" | "Tools";
+export type Section = "Revisions" | "Gateways" | "Tools" | "Trust";
 export function readPage(
   section: Section,
   after?: string,
-): Promise<(Pending | Gateway | ToolReview)[]> {
+): Promise<(Pending | Gateway | ToolReview | Trust)[]> {
   const page = `limit=${PAGE_SIZE}${after ? `&after=${after}` : ""}`;
+  if (section === "Trust")
+    return api(
+      "GET",
+      `/trust?${page}`,
+      z.array(Trust).check(z.maxLength(PAGE_SIZE)),
+    );
   if (section === "Tools")
     return api(
       "GET",
@@ -208,6 +229,26 @@ export async function readTools(selected: ToolReview) {
       "The tools changed. Reload the list and review them again.",
     );
   return { tools: describeToolReview(row), hash };
+}
+
+/** One kind of call as the terminal shows it, and the hash of exactly what is shown. */
+export async function readTrust(id: string) {
+  const row = await api("GET", `/trust/${id}`, Trust);
+  const hash = await sha256hex(trustMessage(row));
+  if (row.id !== id || hash !== row.content_hash)
+    throw new ApiError(409, "This changed. Reload the list and read it again.");
+  return { trust: describeTrust(row), confirmed: !!row.confirmed_at, hash };
+}
+
+/** You are asked about these calls again. It only tightens: no passkey. Returns what it stopped. */
+export async function resetTrust(id: string): Promise<number> {
+  const { cancelled, failed } = await api(
+    "POST",
+    `/trust/${id}/reset`,
+    z.object({ cancelled: z.int(), failed: z.int() }),
+    {},
+  );
+  return cancelled + failed;
 }
 
 export const reviewGateway = (g: Gateway) => sha256hex(gatewayMessage(g));

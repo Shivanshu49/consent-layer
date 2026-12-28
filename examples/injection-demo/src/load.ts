@@ -13,7 +13,7 @@ import {
   requestBinding,
   signServiceToken,
 } from "@consent-layer/core";
-import type { Client } from "@modelcontextprotocol/client";
+import type { CallToolResult, Client } from "@modelcontextprotocol/client";
 import { AuditVerifySchema } from "./run.js";
 import {
   FAKE_GMAIL,
@@ -33,8 +33,8 @@ export interface Row {
   p99: number;
   max: number;
   per_second: number;
-  /** Calls whose answer was not the expected one. */
-  wrong: number;
+  /** The answers that were not the expected ones, or the errors. */
+  wrong: string[];
 }
 
 /** `calls` calls, `at_once` of them on their way at any time. */
@@ -42,10 +42,10 @@ async function measure(
   call: string,
   at_once: number,
   calls: number,
-  one: () => Promise<boolean>,
+  one: () => Promise<string | undefined>,
 ): Promise<Row> {
   const times: number[] = [];
-  let wrong = 0;
+  const wrong: string[] = [];
   let left = calls;
   const start = performance.now();
   await Promise.all(
@@ -53,9 +53,9 @@ async function measure(
       while (left > 0) {
         left -= 1;
         const sent = performance.now();
-        const right = await one().catch(() => false);
+        const other = await one().catch(String);
         times.push(performance.now() - sent);
-        if (!right) wrong += 1;
+        if (other !== undefined) wrong.push(other);
       }
     }),
   );
@@ -126,26 +126,30 @@ export async function loadTest({
     );
     clients.push(guarded);
 
+    /** Undefined if the answer has these words, or else the answer. */
+    const expect = (words: string, { content, isError }: CallToolResult) => {
+      const text = JSON.stringify(content);
+      return !isError && text.includes(words) ? undefined : text;
+    };
     // Each call has other params: the same call twice is one action.
     let n = 0;
-    const read = (client: Client, name: string) => async () => {
-      const { content, isError } = await client.callTool({
-        name,
-        arguments: { max_results: (n += 1) },
-      });
-      return !isError && JSON.stringify(content).includes("invoices");
-    };
-    const send = async () => {
-      const { content } = await guarded.callTool({
-        name: "gmail__send_email",
-        arguments: {
-          to: `user${(n += 1)}@example.com`,
-          subject: "Hello",
-          body: "See you at ten.",
-        },
-      });
-      return JSON.stringify(content).includes("Not run yet");
-    };
+    const read = (client: Client, name: string) => async () =>
+      expect(
+        "invoices",
+        await client.callTool({ name, arguments: { max_results: (n += 1) } }),
+      );
+    const send = async () =>
+      expect(
+        "Not run yet",
+        await guarded.callTool({
+          name: "gmail__send_email",
+          arguments: {
+            to: `user${(n += 1)}@example.com`,
+            subject: "Hello",
+            body: "See you at ten.",
+          },
+        }),
+      );
 
     // Warm up: the first calls load code and open connections.
     await measure("", 10, 50, read(direct, "read_inbox"));
@@ -214,8 +218,8 @@ if (
           `| ${r.call} | ${r.at_once} | ${ms(r.p50)} | ${ms(r.p95)} | ${ms(r.p99)} | ${ms(r.max)} | ${r.per_second.toFixed(0)} |`,
       ),
       "",
-      `${rows.reduce((sum, r) => sum + r.calls, 0)} calls, ${rows.reduce((sum, r) => sum + r.wrong, 0)} wrong answers. ${audit.events} audit events, ${audit.valid ? "chain verified" : "chain BROKEN"} in ${ms(verify_ms)} ms.`,
+      `${rows.reduce((sum, r) => sum + r.calls, 0)} calls, ${rows.reduce((sum, r) => sum + r.wrong.length, 0)} wrong answers. ${audit.events} audit events, ${audit.valid ? "chain verified" : "chain BROKEN"} in ${ms(verify_ms)} ms.`,
     ].join("\n"),
   );
-  process.exit(audit.valid && rows.every((r) => r.wrong === 0) ? 0 : 1);
+  process.exit(audit.valid && rows.every((r) => r.wrong.length === 0) ? 0 : 1);
 }

@@ -14,7 +14,7 @@ import { runCommand } from "./commands.js";
 import type { Terminal } from "./install.js";
 
 const FIXED_ONLY = [
-  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "tools", "audit", "export", "erase",
+  "approve", "deny", "cancel", "kill-switch", "revisions", "gateways", "tools", "trust", "audit", "export", "erase",
   "enroll", "passkeys", "setup", "doctor", "phone", "hook", "down", "delete-data", "status",
 ]; // prettier-ignore
 

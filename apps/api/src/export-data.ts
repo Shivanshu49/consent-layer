@@ -56,6 +56,7 @@ export async function exportData(io: Io, path: string): Promise<0 | 1> {
       after = page.next_after;
     }
     await pages("rules_revision", "/policies/revisions", 100);
+    await pages("trust", "/trust", 100);
     await pages("gateway", "/gateways", 100);
     write("passkey", Rows.parse(await io.call("GET", "/passkeys")));
     closeSync(out);

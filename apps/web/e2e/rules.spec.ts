@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import {
   OWN,
+  approve,
   approver,
   clearHeld,
   command,
@@ -10,7 +11,9 @@ import {
   forgetPairing,
   gateway,
   pairPhone,
+  propose,
   proposeHeld,
+  reportResult,
   signIn,
   test,
   ulid,
@@ -148,6 +151,79 @@ test("confirm a tool's changed definition, after its texts and warnings", async 
   await button(page, "Confirm tools").click();
   await expect(main.getByRole("alert")).toContainText("No tool review");
   expect(await offer("Version 2.")).not.toBeNull();
+  expect(await cspViolations(page)).toEqual([]);
+});
+
+test("stop being asked about a kind of call that you always approve, and be asked again", async ({
+  page,
+  browser,
+}) => {
+  await clearHeld();
+  const agent = `trust-${ulid().toLowerCase()}`;
+  let n = 0;
+  const call = () => ({
+    ...{ agent, risk: 2 as const, preview: ["to", "subject"] },
+    params: { to: "sam@example.com", subject: `Report ${(n += 1)}` },
+  });
+  for (let i = 0; i < 4; i += 1) {
+    const id = await proposeHeld(call());
+    await approve(id);
+    await reportResult(id, "done");
+  }
+  const auth = await virtualAuthenticator(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pairPhone(page);
+  const fifth = await proposeHeld(call());
+  await page.goto(`/approvals/${fifth}`);
+  await button(page, "Approve").click();
+  await page.getByRole("link", { name: /if you stop being asked/ }).click();
+  const main = page.locator("main");
+  await expect(main).toContainText("Goes to:    sam@example.com");
+  await expect(main).toContainText("Approved:   5 times");
+  await inspect(page, "trust");
+  const stop = button(page, "Do not ask me about these calls");
+  await auth.setVerified(false);
+  await stop.click();
+  await expect(page.getByText(/Cancelled or timed out/)).toBeVisible();
+  await proposeHeld(call()); // still asks
+  await auth.setVerified(true);
+  await stop.click();
+  await expect(
+    page.getByText("Confirmed. These calls do not ask you any more."),
+  ).toBeVisible();
+  const row = page.getByRole("button").filter({ hasText: "sam@example.com" });
+  await expect(row.filter({ hasText: "Does not ask you" })).toBeVisible();
+  await inspect(page, "trust-list");
+  const waits = await propose("mail", call());
+  expect(waits).toMatchObject({ decision: "DELAY", rule_id: "trust" });
+  await proposeHeld({ ...call(), params: { to: "eve@example.com" } });
+
+  // Any signed-in browser may ask again: it only tightens.
+  const context = await browser.newContext();
+  const computer = await context.newPage();
+  try {
+    await virtualAuthenticator(computer);
+    await enrolAndActivate(computer);
+    await signIn(computer);
+    await rules(computer).click();
+    await button(computer, "Trust").click();
+    await computer
+      .getByRole("button")
+      .filter({ hasText: "sam@example.com" })
+      .click();
+    await button(computer, "Ask me again").click();
+    await expect(
+      computer.getByText(
+        "You are asked about these calls again. 1 waiting call stopped.",
+      ),
+    ).toBeFocused();
+  } finally {
+    await context.close();
+  }
+  expect((await approver("GET", `/actions/${waits.id}`)).body).toMatchObject({
+    status: "cancelled",
+  });
+  await proposeHeld(call());
   expect(await cspViolations(page)).toEqual([]);
 });
 

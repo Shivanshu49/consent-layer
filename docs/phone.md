@@ -185,6 +185,9 @@ your passkey and a signature from that phone. Cancelling the passkey prompt chan
   counters and cancels its held actions.
 - In **Rules**, select **Tools** and choose a server. Read what it tells your agent, and the
   warnings. **Confirm tools** lets agents see these texts, and your rules then decide on the calls.
+- In **Rules**, select **Trust** and choose a kind of call that you always approve. Read who gets it
+  and what can be different each time. After you confirm, such calls are
+  [delayed and do not ask](./policies.md#learned-trust). **Ask me again** takes it back.
 
 If the details change, go back to the list and review them again. The desktop and terminal can
 still deny, cancel and stop actions. The terminal also lets you list, add and remove passkeys.

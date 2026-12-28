@@ -25,6 +25,7 @@ import {
   diffPolicySets,
   policySetHash,
   toolReviewHash,
+  trustHash,
 } from "@consent-layer/core";
 import { ApiError } from "./approver-client.js";
 
@@ -1203,6 +1204,100 @@ describe("consent:tools: the definitions that a tool server gives your agent", (
       ["tools", "--after", "x"],
     ])
       expect(await run(argv, fake({}).io)).toBe(2);
+  });
+});
+
+describe("consent:trust: kinds of calls that need no question", () => {
+  const view = (over: Record<string, unknown> = {}) => {
+    const subject = {
+      agent: "claude",
+      server: "gmail",
+      tool: "send_message",
+      tool_hash: "a".repeat(64),
+      targets: ["sam@example.com"],
+      parameters: ["body", "subject", "to"],
+    };
+    return {
+      id: REV,
+      ...subject,
+      approvals: 5,
+      approved_at: "2026-12-28T10:00:00.000Z",
+      confirmed_at: null,
+      content_hash: trustHash(subject),
+      ...over,
+    };
+  };
+  const path = `/trust/${REV}`;
+  const routes = (over = {}) => ({
+    [`GET ${path}`]: view(over),
+    [`POST ${path}/confirm`]: view(),
+    [`POST ${path}/reset`]: { id: REV, cancelled: 2, failed: 0 },
+  });
+
+  it("lists them, and an approval says when there is one", async () => {
+    const none = fake({ "GET /trust?limit=100": [] });
+    expect(await run(["trust"], none.io)).toBe(0);
+    expect(none.lines.join()).toContain(
+      "approve the same kind of call 5 times",
+    );
+    const some = fake({ "GET /trust?limit=100": [view()] });
+    expect(await run(["trust"], some.io)).toBe(0);
+    expect(some.lines[0]).toBe(
+      `${REV}  asks  gmail.send_message for "claude" to sam@example.com  approved 5 times`,
+    );
+  });
+
+  it("shows all of it, and confirms exactly that on the word", async () => {
+    const t = fake(routes(), ["confirm"]);
+    expect(await run(["trust", REV, "confirm"], t.io)).toBe(0);
+    const text = t.lines.join("\n");
+    for (const part of [
+      "sam@example.com",
+      "body, subject, to",
+      "do not ask you any more",
+      "new text or another file counts as the same kind",
+    ])
+      expect(text).toContain(part);
+    expect(t.posts()).toEqual([
+      ["POST", `${path}/confirm`, { content_hash: view().content_hash }],
+    ]);
+    const long = Array.from({ length: 20 }, (_, i) => `${"x".repeat(180)}${i}`);
+    const all = fake(routes({ ...view(), targets: long, content_hash: trustHash({ ...view(), targets: long }) })); // prettier-ignore
+    expect(await run(["trust", REV], all.io)).toBe(0);
+    for (const target of long) expect(all.lines.join("\n")).toContain(target);
+  });
+
+  it("sends nothing without the word, a terminal or the right hash", async () => {
+    for (const op of ["confirm", "reset"]) {
+      for (const answers of [["yes"], [""], []]) {
+        const no = fake(routes(), answers);
+        expect(await run(["trust", REV, op], no.io)).toBe(1);
+        expect(no.posts()).toEqual([]);
+      }
+      const piped = fake(routes(), [op], false);
+      expect(await run(["trust", REV, op], piped.io)).toBe(1);
+      expect(piped.posts()).toEqual([]);
+      const other = fake(routes({ targets: ["eve@example.com"] }), [op]);
+      expect(await run(["trust", REV, op], other.io)).toBe(1);
+      expect(other.lines.join()).toContain("does not match its hash");
+      expect(other.posts()).toEqual([]);
+    }
+    for (const argv of [
+      ["trust", "x"],
+      ["trust", REV, "deny"],
+      ["trust", "--after"],
+      ["trust", "--after", "x"],
+    ])
+      expect(await run(argv, fake({}).io)).toBe(2);
+  });
+
+  it("resets one, and says how many calls it stopped", async () => {
+    const t = fake(routes({ confirmed_at: "2026-12-28T11:00:00.000Z" }), ["reset"]); // prettier-ignore
+    expect(await run(["trust", REV, "reset"], t.io)).toBe(0);
+    expect(t.lines.at(-1)).toBe(
+      "Reset: you are asked again. 2 waiting call(s) stopped.",
+    );
+    expect(t.posts()).toEqual([["POST", `${path}/reset`, undefined]]);
   });
 });
 

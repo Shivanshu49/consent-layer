@@ -5,6 +5,7 @@ import {
   ActionSchema,
   type Params,
   ParamsSchema,
+  ULID,
 } from "./actions";
 import { ApiError, api } from "./api";
 import {
@@ -98,6 +99,11 @@ export async function paramsHash(params: unknown): Promise<string> {
   return sha256hex(heldParamsMessage(params));
 }
 
+/** The API's answer to an approval: with it, a kind of call that you always approve. */
+const Approved = z.object({
+  ...ActionSchema.shape,
+  trust_offer: z.optional(z.string().check(z.regex(ULID))),
+});
 export type PhoneChange =
   | { op: "kill_switch_off"; target: "kill-switch" }
   | {
@@ -107,7 +113,8 @@ export type PhoneChange =
         | "reject_revision"
         | "confirm_gateway"
         | "revoke_gateway"
-        | "confirm_tools";
+        | "confirm_tools"
+        | "confirm_trust";
       target: string;
       content_hash: string;
     };
@@ -116,6 +123,8 @@ export type PhoneChange =
 export async function prepareChange(
   body: PhoneChange,
   store: KeyStore = browserStore,
+  /** Called with the id of a kind of call that you always approve, if there is one to offer. */
+  offer?: (id: string) => void,
 ): Promise<Prepared> {
   if (!(await deviceKey(store))) throw noKey();
   requireSupport();
@@ -151,9 +160,15 @@ export async function prepareChange(
         device,
       };
       if (op === "approve") {
-        await api("POST", `/actions/${target}/approve`, ActionSchema, {
-          step_up,
-        });
+        const reply = await api(
+          "POST",
+          `/actions/${target}/approve`,
+          Approved,
+          {
+            step_up,
+          },
+        );
+        if (reply.trust_offer) offer?.(reply.trust_offer);
         void checkWaitingNotifications();
       } else if (op === "kill_switch_off") {
         await api(
@@ -172,6 +187,13 @@ export async function prepareChange(
             status: z.literal(confirm ? "confirmed" : "superseded"),
             content_hash: z.literal(hash),
           }),
+          { content_hash: hash, step_up },
+        );
+      } else if (op === "confirm_trust") {
+        await api(
+          "POST",
+          `/trust/${target}/confirm`,
+          z.object({ id: z.literal(target), confirmed_at: z.string() }),
           { content_hash: hash, step_up },
         );
       } else if (op === "confirm_tools") {
@@ -199,10 +221,12 @@ export function prepareApproval(
   id: string,
   shown: string,
   store: KeyStore = browserStore,
+  offer?: (id: string) => void,
 ) {
   return prepareChange(
     { op: "approve", target: id, content_hash: shown },
     store,
+    offer,
   );
 }
 

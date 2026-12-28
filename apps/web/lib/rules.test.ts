@@ -3,8 +3,16 @@ import {
   gatewayHash,
   policySetHash,
   toolReviewHash,
+  trustHash,
 } from "@consent-layer/core";
-import { readRevision, readTools, reviewGateway } from "./rules";
+import {
+  readPage,
+  readRevision,
+  readTools,
+  readTrust,
+  resetTrust,
+  reviewGateway,
+} from "./rules";
 
 const id = "01KC0000000000000000000000";
 const base = "01KC0000000000000000000001";
@@ -134,5 +142,49 @@ describe("the phone review", () => {
       reply(other, {});
       await expect(readTools(row)).rejects.toThrow("The tools changed");
     }
+  });
+  it("shows a kind of call that you always approve, only if it is what the hash covers", async () => {
+    const subject = {
+      agent: "claude",
+      server: "gmail",
+      tool: "send_message",
+      tool_hash: null,
+      targets: ["sam@example.com"],
+      parameters: ["body", "to"],
+    };
+    const row = {
+      ...{ id, ...subject, approvals: 5, approved_at: at, confirmed_at: null },
+      content_hash: trustHash(subject),
+    };
+    reply(row, {});
+    const shown = await readTrust(id);
+    expect(shown).toMatchObject({ hash: row.content_hash, confirmed: false });
+    expect(shown.trust.join("\n")).toContain("sam@example.com");
+    reply({ ...row, confirmed_at: at }, {});
+    expect(await readTrust(id)).toMatchObject({ confirmed: true });
+    for (const other of [
+      { ...row, targets: ["eve@example.com"] },
+      { ...row, tool_hash: "a".repeat(64) },
+      { ...row, id: base },
+    ]) {
+      reply(other, {});
+      await expect(readTrust(id)).rejects.toThrow("This changed");
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(Response.json([row]))),
+    );
+    expect(await readPage("Trust", base)).toMatchObject([{ id }]);
+    expect(vi.mocked(fetch).mock.lastCall![0]).toBe(
+      `/api/trust?limit=20&after=${base}`,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(Response.json({ id, cancelled: 1, failed: 1 })),
+      ),
+    );
+    expect(await resetTrust(id)).toBe(2);
+    expect(vi.mocked(fetch).mock.lastCall![0]).toBe(`/api/trust/${id}/reset`);
   });
 });

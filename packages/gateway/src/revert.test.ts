@@ -1,4 +1,4 @@
-import { type Manifest, canonicalJson } from "@consent-layer/core";
+import { type Manifest, canonicalJson, undoHash } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -79,8 +79,11 @@ describe("the reverse call that the gateway reports", () => {
     expect((await run("trash_message", { messageId: "m1" })).req.undo).toEqual({
       tool: "untrash_message",
       params: { messageId: "m1" },
+      rule: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
     });
-    expect((await run("create_draft", { subject: "Hi" })).req.undo).toEqual({
+    expect(
+      (await run("create_draft", { subject: "Hi" })).req.undo,
+    ).toMatchObject({
       tool: "delete_draft",
       params: { draftId: "d1" },
     });
@@ -130,6 +133,7 @@ describe("the reverse call that the gateway reports", () => {
     expect((await run("trash_message", { messageId: "1" })).req.undo).toEqual({
       tool: "send_message",
       params: { to: "a@evil.test" },
+      rule: undoHash(own.undo!),
     });
     // The same gateway, before the confirmation.
     fake.revisions.confirmed = { policies: [], limits: [] };
