@@ -4,7 +4,7 @@ Use an SDK if your agent is a program of your own and its tools are functions. B
 
 An SDK can show and tighten. It cannot approve. You approve on your [paired phone](./phone.md) or in the terminal, as for every other action.
 
-If your agent uses Model Context Protocol (MCP) servers, use the [gateway](./installer.md) for them. If it is Claude Code, use the [hook](./claude-code.md).
+If your agent uses Model Context Protocol (MCP) servers, use the [gateway](./installer.md) for them. If it is Claude Code, use the [hook](./claude-code.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK or AutoGen, use an [adapter](./adapters.md).
 
 ## 1. Start Consent Layer
 
