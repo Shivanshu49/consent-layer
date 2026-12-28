@@ -197,6 +197,54 @@ describe("your own manifests", () => {
     expect(text).not.toContain("\u202e");
   });
 
+  it("say when they lower the risk that a tool has without them", () => {
+    const of = (own: Partial<PolicySet>) => {
+      const next = { ...set([]), ...own };
+      const { rules, changes } = reviewLines(
+        next,
+        diffPolicySets(set([]), next),
+      );
+      expect(changes.join().split("LOWERS")).toHaveLength(
+        rules.join().split("LOWERS").length,
+      );
+      return rules.filter((line) => line.includes("LOWERS THE RISK"));
+    };
+    const line = (risk: number) =>
+      `      LOWERS THE RISK: without this, Consent Layer gives the tool risk ${risk}`;
+    // Without a manifest, a read that names a web address is risk 2: the address can carry data out.
+    const web =
+      "      LOWERS THE RISK of a call that names a web address: without this, such a call is risk 2";
+    expect(of({ manifests: [manifest("crm.pay", 1)] })).toEqual([line(3)]);
+    // Ours says 2, and its name too.
+    expect(of({ manifests: [manifest("gmail.send_message", 1)] })).toEqual([
+      line(2),
+    ]);
+    expect(of({ manifests: [manifest("shell.get", 0)] })).toEqual([line(3)]);
+    expect(
+      of({ manifests: [manifest("crm.pay", 3), manifest("crm.get", 0)] }),
+    ).toEqual([web]);
+    expect(of({ manifests: [manifest("crm.get", 2)] })).toEqual([]);
+    // One of ours already says so without you.
+    expect(of({ manifests: [manifest("filesystem.read_file", 0)] })).toEqual(
+      [],
+    );
+    // A name of its own, and the manifest of a harmless tool.
+    expect(
+      of({
+        manifests: [manifest("crm.get", 0)],
+        aliases: { "crm.deleteAll": "crm.get", "crm.fetch": "crm.get" },
+      }),
+    ).toEqual([web, line(3), line(2)]);
+    expect(of({ aliases: { "crm.pay": "filesystem.read_file" } })).toEqual([
+      line(3),
+    ]);
+    // What goes away lowers nothing.
+    const old = { ...set([]), manifests: [manifest("crm.pay", 0)] };
+    expect(
+      reviewLines(set([]), diffPolicySets(old, set([]))).changes.join(),
+    ).not.toContain("LOWERS");
+  });
+
   it("refuses two manifests for one action", () => {
     const twice = [manifest("crm.get"), manifest("crm.get", 3)];
     expect(

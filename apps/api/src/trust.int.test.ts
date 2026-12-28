@@ -4,7 +4,6 @@ import {
   TRUST_APPROVALS,
   type TrustView,
   gatewayHash,
-  toolHash,
   trustHash,
   trustKey,
   trustSubject,
@@ -30,15 +29,19 @@ beforeAll(async () => {
   t = await startTestApi();
 });
 afterAll(() => t.close());
+const DAY = 86_400_000;
+let tool_hash: string;
 beforeEach(async () => {
   await t.reset();
   await t.rules({ policies: [], limits: [] });
+  await t.define("Sends.", "mail2");
+  ({ tool_hash } = await t.define());
 });
 
-const DAY = 86_400_000;
 /** The same kind each time: another subject and body, the same person. */
 const send = (over: Partial<ProposeRequest> = {}) =>
   t.proposeRaw({
+    tool_hash,
     ...over,
     params: {
       to: "bob@example.com",
@@ -153,20 +156,9 @@ describe("learned trust", () => {
   });
 
   it("asks again if the tool's definition changed, also after you reviewed it", async () => {
-    const upload = async (description: string) => {
-      const { body } = await t.call("POST", "/tools/definitions", {
-        gateway_id: OTHER_GATEWAY,
-        server: "mail",
-        tools: [{ name: "send_email", description }],
-      });
-      return (body as { review: string | null }).review;
-    };
-    const known = toolHash({ name: "send_email", description: "Sends." });
-    const changed = toolHash({ name: "send_email", description: "Sends it." });
-    await upload("Sends.");
-    await trusted({ tool_hash: known });
-    expect((await send({ tool_hash: known })).decision).toBe("DELAY");
-    const review = await upload("Sends it.");
+    await trusted();
+    expect((await send()).decision).toBe("DELAY");
+    const { review, tool_hash: changed } = await t.define("Sends it.");
     expect((await send({ tool_hash: changed })).decision).toBe("ASK");
     const { content_hash } = (await t.user("GET", `/tools/reviews/${review}`))
       .body as { content_hash: string };
@@ -178,6 +170,19 @@ describe("learned trust", () => {
       decision: "ASK",
       rule_id: "risk_tier",
     });
+  });
+
+  it("never counts without a definition, as from the Claude Code hook or an SDK", async () => {
+    await approve(TRUST_APPROVALS, { tool_hash: undefined });
+    expect(await list()).toEqual([]);
+    await trusted();
+    expect((await send({ tool_hash: undefined })).decision).toBe("ASK");
+  });
+
+  it("asks for a line break in a subject, which can add a recipient", async () => {
+    await trusted();
+    const subject = "Report\r\nBcc: eve@evil.example";
+    expect((await send({ params: { subject } })).decision).toBe("ASK");
   });
 
   it("never counts for a gateway that you did not confirm", async () => {
@@ -229,6 +234,7 @@ describe("learned trust", () => {
       "POST",
       "/actions",
       proposal({
+        tool_hash,
         params: { to: "bob@example.com", subject: "x", body: "y" },
       }),
       t.tokens.old(),
@@ -407,26 +413,49 @@ describe("trust ends", () => {
     expect((await send()).decision).toBe("ASK");
   });
 
-  it("without a deadlock when a timer fires at the same moment", async () => {
-    await trusted();
-    const [one, two] = [await send(), await send()];
-    t.clock.advance(125_000);
-    // The audit log's lock. The cancel is the first to wait for it, and then needs the other action.
-    await holding(
-      "select pg_advisory_xact_lock(x'434c0003'::bigint)",
-      async (waiting) => {
-        const cancel = t.user("POST", `/actions/${one.id}/cancel`);
-        await waiting(1);
-        const fired = t.service.fire(two.id);
-        await waiting(2);
-        return async () => {
-          expect((await cancel).status).toBe(200);
-          expect(await fired).toBe("skipped");
-          expect((await t.get(two.id)).status).toBe("cancelled");
-        };
-      },
-    );
-  });
+  /** What else can change `two`, while you cancel another call of its kind. */
+  it.each<[string, (two: string) => Promise<unknown>, string, unknown]>([
+    ["its timer fires", (id) => t.service.fire(id), "cancelled", "skipped"],
+    [
+      "its gateway withdraws it",
+      (id) => t.service.withdraw(id).catch((e: Error) => e.message),
+      "cancelled",
+      "Cannot withdraw: the action is cancelled",
+    ],
+    [
+      "its lease ends",
+      (id) => t.service["failLapsed"](id),
+      "failed",
+      undefined,
+    ],
+  ])(
+    "without a deadlock when %s at the same moment",
+    async (_, change, status, result) => {
+      await trusted();
+      const two = await send();
+      t.clock.advance(125_000);
+      if (status === "failed") {
+        expect(await t.service.fire(two.id)).toBe("fired");
+        t.clock.advance(DAY);
+      }
+      const one = await send();
+      // The audit log's lock. The cancel is the first to wait for it, and then needs the other action.
+      await holding(
+        "select pg_advisory_xact_lock(x'434c0003'::bigint)",
+        async (waiting) => {
+          const cancel = t.user("POST", `/actions/${one.id}/cancel`);
+          await waiting(1);
+          const changed = change(two.id);
+          await waiting(2);
+          return async () => {
+            expect((await cancel).status).toBe(200);
+            expect(await changed).toEqual(result);
+            expect((await t.get(two.id)).status).toBe(status);
+          };
+        },
+      );
+    },
+  );
 
   it("stays right when approvals, denials and confirmations race", async () => {
     await approve(TRUST_APPROVALS);
@@ -478,7 +507,7 @@ describe("who can see and change trust", () => {
     const [it] = await list();
     await confirm(it!);
     const subject = trustSubject({
-      ...{ agent: "test-agent", server: "mail", tool: "send_email" },
+      ...{ agent: "test-agent", server: "mail", tool: "send_email", tool_hash },
       params: { to: "bob@example.com", subject: "x", body: "y" },
     })!;
     expect((await rules()).trusted).toEqual([

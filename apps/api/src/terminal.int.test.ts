@@ -138,8 +138,9 @@ describe("consent:approve in a terminal", () => {
 describe("consent:trust in a terminal", () => {
   it("confirms and resets on the typed word only", async () => {
     await t.rules({ policies: [], limits: [] });
+    const { tool_hash } = await t.define();
     const send = (subject: string) =>
-      t.proposeRaw({ params: { to: "bob@example.com", subject } });
+      t.proposeRaw({ tool_hash, params: { to: "bob@example.com", subject } });
     let id = "";
     for (let i = 0; i < TRUST_APPROVALS; i += 1) {
       const reply = await t.approve((await send(`Report ${i}`)).id);

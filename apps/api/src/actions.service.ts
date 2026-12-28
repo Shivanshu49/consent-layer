@@ -876,6 +876,7 @@ export class ActionsService {
     reason: WithdrawReason = "lost_reply",
   ): Promise<Omit<ActionView, "summary">> {
     const row = await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (!HELD.includes(row.status))
         throw new ConflictError(
@@ -1095,6 +1096,7 @@ export class ActionsService {
 
   private async failLapsed(id: string): Promise<void> {
     await this.db.transaction(async (tx) => {
+      await this.killSwitch(tx, "share"); // Like fire(): see lockTrust().
       const row = await this.lock(tx, id);
       if (row.status !== "executing" || !this.isPast(row.leaseExpiresAt))
         return;

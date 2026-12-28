@@ -465,17 +465,13 @@ describe("Claude Code tool permissions", () => {
     }
   });
 
-  it("runs a call whose kind you trust after its window, and not after you reset that", async () => {
+  it("never runs a call because you trust its kind: the hook sees no definition", async () => {
     const { run, api, proposed, claim, rules, key, report } = setup();
     const secret = Buffer.from(readFileSync(key, "utf8"), "base64");
-    const mail = {
-      tool_name: "mcp__gmail__send_message",
-      tool_input: { to: "sam@example.com", subject: "Hi", body: "Hello" },
-    };
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const due = async (trusted: (kind: string) => string[]) => {
-      clock.mockReturnValue(now);
+    try {
+      // The API does not do that. If it did, the hook checks for itself.
       proposed.mockImplementationOnce((req) =>
         Promise.resolve({
           id: req.id,
@@ -490,30 +486,31 @@ describe("Claude Code tool permissions", () => {
           expires_at: null,
         }),
       );
-      const call = { ...mail, session_id: ulid() };
+      const call = {
+        tool_name: "mcp__gmail__send_message",
+        tool_input: { to: "sam@example.com", subject: "Hi", body: "Hello" },
+      };
       expect(await run(call)).toMatchObject(blocked);
-      const req = proposed.mock.lastCall![0];
+      const { id, agent, server, tool, params } = proposed.mock.lastCall![0];
+      const kind = { agent, server, tool, tool_hash: "d".repeat(64), params };
       api.effectivePolicies.mockResolvedValue({
         ...rules,
-        trusted: trusted(trustKey(secret, trustSubject(req)!)),
+        trusted: [trustKey(secret, trustSubject(kind)!)],
       });
-      const { id, server, tool, params } = req;
-      const ref = { id, idempotency_key: id };
       proposed.mockResolvedValueOnce({
         ...((await proposed.mock.results.at(-1)!.value) as ProposeResponse),
         status: "executing",
         duplicate: true,
       });
+      const ref = { id, idempotency_key: id };
       claim.mockResolvedValueOnce({
         kill_switch: false,
         actions: [{ ...ref, server, tool, params, via: "undo_window" }],
       });
       clock.mockReturnValue(now + 120_000);
-      return run({ ...call, tool_use_id: ulid() });
-    };
-    try {
-      expect(await due((kind) => [kind])).toEqual({});
-      expect(await due(() => [])).toMatchObject(blocked);
+      expect(await run({ ...call, tool_use_id: ulid() })).toMatchObject(
+        blocked,
+      );
       expect(report.mock.lastCall![1]).toMatchObject({ status: "failed" });
     } finally {
       clock.mockRestore();

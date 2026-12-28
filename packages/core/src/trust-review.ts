@@ -10,8 +10,8 @@ export interface TrustSubject {
   agent: string;
   server: string;
   tool: string;
-  /** toolHash() of the definition that you know, or null for a tool without one. */
-  tool_hash: string | null;
+  /** toolHash() of the definition that you know. */
+  tool_hash: string;
   /** Who or what gets it, such as "sam@example.com" or "channel C0123". */
   targets: string[];
   /** The parameters that are set, such as `branch: "main"`. Without a value: it can be any text. */
@@ -49,9 +49,7 @@ export function describeTrust(
   return [
     `Agent:      ${safe(it.agent, 200)}`,
     `Tool:       ${safe(it.tool, 200)} of the server "${safe(it.server, 200)}"`,
-    ...(it.tool_hash
-      ? [`Definition: ${safe(it.tool_hash.slice(0, 16), 16)}`]
-      : ["Definition: not checked (Consent Layer did not see one)"]),
+    `Definition: ${safe(it.tool_hash.slice(0, 16), 16)}`,
     `Goes to:    ${list(it.targets)}`,
     `Parameters: ${list(it.parameters)}`,
     `Approved:   ${it.approvals} times, and never denied since then`,
