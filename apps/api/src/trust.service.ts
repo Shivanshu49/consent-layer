@@ -2,7 +2,7 @@ import {
   TRUST_APPROVALS,
   TRUST_WINDOW_DAYS,
   type TrustView,
-  showsTargets,
+  isShown,
   trustHash,
   trustKey,
   trustSubject,
@@ -61,7 +61,7 @@ export class TrustService {
     preview: Record<string, unknown>,
   ): string | undefined {
     const subject = trustSubject(call);
-    return subject && showsTargets(subject, preview)
+    return subject && isShown(subject, preview)
       ? trustKey(this.secret, subject)
       : undefined;
   }

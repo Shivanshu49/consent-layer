@@ -4,35 +4,66 @@
  */
 import { createHash, createHmac } from "node:crypto";
 import { derivedKey } from "./secrets.js";
-import { openTargets, recipientsOf, valuesNamed } from "./summary.js";
+import {
+  RECIPIENTS,
+  isRecord,
+  openTargets,
+  recipientsOf,
+  valuesNamed,
+} from "./summary.js";
 import { type TrustSubject, trustMessage } from "./trust-review.js";
 
 const CHANNEL = /^(channel|conversation|chat)(id)?$/;
+const REPOSITORY = /^repo(sitory)?(name)?$/;
+const OWNER = /^(repo)?owner$/;
 /** Other names for who or what gets it. We do not read them, so such a call always asks. */
 const OTHER =
   /^(user|member|contact|person|people|customer|assignee|reviewer|phone|email|mail|address|destination|target|receiver|group|team|webhook|endpoint|host|domain|account|gist|project|board|workspace)(s|es|id|ids|name|names|number|numbers|address|addresses|url)?$/;
+/** Text for people. It can say anything. The value of every other parameter is part of the kind. */
+const TEXT =
+  /^(subject|body|text|message|content|title|description|html|(html|text)body|body(html|text)|comment|notes?|caption|markdown)$/;
+/** One address. A name beside it, or anything that we would skip, gives the call no kind. */
+const MAILBOX = /^[\w.!#$%&'*+/=?^`{|}~-]{1,64}@[a-z0-9.-]{1,253}$/i;
 const MAX_TARGETS = 20;
 const MAX_DEPTH = 8;
 const MAX_PARAMETERS = 100;
-/** What a display shows as it is. A name that it cannot show gets no trust. */
+/** What a display shows as it is. A name or a value that it cannot show gets no trust. */
 const PLAIN = /^[\x21-\x7e]{1,200}$/;
-/** The same for the agent, the server and the tool. "Claude Code" has a space. */
+/** The same for the agent, the server and the tool ("Claude Code" has a space), and for a value. */
 const NAME = /^[\x20-\x7e]{1,200}$/;
 const PARAMETER = /^[\w-]{1,64}$/;
 
+/** Nobody, in a parameter for a target. */
+const isNobody = (value: unknown): boolean =>
+  value === undefined ||
+  value === null ||
+  value === "" ||
+  (Array.isArray(value) && value.length === 0);
+
+const isAddresses = (value: unknown): boolean =>
+  (Array.isArray(value) ? value : [value]).every(
+    (it) =>
+      typeof it === "string" &&
+      it.split(/[,;]/).every((one) => MAILBOX.test(one.trim())),
+  );
+
 /** Who or what gets it: undefined if there is nobody, or if we cannot tell who all are. */
 function targetsOf(params: Record<string, unknown>): string[] | undefined {
-  const { addresses, unread, more } = recipientsOf(params);
-  if (unread > 0 || more || valuesNamed(params, OTHER).length > 0)
+  const named = (names: RegExp) =>
+    valuesNamed(params, names).filter((value) => !isNobody(value));
+  if (named(OTHER).length > 0 || !named(RECIPIENTS).every(isAddresses))
     return undefined;
-  const one = (values: unknown[]) => (values.length === 1 ? values[0] : NaN);
+  const { addresses, unread, more } = recipientsOf(params);
+  if (unread > 0 || more) return undefined;
   const targets: [string, unknown][] = addresses.map((it) => ["", it]);
-  const channels = valuesNamed(params, CHANNEL);
-  if (channels.length > 0) targets.push(["channel ", one(channels)]);
-  const repo = valuesNamed(params, /^repo(sitory)?(name)?$/);
-  const owner = valuesNamed(params, /^(repo)?owner$/);
-  if (repo.length > 0) targets.push(["repository ", one(repo)]);
-  if (owner.length > 0) targets.push(["owner ", one(owner)]);
+  for (const [word, names] of [
+    ["channel ", CHANNEL],
+    ["repository ", REPOSITORY],
+    ["owner ", OWNER],
+  ] as const) {
+    const [value, ...more] = named(names);
+    if (value !== undefined) targets.push([word, more.length ? NaN : value]);
+  }
   if (targets.length === 0 || targets.length > MAX_TARGETS) return undefined;
   const shown = targets.map(([word, value]) =>
     typeof value === "string" && PLAIN.test(value) ? word + value : undefined,
@@ -40,26 +71,40 @@ function targetsOf(params: Record<string, unknown>): string[] | undefined {
   return shown.every((it) => it !== undefined) ? shown.sort() : undefined;
 }
 
-/** The names of all parameters that are set, with the value of each switch. */
+/**
+ * Each parameter that is set, with its value. Without the value: a target, because targetsOf() has
+ * it, and text for people.
+ */
 function parametersOf(params: Record<string, unknown>): string[] | undefined {
-  const found = new Set<string>();
-  const walk = (value: unknown, path: string, depth: number): boolean => {
-    if (value === undefined || value === null || value === "") return true;
-    if (depth > MAX_DEPTH || found.size > MAX_PARAMETERS) return false;
-    if (Array.isArray(value))
-      return value.every((it) => walk(it, `${path}[]`, depth + 1));
-    if (typeof value === "object")
-      return Object.entries(value).every(
-        ([name, it]) =>
-          PARAMETER.test(name) &&
-          walk(it, path ? `${path}.${name}` : name, depth + 1),
+  const found: string[] = [];
+  const add = (it: string) => found.push(it) <= MAX_PARAMETERS;
+  /** `names`: each name on the way, without the places in a list. */
+  const walk = (value: unknown, path: string, names: string[]): boolean => {
+    if (value === undefined) return true;
+    if (names.length > MAX_DEPTH) return false;
+    if (Array.isArray(value) && value.length > 0)
+      return (
+        value.length <= MAX_PARAMETERS &&
+        // A list counts as a name: valuesNamed() does not look into one.
+        value.every((it, i) => walk(it, `${path}[${i}]`, [...names, ""]))
       );
-    found.add(typeof value === "boolean" ? `${path}: ${String(value)}` : path);
-    return true;
+    if (isRecord(value) && Object.keys(value).length > 0)
+      return Object.entries(value).every(([name, it]) => {
+        if (!PARAMETER.test(name)) return false;
+        const plain = name.toLowerCase().replace(/[_-]/g, "");
+        const at = path ? `${path}.${name}` : name;
+        // Exactly where valuesNamed() reads one.
+        return names.length < 2 &&
+          [RECIPIENTS, CHANNEL, REPOSITORY, OWNER].some((it) => it.test(plain))
+          ? isNobody(it) || add(at)
+          : walk(it, at, [...names, plain]);
+      });
+    if (typeof value !== "boolean" && names.every((it) => !it || TEXT.test(it)))
+      return add(path);
+    const shown = JSON.stringify(value);
+    return NAME.test(shown) && add(`${path}: ${shown}`);
   };
-  return walk(params, "", 0) && found.size <= MAX_PARAMETERS
-    ? [...found].sort()
-    : undefined;
+  return walk(params, "", []) ? found.sort() : undefined;
 }
 
 /** The kind of this call, or undefined if it always asks. */
@@ -79,12 +124,13 @@ export function trustSubject(call: {
   return parameters && { agent, server, tool, tool_hash, targets, parameters };
 }
 
-/** Whether the redacted preview shows every target, so that you see who gets it. */
-export const showsTargets = (
+/** Whether the redacted preview shows every target and every value, so that you see them all. */
+export const isShown = (
   subject: TrustSubject,
   preview: Record<string, unknown>,
 ): boolean =>
-  JSON.stringify(targetsOf(preview)) === JSON.stringify(subject.targets);
+  JSON.stringify([targetsOf(preview), parametersOf(preview)]) ===
+  JSON.stringify([subject.targets, subject.parameters]);
 
 /** Names a kind for the API and the gateway. It has a key: an address in it could be guessed. */
 export const trustKey = (secret: Buffer, subject: TrustSubject): string =>

@@ -272,9 +272,11 @@ After you confirm, such a call is delayed, not allowed. It waits for its undo wi
 
 A kind of call is narrow on purpose. These parts must all be the same:
 
-- The agent, the server, the tool, and the tool's [definition](#tool-definitions).
+- The agent, the server, the tool, and the tool's [definition](#tool-definitions). The Claude Code hook sees only names, so it cannot compare the definition, and another server with the same name counts as the same. The review then says that the definition is not checked.
 - Everybody who gets it: each address, or the channel, or the repository.
-- The parameters that are set, and the value of each parameter that is true or false. An email with a `bcc` or an attachment is another kind.
+- Every parameter and its value. Another branch, file or operation is another kind, and so is an email with a `bcc` or an attachment.
+
+Only the parameters that hold text for people can be different: subject, body, text, message, content, title, description, comment, note, caption, and their HTML versions.
 
 **The text can be different each time.** If you trust emails from your agent to Sam, you are not asked what the next email to Sam says. Confirm only if you accept that.
 
@@ -283,8 +285,8 @@ You are still asked in all of these cases:
 - The risk is 3.
 - The agent read content that can be behind the call.
 - Another rule asks, or a rule could not read a value.
-- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, and a parameter such as `phone` or `webhook` that it does not know.
-- The preview does not show who gets it, because the manifest does not list that parameter.
+- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, and an address with a name beside it, and a parameter such as `phone` or `webhook`.
+- The preview does not show who gets it, or one of the values, because the manifest does not list that parameter. A value that is long or has special characters counts as not shown.
 - Your gateway is not confirmed, or is older than the API.
 
 Deny policies, limits, protected paths and the kill switch come first, as always.
