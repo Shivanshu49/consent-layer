@@ -6,15 +6,26 @@ import json
 import os
 import sys
 import threading
+from collections import deque
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import AnyUrl, BaseModel, Field, PrivateAttr, SecretStr
+from pydantic import (
+    AnyUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    TypeAdapter,
+)
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 import consent_layer
 from consent_layer import Consent, ConsentError, Decision, NotAllowed, installed_command
@@ -260,6 +271,7 @@ def test_the_user_sees_every_value_that_the_function_gets(fake: Fake) -> None:
         "color": Color.RED,
         "set": {"b", "a"},
         "text": [date(2026, 1, 2), Decimal("1.10"), Path("/tmp"), AnyUrl("https://x.example/a")],
+        "queue": deque([ip_address("192.0.2.1")]),
     }
     consent.guard("bank.pay", shown)
     assert fake.events[0]["params"] == {
@@ -270,6 +282,7 @@ def test_the_user_sees_every_value_that_the_function_gets(fake: Fake) -> None:
         "color": "red",
         "set": ["a", "b"],
         "text": ["2026-01-02", "1.10", "/tmp", "https://x.example/a"],
+        "queue": ["192.0.2.1"],
     }
 
 
@@ -382,6 +395,52 @@ def test_a_cancelled_call_stops_waiting_for_the_user(fake: Fake) -> None:
         asyncio.run(cancel(Watched("a", command=fake.command), Watched.came))
         assert [it["event"] for it in fake.events] == asked
     assert fake.events[-1]["ok"] is False
+
+
+def test_a_call_cancelled_between_two_questions_does_not_ask_again(fake: Fake) -> None:
+    async def never() -> None:
+        raise AssertionError("This must not run.")
+
+    async def cancel() -> None:
+        task = asyncio.create_task(fake.consent().run_async("crm.update", {}, never, wait=60))
+        while not fake.events:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    fake.answer(WAIT)
+    asyncio.run(cancel())
+    assert [it["event"] for it in fake.events] == ["call"]
+
+
+# Re-review of M8: the extra field ran without a question.
+def test_an_attribute_that_is_no_field_is_refused(fake: Fake) -> None:
+    @pydantic_dataclass(config=ConfigDict(extra="allow"))
+    class Mail:
+        to: str
+
+    class More(Mail):
+        pass
+
+    class Tagged(str):
+        tag: str
+
+    class Slotted(dict[str, str]):
+        __slots__ = ("bcc",)
+
+    mail = TypeAdapter(Mail).validate_python({"to": "ada@x.example"})
+    fake.consent().guard("mail.send", {"mail": mail})
+    assert fake.events[-1]["params"] == {"mail": {"to": "ada@x.example"}}
+    asked = len(fake.events)
+    extra = TypeAdapter(Mail).validate_python({"to": "ada@x.example", "bcc": "eve@x.example"})
+    more, tagged, slotted = More(to="ada@x.example"), Tagged("a"), Slotted()
+    more.bcc = tagged.tag = slotted.bcc = "eve@x.example"  # type: ignore[attr-defined]
+    for value in (extra, more, tagged, slotted):
+        with pytest.raises(ConsentError, match="cannot see these parameters"):
+            fake.consent().guard("mail.send", {"mail": value})
+    assert len(fake.events) == asked
 
 
 def test_a_generator_is_refused_at_once(fake: Fake) -> None:
