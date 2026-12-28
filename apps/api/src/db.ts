@@ -85,6 +85,8 @@ export const actions = pgTable(
     leaseExpiresAt: instant(),
     approvedAt: instant(),
     finishedAt: instant(),
+    /** The action that this one reverses. */
+    reverts: text(),
   },
   (t) => [
     index("actions_status_idx").on(t.status),
@@ -357,6 +359,27 @@ export const authPassword = pgTable(
 );
 
 /** How many proposals each gateway made in this minute, for all processes of the API. */
+/** How to reverse an action that is done: the call that the gateway made from its manifest. */
+export const undoCalls = pgTable(
+  "undo_calls",
+  {
+    /** The action to reverse. */
+    actionId: text().primaryKey(),
+    tool: text().notNull(),
+    /** AES-256-GCM like held params. */
+    paramsCiphertext: bytea().notNull(),
+    paramsNonce: bytea().notNull(),
+    keyVersion: smallint().notNull(),
+    createdAt: instant().notNull(),
+    /** When you asked for the revert, until a gateway proposed it. */
+    askedAt: instant(),
+    /** When the gateway got it: each request goes out once. */
+    takenAt: instant(),
+    /** The newest action that reverses it. */
+    revertId: text(),
+  },
+  (t) => [index("undo_calls_created_at_idx").on(t.createdAt)],
+);
 export const rateCounters = pgTable(
   "rate_counters",
   {
@@ -498,6 +521,7 @@ export const schema = {
 };
 export type Db = NodePgDatabase<typeof schema>;
 export type ActionRow = typeof actions.$inferSelect;
+export type UndoRow = typeof undoCalls.$inferSelect;
 
 const MIGRATIONS = fileURLToPath(new URL("../drizzle", import.meta.url));
 
@@ -528,7 +552,7 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, update, delete on push_subscriptions, rate_counters to ${r}`,
+    sql`grant select, insert, update, delete on push_subscriptions, rate_counters, undo_calls to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

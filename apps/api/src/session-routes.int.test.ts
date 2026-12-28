@@ -2,6 +2,7 @@ import "reflect-metadata";
 import {
   type EffectivePolicies,
   type Limit,
+  type Manifest,
   type Policy,
   RevisionViewSchema,
   type TokenScope,
@@ -18,6 +19,7 @@ import {
   DELAY_SENDS,
   GATEWAY,
   OTHER_GATEWAY,
+  OWN,
   SEND,
   type TestApi,
   WEB_ORIGIN,
@@ -94,6 +96,13 @@ const limit = (id: string, action: string, max: number): Limit => ({
   max,
   per: "day",
 });
+const TRASH: Manifest = {
+  ...SEND,
+  manifest_version: "0.2",
+  action: "mail.trash",
+  reversible: true,
+  undo: { tool: "untrash", params: {} },
+};
 const DOCS_WRITE = { ...SEND, action: "docs.write", params_preview: [] };
 
 interface World {
@@ -102,6 +111,8 @@ interface World {
   phone: Awaited<ReturnType<typeof pairPhone>>;
   pendingAction: string;
   stagedAction: string;
+  /** It ran, and its manifest names the call that reverses it. */
+  doneAction: string;
   pendingRevision: { id: string; content_hash: string };
   pendingTools: string;
   unconfirmedGateway: string;
@@ -122,7 +133,17 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
       delay("undo-docs", "docs.write"),
     ],
     limits: [limit("sends-per-day", "gmail.send", 100)],
+    manifests: [...(OWN.manifests ?? []), TRASH],
   });
+  const ran = await api.proposeRaw({ manifest: TRASH, tool: "trash" });
+  expect((await api.approve(ran.id)).status).toBe(200);
+  await api.claim();
+  const reported = await api.call("POST", `/actions/${ran.id}/result`, {
+    gateway_id: GATEWAY,
+    status: "done",
+    undo: { tool: "untrash", params: {} },
+  });
+  expect(reported.status).toBe(200);
   const pending = RevisionViewSchema.parse(
     (
       await api.call("POST", "/policies/revisions", {
@@ -181,6 +202,7 @@ async function world(killSwitch: boolean, api: TestApi = t): Promise<World> {
     phone,
     pendingAction: asked.id,
     stagedAction: staged.id,
+    doneAction: ran.id,
     pendingRevision: pending,
     pendingTools,
     unconfirmedGateway,
@@ -285,6 +307,12 @@ const CASES: Case[] = [
   {
     route: "POST /actions/:id/cancel",
     call: (w) => ["POST", `/actions/${w.pendingAction}/cancel`],
+    session: "allowed",
+  },
+  {
+    // It only notes a wish: the reverse call then asks like any other (revert.int.test.ts).
+    route: "POST /actions/:id/revert",
+    call: (w) => ["POST", `/actions/${w.doneAction}/revert`],
     session: "allowed",
   },
   {

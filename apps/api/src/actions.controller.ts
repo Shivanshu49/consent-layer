@@ -172,6 +172,18 @@ export class ActionsController {
     return this.actions.cancel(parse(Ulid, id), req.consentVia);
   }
 
+  /**
+   * Asks for the reverse of an action that is done. It runs nothing and loosens nothing: the
+   * gateway proposes the call, and that action waits for your approval.
+   */
+  @Post("actions/:id/revert")
+  @HttpCode(200)
+  @Scopes("approver")
+  @Effect("none")
+  revert(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.revert(parse(Ulid, id), req.consentVia);
+  }
+
   @Post("actions/:id/approve")
   @HttpCode(200)
   @Scopes("approver")
