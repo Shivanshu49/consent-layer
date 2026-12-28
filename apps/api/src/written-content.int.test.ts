@@ -153,6 +153,18 @@ describe("GET /actions pages with after", () => {
       )
     ).body as { id: string }[];
     expect(next.map((a) => a.id)).toEqual([ids[0]]);
+    // The order in which they arrived. An id can hold any time: a wrong clock, or an offline run.
+    const late = (await write("late.txt", "x", ulid(start - 86_400_000))).id;
+    const early = (await write("early.txt", "x", ulid(start + 86_400_000))).id;
+    const last = (await write("last.txt", "x", ulid(start))).id;
+    const list = async (query: string) =>
+      (
+        (await t.user("GET", `/actions?status=pending_approval${query}`))
+          .body as { id: string }[]
+      ).map((a) => a.id);
+    expect(await list("&limit=3")).toEqual([last, early, late]);
+    expect(await list(`&limit=2&after=${early}`)).toEqual([late, ids[2]]);
+    expect((await t.user("GET", `/actions?after=${ulid()}`)).status).toBe(404);
     expect(
       (await t.user("GET", `/actions?after=${ulid().toLowerCase()}`)).status,
     ).toBe(400);

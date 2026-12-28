@@ -274,26 +274,20 @@ export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 
 /**
  * A fresh read of the newest page, merged with the older pages already loaded: the new page
- * first, then every loaded row older than its oldest. Ids are ULIDs, so they sort by time.
- * A full page that does not reach the newest loaded row may have skipped actions between the
- * two, so then only the new page is kept (`reloaded`): "Show older" reads on from it.
+ * first, then every loaded row after its last one. The API lists actions in the order in which it
+ * stored them, so a new one is always at the top. A full page without a loaded row at its end may
+ * have skipped actions between the two, so then only the new page is kept (`reloaded`): "Show
+ * older" reads on from it.
  */
 export function mergeFirstPage<T extends { id: string }>(
   first: T[],
   loaded: T[],
   pageSize: number,
 ): { rows: T[]; reloaded: boolean } {
-  const oldest = first.at(-1)?.id;
-  if (oldest === undefined) return { rows: [], reloaded: false };
-  const newestLoaded = loaded[0]?.id;
-  if (
-    first.length >= pageSize &&
-    newestLoaded !== undefined &&
-    oldest > newestLoaded
-  )
-    return { rows: first, reloaded: true };
-  return {
-    rows: [...first, ...loaded.filter((r) => r.id < oldest)],
-    reloaded: false,
-  };
+  // Not full: these are all.
+  if (first.length < pageSize) return { rows: first, reloaded: false };
+  const last = loaded.findIndex((r) => r.id === first.at(-1)!.id);
+  return last < 0
+    ? { rows: first, reloaded: loaded.length > 0 }
+    : { rows: [...first, ...loaded.slice(last + 1)], reloaded: false };
 }

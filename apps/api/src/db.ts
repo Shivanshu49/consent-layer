@@ -40,6 +40,11 @@ export const actions = pgTable(
   {
     /** ULID from the gateway; also the idempotency key handed to the executor. */
     id: text().primaryKey(),
+    /**
+     * The order in which the API stored them. The time in `id` is the gateway's: its clock can be
+     * wrong, and what ran offline comes later.
+     */
+    seq: bigint({ mode: "number" }).generatedByDefaultAsIdentity().notNull(),
     agent: text().notNull(),
     server: text().notNull(),
     tool: text().notNull(),
@@ -84,7 +89,8 @@ export const actions = pgTable(
   (t) => [
     index("actions_status_idx").on(t.status),
     index("actions_created_at_idx").on(t.createdAt),
-    index("actions_agent_idx").on(t.agent, t.id),
+    uniqueIndex("actions_seq_idx").on(t.seq),
+    index("actions_agent_idx").on(t.agent, t.seq),
     index("actions_held_dedupe_idx")
       .on(t.dedupeKey)
       .where(sql`${t.status} in ('staged', 'pending_approval')`),
@@ -331,6 +337,17 @@ export const authPasskey = pgTable(
   ],
 );
 
+/** How many proposals each gateway made in this minute, for all processes of the API. */
+export const rateCounters = pgTable(
+  "rate_counters",
+  {
+    key: text().notNull(),
+    minute: bigint({ mode: "number" }).notNull(),
+    count: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.key, t.minute] })],
+);
+
 /** Better Auth's rate-limit counters, in the database so a restart does not reset them. */
 export const authRateLimit = pgTable("auth_rate_limit", {
   id: text().primaryKey(),
@@ -492,7 +509,7 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert on tool_pins, tool_servers to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, update, delete on push_subscriptions to ${r}`,
+    sql`grant select, insert, update, delete on push_subscriptions, rate_counters to ${r}`,
   );
   await db.execute(
     sql`revoke update, delete, truncate on audit_events, audit_checkpoints from ${r}`,

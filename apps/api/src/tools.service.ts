@@ -50,6 +50,8 @@ export class ToolsService {
     private readonly now: () => number = Date.now,
     /** A gateway uploads at its start, on a change, and twice a minute while a tool waits. */
     private readonly limiter = new ProposalRateLimiter(
+      db,
+      "tools",
       {
         confirmedPerMin: 600,
         unconfirmedPerMin: 60,
@@ -91,7 +93,7 @@ export class ToolsService {
 
   async upload(req: ToolUpload): Promise<ToolUploadResponse> {
     const confirmed = await this.policies.isConfirmedGateway(req.gateway_id);
-    if (!this.limiter.take(req.gateway_id, confirmed))
+    if (!(await this.limiter.take(req.gateway_id, confirmed)))
       throw new TooManyRequestsError(
         "Too many tool lists from this gateway; try again in a minute",
       );

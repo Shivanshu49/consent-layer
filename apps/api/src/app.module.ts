@@ -8,7 +8,7 @@ import {
 import { APP_FILTER, APP_GUARD, NestFactory, Reflector } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { toNodeHandler } from "better-auth/node";
-import { lte } from "drizzle-orm";
+import { lt, lte } from "drizzle-orm";
 import { ActionsController } from "./actions.controller.js";
 import { AuditController } from "./audit.controller.js";
 import { AuthController, WEB_ORIGIN } from "./auth.controller.js";
@@ -29,6 +29,7 @@ import {
   approverTokensSeen,
   authSession,
   authVerification,
+  rateCounters,
   openDb,
   openRuntimeDb,
 } from "./db.js";
@@ -158,7 +159,7 @@ export async function createApi(
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
   const tools = new ToolsService(db, audit, policies, now);
-  const limiter = new ProposalRateLimiter(env.rates, now);
+  const limiter = new ProposalRateLimiter(db, "proposals", env.rates, now);
   const push = new Push(
     db,
     audit,
@@ -210,6 +211,15 @@ export async function createApi(
       db
         .delete(approverTokensSeen)
         .where(lte(approverTokensSeen.expiresAt, new Date()))
+        .catch(warn),
+      db
+        .delete(rateCounters)
+        .where(
+          lt(
+            rateCounters.minute,
+            Math.floor((now?.() ?? Date.now()) / 60_000) - 1,
+          ),
+        )
         .catch(warn),
       // New passkeys the terminal did not activate within ten minutes.
       enrollments.sweep().catch(warn),

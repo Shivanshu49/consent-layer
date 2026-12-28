@@ -309,6 +309,13 @@ describe("mergeFirstPage", () => {
     ).toEqual([a("B", "cancelled"), a("A")]);
   });
 
+  it("goes by the API's order, not by the time in an id", () => {
+    // Z ran offline, long ago: it is new here, and its id sorts first.
+    expect(
+      ids(mergeFirstPage([a("0"), a("D")], [a("D"), a("C"), a("B")], 2)),
+    ).toEqual({ ids: ["0", "D", "C", "B"], reloaded: false });
+  });
+
   it("is empty when the first page is", () => {
     expect(mergeFirstPage([], [a("A")], 50)).toEqual({
       rows: [],

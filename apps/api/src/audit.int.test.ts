@@ -55,6 +55,7 @@ const verify = async (t: TestApi) =>
     events: number;
     first_broken: { seq: number; problem: string } | null;
     problems: string[];
+    anchor_problems: { id: string; problem: string }[];
     warnings: string[];
   };
 const entries = (n: number, tag = "e") =>
@@ -626,7 +627,7 @@ describe("the anchor file: checkpoints outside the database", () => {
     const garbled = await verify(t);
     expect(garbled.valid).toBe(false);
     expect(garbled.problems).toEqual([
-      "1 unreadable line(s) in the anchor file",
+      "line 2 of the anchor file cannot be read",
     ]);
   });
 
@@ -640,6 +641,116 @@ describe("the anchor file: checkpoints outside the database", () => {
     expect((await verify(t)).problems).toContain(
       "anchor file entry at seq 3 has an invalid signature (not written with the audit key)",
     );
+  });
+});
+
+describe("acknowledging a problem of the anchor file", () => {
+  type Found = { id: string; problem: string }[];
+  const post = (t: TestApi, found: Found) =>
+    t.user("POST", "/audit/acknowledge", { ids: found.map((it) => it.id) });
+
+  it("is for one line, and the log keeps it", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    // A crash in the middle of a line.
+    await appendFile(t.env.auditAnchorFile, '{"seq": 1');
+    const found = (await verify(t)).anchor_problems;
+    expect(found.map((it) => it.problem)).toEqual([
+      "line 2 of the anchor file cannot be read",
+    ]);
+    expect((await post(t, [])).status).toBe(400);
+    expect(
+      (await post(t, [...found, { id: "0".repeat(64), problem: "x" }])).status,
+    ).toBe(409);
+    expect((await post(t, found)).body).toMatchObject({
+      valid: true,
+      problems: [],
+      anchor_problems: [],
+      warnings: [expect.stringMatching(/^you acknowledged on .*: line 2 of/)],
+    });
+    expect((await events(t)).at(-1)).toMatchObject({
+      event_type: "audit.acknowledged",
+      actor: "user",
+      payload: { via: "token" },
+    });
+    // The next checkpoints are readable, and another bad line fails the check again.
+    await t.audit.appendNow(entries(100));
+    expect((await verify(t)).valid).toBe(true);
+    await appendFile(t.env.auditAnchorFile, '{"seq": 2\n');
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  it("does not cover the next time the file is gone", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    for (let i = 0; i < 2; i++) {
+      await rm(t.env.auditAnchorFile);
+      const { valid, anchor_problems: found } = await verify(t);
+      expect(valid).toBe(false);
+      expect((await post(t, found)).body).toMatchObject({ valid: true });
+      await t.audit.appendNow(entries(3));
+      expect((await verify(t)).valid).toBe(true);
+    }
+  });
+
+  it("lets the log go on after a restored backup", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 90");
+      await db.query("delete from audit_checkpoints where seq > 90");
+    });
+    const found = (await verify(t)).anchor_problems;
+    expect(found[0]?.problem).toMatch(/^truncated: .* ends at seq 90$/);
+    expect((await post(t, found)).body).toMatchObject({ valid: true });
+    // Also when the chain is longer again than the line that it does not have.
+    await t.audit.appendNow(entries(150));
+    expect(await verify(t)).toMatchObject({ valid: true, problems: [] });
+  });
+
+  it("is not for the chain, for a gateway or for whoever can write to the database", async () => {
+    const t = await fresh();
+    await t.audit.appendNow(entries(100));
+    await asAttacker(t, async (db) => {
+      await db.query("update audit_events set payload = '{}' where seq = 2");
+    });
+    await writeFile(t.env.auditAnchorFile, "garbled\n");
+    const { first_broken, anchor_problems: found } = await verify(t);
+    expect(first_broken?.seq).toBe(2);
+    const ids = found.map((it) => it.id);
+    expect(ids).toHaveLength(1);
+    expect((await t.call("POST", "/audit/acknowledge", { ids })).status).toBe(
+      403,
+    );
+    // Written by hand, without the audit key.
+    await t.audit.appendNow([
+      {
+        event_type: "audit.acknowledged",
+        actor: "user",
+        payload: { ids, mac: "0".repeat(64) },
+      },
+    ]);
+    expect((await verify(t)).anchor_problems).toEqual(found);
+    expect((await post(t, found)).body).toMatchObject({ valid: false });
+  });
+});
+
+describe("GET /audit/head", () => {
+  it("shows what a phone that remembers an event needs to know", async () => {
+    const t = await fresh();
+    const head = async (seen?: number) =>
+      (await t.user("GET", `/audit/head${seen ? `?seen=${seen}` : ""}`))
+        .body as { head: { seq: number; hash: string }; seen: string | null };
+    expect(await head()).toEqual({ head: null, seen: null });
+    await t.audit.appendNow(entries(5));
+    const { head: old } = await head();
+    expect(old.seq).toBe(5);
+    await t.audit.appendNow(entries(2));
+    expect(await head(5)).toMatchObject({ head: { seq: 7 }, seen: old.hash });
+    await asAttacker(t, async (db) => {
+      await db.query("delete from audit_events where seq > 3");
+    });
+    expect(await head(5)).toMatchObject({ head: { seq: 3 }, seen: null });
   });
 });
 

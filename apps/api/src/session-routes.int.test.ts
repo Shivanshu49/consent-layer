@@ -384,6 +384,11 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /audit/head",
+    call: () => ["GET", "/audit/head?seen=1"],
+    session: "allowed",
+  },
+  {
     route: "GET /push/key",
     call: () => ["GET", "/push/key"],
     session: "allowed",
