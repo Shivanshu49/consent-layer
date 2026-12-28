@@ -136,9 +136,15 @@ function lowers(tool: string, risk: Risk | undefined): string[] {
   const dot = tool.indexOf(".");
   const usual =
     OURS.get(tool) ?? riskByName(tool.slice(0, dot), tool.slice(dot + 1));
-  return risk !== undefined && risk < usual
+  if (risk === undefined) return [];
+  if (risk < usual)
+    return [
+      `      LOWERS THE RISK: without this, Consent Layer gives the tool risk ${usual}`,
+    ];
+  // manifestForCall(): an address can carry data out. A manifest of yours turns that rule off.
+  return risk < 2 && !OURS.has(tool)
     ? [
-        `      LOWERS THE RISK: without this, Consent Layer gives the tool risk ${usual}`,
+        "      LOWERS THE RISK of a call that names a web address: without this, such a call is risk 2",
       ]
     : [];
 }
