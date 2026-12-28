@@ -3,7 +3,6 @@
  * or a program with one of the SDKs (sdk.ts). Each check is a process of its own.
  */
 import {
-  CONFIRMED_TRUST,
   CONTENT_KEY,
   DEFAULT_UNDO_WINDOW_SEC,
   EffectivePoliciesSchema,
@@ -21,7 +20,6 @@ import {
   matchesAction,
   redactParams,
   settleManifest,
-  trustKeys,
   type OfflineAction,
   type OwnManifests,
   type ProposeRequest,
@@ -386,7 +384,7 @@ async function claimHeld(
   req: ProposeRequest,
   res: ProposeResponse,
 ): Promise<true | Verdict> {
-  const { api, state, config, secret } = guard;
+  const { api, state, config } = guard;
   const { key } = call;
   const { id } = res;
   const delay = res.decision === "DELAY";
@@ -466,12 +464,8 @@ async function claimHeld(
     const fresh = await api.effectivePolicies();
     const settled = settle(latest, fresh);
     const checks = await checksFor(settled, latest.protected_paths);
-    const kinds = trustKeys(secret, latest, latest.my_domains);
     const check = await decide(settled, {
       checks,
-      ...(kinds.some((key) => fresh.trusted.includes(key))
-        ? { trusted: CONFIRMED_TRUST }
-        : {}),
       policies: [
         ...fresh.policies,
         ...current.policies.filter((p) => p.effect === "deny"),

@@ -29,7 +29,7 @@ const Trust = z.object({
   agent: z.string(),
   server: z.string(),
   tool: z.string(),
-  tool_hash: z.nullable(z.string()),
+  tool_hash: z.string(),
   targets: texts,
   parameters: texts,
   approvals: z.int(),

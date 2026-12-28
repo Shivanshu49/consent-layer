@@ -186,7 +186,7 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [ ] **Not now.** Standalone SQLite runtime for the installer. Preserve approval checks, policy revisions, audit integrity, execution leases and timers.
 - [x] The gateway and CLIs verify API replies (signed by the API) so a stand-in API on the port can't answer ALLOW. The approvals app does not check them.
 - [x] Manifest undo spec (how to reverse an action): [version 0.2](spec/action-manifest-v0.2.md).
-- [ ] The review of a revision says that a manifest lowers the risk that Consent Layer would give the tool (review of M5). The terminal and the phone show the new risk only.
+- [x] The review of a revision says when a manifest or an alias lowers the risk that Consent Layer would give the tool (review of M5), in the terminal and on the phone. Code: `packages/core/src/policy-review.ts`. Tests: `policy-set.test.ts`.
 - [x] Enrolment code at rest in Better Auth: our table keeps only its sha256, but Better Auth stored the passkey ceremony's context (the code, in plain text) in `auth_verification` until the ceremony ended or expired (about 5 minutes). Done in the P2.1a review (L4): the page trades the code, once, for a five-minute handle, and only the handle reaches Better Auth.
 - [ ] **Blocked: the owner must accept the FIDO Alliance's terms first.** FIDO MDS (the FIDO Alliance Metadata Service) for authenticator metadata: name authenticators from signed metadata instead of `consent:enroll`'s built-in table of 12 AAGUIDs (the community AAGUID list is unlicensed and is emptied on 2027-01-06), and consider requesting attestation so an AAGUID can be checked, not just reported.
 - [x] An interactive `consent:enroll` and `consent:approve` test through a pty and through piped stdin: the readline prompt, Ctrl-C while waiting, and that piped (non-TTY) input never activates a passkey or confirms anything. Today `confirmPasskey`, `run()` with a scripted terminal, `askLine` (EOF, SIGINT) and the decision logic are tested, and Ctrl-C/EOF exiting 130 was checked by hand in a pty. Done: `apps/api/src/terminal.int.test.ts`, in a real pty and with piped input.
@@ -289,7 +289,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M2. Default manifests and the approval summary line
 - [x] M3. Safety against bad tool servers: pinning, description scanning, `tools/list_changed`
 - [x] M4. The open lines of [section 8](#8-production-must-haves)
-- [ ] M5. The rest of the backlog, security items first
+- [x] M5. The rest of the backlog, security items first
 - [x] M6. The manifest undo spec, then Revert in the timeline
 - [x] M7. Trust v1 and trust v2
 - [ ] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen

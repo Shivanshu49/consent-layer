@@ -23,6 +23,9 @@ const OTHER =
 /** Text for people. It can say anything. The value of every other parameter is part of the kind. */
 const TEXT =
   /^(subject|body|text|message|content|title|description|html|(html|text)body|body(html|text)|comment|notes?|caption|markdown)$/;
+/** Text that a mail server can write into a header. After a line break there, a "Bcc:" can follow. */
+const LINE = /^(subject|title|caption)$/;
+const BREAK = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 /** One address. A name beside it, or anything that we would skip, gives the call no kind. */
 const MAILBOX = /^[\w.!#$%&'*+/=?^`{|}~-]{1,64}@[a-z0-9.-]{1,253}$/i;
 const MAX_TARGETS = 20;
@@ -52,8 +55,10 @@ const isAddresses = (value: unknown): boolean =>
 function targetsOf(params: Record<string, unknown>): string[] | undefined {
   const named = (names: RegExp) =>
     valuesNamed(params, names).filter((value) => !isNobody(value));
-  if (named(OTHER).length > 0 || !named(RECIPIENTS).every(isAddresses))
-    return undefined;
+  const recipients = named(RECIPIENTS);
+  // Two such parameters could change their people: a hidden copy would be hidden no more.
+  if (recipients.length > 1 || !recipients.every(isAddresses)) return undefined;
+  if (named(OTHER).length > 0) return undefined;
   const { addresses, unread, more } = recipientsOf(params);
   if (unread > 0 || more) return undefined;
   const targets: [string, unknown][] = addresses.map((it) => ["", it]);
@@ -104,7 +109,13 @@ function parametersOf(params: Record<string, unknown>): string[] | undefined {
           : walk(it, at, [...names, plain]);
       });
     if (typeof value !== "boolean" && names.every((it) => !it || TEXT.test(it)))
-      return add(path);
+      return (
+        !(
+          typeof value === "string" &&
+          names.some((it) => LINE.test(it)) &&
+          BREAK.test(value)
+        ) && add(path)
+      );
     const shown = JSON.stringify(value);
     return NAME.test(shown) && add(`${path}: ${shown}`);
   };
@@ -119,7 +130,9 @@ export function trustSubject(call: {
   tool_hash?: string | null | undefined;
   params: Record<string, unknown>;
 }): TrustSubject | undefined {
-  const { agent, server, tool, tool_hash = null, params } = call;
+  const { agent, server, tool, tool_hash, params } = call;
+  // Only the gateway sees definitions. Without one, another server can have the same name.
+  if (!tool_hash) return undefined;
   // Also to people that the call does not name.
   if (openTargets(server, tool, params)) return undefined;
   if (![agent, server, tool].every((it) => NAME.test(it))) return undefined;
@@ -151,8 +164,9 @@ export function anybodySubject(
   my_domains?: readonly string[],
 ): TrustSubject | undefined {
   const domains = subject.targets.map((target) => {
-    // "channel x@y" and the like have a space: a plain target never has one.
-    const domain = /^[^ @]+@([^ @]+)$/.exec(target)?.[1];
+    // "channel x@y" and the like have a space: a plain target never has one. Old mail servers send
+    // "a%b.example@example.com" on to b.example.
+    const domain = /^[^ @%!]+@([^ @]+)$/.exec(target)?.[1];
     return domain &&
       !PUBLIC_MAIL.test(domain) &&
       (!my_domains || isMine(target, my_domains))
@@ -189,7 +203,7 @@ export function trustKeys(
   return [subject, anybody].flatMap((it) => (it ? [trustKey(secret, it)] : []));
 }
 
-/** For the check of a gateway or the hook, before a call runs that the API let wait. */
+/** For the check of a gateway, before a call runs that the API let wait. */
 export const CONFIRMED_TRUST = {
   rule: "trust",
   reason: "you confirmed that such calls need no question",

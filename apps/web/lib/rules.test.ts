@@ -148,7 +148,7 @@ describe("the phone review", () => {
       agent: "claude",
       server: "gmail",
       tool: "send_message",
-      tool_hash: null,
+      tool_hash: "d".repeat(64),
       targets: ["sam@example.com"],
       parameters: ["body", "to"],
     };

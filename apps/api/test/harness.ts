@@ -22,6 +22,7 @@ import {
   requestBinding,
   approverPublicKey,
   signServiceToken,
+  toolHash,
 } from "@consent-layer/core";
 import pg from "pg";
 import { ulid } from "ulid";
@@ -359,6 +360,14 @@ export async function startTestApi({
       return proposeRaw(over);
     },
     proposeRaw,
+    /** The definition of send_email as a gateway uploads it: the first one is known at once. */
+    define: async (description = "Sends.", server = "mail") => {
+      const tool = { name: "send_email", description };
+      const { review } = (await ok("POST", "/tools/definitions", {
+        ...{ gateway_id: OTHER_GATEWAY, server, tools: [tool] },
+      })) as { review: string | null };
+      return { review, tool_hash: toolHash(tool) };
+    },
     get: async (id: string) =>
       (await ok("GET", `/actions/${id}`, undefined, "approver")) as ActionView,
     claim: async (gateway_id = GATEWAY, wait_ms = 0): Promise<ClaimResponse> =>

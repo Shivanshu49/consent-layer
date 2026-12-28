@@ -67,7 +67,7 @@ A tool takes one object. It gets the copy that you saw, so nothing can change th
 
 ## 3. Choose the names
 
-- **The agent's name** is what you see when you are asked. Consent Layer puts `sdk:` in front of it, so a program cannot use the [learned trust](./policies.md#learned-trust) of your other clients.
+- **The agent's name** is what you see when you are asked. Consent Layer puts `sdk:` in front of it, so a program cannot look like one of your other clients.
 - **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#bundled-manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
 - **The parameters** are what you see and approve. If something cannot be shown, such as an open file or `NaN`, the SDK refuses the call. Python also sends the default values.
 
@@ -87,7 +87,7 @@ The call after an approval must be the same: the same session, agent, folder, ac
 
 ## 5. Say when the user writes
 
-Make one `Consent` object for each conversation. After a tool returned something, all later calls of that object count as [untrusted](./provenance.md): what the tool returned can be behind them. Consent Layer asks about more of them, and a delay policy or learned trust does not count.
+Make one `Consent` object for each conversation. After a tool returned something, all later calls of that object count as [untrusted](./provenance.md): what the tool returned can be behind them. Consent Layer asks about more of them, and a delay policy does not count.
 
 When your user writes a new message, call `consent.user_turn()` (Python) or `consent.userTurn()` (TypeScript). Never call it for a text that a tool returned.
 
@@ -112,7 +112,7 @@ Run exactly what you asked for, once. Always call `finished()`: without it, the 
 
 ## Rules and limits
 
-The rules that you confirmed for your other clients count here too. A program without a configuration file has no rules of its own. If you want some, add `--config <file>` to the command. The file is the same as [the hook's](./claude-code.md#2-install-the-hook).
+The rules that you confirmed for your other clients count here too. [Learned trust](./policies.md#learned-trust) does not: Consent Layer sees no definition of your function. If you want fewer questions, write a [delay policy](./policies.md) for the action. A program without a configuration file has no rules of its own. If you want some, add `--config <file>` to the command. The file is the same as [the hook's](./claude-code.md#2-install-the-hook).
 
 The SDKs have one gateway id of their own. Until you confirm it with `consent-layer gateways <id> confirm`, it has separate counters and at most 20 calls in a minute.
 

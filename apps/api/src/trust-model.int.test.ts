@@ -34,9 +34,11 @@ beforeAll(async () => {
   t = await startTestApi({ env: { trustModelSocket: socket } });
 });
 afterAll(() => t.close());
+let tool_hash: string;
 const fresh = async () => {
   await t.reset();
   await t.rules({ policies: [], limits: [] });
+  ({ tool_hash } = await t.define());
 };
 beforeEach(fresh);
 
@@ -46,7 +48,7 @@ const COLLEAGUES = ["ann", "bob", "cy", "dee", "eli"].map(
 );
 const send = (to: string, over: Partial<ProposeRequest> = {}) =>
   t.proposeRaw({
-    ...{ my_domains: MINE, ...over },
+    ...{ my_domains: MINE, tool_hash, ...over },
     params: { to, subject: ulid(), body: "Hi", ...over.params },
   });
 const list = async () => (await t.user("GET", "/trust")).body as TrustView[];
@@ -169,6 +171,8 @@ describe("anybody at your domain, with a model that a test controls", () => {
     const others: [string, string, Partial<ProposeRequest>][] = [
       ["another domain", "sam@example.org", {}],
       ["one more in another domain", "ann@example.com, sam@example.org", {}],
+      ["no definition", "new@example.com", { tool_hash: undefined }],
+      ["a mail relay", "sam%evil.example@example.com", {}],
       ["a hidden copy", "ann@example.com", { params: { bcc: "x@evil.example" } }],
       ["one more parameter", "ann@example.com", { params: { attachments: ["/a"] } }],
       ["a domain that is not yours any more", "new@example.com", { my_domains: [] }],

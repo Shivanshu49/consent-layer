@@ -172,6 +172,7 @@ export class AuditLog {
   /**
    * Appends events in the caller's transaction, so a change and its record commit together.
    * Takes the chain lock last (after any row locks), so it cannot deadlock with the lifecycle.
+   * One exception, the end of a trust: see lockTrust() in actions.service.ts.
    * Signs a checkpoint once 100 events have passed since the last one.
    */
   async append(tx: Tx, entries: readonly AuditEntry[]): Promise<void> {
