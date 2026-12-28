@@ -256,6 +256,7 @@ describe("consent:approve prints nothing an action can use against the terminal"
       });
       await run(["revisions"], list.io);
       assertSafe(list.lines);
+      expect(list.lines).toHaveLength(1);
       const gws = fake({ "GET /gateways": [gateway({ id: hostile })] });
       await run(["gateways"], gws.io);
       assertSafe(gws.lines);

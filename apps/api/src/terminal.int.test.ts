@@ -1,5 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +50,12 @@ afterEach(() => {
   running.clear();
 });
 
-function start(file: string, args: string[], terminal: boolean) {
+function start(
+  file: string,
+  args: string[],
+  terminal: boolean,
+  apiUrl = t.base,
+) {
   const command = [
     process.execPath,
     fileURLToPath(new URL(`../dist/${file}`, import.meta.url)),
@@ -62,7 +70,7 @@ function start(file: string, args: string[], terminal: boolean) {
       PATH: process.env.PATH,
       HOME: dir,
       TERM: "xterm",
-      CONSENT_API_URL: t.base,
+      CONSENT_API_URL: apiUrl,
       CONSENT_WEB_ORIGINS: WEB_ORIGIN,
       CONSENT_APPROVER_SECRET_FILE: join(dir, "approver.key"),
       CONSENT_SERVICE_SECRET_FILE: join(dir, "service.key"),
@@ -79,6 +87,7 @@ function start(file: string, args: string[], terminal: boolean) {
     said: () => said,
     type: (text: string) => child.stdin.write(text),
     end: (text: string) => child.stdin.end(text),
+    kill: (signal: NodeJS.Signals) => child.kill(signal),
     sees: (text: string | RegExp) =>
       vi.waitFor(
         () =>
@@ -183,4 +192,29 @@ describe("consent:enroll in a terminal", () => {
     expect(await both.code, both.said()).toBe(1);
     expect(both.said()).toContain("do not go together");
   });
+});
+
+describe("consent:export", () => {
+  it.each(["SIGTERM", "SIGHUP"] as const)(
+    "leaves no half of a file behind on %s",
+    async (signal) => {
+      const silent = createServer(() => undefined).listen(0, "127.0.0.1");
+      await once(silent, "listening");
+      const { port } = silent.address() as AddressInfo;
+      const file = join(dir, `export-${signal}`);
+      const cli = start(
+        APPROVE,
+        ["export", file],
+        false,
+        `http://127.0.0.1:${port}`,
+      );
+      await once(silent, "request");
+      expect(existsSync(file)).toBe(true);
+      cli.kill(signal);
+      expect(await cli.code).toBe(143);
+      expect(existsSync(file)).toBe(false);
+      silent.closeAllConnections();
+      silent.close();
+    },
+  );
 });

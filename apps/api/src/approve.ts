@@ -329,6 +329,9 @@ async function killSwitch(
   return 0;
 }
 
+/** What the API sends without a `limit`. */
+const REVISIONS_SHOWN = 50;
+
 async function revisions(
   io: Io,
   id?: string,
@@ -342,6 +345,10 @@ async function revisions(
     for (const r of rows)
       io.print(
         `${safe(r.id)}  ${safe(r.status)}  from gateway ${safe(r.proposed_by, 64)}  ${when(r.created_at)}`,
+      );
+    if (rows.length === REVISIONS_SHOWN)
+      io.print(
+        `These are the ${REVISIONS_SHOWN} newest. To see an older one, name its id.`,
       );
     return 0;
   }

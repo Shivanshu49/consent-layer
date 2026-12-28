@@ -6,11 +6,12 @@ import type { Io } from "./approve.js";
 
 const Row = z.record(z.string(), z.unknown());
 const Rows = z.array(Row);
+const SIGNALS = ["SIGTERM", "SIGHUP"] as const;
 
 /**
  * `consent-layer export <new file>`: everything that the API has about you, one JSON object on
  * each line. Only reads. The file is new and only yours (0600), and it is removed if a read fails
- * or if you stop with Ctrl-C.
+ * or if you stop it.
  */
 export async function exportData(io: Io, path: string): Promise<0 | 1> {
   const file = resolve(path);
@@ -26,6 +27,9 @@ export async function exportData(io: Io, path: string): Promise<0 | 1> {
   }
   const discard = () => rmSync(file, { force: true });
   process.once("exit", discard);
+  // A closed terminal or a stopped service: end through "exit", which removes the file.
+  const stop = () => process.exit(143);
+  for (const signal of SIGNALS) process.once(signal, stop);
   const counts = new Map<string, number>();
   const write = (type: string, rows: Record<string, unknown>[]) => {
     for (const row of rows)
@@ -61,6 +65,7 @@ export async function exportData(io: Io, path: string): Promise<0 | 1> {
     throw err;
   } finally {
     process.off("exit", discard);
+    for (const signal of SIGNALS) process.off(signal, stop);
   }
   io.print(`Written to ${safe(file)}. Only you can read it.`);
   for (const [type, count] of counts) io.print(`  ${type}: ${count}`);
