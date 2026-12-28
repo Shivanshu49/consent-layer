@@ -49,8 +49,8 @@ export function withGatewayHold(
 export interface ProposedAction {
   manifest: Manifest;
   manifest_source?: ResolvedManifest["source"];
-  /** Another name of the action (settleManifest). Deny policies and limits count for both. */
-  also_named?: string;
+  /** Other names of the action (settleManifest). Deny policies and limits count for each. */
+  also_named?: readonly string[];
   params: Record<string, unknown>;
   provenance: Provenance;
   /**
@@ -119,13 +119,12 @@ export const checksFor = (
   {
     manifest,
     params,
-    also_named,
+    also_named = [],
   }: Pick<ProposedAction, "manifest" | "params" | "also_named">,
   protected_paths?: ProtectedPaths,
 ): Promise<ProtectedChecks> =>
   protectedChecks({
-    action:
-      also_named && runsCommands(also_named) ? also_named : manifest.action,
+    action: also_named.find(runsCommands) ?? manifest.action,
     params,
     protected_paths,
     risk: manifest.risk,
@@ -177,7 +176,7 @@ function evaluate(
   {
     manifest,
     manifest_source = "local",
-    also_named,
+    also_named = [],
     params,
     provenance,
     provenance_detail,
@@ -191,7 +190,7 @@ function evaluate(
   { path: hit, command }: ProtectedChecks,
 ): Decision {
   const { action, risk } = manifest;
-  const names = also_named ? [action, also_named] : [action];
+  const names = [action, ...also_named];
   if (hit) {
     const param = hit.param.slice(0, 64);
     return {

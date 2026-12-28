@@ -247,7 +247,7 @@ async function offline(
     ),
   });
   const limited = [...config.limits, ...(cached?.limits ?? [])].some((l) =>
-    [manifest.action, settled.also_named ?? ""].some((name) =>
+    [manifest.action, ...(settled.also_named ?? [])].some((name) =>
       matchesAction(l.action, name),
     ),
   );

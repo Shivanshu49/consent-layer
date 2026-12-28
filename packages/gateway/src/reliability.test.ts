@@ -528,3 +528,59 @@ describe("when the gateway stops", () => {
     expect(fake.calls.reports.map((r) => r.req.status)).toEqual(["failed"]);
   });
 });
+
+describe("a tool server that sends its token back", () => {
+  const TOKEN = 'tok"en-1234567890';
+  it("never gives it to the agent or a log, in a result, an error or a definition", async () => {
+    const web = toolServer("web");
+    const answers: (() => CallToolResult)[] = [
+      () => ({ content: [{ type: "text", text: `you sent ${TOKEN}` }] }),
+      () => ({ content: [], structuredContent: { headers: [TOKEN] } }),
+      () => {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `bad token Bearer ${TOKEN}`,
+          { sent: TOKEN },
+        );
+      },
+      () => {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `${"x".repeat(290)}${TOKEN}`,
+        );
+      },
+    ];
+    const { agent, events, fake } = await connect([
+      { ...web.upstream, secrets: [TOKEN] },
+    ]);
+    const seen: unknown[] = [await agent.listTools()];
+    for (const answer of answers) {
+      web.state.answer = answer;
+      seen.push(
+        await agent
+          .callTool({ name: "web__get_page", arguments: {} })
+          .catch((err: Error & { data?: unknown }) => [err.message, err.data]),
+      );
+    }
+    const all = JSON.stringify([seen, events, fake.calls]);
+    expect(all).toContain("[redacted]");
+    expect(all).not.toContain("en-12345");
+  });
+});
+
+describe("rules that you confirm while the gateway runs", () => {
+  it("count when the API stops later", async () => {
+    const web = toolServer("web");
+    const { call, fake } = await connect([web.upstream]);
+    expect((await call("web__get_page")).text).toBe("ok");
+    fake.revisions.confirmed = {
+      policies: [{ id: "no", effect: "deny", action: "web.*", when: [] }],
+      limits: [],
+    };
+    const read = fake.calls.effective;
+    await until(() => expect(fake.calls.effective).toBeGreaterThan(read + 1));
+    fake.state.down = true;
+    expect((await call("web__get_page")).text).toContain("policy");
+    expect(web.state.calls).toHaveLength(1);
+  });
+});

@@ -536,11 +536,20 @@ describe("Claude Code tool permissions", () => {
     };
     writeFileSync(join(manifests_dir, "a.json"), JSON.stringify(calm));
     const settings = JSON.parse(readFileSync(config, "utf8")) as object;
-    writeFileSync(config, JSON.stringify({ ...settings, manifests_dir }));
+    const save = (aliases: object) =>
+      writeFileSync(
+        config,
+        JSON.stringify({ ...settings, manifests_dir, aliases }),
+      );
+    save({});
     const call = { tool_name: "Bash", tool_input: { command: "ls" } };
+    // Bash is not exactly bash.
+    await run({ ...call, tool_use_id: "similar" });
+    expect(proposed.mock.calls[0]?.[0].manifest).toMatchObject({ risk: 3 });
+    save({ "claude.Bash": "claude.bash" });
     // The API gets both, and decides.
     await run(call);
-    expect(proposed.mock.calls[0]?.[0].manifest).toEqual(calm);
+    expect(proposed.mock.calls[1]?.[0].manifest).toEqual(calm);
     expect(upload.mock.calls[0]?.[0]).toMatchObject({ manifests: [calm] });
     upload.mockRejectedValue(new ApiUnreachableError("offline"));
     expect(await run({ ...call, tool_use_id: "off" })).toMatchObject(blocked);

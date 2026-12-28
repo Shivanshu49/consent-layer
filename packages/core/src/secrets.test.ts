@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  API_VERSION,
   SERVICE_TOKEN_TTL_MS,
   approverPublicKey,
   approverPublicKeyFile,
@@ -121,7 +122,9 @@ describe("service token", () => {
 
   it("rejects a correctly signed token that claims too long a life or a future start", () => {
     const forge = (claims: object) => {
-      const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+      const payload = Buffer.from(
+        JSON.stringify({ v: API_VERSION, ...claims }),
+      ).toString("base64url");
       const sig = createHmac("sha256", secret)
         .update(`consent-layer/token/v1/gateway\n${payload}`)
         .digest("base64url");
@@ -269,10 +272,11 @@ describe("approver key pair", () => {
       return `${payload}.${mac}`;
     };
     for (const [v, same] of [
-      [undefined, true],
-      [1, true],
-      [2, false],
-      [0, false],
+      // A token of v0.1.0 names no version.
+      [undefined, false],
+      [1, false],
+      [API_VERSION, true],
+      [API_VERSION + 1, false],
     ] as const) {
       expect(verifyServiceToken(secret, speaks(v), "gateway", now)).toBe(same);
       expect(isOtherVersionToken(speaks(v))).toBe(!same);

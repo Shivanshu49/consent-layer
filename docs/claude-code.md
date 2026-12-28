@@ -70,7 +70,7 @@ In a temporary folder, ask Claude Code to use Write to create `hello.txt` with t
 
 The retry must match the session, subagent, working directory, tool, MCP identity and input. The default retry period is 10 minutes from approval or the end of the delay. A changed call needs its own decision. A tool result, failure or permission denial tells the API how the call ended. A missing result eventually appears as failed. Check the destination before trying again.
 
-The hook maps Bash to `claude.bash`, WebFetch to `claude.web_fetch` and `mcp__gmail__send_email` to `gmail.send_email`. Use the same [policies](./policies.md), manifests and aliases as the gateway. A tool result marks later calls in that session [untrusted](./provenance.md). The next user prompt clears the mark. The hook keeps no result text for cross-turn copy checks.
+The hook maps Bash to `claude.bash`, WebFetch to `claude.web_fetch` and `mcp__gmail__send_email` to `gmail.send_email`. Use the same [policies](./policies.md), manifests and aliases as the gateway. A manifest that lowers the risk of a tool with a capital in its name needs [an alias](./policies.md#your-own-manifests), for example `"claude.WebFetch": "claude.web_fetch"`. A tool result marks later calls in that session [untrusted](./provenance.md). The next user prompt clears the mark. The hook keeps no result text for cross-turn copy checks.
 
 If the API is offline, only locally permitted risk-0 reads without matching limits can run. The hook checks the file switch, the last known API switch and cached deny rules. It queues redacted records for the next online call. A full queue blocks offline reads. A refused API request blocks the call.
 

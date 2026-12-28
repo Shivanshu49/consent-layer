@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -206,20 +207,40 @@ export function inferRisk(toolName: string): Risk {
   return readOnly ? 0 : 2;
 }
 
-/**
- * The action of a tool that no manifest names: `<server>.<tool>`, which a policy can match. Many
- * servers have names with capitals or a slash (`getPage`), and an action has neither.
- */
-export function actionId(server: string, tool: string): string {
-  const id = `${server}.${tool}`;
-  if (ManifestSchema.shape.action.safeParse(id).success) return id;
+const ACTION = ManifestSchema.shape.action;
+/** `server` and `tool` in the letters of an action, never cut: a policy for `*delete*` needs it. */
+function actionParts(server: string, tool: string): [string, string] {
   const part = (text: string) =>
     text
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, "_")
       .replace(/^[^a-z]+/, "");
-  // Two tools can get the same action (`getPage`, `get_page`): a rule for it then counts for both.
-  return `${part(server).slice(0, 60) || "server"}.${tokenize(tool).map(part).filter(Boolean).join("_").slice(0, 60) || "tool"}`;
+  return [
+    part(server) || "server",
+    tokenize(tool).map(part).filter(Boolean).join("_") || "tool",
+  ];
+}
+
+/** The full name of a tool, for deny policies and limits. It can be longer than an action. */
+export function toolAction(server: string, tool: string): string {
+  const id = `${server}.${tool}`;
+  return ACTION.safeParse(id).success
+    ? id
+    : actionParts(server, tool).join(".");
+}
+
+/**
+ * The action of a tool that no manifest names: `<server>.<tool>`, which a policy can match. Many
+ * servers have names with capitals or a slash (`getPage`), and an action has neither. So two tools
+ * can get the same action (`getPage`, `get_page`): a policy for it counts for both, a manifest
+ * never does (manifestOf).
+ */
+export function actionId(server: string, tool: string): string {
+  const id = toolAction(server, tool);
+  if (ACTION.safeParse(id).success) return id;
+  // Too long. The hash keeps apart two names that start the same.
+  const [from, name] = actionParts(server, tool);
+  return `${from.slice(0, 50)}.${name.slice(0, 60)}_${createHash("sha256").update(`${server}.${tool}`).digest("hex").slice(0, 8)}`;
 }
 
 function inferManifest(server: string, tool: string): Manifest {

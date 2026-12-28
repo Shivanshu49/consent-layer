@@ -286,6 +286,19 @@ export function serverHeaders(
   );
 }
 
+/** The tokens from files that a tool server gets. */
+export const serverSecrets = (
+  server: ServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string[] =>
+  Object.values(("url" in server ? server.headers : server.env) ?? {}).flatMap(
+    (value) =>
+      typeof value === "string"
+        ? []
+        : [toolToken(`server "${server.name}"`, value.file, env, home)],
+  );
+
 /**
  * The gateway must never hold the approver's secret: with it, an agent that can read the
  * gateway's environment could approve its own held actions.
