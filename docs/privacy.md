@@ -54,6 +54,7 @@ This erases the details in the table above, for finished actions and for the aud
 - The audit log stays whole, and its check still works. The log itself records that you erased details, up to where, and when. [How this works](./api.md#details-that-you-can-erase).
 - An action that still waits keeps its details, so that you can decide. Its events in the audit log lose them. Run the command again after it ended.
 - What you confirmed as [trusted](./policies.md#learned-trust) stays, with the address in it, because it is a rule of yours. To delete it, run `consent-layer trust <id> reset`.
+- The optional [trust model](./trust-model.md) gets numbers and flags about your decisions, no address, name or text. It keeps nothing.
 - You can no longer [revert](./policies.md#revert-a-finished-action) an action whose details you erased.
 - After this, an address that you used before counts as new again in the [summary line](./policies.md#the-summary-line).
 

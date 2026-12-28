@@ -20,8 +20,10 @@ import {
   shownPath,
   vapidKeyFile,
   consentCommand,
+  keyDirectory,
 } from "@consent-layer/core";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { parseVapidKey } from "./web-push.js";
 
@@ -72,6 +74,8 @@ export interface ApiEnv {
   auditKey: Buffer;
   /** Every checkpoint is also appended here (chmod 600, outside the DB). */
   auditAnchorFile: string;
+  /** Where apps/trust-ml listens, if you started it. */
+  trustModelSocket: string;
   /** Signs the approvals app's session cookies (Better Auth's secret). Read from a 0600 file. */
   sessionSecret: Buffer;
   /** The approvals app signs what it forwards with it (x-consent-forwarder). Read from a 0600 file. */
@@ -379,6 +383,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     approverPublicKey: approverPublic,
     auditKey,
     auditAnchorFile: auditAnchorFile(env),
+    trustModelSocket: join(keyDirectory(env), "trust-model.sock"),
     sessionSecret,
     forwarderSecret,
     vapidKey,

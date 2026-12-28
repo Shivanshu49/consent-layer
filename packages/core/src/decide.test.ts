@@ -1779,7 +1779,10 @@ describe("decide: an action with another name", () => {
 });
 
 describe("decide: a kind of call that you trust", () => {
-  const trusted = "you approved this 7 times";
+  const trusted = {
+    rule: "trust",
+    reason: "you approved this 7 times",
+  } as const;
   const on = (effect: "deny" | "delay", when: unknown[] = []) =>
     policy({ id: "p", effect, action: "gmail.*", when });
   const kinds = ["user", "agent", "unknown", "untrusted_content"] as const;

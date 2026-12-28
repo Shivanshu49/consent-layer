@@ -6,12 +6,13 @@ import { createHash, createHmac } from "node:crypto";
 import { derivedKey } from "./secrets.js";
 import {
   RECIPIENTS,
+  isMine,
   isRecord,
   openTargets,
   recipientsOf,
   valuesNamed,
 } from "./summary.js";
-import { type TrustSubject, trustMessage } from "./trust-review.js";
+import { ANYBODY, type TrustSubject, trustMessage } from "./trust-review.js";
 
 const CHANNEL = /^(channel|conversation|chat)(id)?$/;
 const REPOSITORY = /^repo(sitory)?(name)?$/;
@@ -140,6 +141,43 @@ export function trustSubject(call: {
   return parameters && { agent, server, tool, tool_hash, targets, parameters };
 }
 
+/**
+ * Everybody can get an address here, so "anybody at" one of these is no kind of call, also if it is
+ * in `my_domains`. ponytail: the best known ones; a real list if somebody needs it.
+ */
+const PUBLIC_MAIL = new RegExp(
+  `^((google|g|rediff|fast|proton|hot|t-online|zoho|tuta|laposte|han|kpn|fox)?mail|${[
+    "outlook|live|msn|yahoo|ymail|rocketmail|icloud|me|mac|aol|gmx|web|proton|pm|hey|duck|zoho",
+    "yandex|ya|rambler|bk|inbox|list|qq|163|126|yeah|sina|sohu|naver|daum|nate|tutanota|tuta|posteo|mailbox",
+    "comcast|verizon|att|sbcglobal|bellsouth|cox|charter|shaw|rogers|btinternet|sky|bigpond|optusnet",
+    "orange|wanadoo|free|sfr|laposte|libero|virgilio|tiscali|alice|t-online|freenet|arcor|bluewin",
+    "telenet|skynet|ziggo|xs4all|uol|bol|terra|seznam|wp|o2|interia|onet",
+  ].join("|")})\\.[a-z.]{2,6}$`,
+);
+
+/**
+ * The same call to anybody in the same domains: undefined if somebody has no address, or is not in
+ * one of `my_domains` (not checked if you leave it out).
+ */
+export function anybodySubject(
+  subject: TrustSubject,
+  my_domains?: readonly string[],
+): TrustSubject | undefined {
+  const domains = subject.targets.map((target) => {
+    // "channel x@y" and the like have a space: a plain target never has one. Old mail servers send
+    // "a%b.example@example.com" on to b.example.
+    const domain = /^[^ @%!]+@([^ @]+)$/.exec(target)?.[1];
+    return domain &&
+      !PUBLIC_MAIL.test(domain) &&
+      (!my_domains || isMine(target, my_domains))
+      ? ANYBODY + domain
+      : undefined;
+  });
+  return domains.every((it) => it !== undefined)
+    ? { ...subject, targets: [...new Set(domains)].sort() }
+    : undefined;
+}
+
 /** Whether the redacted preview shows every target and every value, so that you see them all. */
 export const isShown = (
   subject: TrustSubject,
@@ -153,6 +191,23 @@ export const trustKey = (secret: Buffer, subject: TrustSubject): string =>
   createHmac("sha256", derivedKey(secret, "trust/v1"))
     .update(trustMessage(subject))
     .digest("base64url");
+
+/** The keys that can let this call wait and not ask: its own kind, and anybody in your domains. */
+export function trustKeys(
+  secret: Buffer,
+  call: Parameters<typeof trustSubject>[0],
+  my_domains: readonly string[] = [],
+): string[] {
+  const subject = trustSubject(call);
+  const anybody = subject && anybodySubject(subject, my_domains);
+  return [subject, anybody].flatMap((it) => (it ? [trustKey(secret, it)] : []));
+}
+
+/** For the check of a gateway, before a call runs that the API let wait. */
+export const CONFIRMED_TRUST = {
+  rule: "trust",
+  reason: "you confirmed that such calls need no question",
+} as const;
 
 /** What `consent:trust <id> confirm` and the phone confirm. */
 export const trustHash = (subject: TrustSubject): string =>

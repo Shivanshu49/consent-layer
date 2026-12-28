@@ -97,6 +97,9 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 - A trusted call is never more than delayed, and never at risk 3. Limits still count it.
 - The gateway checks it again before it runs the call. If you reset the trust in between, the call does not run.
 - Whoever holds the gateway's secret can send calls that you then approve, and so raise the count. The confirmation still needs you, and shows the target.
+- With the optional [trust model](./trust-model.md), you can trust a whole domain of yours. Somebody who can get an address there, such as a guest or a mailing list with members outside, is then included. Do not list a domain in `my_domains` that gives addresses to others.
+- The model gets no text and no address, so a call cannot talk to it. An agent can still make many harmless calls to raise its answer. It cannot raise it past your confirmation, a policy, the risk tier or untrusted provenance.
+- A program that runs as you can take the place of the model and always answer "sure". Then the domains that you confirmed are trusted without the model. The calls still wait for the undo window.
 
 **Another program on the API's port.** Each answer of the API carries a [proof](./api.md) made with a key from `service.key`. The gateway, the hook and the terminal commands take no answer without it. So a program that takes the port while the API is down cannot allow a call, hide a waiting action or say that the kill switch is on. The approvals app does not check the proof. A program that reads `service.key` can make one.
 

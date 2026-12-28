@@ -7,6 +7,15 @@ import { z } from "zod";
 import { tokenize } from "./manifest.js";
 import { valuesOf } from "./policy.js";
 
+/** Whether an address is in one of the user's own domains, or in a subdomain. */
+export const isMine = (
+  address: string,
+  my_domains: readonly string[],
+): boolean => {
+  const domain = address.slice(address.indexOf("@") + 1);
+  return my_domains.some((d) => domain === d || domain.endsWith(`.${d}`));
+};
+
 /** `my_domains` in the config: names only, no @, no wildcard. A subdomain counts as yours too. */
 export const MyDomains = z
   .array(
@@ -180,10 +189,7 @@ export function summarize({
   const { addresses, unread, more } = recipients;
   const mine = my_domains.map((d) => d.toLowerCase());
   const outside = mine.length
-    ? addresses.filter((address) => {
-        const domain = address.slice(address.indexOf("@") + 1);
-        return !mine.some((d) => domain === d || domain.endsWith(`.${d}`));
-      }).length
+    ? addresses.filter((address) => !isMine(address, mine)).length
     : 0;
   const attached = valuesNamed(params, ATTACHMENTS);
   const attachments = attached.reduce<number>((n, v) => n + lengthOf(v), 0);

@@ -90,6 +90,8 @@ export const actions = pgTable(
     reverts: text(),
     /** trustKey() of its kind (core), if you could stop being asked about it. */
     trustKey: text(),
+    /** trustKey() of the same call to anybody in your own domains, if everybody is in one. */
+    trustWideKey: text(),
     /** The tool's definition as the agent saw it. Not sent by v0.2 or by the hook. */
     toolHash: text(),
   },
@@ -104,6 +106,13 @@ export const actions = pgTable(
     index("actions_trust_idx")
       .on(t.trustKey)
       .where(sql`${t.ruleId} = 'trust' and ${t.finishedAt} is null`),
+    index("actions_trust_wide_idx")
+      .on(t.trustWideKey, t.approvedAt)
+      .where(sql`${t.trustWideKey} is not null`),
+    // What you decided, for the trust model.
+    index("actions_asked_idx")
+      .on(t.seq)
+      .where(sql`${t.ruleId} = 'risk_tier' and ${t.decision} = 'ASK'`),
     index("actions_recipients_idx")
       .using("gin", t.recipients)
       .where(sql`${t.status} = 'done'`),

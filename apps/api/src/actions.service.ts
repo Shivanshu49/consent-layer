@@ -31,6 +31,7 @@ import {
   withGatewayHold,
   isTerminal,
   heldParamsHash,
+  isWide,
   maskCredentials,
   TOO_LARGE,
   omittedValues,
@@ -586,10 +587,15 @@ export class ActionsService {
         denied,
       });
     // Only a call that you could stop to be asked about has a kind.
-    const kind =
+    const asked =
       confirmedGateway && !older && manifest.risk === 2 && !req.reverts
-        ? this.trust.keyOf(req, previewOf(false))
-        : undefined;
+        ? this.trust.keysOf(req, previewOf(false))
+        : { trustKey: null, trustWideKey: null };
+    const sure = await this.trust.sure({
+      ...{ agent: req.agent, server: req.server, tool: req.tool },
+      ...{ provenance: req.provenance, approvedAt: null },
+      ...{ createdAt: new Date(now), ...asked },
+    });
     const summary = summarize({
       server: req.server,
       tool: req.tool,
@@ -620,11 +626,13 @@ export class ActionsService {
           ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
           : undefined;
         // Again under the lock: you can have revoked the gateway since.
-        const trustKey =
-          kind && (await this.policies.isConfirmedGateway(req.gateway_id, tx))
-            ? kind
-            : undefined;
-        const trusted = trustKey && (await this.trust.promoted(tx, trustKey));
+        const kinds = (await this.policies.isConfirmedGateway(
+          req.gateway_id,
+          tx,
+        ))
+          ? asked
+          : { trustKey: null, trustWideKey: null };
+        const trusted = await this.trust.promoted(tx, kinds, sure);
         const { provenance, detail } = reversed ?? {
           provenance: req.provenance,
           detail: req.provenance_detail,
@@ -769,7 +777,7 @@ export class ActionsService {
               status === "executing" ? new Date(now + this.env.leaseMs) : null,
             finishedAt: status === "denied" ? at : null,
             reverts: reversed?.row.id ?? null,
-            trustKey: trustKey ?? null,
+            ...kinds,
             toolHash: req.tool_hash ?? null,
           })
           .returning();
@@ -850,7 +858,7 @@ export class ActionsService {
           `Cannot cancel: the action is ${row.status}`,
           row.status,
         );
-      const dropped = await this.trust.drop(tx, row.trustKey);
+      const dropped = await this.trust.drop(tx, row);
       const cancelled = await this.move(
         tx,
         row,
@@ -983,40 +991,45 @@ export class ActionsService {
   /** After trust.drop(): what waits only because you trusted its kind never runs. */
   private async untrusted(
     tx: Tx,
-    dropped: TrustRow | undefined,
+    dropped: TrustRow[],
     reason: "reset" | "denied" | "cancelled",
     via?: Via,
   ) {
-    if (!dropped?.confirmedAt) return { cancelled: 0, failed: 0 };
-    const mine = and(
-      eq(actions.trustKey, dropped.key),
-      eq(actions.ruleId, "trust"),
-      isNull(actions.finishedAt),
-    );
-    const set = { statusReason: "you do not trust such calls any more" };
-    const stop = (from: ActionStatus, to: ActionStatus, where = mine) =>
-      this.moveAll(tx, [from], to, where, set, "user", via);
-    const cancelled = await stop("staged", "cancelled");
-    const failed = await stop(
-      "executing",
-      "failed",
-      and(mine, isNull(actions.gatewayId)),
-    );
-    const counts = { cancelled: cancelled.length, failed: failed.length };
-    await this.trust.record(tx, "trust.reset", dropped, {
-      reason,
-      ...counts,
-      ...via,
-    });
-    return counts;
+    const all = { cancelled: 0, failed: 0 };
+    for (const it of dropped) {
+      if (!it.confirmedAt) continue;
+      const mine = and(
+        ...(isWide(it.subject)
+          ? [
+              eq(actions.trustWideKey, it.key),
+              eq(actions.ruleId, "trust_model"),
+            ]
+          : [eq(actions.trustKey, it.key), eq(actions.ruleId, "trust")]),
+        isNull(actions.finishedAt),
+      );
+      const set = { statusReason: "you do not trust such calls any more" };
+      const stop = (from: ActionStatus, to: ActionStatus, where = mine) =>
+        this.moveAll(tx, [from], to, where, set, "user", via);
+      const cancelled = (await stop("staged", "cancelled")).length;
+      const failed = (
+        await stop("executing", "failed", and(mine, isNull(actions.gatewayId)))
+      ).length;
+      const counts = { cancelled, failed };
+      await this.trust.record(tx, "trust.reset", it, {
+        ...{ reason, ...counts, ...via },
+      });
+      all.cancelled += cancelled;
+      all.failed += failed;
+    }
+    return all;
   }
 
   /** Tightens: you want to be asked again. */
   async resetTrust(id: string, via?: Via) {
     return this.db.transaction(async (tx) => {
       await this.lockTrust(tx);
-      const { key } = await this.trust.row(id, tx);
-      const dropped = await this.trust.drop(tx, key);
+      const row = await this.trust.row(id, tx);
+      const dropped = await this.trust.drop(tx, this.trust.covering(row));
       return { id, ...(await this.untrusted(tx, dropped, "reset", via)) };
     });
   }
@@ -1033,7 +1046,7 @@ export class ActionsService {
           expired: true,
           conflict: "Cannot deny: the approval window has closed",
         };
-      const dropped = await this.trust.drop(tx, row.trustKey);
+      const dropped = await this.trust.drop(tx, row);
       const denied = await this.move(
         tx,
         row,
@@ -1814,6 +1827,7 @@ export class ActionsService {
             summary: null,
             recipients: null,
             trustKey: null,
+            trustWideKey: null,
             error: null,
           })
           .where(inArray(actions.id, batch));

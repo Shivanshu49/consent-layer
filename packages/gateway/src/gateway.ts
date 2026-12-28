@@ -2,8 +2,8 @@ import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type AskedRevert,
-  trustKey,
-  trustSubject,
+  CONFIRMED_TRUST,
+  trustKeys,
   undoCall,
   undoHash,
   type ActionStatus,
@@ -1058,8 +1058,8 @@ export async function startGateway({
       policies: [...rules.policies, ...denyOnly(policies)],
       limits: [],
       checks,
-      ...(record.trust_key && rules.trusted.includes(record.trust_key)
-        ? { trusted: "you confirmed that such calls need no question" }
+      ...(record.trust_keys?.some((key) => rules.trusted.includes(key))
+        ? { trusted: CONFIRMED_TRUST }
         : {}),
     });
     if (local.decision === "DENY")
@@ -1240,10 +1240,14 @@ export async function startGateway({
     agent: string,
   ): Promise<boolean> => {
     const { name: tool } = proxied.tool;
-    const kind = trustSubject({
-      ...{ agent, server: proxied.server, tool },
-      ...{ tool_hash: proxied.hash, params },
-    });
+    const trust_keys = trustKeys(
+      secret,
+      {
+        ...{ agent, server: proxied.server, tool },
+        ...{ tool_hash: proxied.hash, params },
+      },
+      my_domains,
+    );
     const until = Math.max(
       Date.parse(res.execute_at ?? "") || 0,
       Date.parse(res.expires_at ?? "") || 0,
@@ -1256,7 +1260,7 @@ export async function startGateway({
         tool,
         params_hmac: hashParams(params, proposalsKey),
         tool_hash: proxied.hash,
-        ...(kind ? { trust_key: trustKey(secret, kind) } : {}),
+        trust_keys,
         provenance,
         ...(detail ? { provenance_detail: detail.slice(0, 1000) } : {}),
         status,

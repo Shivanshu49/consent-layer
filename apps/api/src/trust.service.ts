@@ -1,10 +1,19 @@
+import { existsSync } from "node:fs";
 import {
+  type DecisionContext,
   TRUST_APPROVALS,
+  TRUST_MODEL_HISTORY,
+  TRUST_WIDE_APPROVALS,
+  TRUST_WIDE_TARGETS,
   TRUST_WINDOW_DAYS,
+  type TrustSubject,
   type TrustView,
+  anybodySubject,
   isShown,
+  isWide,
   trustHash,
   trustKey,
+  trustKeys,
   trustSubject,
 } from "@consent-layer/core";
 import {
@@ -12,22 +21,27 @@ import {
   desc,
   eq,
   gt,
+  gte,
   isNotNull,
   isNull,
   lt,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
 import { ulid } from "ulid";
 import type { AuditLog } from "./audit.js";
-import { type ActionRow, type Db, trust } from "./db.js";
+import { type ActionRow, type Db, actions, trust } from "./db.js";
 import { requireTrustedDisplay } from "./enrollments.js";
 import { ConflictError, NotFoundError } from "./errors.js";
 import type { Via } from "./step-up.js";
+import { type Decided, askModel, modelInput } from "./trust-model.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type TrustRow = typeof trust.$inferSelect;
+/** Core trustKeys() of a call, as its action has them. */
+export type Kinds = Pick<ActionRow, "trustKey" | "trustWideKey">;
 
 /**
  * Held while a proposal is decided. So a limit is counted, decided and used up in one step, and
@@ -52,29 +66,94 @@ export class TrustService {
     private readonly db: Db,
     private readonly audit: AuditLog,
     private readonly secret: Buffer,
+    /** Of apps/trust-ml. Nothing listens there unless you started it. */
+    private readonly modelSocket: string,
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** The kind of a call. None if we cannot tell who gets it, or if the preview does not show it. */
-  keyOf(
-    call: Parameters<typeof trustSubject>[0],
+  /**
+   * The kind of a call, and the wider one: to anybody in your domains. None if we cannot tell who
+   * gets it, or if the preview does not show it.
+   */
+  keysOf(
+    call: Parameters<typeof trustKeys>[1] & { my_domains?: string[] },
     preview: Record<string, unknown>,
-  ): string | undefined {
+  ): Kinds {
     const subject = trustSubject(call);
-    return subject && isShown(subject, preview)
-      ? trustKey(this.secret, subject)
-      : undefined;
+    if (!subject || !isShown(subject, preview))
+      return { trustKey: null, trustWideKey: null };
+    const [exact = null, wide = null] = trustKeys(
+      this.secret,
+      call,
+      call.my_domains,
+    );
+    return { trustKey: exact, trustWideKey: wide };
   }
 
-  /** Why these calls need no question, if you confirmed it. */
-  async promoted(tx: Tx, key: string): Promise<string | undefined> {
-    const [row] = await tx
+  private async confirmed(
+    db: Db | Tx,
+    key: string | null,
+  ): Promise<(TrustRow & { confirmedAt: Date }) | undefined> {
+    if (!key) return undefined;
+    const [row] = await db
       .select()
       .from(trust)
       .where(and(eq(trust.key, key), isNotNull(trust.confirmedAt)));
     return row?.confirmedAt
-      ? `you approved such calls ${row.approvals.length} times, and confirmed on ${day(row.confirmedAt)} that they need no question`
+      ? { ...row, confirmedAt: row.confirmedAt }
       : undefined;
+  }
+
+  /**
+   * How sure the model is that you would approve this call, in percent. Only for a wide kind that
+   * you confirmed. Before the transaction of the proposal: the model can take its time, and a lock is
+   * global there. promoted() then looks again whether you still trust the kind.
+   */
+  async sure(call: Decided): Promise<number | undefined> {
+    if (!(await this.confirmed(this.db, call.trustWideKey))) return undefined;
+    const decided = await this.db
+      .select({
+        ...{ agent: actions.agent, server: actions.server, tool: actions.tool },
+        provenance: actions.provenance,
+        ...{ createdAt: actions.createdAt, approvedAt: actions.approvedAt },
+        ...{ trustKey: actions.trustKey, trustWideKey: actions.trustWideKey },
+      })
+      .from(actions)
+      .where(
+        and(
+          ...[eq(actions.risk, 2), eq(actions.ruleId, "risk_tier")],
+          eq(actions.decision, "ASK"),
+          ne(actions.provenance, "untrusted_content"),
+          or(
+            // Not one that was erased: nobody knows any more who got it.
+            and(isNotNull(actions.approvedAt), isNotNull(actions.trustKey)),
+            eq(actions.status, "denied"),
+          ),
+        ),
+      )
+      .orderBy(desc(actions.seq))
+      .limit(TRUST_MODEL_HISTORY);
+    return askModel(this.modelSocket, modelInput(decided.reverse(), call));
+  }
+
+  /** Why this call needs no question, if you confirmed that. `sure`: what the model said. */
+  async promoted(
+    tx: Tx,
+    { trustKey, trustWideKey }: Kinds,
+    sure: number | undefined,
+  ): Promise<DecisionContext["trusted"]> {
+    const exact = await this.confirmed(tx, trustKey);
+    const row =
+      exact ??
+      (sure === undefined ? undefined : await this.confirmed(tx, trustWideKey));
+    if (!row) return undefined;
+    const why = `you approved such calls ${row.approvals.length} times, and confirmed on ${day(row.confirmedAt)} that they need no question`;
+    return exact
+      ? { rule: "trust", reason: why }
+      : {
+          rule: "trust_model",
+          reason: `${why}. The trust model is ${sure}% sure that you would approve this one`,
+        };
   }
 
   /** The keys of all kinds that you confirmed, for the gateway's own check. */
@@ -88,7 +167,8 @@ export class TrustService {
 
   /**
    * Counts your approval, if the call asked only because of its risk. Returns the id of the row
-   * each time that it is worth an offer. Before the audit log's lock: confirm() takes it last too.
+   * each time that it is worth an offer, the wider one first. Before the audit log's lock:
+   * confirm() takes it last too.
    */
   async approved(
     tx: Tx,
@@ -108,20 +188,69 @@ export class TrustService {
     });
     if (!subject || trustKey(this.secret, subject) !== row.trustKey)
       return undefined;
+    const offer = await this.count(tx, row.trustKey, subject, () => true);
+    // Its domains were yours when the agent made the call.
+    const wide = row.trustWideKey ? anybodySubject(subject) : undefined;
+    if (!wide || trustKey(this.secret, wide) !== row.trustWideKey) return offer;
+    const wider = await this.count(
+      tx,
+      row.trustWideKey,
+      wide,
+      // Without the model it would change nothing.
+      async (since) =>
+        existsSync(this.modelSocket) &&
+        (await this.manyTargets(tx, row, since)),
+    );
+    return wider ?? offer;
+  }
+
+  /** Whether you approved this wide kind for enough different people since then. */
+  private async manyTargets(
+    tx: Tx,
+    { id, recipients, trustWideKey }: ActionRow,
+    since: number,
+  ): Promise<boolean> {
+    const rows = await tx
+      .selectDistinct({ key: sql<string>`unnest(${actions.recipients})` })
+      .from(actions)
+      .where(
+        and(
+          eq(actions.trustWideKey, trustWideKey ?? ""),
+          gte(actions.approvedAt, new Date(since)),
+          ne(actions.id, id),
+        ),
+      );
+    // This one is approved right now, and has no time yet.
+    const targets = new Set([
+      ...(recipients ?? []),
+      ...rows.map(({ key }) => key),
+    ]);
+    return targets.size >= TRUST_WIDE_TARGETS;
+  }
+
+  /** Adds one approval. The id, each time that it is worth an offer. */
+  private async count(
+    tx: Tx,
+    key: string,
+    subject: TrustSubject,
+    enough: (since: number) => boolean | Promise<boolean>,
+  ): Promise<string | undefined> {
+    const needed = isWide(subject) ? TRUST_WIDE_APPROVALS : TRUST_APPROVALS;
     const now = this.now();
     const at = new Date(now);
     // The insert locks the row, or makes it: two approvals at once both count.
     const [kept] = await tx
       .insert(trust)
       .values({
-        ...{ id: ulid(now), key: row.trustKey, subject },
+        ...{ id: ulid(now), key, subject },
         ...{ approvals: [], approvedAt: at },
       })
       .onConflictDoUpdate({ target: trust.key, set: { approvedAt: at } })
       .returning();
     if (!kept || kept.confirmedAt) return undefined;
     const times = [...kept.approvals.filter((t) => t > now - WINDOW_MS), now];
-    const first = times.at(-TRUST_APPROVALS);
+    const nth = times.at(-needed);
+    const first = nth !== undefined && (await enough(nth)) ? nth : undefined;
     await tx
       .update(trust)
       .set({
@@ -129,7 +258,9 @@ export class TrustService {
         offerUntil: first === undefined ? null : new Date(first + WINDOW_MS),
       })
       .where(eq(trust.id, kept.id));
-    return times.length % TRUST_APPROVALS === 0 ? kept.id : undefined;
+    return first !== undefined && times.length % needed === 0
+      ? kept.id
+      : undefined;
   }
 
   /** SQL: you confirmed it, or you can. */
@@ -213,10 +344,24 @@ export class TrustService {
   }
 
   /** You denied or cancelled such a call, or you want to be asked again: it starts at zero. */
-  async drop(tx: Tx, key: string | null): Promise<TrustRow | undefined> {
-    if (!key) return undefined;
-    const [row] = await tx.delete(trust).where(eq(trust.key, key)).returning();
-    return row;
+  async drop(tx: Tx, { trustKey, trustWideKey }: Kinds): Promise<TrustRow[]> {
+    const dropped: TrustRow[] = [];
+    // One after the other, in the order of approved(): two of them at once never wait for each other.
+    for (const key of [trustKey, trustWideKey])
+      if (key)
+        dropped.push(
+          ...(await tx.delete(trust).where(eq(trust.key, key)).returning()),
+        );
+    return dropped;
+  }
+
+  /** Both kinds that cover the calls of this row: a wide one would let them through without it. */
+  covering({ key, subject }: TrustRow): Kinds {
+    const wide = isWide(subject) ? undefined : anybodySubject(subject);
+    return {
+      trustKey: key,
+      trustWideKey: wide ? trustKey(this.secret, wide) : null,
+    };
   }
 
   record(

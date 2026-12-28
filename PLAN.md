@@ -60,7 +60,7 @@ proposed → decided
 
 Kill switch moves every `staged` and `pending_approval` action to `cancelled`, stops due actions that have not started, and blocks new ones.
 
-The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/policies.md#how-a-decision-is-made) has the exact order of the rules. The trust model is Phase 3.
+The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/policies.md#how-a-decision-is-made) has the exact order of the rules. The trust model is optional ([docs/trust-model.md](./docs/trust-model.md)).
 
 ---
 
@@ -75,11 +75,11 @@ The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/po
 | Approvals app | Next.js 16 PWA, with web push to a paired phone | Built |
 | Command line | `consent-layer` npm package (TypeScript, one bundled file) | Built, not published |
 | Containers | Two images (API, app) on distroless Node.js 24, started by `consent-layer up` with Docker or Podman | Built, not published |
-| Trust ML | Python FastAPI + scikit-learn, later a preference model | Phase 3 |
+| Trust ML | Python 3.12, FastAPI and NumPy (`apps/trust-ml`), optional | Built |
 | SDKs | TypeScript + Python (most agent developers use Python) | Phase 3 |
 | Mobile app | React Native (Expo) | Phase 4 |
 | Local daemon | Rust: one small binary, low memory | Phase 5 |
-| Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv + Pytest | Built (Python: Phase 3) |
+| Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv, Ruff, mypy, Pytest | Built |
 
 **Rust strategy:** ship v1 in TypeScript; port only the hot path (policy engine + gateway) to Rust once demand is proven.
 
@@ -100,7 +100,7 @@ consent-layer/
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
-│   └── trust-ml/    # Python FastAPI: empty until Phase 3
+│   └── trust-ml/    # Python FastAPI: the optional trust model
 ├── daemon/          # Rust: empty until Phase 5
 ├── examples/        # injection-demo
 ├── infra/           # docker-compose.yml for a checkout, and its checks
@@ -150,7 +150,7 @@ consent-layer/
 
 ### Phase 3: Learned trust + Python + adapters (Months 3–4)
 - [x] Trust v1: approval counters. You confirm each promotion, which changes ASK to DELAY for risk 2 only.
-- [ ] Trust v2: preference model that asks only when uncertain
+- [x] Trust v2: preference model that asks only when uncertain ([docs](./docs/trust-model.md), `apps/trust-ml`, `trust-model.int.test.ts`)
 - [ ] Python SDK
 - [ ] TypeScript SDK
 - [ ] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen
@@ -242,7 +242,7 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 **Correctness**
 - [x] State machine + DB row locks (approve vs. undo-expiry vs. kill-switch races). Code: `packages/core/src/lifecycle.ts`, `apps/api/src/actions.service.ts`. Tests: `lifecycle.test.ts`, `apps/api/src/races.int.test.ts`.
 - [x] Idempotency keys on every action that the gateway runs. Claude Code runs its own tools, and gets one permission for each call. Code: `runUpstream` in `packages/gateway/src/gateway.ts`. Tests: "refuses to run the same idempotency key twice" in `gateway.test.ts`, "race: double execution" in `races.int.test.ts`.
-- [ ] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested: an error in the decision (`decide.test.ts`), the API down (`gateway.test.ts`, "API unreachable"), and PostgreSQL and Redis gone or silent (`apps/api/src/outage.int.test.ts`). Missing: the trust service, which comes in M7.
+- [x] **Fail closed:** trust service or DB down → ASK, never ALLOW. Tested: an error in the decision (`decide.test.ts`), the API down (`gateway.test.ts`, "API unreachable"), and PostgreSQL and Redis gone or silent (`apps/api/src/outage.int.test.ts`), and the trust model down, slow or wrong (`trust-model.test.ts`, `trust-model.int.test.ts`).
 - [x] Hash-chained, append-only audit log. Code: `apps/api/src/audit.ts`, migration `0004`. Tests: `audit.int.test.ts`.
 
 **Reliability & ops**
@@ -291,7 +291,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M4. The open lines of [section 8](#8-production-must-haves)
 - [x] M5. The rest of the backlog, security items first
 - [x] M6. The manifest undo spec, then Revert in the timeline
-- [ ] M7. Trust v1 and trust v2
+- [x] M7. Trust v1 and trust v2
 - [ ] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
 - [ ] M9. AIOS and Tilo adapters
 - [ ] M10. Slack, Telegram and Discord bots

@@ -19,8 +19,7 @@ import {
   PolicySchema,
   checksFor,
   decide,
-  trustKey,
-  trustSubject,
+  trustKeys,
 } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -2026,7 +2025,10 @@ describe("gateway: policies live in the API (P1.4b)", () => {
     const secret = randomBytes(32);
     const { agent, events } = await connect(
       [upstream],
-      { ...asGmail(gmailSend({ undo_window_sec: 0 })), secret },
+      {
+        ...asGmail(gmailSend({ undo_window_sec: 0 })),
+        ...{ secret, my_domains: ["x.com"] },
+      },
       fake,
     );
     const send = async (over: object) => {
@@ -2050,14 +2052,17 @@ describe("gateway: policies live in the API (P1.4b)", () => {
     const id = await send({ subject: "1" });
     const [{ agent: name, tool_hash } = { agent: "", tool_hash: "" }] =
       fake.calls.propose;
-    const key = trustKey(
-      secret,
-      trustSubject({
-        ...{ agent: name, server: "mail", tool: "send_email" },
-        ...{ tool_hash, params: sendArgs },
-      })!,
-    );
-    fake.state.trusted = [key];
+    const keys = (to: string, my_domains?: string[]) =>
+      trustKeys(
+        secret,
+        {
+          ...{ agent: name, server: "mail", tool: "send_email" },
+          ...{ tool_hash, params: { ...sendArgs, to } },
+        },
+        my_domains,
+      );
+    fake.state.trusted = keys(sendArgs.to);
+    expect(fake.state.trusted).toHaveLength(1);
     fake.fire(id);
     await eventually(() => expect(ran.send).toBe(1));
     const other = await send({ to: "eve@x.com" });
@@ -2069,6 +2074,15 @@ describe("gateway: policies live in the API (P1.4b)", () => {
     fake.fire(late);
     await refused(late);
     expect(ran.send).toBe(1);
+    // "Anybody at x.com": the gateway knows your domains from its own config.
+    fake.state.trusted = keys("sam@x.com", ["x.com"]).slice(1);
+    const colleague = await send({ to: "new@x.com" });
+    fake.fire(colleague);
+    await eventually(() => expect(ran.send).toBe(2));
+    const outside = await send({ to: "new@x.com.evil.example" });
+    fake.fire(outside);
+    await refused(outside);
+    expect(ran.send).toBe(2);
   });
 
   it("uses its last copy of the rules if reading them fails", async () => {

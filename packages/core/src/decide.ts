@@ -95,7 +95,7 @@ export interface DecisionContext {
    * You confirmed that this kind of call needs no question (core trustKey), and why, such as "you
    * approved this 7 times". It turns only the ASK of risk 2 into DELAY.
    */
-  trusted?: string;
+  trusted?: { rule: "trust" | "trust_model"; reason: string };
 }
 
 const READ_FROM =
@@ -340,8 +340,8 @@ function evaluate(
   if (trusted && risk === 2 && provenance !== "untrusted_content")
     return {
       decision: "DELAY",
-      rule_id: "trust",
-      reason: `Runs after an undo window: ${trusted}.`,
+      rule_id: trusted.rule,
+      reason: `Runs after an undo window: ${trusted.reason}.`,
     };
 
   const [decision, reason] = TIERS[risk];
