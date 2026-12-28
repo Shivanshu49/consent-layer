@@ -20,10 +20,11 @@ import github from "./manifests/github.json" with { type: "json" };
 import gmail from "./manifests/gmail.json" with { type: "json" };
 import type { OwnManifests } from "./policy-set.js";
 import slack from "./manifests/slack.json" with { type: "json" };
+import tilo from "./manifests/tilo.json" with { type: "json" };
 
-/** Ours, for servers named `filesystem`, `github`, `gmail` and `slack`. */
+/** Ours, for servers named `filesystem`, `github`, `gmail`, `slack` and `tilo`. */
 export const BUNDLED_MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
-  [...filesystem, ...github, ...gmail, ...slack].map((item) => {
+  [...filesystem, ...github, ...gmail, ...slack, ...tilo].map((item) => {
     const manifest = ManifestSchema.parse(item);
     return [manifest.action, manifest];
   }),

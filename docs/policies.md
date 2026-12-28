@@ -190,14 +190,15 @@ If a pending revision you don't recognise tightens too much (say, a forged one t
 
 ## Bundled manifests
 
-Consent Layer ships manifests for four servers. It uses them when you give the server exactly this name in `servers`:
+Consent Layer ships manifests for five servers. It uses them when you give the server exactly this name in `servers`:
 
 - `filesystem` ([`@modelcontextprotocol/server-filesystem`](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)): reads are risk 0, `create_directory` risk 1, every write, edit, append, copy or move risk 2, deleting risk 3.
 - `github` ([GitHub's MCP server](https://github.com/github/github-mcp-server)): merging, deleting, creating repositories, running workflows, rulesets, pull request reviews and changes to security alerts are risk 3. Other writes are risk 2, and so is reading a secret scanning alert, because it can hold the secret.
 - `gmail` ([Google's server](https://developers.google.com/workspace/gmail/api/reference/mcp) and [Gmail-MCP-Server](https://github.com/GongRzhe/Gmail-MCP-Server)): reads are risk 0. Sending, replying, forwarding, drafts, labels and the trash are risk 2. Deleting for good and creating or deleting a filter are risk 3, because a filter can forward every later email.
 - `slack` ([Slack's server](https://docs.slack.dev/ai/slack-mcp-server/) and [slack-mcp-server](https://github.com/zencoderai/slack-mcp-server)): reads and searches are risk 0, messages, drafts and reactions risk 2. Creating a conversation and sharing an uploaded file are risk 3.
+- `tilo` ([Tilo](./tilo.md)): reads are risk 0, every action risk 2, and a program in Tilo's own language risk 3.
 
-A tool without a manifest gets its risk from its name. If the name says that it is a read, but the call names a web address (`get_page` with a `url`), the risk is 2. A bundled manifest can be below that only for `filesystem.create_directory` and for reads. For example, `issue_read` starts with a noun, and `slack_get_users` starts with the server's name. Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
+A tool without a manifest gets its risk from its name. If the name says that it is a read, but the call names a web address (`get_page` with a `url`), the risk is 2. A bundled manifest can be below that only for `filesystem.create_directory` and for reads. For example, `issue_read` starts with a noun, and `slack_get_users` starts with the server's name. `tilo_ls` and `tilo_watch` are reads that Consent Layer does not know by their names. Drafts and labels ask too: if you want them to run, write your own manifest with risk 1.
 
 Consent Layer finds a bundled manifest by the server's name only. So a server can still raise its own risk: with a manifest that it sends, or with `destructiveHint` or `readOnlyHint: false` for a tool that otherwise runs without a question. The Claude Code hook gets only the tool's name, so it does not see these claims.
 

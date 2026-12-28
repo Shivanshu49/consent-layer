@@ -591,7 +591,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - An adapter wraps the one place where its framework runs a tool, and uses `consent.run()` or `run_async()` there. If a framework has a second way to call a tool, it needs a test.
 - What cannot ask is refused with an error, never passed on: a tool that runs elsewhere, or a function without a tool around it.
 - A saved agent that is restored must fail, not run without the question.
-- `test.sh` has two environments, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.
+- `test.sh` has an environment of its own for CrewAI, because CrewAI and the OpenAI Agents SDK need different versions of `openai`. After an update of a framework, read again how it runs its tools.
 - The tests need no key and call no server but `localhost`.
 
 | Package (tests of the adapters)    | Pinned  | Licence | Maintenance (checked 2026-12-28)                                                                        |
@@ -601,3 +601,17 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 | `openai-agents`                    | 0.30.0  | MIT     | Active (2026-12-24).                                                                                    |
 | `claude-agent-sdk`                 | 0.2.205 | MIT     | Active (2026-12-24). Comes with the Claude Code program, which has its own terms.                       |
 | `autogen-agentchat`, `autogen-ext` | 0.7.5   | MIT     | In maintenance mode: the last release is from 2025-09-30. Microsoft continues with the Agent Framework. |
+
+**M9, AIOS and Tilo:** [plan](docs/design/plans/2026-12-28-m9-aios-tilo.md).
+
+- `GuardedToolManager` asks before `load_tool_instance`, never after it: AIOS imports the code of a tool there.
+- It never waits (`wait=0`), because AIOS has one thread for all tools. `wait_ms` in a call of `consent-layer guard` says how long the command itself waits.
+- An AIOS action starts with `aios.tool/`, so the author's name can never be the word that makes it a read.
+- `packages/adapters/upstream` is our fix for AIOS. `test.sh` gets AIOS and Cerebrum at fixed commits into `.venv-aios`, and runs our tests before and after the fix. Never copy their code into this repository: the license file of AIOS is empty. Never open the pull request.
+- Tilo has no adapter code. A server named `tilo` gets the bundled manifests. `packages/gateway/src/tilo.test.ts` starts the gateway with the configuration that docs/tilo.md shows.
+
+| Package (test of AIOS) | Pinned | Licence    | Maintenance (checked 2026-12-28)                           |
+| ---------------------- | ------ | ---------- | ---------------------------------------------------------- |
+| `platformdirs`         | 4.16.0 | MIT        | Active (2026-12-18). AIOS and Cerebrum import these three. |
+| `pyyaml`               | 6.0.5  | MIT        | Active (2026-12-15).                                       |
+| `requests`             | 2.34.2 | Apache-2.0 | Active (2026-05-14).                                       |

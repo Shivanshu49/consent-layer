@@ -19,6 +19,7 @@ import {
   DAY,
   type Guard,
   type Verdict,
+  WAIT_MS,
   check,
   failed,
   finish,
@@ -59,6 +60,8 @@ const Event = z.discriminatedUnion("event", [
     risk: z.literal([1, 2, 3]).optional(),
     /** The id that an earlier "wait" for this call had. Without it, a call you denied asks again. */
     waiting_for: Ulid.optional(),
+    /** How long the command waits for your approval, at most. */
+    wait_ms: z.int().min(0).max(WAIT_MS).default(WAIT_MS),
   }),
   z.strictObject({ event: z.literal("result"), ...Call, ok: z.boolean() }),
   /** The user wrote something: what tools returned before is no longer behind the next calls. */
@@ -132,6 +135,7 @@ export async function runGuard(
       untrusted: event.provenance === "untrusted_content",
       risk: event.risk,
       waiting_for: event.waiting_for,
+      wait_ms: event.wait_ms,
     });
   } catch {
     return failed();

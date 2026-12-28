@@ -40,7 +40,7 @@ Provenance = Literal["agent", "untrusted_content"]
 Risk = Literal[1, 2, 3]
 
 # The command waits up to ten seconds for an approval, and then for the API.
-_TIMEOUT = 40.0
+_WAIT, _TIMEOUT = 10, 40.0
 _log = logging.getLogger(__name__)
 
 
@@ -120,7 +120,7 @@ class Consent:
         agent: str,
         *,
         session: str | None = None,
-        wait: float = 0,
+        wait: float = 10,
         command: Sequence[str] | None = None,
     ) -> None:
         self.agent = agent
@@ -144,8 +144,8 @@ class Consent:
 
         `action` is `<server>.<tool>`, such as `gmail.send_message`. `call` is a new name for each
         call: give the same one to `finished()` afterwards. `provenance` and `risk` can only make
-        the decision stricter. `wait` is how many seconds you wait for the user. Without it, the
-        answer can be `wait`: ask again later with the same parameters.
+        the decision stricter. `wait` is how many seconds you wait for the user. After that, the
+        answer is `wait`: ask again later with the same parameters.
         """
         until = time.monotonic() + (self.wait if wait is None else wait)
         event: dict[str, object] = {
@@ -160,15 +160,16 @@ class Consent:
             **({} if risk is None else {"risk": risk}),
         }
         while True:
+            event["wait_ms"] = round(1000 * min(max(until - time.monotonic(), 0), _WAIT))
             decision = self._ask(event, Decision)
+            retry = decision.retry_at
+            due = (retry - datetime.now(UTC)).total_seconds() if retry else 0.0
             left = until - time.monotonic()
-            if decision.decision != "wait" or left <= 0:
+            # No sense in waiting for a delay that is over later.
+            if decision.decision != "wait" or left <= max(due, 0):
                 return decision
             event["waiting_for"] = decision.id
-            pause = 1.0
-            if decision.retry_at:
-                pause = max(pause, (decision.retry_at - datetime.now(UTC)).total_seconds())
-            time.sleep(min(pause, left))
+            time.sleep(min(max(due, 1), left))
 
     def finished(self, action: str, call: str, ok: bool = True) -> None:
         """Say how a call ended. Always do this: what it returned can now be behind the next call.

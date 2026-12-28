@@ -96,7 +96,7 @@ consent-layer/
 │   ├── gateway/     # MCP proxy server and the Claude Code hook
 │   ├── sdk-ts/      # TS SDK (MIT), starts `consent-layer guard`
 │   ├── sdk-python/  # Python SDK (MIT), the same
-│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, (aios, tilo: M9)
+│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, aios
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
@@ -154,8 +154,9 @@ consent-layer/
 - [x] Python SDK (`packages/sdk-python`, [guide](./docs/sdks.md); its example runs against the real API in `sdk.int.test.ts`)
 - [x] TypeScript SDK (`packages/sdk-ts`, the same tests)
 - [x] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen ([guide](./docs/adapters.md), `packages/adapters`)
-- [ ] AIOS adapter (tool manager `address_request` hook) + upstream bug-fix PR
-- [ ] Tilo adapter via MCP
+- [x] AIOS adapter (`address_request` of its tool manager; [guide](./docs/adapters.md#aios), `packages/adapters/tests/test_aios.py`)
+- [ ] AIOS: open the pull request with our [bug fix](./packages/adapters/upstream/aios-tool-manager.md). The patch, its tests and the text are ready. Only Shivanshu can open it.
+- [x] Tilo via MCP: the gateway with bundled manifests ([guide](./docs/tilo.md), `packages/gateway/src/tilo.test.ts`)
 - **Done when:** ~70% fewer prompts after 2 weeks of use, zero unsafe auto-approvals in the test suite
 
 ### Phase 4: Consumer app (Months 4–8)
@@ -293,7 +294,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M6. The manifest undo spec, then Revert in the timeline
 - [x] M7. Trust v1 and trust v2
 - [x] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
-- [ ] M9. AIOS and Tilo adapters
+- [x] M9. AIOS and Tilo adapters. The AIOS fix is a local patch
 - [ ] M10. Slack, Telegram and Discord bots
 - [ ] M11. The Expo mobile app
 - [ ] M12. The Rust daemon and the token vault

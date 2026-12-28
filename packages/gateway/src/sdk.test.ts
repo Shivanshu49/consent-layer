@@ -143,6 +143,13 @@ describe("consent-layer guard", () => {
     expect(await guard({ waiting_for: id })).toMatchObject({
       ...{ decision: "wait", id },
     });
+    // It waits as long as the program says, and never longer than the program expects by default.
+    now("pending_approval");
+    await guard({ waiting_for: id, wait_ms: 0 });
+    expect(api.claim.mock.calls.map(([req]) => req.wait_ms)).toEqual([
+      ...[10_000, 10_000, 0],
+    ]);
+    expect(await guard({ wait_ms: 10_001 })).toEqual(FAILED);
     expect(last().waiting_for).toBe(id);
     for (const status of [
       "denied",

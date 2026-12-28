@@ -71,7 +71,7 @@ const tooMany = () =>
   );
 const refused = (id: string) =>
   deny(`Consent Layer blocked this call. Check action ${id}.`, id);
-const WAIT_MS = 10_000;
+export const WAIT_MS = 10_000;
 export const DAY = 86_400_000;
 
 export interface ToolCall {
@@ -89,6 +89,8 @@ export interface ToolCall {
   runKey: string;
   /** The id in the "wait" that this invocation got before. */
   waiting_for?: string;
+  /** How long it waits for your approval. Default and most: WAIT_MS. */
+  wait_ms?: number;
   /** True in the state if a tool returned something since the last prompt. */
   taintKey: string;
   /** What the caller claims. Both only make it stricter. */
@@ -424,7 +426,8 @@ async function claimHeld(
     .claim({
       gateway_id: state.gatewayId,
       servers: [req.server],
-      wait_ms: res.status === "pending_approval" ? WAIT_MS : 0,
+      wait_ms:
+        res.status === "pending_approval" ? (call.wait_ms ?? WAIT_MS) : 0,
       hook: { id, key },
     })
     .catch(() => null);

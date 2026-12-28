@@ -366,7 +366,13 @@ export async function startGateway({
     });
     return JSON.parse(clean) as T;
   };
-  const errorMessage = (err: unknown) => hide(errorText(err)).slice(0, 300);
+  // The status says why a server refused: its own text is often empty for a wrong key.
+  const errorMessage = (err: unknown) =>
+    hide(
+      err instanceof SdkHttpError && err.status !== undefined
+        ? `HTTP ${err.status}: ${errorText(err)}`
+        : errorText(err),
+    ).slice(0, 300);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   const own: OwnManifests = {
     ...(manifests ? { manifests } : {}),

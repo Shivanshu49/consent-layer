@@ -28,7 +28,7 @@ MAIL = {"to": "ada@example.com", "subject": "Invoice 7"}
 class Fake:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
-        self.consent = Consent("invoices", command=[sys.executable, str(FAKE), str(folder)])
+        self.consent = Consent("invoices", wait=0, command=[sys.executable, str(FAKE), str(folder)])
         self.answer(RUN)
 
     def answer(self, *answers: object) -> None:

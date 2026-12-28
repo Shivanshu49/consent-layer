@@ -4,7 +4,7 @@ Use an SDK if your agent is a program of your own and its tools are functions. B
 
 An SDK can show and tighten. It cannot approve. You approve on your [paired phone](./phone.md) or in the terminal, as for every other action.
 
-If your agent uses Model Context Protocol (MCP) servers, use the [gateway](./installer.md) for them. If it is Claude Code, use the [hook](./claude-code.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK or AutoGen, use an [adapter](./adapters.md).
+If your agent uses Model Context Protocol (MCP) servers, use the [gateway](./installer.md) for them. If it is Claude Code, use the [hook](./claude-code.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen or AIOS, use an [adapter](./adapters.md).
 
 ## 1. Start Consent Layer
 
@@ -75,11 +75,11 @@ You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write
 
 ## 4. Handle the answers
 
-| Answer | What happens                                                                                                                                                                                                                                   |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| run    | The function runs once. Then the SDK reports how it ended.                                                                                                                                                                                     |
-| wait   | You have to approve, or the undo window is not over. With `wait`, the SDK asks again until you answer or the time is over. Without it, the call fails after about 10 seconds. Make the same call again after your approval, within 10 minutes. |
-| deny   | The call fails. If you denied it, the same call asks you again only if your program makes it again.                                                                                                                                            |
+| Answer | What happens                                                                                                                                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run    | The function runs once. Then the SDK reports how it ended.                                                                                                                                                                                                                         |
+| wait   | You have to approve, or the undo window is not over. The SDK asks again until you answer or the time in `wait` is over. The default is 10 seconds. If a delay ends later than that, the SDK does not wait for it. Make the same call again after your approval, within 10 minutes. |
+| deny   | The call fails. If you denied it, the same call asks you again only if your program makes it again.                                                                                                                                                                                |
 
 A call fails with `NotAllowed` (Python) or `NotAllowedError` (TypeScript). Its text is safe to give to the model. If the command is missing, fails, is slow or gives a strange answer, the call fails with `ConsentError`. It never runs then.
 
@@ -148,6 +148,7 @@ You need this only to write a client in another language. `consent-layer guard` 
 | `provenance`  | Optional: `untrusted_content`.                                                                                 |
 | `risk`        | Optional: 1, 2 or 3. It can only raise the risk.                                                               |
 | `waiting_for` | Optional: the `id` of the last `wait` answer for this call. Without it, a call that you denied asks you again. |
+| `wait_ms`     | Optional: how long the command waits for your approval, 0 to 10,000. The default is 10,000.                    |
 
 The answers are `{"decision":"run"}`, `{"decision":"wait","id":"…","reason":"…","retry_at":"…"}` and `{"decision":"deny","reason":"…"}`. Two more events have the answer `{"ok":true}`:
 

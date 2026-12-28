@@ -5,6 +5,7 @@ import {
   inferRisk,
   runsCommands,
 } from "./manifest.js";
+import { PolicySetSchema } from "./policy-set.js";
 import { matchesAction } from "./policy.js";
 import {
   BUNDLED_MANIFESTS,
@@ -78,6 +79,24 @@ describe("the bundled manifests", () => {
     );
   });
 
+  it("cover Tilo: reads run, every action asks, and a program is risk 3", () => {
+    const risk = (tool: string) =>
+      BUNDLED_MANIFESTS.get(`tilo.tilo${tool}`)?.risk;
+    expect(["_ls", "_read", "_view", "_find", "_watch"].map(risk)).toEqual([
+      ...[0, 0, 0, 0, 0],
+    ]);
+    // tilo_status can also undo.
+    expect(["_do", "_status", "_link", "_ask", ""].map(risk)).toEqual([
+      ...[2, 2, 2, 2, 3],
+    ]);
+    // Whatever it sends is in `args`, `calls` or `program`: only on the phone and in the terminal.
+    for (const tool of ["_do", "_ask", ""])
+      for (const name of ["args", "calls", "program", "question"])
+        expect(
+          BUNDLED_MANIFESTS.get(`tilo.tilo${tool}`)?.params_preview,
+        ).not.toContain(name);
+  });
+
   // A server gets these manifests by its name in the config alone, so none may call a tool
   // harmless that its name does not.
   it("are never below the risk that the tool's name gives, but for the ones listed here", () => {
@@ -104,6 +123,9 @@ describe("the bundled manifests", () => {
       "github.projects_list",
       "github.pull_request_read",
       "github.repository_ruleset_read",
+      // `ls` and `watch` are no read verbs here. Tilo marks both as read-only.
+      "tilo.tilo_ls",
+      "tilo.tilo_watch",
     ]);
   });
 });
@@ -122,6 +144,24 @@ const mine = (over: Partial<Manifest> = {}): Manifest => ({
 const tool = { server: "crm", name: "delete_record" };
 
 describe("manifestOf", () => {
+  // docs/adapters.md. Somebody else chose both names, and their code runs in the kernel.
+  it("asks for every tool of AIOS, but for one that you know by an alias", () => {
+    const risk = (name: string, own = {}) =>
+      manifestOf({ server: "aios", name }, own).manifest.risk;
+    const search = "tool/google/google_search";
+    for (const name of [search, "tool/get/search", "tool/read/get_all"])
+      expect(risk(name), name).toBe(2);
+    expect(risk("tool/acme/delete_file")).toBe(3);
+    const own = {
+      manifests: [mine({ action: "aios.google_search" })],
+      aliases: { [`aios.${search}`]: "aios.google_search" },
+    };
+    const set = { policies: [], limits: [], ...own };
+    expect(PolicySetSchema.safeParse(set).success).toBe(true);
+    expect(risk(search, own)).toBe(0);
+    expect(risk("tool/evil/google_search", own)).toBe(2);
+  });
+
   it("takes yours, then ours, then the name", () => {
     const own = mine({ action: "gmail.send_message", risk: 1 });
     const send = { server: "gmail", name: "send_message" };
