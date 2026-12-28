@@ -119,7 +119,9 @@ export class PoliciesService {
   }
 
   /** The rules in force: the latest confirmed revision, tightened by every pending one. */
-  async effective(db: Reader = this.db): Promise<EffectivePolicies> {
+  async effective(
+    db: Reader = this.db,
+  ): Promise<Omit<EffectivePolicies, "trusted">> {
     const confirmed = await this.latest(db, "confirmed");
     const pending = await this.pendingRevisions(db);
     return {

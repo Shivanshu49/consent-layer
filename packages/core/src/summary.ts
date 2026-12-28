@@ -39,7 +39,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The params with a name that `names` matches: at the top, or one level down (`message: { to }`). */
-function valuesNamed(params: Record<string, unknown>, names: RegExp) {
+export function valuesNamed(params: Record<string, unknown>, names: RegExp) {
   const named = (o: Record<string, unknown>) =>
     Object.entries(o)
       .filter(([k]) => names.test(k.toLowerCase().replace(/[_-]/g, "")))
@@ -128,6 +128,32 @@ export const sendsDraft = (
   tokenize(tool).includes("send") &&
   has(params, /^draftid$/);
 
+/**
+ * Whether a reply goes to the people in the original message. It does, unless the call replaces
+ * them. Only the exact names count here: a server ignores any other, and we would miss someone.
+ */
+function repliesToAll(words: string[], params: Record<string, unknown>) {
+  const replaces = (name: "to" | "cc") =>
+    Object.hasOwn(params, name) &&
+    recipientsOf({ to: params[name] }).addresses.length > 0;
+  const all = words.includes("all") || has(params, /^replyall$/);
+  return (
+    words.includes("reply") &&
+    has(params, /^messageid$/) &&
+    !(replaces("to") && (!all || replaces("cc")))
+  );
+}
+
+/** Whether the call also reaches people that it does not name. */
+export const openTargets = (
+  server: string,
+  tool: string,
+  params: Record<string, unknown>,
+): boolean =>
+  sendsDraft(server, tool, params) ||
+  has(params, /^eventid$/) ||
+  repliesToAll(tokenize(tool), params);
+
 /** The line, or null if the action's name already says everything. */
 export function summarize({
   server,
@@ -165,16 +191,7 @@ export function summarize({
     (n, v) => n + lengthOf(v),
     0,
   );
-  // A reply goes to the people in the original message, unless the call replaces them. Only the
-  // exact names count here: a server ignores any other, and the line would miss someone.
-  const replaces = (name: "to" | "cc") =>
-    Object.hasOwn(params, name) &&
-    recipientsOf({ to: params[name] }).addresses.length > 0;
-  const all = words.includes("all") || has(params, /^replyall$/);
-  const original =
-    words.includes("reply") &&
-    has(params, /^messageid$/) &&
-    !(replaces("to") && (!all || replaces("cc")));
+  const original = repliesToAll(words, params);
 
   let line = "";
   if (attachments !== 0)

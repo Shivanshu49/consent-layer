@@ -41,6 +41,10 @@
       "types": "./dist/tool-review.d.ts",
       "default": "./dist/tool-review.js"
     },
+    "./trust-review": {
+      "types": "./dist/trust-review.d.ts",
+      "default": "./dist/trust-review.js"
+    },
     "./phone": {
       "types": "./dist/phone.d.ts",
       "default": "./dist/phone.js"

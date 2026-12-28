@@ -1778,6 +1778,72 @@ describe("decide: an action with another name", () => {
   });
 });
 
+describe("decide: a kind of call that you trust", () => {
+  const trusted = "you approved this 7 times";
+  const on = (effect: "deny" | "delay", when: unknown[] = []) =>
+    policy({ id: "p", effect, action: "gmail.*", when });
+  const kinds = ["user", "agent", "unknown", "untrusted_content"] as const;
+  const contexts: [string, DecisionContext, Partial<ProposedAction>][] = [
+    ["nothing else", {}, {}],
+    ["a deny policy", { policies: [on("deny")] }, {}],
+    [
+      "a delay policy",
+      { policies: [on("delay")] },
+      {},
+    ],
+    [
+      "a limit",
+      { limits: [limit({ id: "l", action: "gmail.*", max: 1, per: "hour" })], history: [ran("gmail.send", 1)] },
+      {},
+    ],
+    ["the kill switch", { kill_switch: true }, {}],
+    [
+      "a value that nobody can read",
+      { policies: [on("deny", [{ param: "n", op: "gt", value: 1 }])] },
+      { params: { n: "1.5k" } },
+    ],
+    ["too many parameters", {}, { params: { a: Array(10_001).fill(1) } }],
+  ]; // prettier-ignore
+
+  // The promise of learned trust, for every risk, provenance and context.
+  it("changes nothing but ASK to DELAY, for risk 2 without untrusted content", async () => {
+    let changed = 0;
+    for (const risk of [0, 1, 2, 3] as const)
+      for (const provenance of kinds)
+        for (const [name, context, over] of contexts) {
+          const action = {
+            ...send({ to: "a@b.example" }, over),
+            manifest: manifest(risk, { action: "gmail.send" }),
+            provenance,
+          };
+          const now = { ...context, now: NOW };
+          const without = await decide(action, now);
+          const withTrust = await decide(action, { ...now, trusted });
+          if (JSON.stringify(withTrust) === JSON.stringify(without)) continue;
+          changed++;
+          const label = `${name}, risk ${risk}, ${provenance}`;
+          expect([risk, name], label).toEqual([2, "nothing else"]);
+          expect(provenance, label).not.toBe("untrusted_content");
+          expect(without, label).toMatchObject({
+            decision: "ASK",
+            rule_id: "risk_tier",
+          });
+          expect(withTrust, label).toEqual({
+            decision: "DELAY",
+            rule_id: "trust",
+            reason: "Runs after an undo window: you approved this 7 times.",
+          });
+        }
+    expect(changed).toBe(3);
+  });
+
+  it("does not get past a gateway that wants a review", async () => {
+    const delayed = await decide(send({ to: "a@b.example" }), { trusted });
+    expect(delayed.decision).toBe("DELAY");
+    expect(withGatewayHold(delayed, "look").decision).toBe("ASK");
+  });
+});
+
 describe("policy address smuggling and action glob performance", () => {
   const denyEvil = PolicySchema.parse({
     id: "no-evil",
