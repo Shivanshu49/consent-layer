@@ -143,13 +143,16 @@ async function proposal(
   call: ToolCall,
   tainted = call.untrusted === true ||
     state.get(call.taintKey, z.boolean()) === true,
+  online = true,
 ): Promise<ProposeRequest> {
   const { agent, server, tool, params, cwd, shown_cwd = cwd } = call;
   // Without a file, yours are the ones that you confirmed. Else a claim from the name alone would
-  // count where it is stricter.
+  // count where it is stricter. Offline it does: the rules that we have can be old.
   const own = file
     ? await loadOwnManifests(config)
-    : state.get("rules", EffectivePoliciesSchema);
+    : online
+      ? state.get("rules", EffectivePoliciesSchema)
+      : undefined;
   const resolved = manifestOf({ server, name: tool }, own);
   if (Object.hasOwn(params, "_consent_cwd"))
     throw new Error("Reserved parameter");
@@ -339,7 +342,7 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
     if (!(error instanceof ApiUnreachableError)) throw error;
     online = false;
   }
-  const req = await proposal(guard, call);
+  const req = await proposal(guard, call, undefined, online);
   if (!online) return offline(guard, req, runKey);
   await flush(api, state);
   const local = await decide(req, {

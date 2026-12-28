@@ -5,7 +5,7 @@ import {
   inferRisk,
   runsCommands,
 } from "./manifest.js";
-import { PolicySetSchema } from "./policy-set.js";
+import { type OwnManifests, PolicySetSchema } from "./policy-set.js";
 import { matchesAction } from "./policy.js";
 import {
   BUNDLED_MANIFESTS,
@@ -314,11 +314,36 @@ describe("settleManifest", () => {
     });
   });
 
+  // Re-review of M9: a program with an SDK has no file that says so.
+  it("takes from one that waits for you only what is stricter, at once", () => {
+    const own = mine();
+    const confirmed = { manifests: [own] };
+    const settle = (...pending: OwnManifests[]) =>
+      settleManifest(tool, own, confirmed, {}, pending);
+    expect(settle(confirmed)).toMatchObject({ manifest: own, unconfirmed: false }); // prettier-ignore
+    // You raised it, or took it back.
+    const raised = { manifests: [mine({ risk: 3, reversible: false })] };
+    expect(settle(raised, confirmed)).toMatchObject({
+      unconfirmed: true,
+      manifest: { risk: 3, reversible: false },
+    });
+    expect(settle({ manifests: [] })).toMatchObject({
+      unconfirmed: true,
+      manifest: { risk: 3, params_preview: [] },
+    });
+    // A lower risk still waits for you.
+    const lower = { manifests: [own] };
+    expect(settleManifest(tool, own, {}, {}, [lower]).manifest.risk).toBe(3);
+    const renamed = { ...raised, aliases: { "crm.delete_record": "crm.x" } };
+    renamed.manifests = [mine({ action: "crm.x" })];
+    expect(settle(renamed).also_named).toEqual(["crm.x"]);
+  });
+
   it("takes from an unconfirmed one only what is stricter", () => {
     const calm = settleManifest(tool, mine(), {}, {});
     expect(calm).toMatchObject({
       manifest_source: "inferred",
-      unconfirmed: true,
+      unconfirmed: false,
       manifest: {
         action: "crm.delete_record",
         risk: 3,

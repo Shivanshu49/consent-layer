@@ -139,6 +139,11 @@ export class PoliciesService {
     return (await this.latest(this.db, "confirmed"))?.content ?? {};
   }
 
+  /** The ones in each upload that waits for you. They count where they are stricter. */
+  async pendingManifests(): Promise<OwnManifests[]> {
+    return (await this.pendingRevisions(this.db)).map((r) => r.content);
+  }
+
   /**
    * A gateway's config, as its pending revision. It replaces only that gateway's own earlier
    * pending revision, never another's: every pending revision tightens, so no upload can undo

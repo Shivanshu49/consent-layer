@@ -38,6 +38,10 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 raise ZeroDivisionError("no")
             if self.name == "acme/strange":
                 return {(1, 2): Strange()}
+            if self.name == "acme/tuple":
+                return {(1, 2): 3}
+            if self.name == "acme/worse":
+                raise ValueError(Strange())
             return "sent" if self.name == SEND["name"] else {"found": [1]}
 
     def load(name: str) -> Tool:
@@ -129,6 +133,9 @@ def test_a_result_without_a_text_is_no_error(ask: Ask, fake: Fake) -> None:
         "The tool ran. Its result has no text.",
     )
     assert fake.calls()[-1] == ("aios.tool/acme/strange", True)
+    assert ask({"name": "acme/tuple", "parameters": {}}).response_message == "{(1, 2): 3}"
+    answer = ask({"name": "acme/worse", "parameters": {}})
+    assert (answer.finished, answer.response_message) == (False, "The tool failed.")
 
 
 def test_after_a_result_the_calls_of_this_agent_are_untrusted(ask: Ask, fake: Fake) -> None:

@@ -90,27 +90,34 @@ export interface SettledManifest {
    * tool that you wrote the policy for.
    */
   exact_name?: string;
-  /** The gateway has a manifest for this tool that you did not confirm. */
+  /** An upload that waits for you says something else about this tool. */
   unconfirmed: boolean;
 }
 
 /**
  * The manifest that decides one call. `claimed` is what the gateway's files say, `confirmed` what
- * you confirmed. If they agree, it is that one. If not, it is the stricter of both, field by field.
+ * you confirmed, `pending` the uploads that wait for you. If they agree, it is that one. If not, it
+ * is the strictest of them, field by field. A program with an SDK has no files, so `pending` is all
+ * that tells about a manifest you took back or made stricter, until you confirm that.
  */
 export function settleManifest(
   tool: UpstreamTool,
   claimed: Manifest,
   confirmed: OwnManifests,
   params: Record<string, unknown>,
+  pending: readonly OwnManifests[] = [],
 ): SettledManifest {
   const resolved = manifestOf(tool, confirmed);
   const floor = manifestForCall(resolved, params);
-  const unconfirmed = canonicalJson(claimed) !== canonicalJson(floor);
+  const differs = (m: Manifest) => canonicalJson(m) !== canonicalJson(floor);
+  const waiting = pending
+    .map((own) => manifestForCall(manifestOf(tool, own), params))
+    .filter(differs);
+  const claims = [...(differs(claimed) ? [claimed] : []), ...waiting];
   const names = [
     ...new Set([
       toolAction(tool.server, tool.name),
-      claimed.action,
+      ...claims.map((m) => m.action),
       resolveManifest(tool).manifest.action,
     ]),
   ].filter((name) => name !== floor.action);
@@ -118,12 +125,12 @@ export function settleManifest(
   const { aliases = {} } = confirmed;
   const alias = Object.hasOwn(aliases, exact) ? aliases[exact] : undefined;
   return {
-    manifest: unconfirmed ? stricter(claimed, floor) : floor,
+    manifest: claims.reduce((m, claim) => stricter(claim, m), floor),
     manifest_source: resolved.source,
     ...(names.length > 0 ? { also_named: names } : {}),
     ...(floor.action === exact || floor.action === alias
       ? {}
       : { exact_name: exact }),
-    unconfirmed,
+    unconfirmed: waiting.length > 0,
   };
 }

@@ -72,7 +72,7 @@ A tool takes one object. It gets the copy that you saw, so nothing can change th
 - **The action** is `<server>.<tool>`, such as `gmail.send_message`. The name decides the risk, as for a tool of an MCP server: a [bundled manifest](./policies.md#bundled-manifests) for that name, or the words in it. So name a function after what it does. If you name a function that deletes files `files.read`, nobody asks you.
 - **The parameters** are what you see and approve. If something cannot be shown, such as an open file, `NaN`, a `SecretStr` or a private attribute of a model, the SDK refuses the call. Python also sends the default values and the hidden fields of a model. A date, a path and a number above 2^53 are shown as text.
 
-You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write [your own manifest](./policies.md#your-own-manifests) for the action and confirm it. Your gateway or your hook uploads it. The SDKs then use it too.
+You can only raise the risk: `risk=3` on a call or on a tool. To lower it, write [your own manifest](./policies.md#your-own-manifests) for the action and confirm it. Your gateway or your hook uploads it. The SDKs then use it too, while the API runs. If you start the SDK with `--config`, that file needs the manifest too.
 
 ## 4. Handle the answers
 

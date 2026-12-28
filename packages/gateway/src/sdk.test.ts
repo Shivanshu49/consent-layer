@@ -14,7 +14,11 @@ import {
   decide,
 } from "@consent-layer/core";
 import { describe, expect, it, vi } from "vitest";
-import { ApiRejectedError, type ConsentApi } from "./api-client.js";
+import {
+  ApiRejectedError,
+  ApiUnreachableError,
+  type ConsentApi,
+} from "./api-client.js";
 import { runGuard } from "./sdk.js";
 
 const FAILED = {
@@ -300,6 +304,12 @@ describe("consent-layer guard", () => {
     api.effectivePolicies.mockResolvedValue({ ...rules, aliases });
     expect(await guard({ ...call, call: "2" })).toEqual({ decision: "run" });
     expect(last().manifest).toMatchObject({ action: "aios.search", risk: 0 });
+    // Offline it does not count. What we have can be older than your last change.
+    const away = new ApiUnreachableError("away");
+    api.effectivePolicies.mockRejectedValueOnce(away);
+    expect(await guard({ ...call, call: "4" })).toMatchObject({
+      decision: "deny",
+    });
     // You took it back.
     api.effectivePolicies.mockResolvedValue({ ...rules, manifests: [] });
     expect(await guard({ ...call, call: "3" })).toMatchObject({

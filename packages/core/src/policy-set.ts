@@ -64,7 +64,7 @@ const isDelay = (p: Policy) => p.effect === "delay";
  * another's tightening. With nothing confirmed yet, pending revisions count as stricter-only.
  *
  * Manifests are only the confirmed ones. What a gateway's own files say beyond them comes with
- * each call, and counts where it is stricter (settleManifest).
+ * each call. That and the pending ones count where they are stricter (settleManifest).
  */
 export function effectivePolicySet(
   confirmed: PolicySet | undefined,

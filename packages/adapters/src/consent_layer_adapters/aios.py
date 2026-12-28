@@ -67,7 +67,10 @@ class GuardedToolManager(ToolManager):  # type: ignore[misc] # AIOS has no types
 
     def _answer(self, consent: Consent, call: Mapping[str, Any]) -> ToolResponse:
         def no(error: Exception, name: str, status: int) -> ToolResponse:
-            return ToolResponse(response_message=str(error), error=name, status_code=status)
+            text = "The tool failed."
+            with suppress(Exception):
+                text = str(error)
+            return ToolResponse(response_message=text, error=name, status_code=status)
 
         try:
             name, params = call["name"], call["parameters"]
