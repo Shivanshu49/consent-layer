@@ -17,6 +17,7 @@ import {
   loadServiceSecret,
   matchesAction,
   redactParams,
+  manifestForCall,
   resolveManifest,
   tokenize,
   type OfflineAction,
@@ -108,7 +109,7 @@ function viaGateway(event: ToolEvent) {
   );
 }
 
-type Api = Omit<ConsentApi, "health">;
+type Api = Omit<ConsentApi, "health" | "killSwitch">;
 interface HookCall {
   event: ToolEvent;
   file: string;
@@ -142,7 +143,11 @@ async function proposal(
   if (alias && !local) throw new Error("Unknown tool alias");
   const resolved = resolveManifest({ server, name: tool }, local);
   const manifest =
-    local ?? ManifestSchema.parse({ ...resolved.manifest, action });
+    local ??
+    ManifestSchema.parse({
+      ...manifestForCall(resolved, event.tool_input),
+      action,
+    });
   if (Object.hasOwn(event.tool_input, "_consent_cwd"))
     throw new Error("Reserved parameter");
   return ProposeRequestSchema.parse({

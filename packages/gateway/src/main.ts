@@ -25,7 +25,7 @@ import { openToolPins } from "./tool-pins.js";
 function upstream(server: ServerConfig, cwd: string): Upstream {
   // Credential files are read now: a missing or readable-by-others one stops the start.
   const env = serverEnv(server);
-  const transport =
+  const transport = () =>
     "url" in server
       ? new StreamableHTTPClientTransport(new URL(server.url))
       : new StdioClientTransport({
@@ -34,7 +34,11 @@ function upstream(server: ServerConfig, cwd: string): Upstream {
           ...(env ? { env } : {}),
           cwd,
         });
-  return { name: server.name, transport };
+  return {
+    name: server.name,
+    transport,
+    ...(server.timeout_sec ? { timeoutMs: server.timeout_sec * 1000 } : {}),
+  };
 }
 
 async function main() {

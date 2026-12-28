@@ -226,6 +226,10 @@ export function fakeApi() {
       row.status = "cancelled";
       return Promise.resolve();
     },
+    killSwitch() {
+      check();
+      return Promise.resolve(state.killSwitch);
+    },
     cancelHeld() {
       check();
       calls.cancelHeld += 1;

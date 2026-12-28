@@ -312,6 +312,25 @@ describe("gateway: proxying and logging", () => {
     });
   });
 
+  it("refuses params that nobody can hash, and still takes the next call", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, actions, events } = await connect([upstream]);
+    let deep: unknown = 1;
+    for (let i = 0; i < 9000; i += 1) deep = [deep];
+    for (const to of ["\ud83d", deep]) {
+      const res = await agent.callTool({
+        name: "mail__list_messages",
+        arguments: { to },
+      });
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toContain("Not run: a parameter has");
+    }
+    expect(actions()).toEqual([]);
+    expect(events.map((e) => e.event)).not.toContain("api_unreachable");
+    await agent.callTool({ name: "mail__list_messages", arguments: {} });
+    expect(actions().at(-1)).toMatchObject({ status: "done" });
+  });
+
   it("rejects an unknown tool without an ActionRecord, but logs the attempt redacted", async () => {
     const { upstream } = await fakeMail();
     const { agent, events, actions } = await connect([upstream]);
