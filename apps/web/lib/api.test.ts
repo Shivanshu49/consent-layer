@@ -79,7 +79,7 @@ describe("api", () => {
     const err = await failure(api("GET", "/kill-switch", z.unknown()));
     expect(err).toMatchObject({ status: 401, reason: FORWARDER_MISMATCH });
     expect(FORWARDER_MISMATCH).toBe(
-      "The app and the API have different forwarder keys. Restart the approvals app.",
+      "The app and the API have different versions, or different forwarder keys. Update both, and restart them.",
     );
   });
 

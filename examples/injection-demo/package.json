@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "demo": "node dist/run.js"
+    "demo": "node dist/run.js",
+    "load-test": "node dist/load.js"
   },
   "dependencies": {
     "@consent-layer/core": "workspace:^",

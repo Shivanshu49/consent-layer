@@ -29,6 +29,8 @@ const INSTALLED_ONLY = new Map<string, Command>([
     "gateways",
     "tools",
     "audit",
+    "export",
+    "erase",
   ].map((name): [string, Command] => [
     name,
     (args) => approver([name, ...args]),
