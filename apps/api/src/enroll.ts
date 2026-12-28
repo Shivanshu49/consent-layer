@@ -1,12 +1,13 @@
 /**
- * `pnpm consent:enroll [--phone [--light] [--show-link] | --password [--light]] [--reset]`: prints a one-time link that adds a passkey to the
+ * `pnpm consent:enroll [--phone [--light] [--show-link] | --password [--light] | --security-key] [--reset]`: prints a one-time link that adds a passkey to the
  * approvals app, waits for the passkey, shows what it says it is and asks whether to activate it.
  * A new passkey cannot sign in or confirm anything until you say yes here, within ten minutes. It
  * signs with the approver key, so run it from your own shell, never one an agent controls, and open
  * the link in a browser profile no agent controls. `--phone` pairs a phone instead: a QR code of a
  * `/pair` link (`--light` draws it for a light terminal background; the link as text only with
  * `--show-link`), and the code the phone then shows, typed here. `--password` sets a password and an
- * authenticator app instead, for a computer without a passkey manager. `--reset` first removes every
+ * authenticator app instead, for a computer without a passkey manager. `--security-key` adds a USB key
+ * without a browser (security-key.ts). `--reset` first removes every
  * passkey, the password and every session (a lost or stolen device).
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -506,6 +507,34 @@ export async function main(argv: string[]): Promise<void> {
         serviceSecretFile(),
       ),
     };
+    const chosen = [
+      "--phone",
+      "--password",
+      "--security-key",
+      "--reset",
+    ].filter(
+      (it) =>
+        argv.includes(it) && (it !== "--reset" || !argv.includes("--phone")),
+    );
+    if (chosen.length > 1)
+      throw new Error(
+        `${chosen.join(" and ")} do not go together. For a lost device, run ${consentCommand("enroll --reset")} first.`,
+      );
+    // Before readline takes the terminal: the key's own program asks for its PIN.
+    if (argv.includes("--security-key")) {
+      if (!process.stdin.isTTY)
+        throw new Error(
+          "No terminal: nothing was sent. Run this in your own terminal.",
+        );
+      const { enrollSecurityKey } = await import("./security-key.js");
+      await enrollSecurityKey({
+        ...connection,
+        webOrigins: parseWebOrigins(settings.webOrigins).webOrigins,
+        originsFrom: settings.originsFrom,
+        print: (line) => console.log(forTerminal(line, 500)),
+      });
+      return;
+    }
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -520,10 +549,6 @@ export async function main(argv: string[]): Promise<void> {
       const reset = argv.includes("--reset");
       const phone = argv.includes("--phone");
       if (argv.includes("--password")) {
-        if (phone || reset)
-          throw new Error(
-            `--password stands alone. For a lost device, run ${consentCommand("enroll --reset")} first.`,
-          );
         const set = await setPassword({
           ...connection,
           ask: (q) => askLine(rl, q),

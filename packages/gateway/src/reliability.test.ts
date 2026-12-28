@@ -36,8 +36,9 @@ function toolServer(name: string) {
     starts: 0,
     calls: [] as string[],
     /** What a call does. Default: it answers. */
-    answer: (_ctx: ServerContext): CallToolResult | Promise<CallToolResult> =>
-      ok,
+    answer: ((): CallToolResult => ok) as (
+      ctx: ServerContext,
+    ) => CallToolResult | Promise<CallToolResult>,
     /** Does it start? */
     there: true,
     tools: ["get_page", "send_email"],
