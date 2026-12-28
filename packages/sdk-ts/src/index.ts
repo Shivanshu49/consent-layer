@@ -36,7 +36,7 @@ export interface Strictness {
   risk?: 1 | 2 | 3;
 }
 export interface CallOptions extends Strictness {
-  /** How many seconds to wait for the user. Without it, the answer can be "wait". */
+  /** How many seconds to wait for the user. After that, the answer is "wait". Default: 10. */
   wait?: number;
 }
 
@@ -104,6 +104,7 @@ function refuseGenerator(isOne: boolean) {
 }
 
 /** The command waits up to ten seconds for an approval, and then for the API. */
+const WAIT_MS = 10_000;
 const TIMEOUT_MS = 40_000;
 
 /**
@@ -130,7 +131,7 @@ export class Consent {
     } = {},
   ) {
     this.session = options.session ?? randomUUID();
-    this.#wait = options.wait ?? 0;
+    this.#wait = options.wait ?? 10;
     this.#command = options.command ?? installedCommand();
     this.#timeout = options.timeoutMs ?? TIMEOUT_MS;
   }
@@ -158,15 +159,20 @@ export class Consent {
       provenance: this.#read ? "untrusted_content" : provenance,
       risk,
       waiting_for: undefined as string | undefined,
+      wait_ms: WAIT_MS,
     };
     for (;;) {
+      const time = Math.max(until - performance.now(), 0);
+      event.wait_ms = Math.round(Math.min(time, WAIT_MS));
       const decision = await this.#ask(event, Decision);
-      const left = until - performance.now();
-      if (decision.decision !== "wait" || left <= 0) return decision;
-      event.waiting_for = decision.id;
       const due = decision.retry_at
         ? Date.parse(decision.retry_at) - Date.now()
         : 0;
+      const left = until - performance.now();
+      // No sense in waiting for a delay that is over later.
+      if (decision.decision !== "wait" || left <= Math.max(due, 0))
+        return decision;
+      event.waiting_for = decision.id;
       await sleep(Math.min(Math.max(1000, due), left));
     }
   }

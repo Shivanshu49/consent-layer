@@ -45,7 +45,7 @@ class Fake:
         (self.folder / "answers").write_text(json.dumps(answers))
 
     def consent(self, **over: Any) -> Consent:
-        return Consent("invoice-agent", command=self.command, **over)
+        return Consent("invoice-agent", command=self.command, **{"wait": 0, **over})
 
     @property
     def events(self) -> list[dict[str, Any]]:
@@ -77,6 +77,7 @@ def test_a_decorated_function_runs_after_a_yes_and_reports_how_it_ended(fake: Fa
     asked, ended = fake.events
     assert asked == {
         "event": "call",
+        "wait_ms": 0,
         "session": "s",
         "call": asked["call"],
         "agent": "invoice-agent",
@@ -161,6 +162,7 @@ def test_it_waits_for_the_user_and_names_the_action_that_it_waits_for(
     assert fake.consent(wait=60).run("crm.update", {"id": 7}, lambda: "ran") == "ran"
     first, second, third, _ = fake.events
     assert "waiting_for" not in first
+    assert first["wait_ms"] == 10_000
     # The same call, or Consent Layer would ask the user again.
     assert second == third == {**first, "waiting_for": "01A"}
     assert pauses[0] == 1
@@ -174,6 +176,13 @@ def test_it_stops_waiting_after_a_no_and_when_the_time_is_over(fake: Fake) -> No
     # What one call says counts, also zero.
     assert fake.consent(wait=60).guard("crm.update", {}, wait=0).decision == "wait"
     assert len(fake.events) == 3
+    assert fake.events[2]["wait_ms"] == 0
+    # A delay that is over later: it does not wait for nothing.
+    assert Consent("a").wait == 10
+    late = (datetime.now(UTC) + timedelta(seconds=90)).isoformat()
+    fake.answer({**WAIT, "retry_at": late})
+    assert fake.consent(wait=60).guard("crm.update", {}).decision == "wait"
+    assert len(fake.events) == 4
 
 
 def test_a_function_that_fails_is_reported_and_its_error_stays(fake: Fake) -> None:

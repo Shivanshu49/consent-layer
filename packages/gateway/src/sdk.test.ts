@@ -14,7 +14,11 @@ import {
   decide,
 } from "@consent-layer/core";
 import { describe, expect, it, vi } from "vitest";
-import { ApiRejectedError, type ConsentApi } from "./api-client.js";
+import {
+  ApiRejectedError,
+  ApiUnreachableError,
+  type ConsentApi,
+} from "./api-client.js";
 import { runGuard } from "./sdk.js";
 
 const FAILED = {
@@ -143,6 +147,13 @@ describe("consent-layer guard", () => {
     expect(await guard({ waiting_for: id })).toMatchObject({
       ...{ decision: "wait", id },
     });
+    // It waits as long as the program says, and never longer than the program expects by default.
+    now("pending_approval");
+    await guard({ waiting_for: id, wait_ms: 0 });
+    expect(api.claim.mock.calls.map(([req]) => req.wait_ms)).toEqual([
+      ...[10_000, 10_000, 0],
+    ]);
+    expect(await guard({ wait_ms: 10_001 })).toEqual(FAILED);
     expect(last().waiting_for).toBe(id);
     for (const status of [
       "denied",
@@ -273,6 +284,37 @@ describe("consent-layer guard", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets a manifest that you confirmed lower the risk, also without a file", async () => {
+    const { guard, api, last } = setup();
+    const manifest = {
+      ...{ manifest_version: "0.2", action: "aios.search", risk: 0 },
+      ...{ reversible: true, external: false, affects: [] },
+      description: "Searches the web.",
+    };
+    const rules = {
+      ...{ policies: [], limits: [], trusted: [], manifests: [manifest] },
+      ...{ confirmed_revision: null, pending_revisions: [] },
+    };
+    const call = { action: "aios.tool/google/google_search" };
+    api.effectivePolicies.mockResolvedValue(rules);
+    expect(await guard(call)).toMatchObject({ decision: "wait" });
+    const aliases = { [call.action]: "aios.search" };
+    api.effectivePolicies.mockResolvedValue({ ...rules, aliases });
+    expect(await guard({ ...call, call: "2" })).toEqual({ decision: "run" });
+    expect(last().manifest).toMatchObject({ action: "aios.search", risk: 0 });
+    // Offline it does not count. What we have can be older than your last change.
+    const away = new ApiUnreachableError("away");
+    api.effectivePolicies.mockRejectedValueOnce(away);
+    expect(await guard({ ...call, call: "4" })).toMatchObject({
+      decision: "deny",
+    });
+    // You took it back.
+    api.effectivePolicies.mockResolvedValue({ ...rules, manifests: [] });
+    expect(await guard({ ...call, call: "3" })).toMatchObject({
+      decision: "wait",
+    });
   });
 
   it("goes on waiting if a waiting call asked too often", async () => {

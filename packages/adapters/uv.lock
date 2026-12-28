@@ -2,25 +2,25 @@ version = 1
 revision = 3
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
+    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version >= '3.13' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
 ]
 conflicts = [[
@@ -387,6 +387,14 @@ openai-agents = [
 ]
 
 [package.dev-dependencies]
+aios = [
+    { name = "mypy" },
+    { name = "platformdirs" },
+    { name = "pytest" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "ruff" },
+]
 crewai = [
     { name = "crewai" },
     { name = "mypy" },
@@ -421,6 +429,14 @@ requires-dist = [
 provides-extras = ["langgraph", "crewai", "openai-agents", "claude-agent-sdk", "autogen"]
 
 [package.metadata.requires-dev]
+aios = [
+    { name = "mypy", specifier = "==2.5.0" },
+    { name = "platformdirs", specifier = "==4.16.0" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pyyaml", specifier = "==6.0.5" },
+    { name = "requests", specifier = "==2.34.2" },
+    { name = "ruff", specifier = "==0.17.8" },
+]
 crewai = [
     { name = "crewai", specifier = "==1.15.56" },
     { name = "mypy", specifier = "==2.5.0" },
@@ -766,14 +782,14 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version < '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
 ]
 dependencies = [
@@ -2217,17 +2233,17 @@ name = "rpds-py"
 version = "2026.12.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
+    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
+    "python_full_version >= '3.13' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra == 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra == 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra == 'group-22-consent-layer-adapters-dev'",
-    "python_full_version >= '3.13' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version == '3.12.*' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra == 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
     "python_full_version >= '3.12' and extra != 'extra-22-consent-layer-adapters-crewai' and extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-crewai' and extra != 'group-22-consent-layer-adapters-dev'",
 ]
@@ -2493,8 +2509,8 @@ name = "uvicorn"
 version = "0.58.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click" },
-    { name = "h11" },
+    { name = "click", marker = "python_full_version < '3.12' or sys_platform != 'emscripten' or extra == 'extra-22-consent-layer-adapters-crewai' or extra == 'group-22-consent-layer-adapters-crewai' or (extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-dev')" },
+    { name = "h11", marker = "python_full_version < '3.12' or sys_platform != 'emscripten' or extra == 'extra-22-consent-layer-adapters-crewai' or extra == 'group-22-consent-layer-adapters-crewai' or (extra != 'extra-22-consent-layer-adapters-openai-agents' and extra != 'group-22-consent-layer-adapters-dev')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2c/8f/89bff6f7703a2663a234374ee3ae9ec6b99815cb4cfbec2b9f78f781b749/uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f", size = 119380, upload-time = "2026-12-16T10:15:27.532Z" }
 wheels = [

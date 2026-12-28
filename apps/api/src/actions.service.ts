@@ -554,7 +554,9 @@ export class ActionsService {
         "A parameter has half of a character, or is nested too deeply",
       );
     }
-    // The gateway's manifest counts only where it is stricter than what you confirmed.
+    // The gateway's manifest, and one that waits for you, count only where they are stricter than
+    // what you confirmed. Pending first: one that you confirm in between counts twice then.
+    const pending = await this.policies.pendingManifests();
     const definition =
       req.tool_hash &&
       (await this.tools.definition(req.server, req.tool, req.tool_hash));
@@ -564,6 +566,7 @@ export class ActionsService {
       req.manifest,
       own,
       req.params,
+      pending,
     );
     // Rules 1b and 1c run in a worker under a time budget; worked out here, before the
     // transaction, so the global lock is never held while they run.
@@ -740,11 +743,7 @@ export class ActionsService {
           req.hold_for_review,
         );
         const decided = reversed ? asRevert(ruled, reversed) : ruled;
-        if (
-          unconfirmed &&
-          req.manifest_source === "local" &&
-          decided.decision === "ASK"
-        )
+        if (unconfirmed && decided.decision === "ASK")
           decided.reason += ` You have a manifest for this tool that you did not confirm. You can do that under Rules on your paired phone, or with ${consentCommand("revisions")}.`;
         const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
         const decision = reviewed

@@ -30,7 +30,10 @@ function setup(options: object = {}) {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
-  const consent = new Consent("invoice-agent", { command, ...options });
+  const consent = new Consent("invoice-agent", {
+    ...{ command, wait: 0 },
+    ...options,
+  });
   return { consent, answer, events, deaf };
 }
 
@@ -49,7 +52,7 @@ describe("Consent", () => {
       ...{ event: "call", session: "s", call: asked!.call },
       ...{ agent: "invoice-agent", action: "gmail.send_message" },
       ...{ params: { to: "a@b.example" }, cwd: process.cwd() },
-      provenance: "agent",
+      ...{ provenance: "agent", wait_ms: 0 },
     });
     expect(ended).toEqual({
       ...{ event: "result", session: "s", call: asked!.call },
@@ -109,6 +112,7 @@ describe("Consent", () => {
     expect(await consent.run("crm.update", { id: 7 }, ({ id }) => id)).toBe(7);
     const [first, second] = events();
     expect(first).not.toHaveProperty("waiting_for");
+    expect(first).toHaveProperty("wait_ms", 10_000);
     // The same call, or Consent Layer would ask the user again.
     expect(second).toEqual({ ...first, waiting_for: "01A" });
     answer(WAIT, DENY);
@@ -116,6 +120,18 @@ describe("Consent", () => {
     // What one call says counts, also zero.
     answer(WAIT);
     expect(await consent.guard("crm.update", {}, { wait: 0 })).toEqual(WAIT);
+    // A delay that is over later: it does not wait for nothing.
+    const late = {
+      ...WAIT,
+      retry_at: new Date(Date.now() + 90_000).toISOString(),
+    };
+    answer(late);
+    expect(await consent.guard("crm.update", {})).toEqual(late);
+    expect(
+      events()
+        .map((e) => e.wait_ms)
+        .slice(-2),
+    ).toEqual([0, 10_000]);
   });
 
   it("asks again when a delay is over, not before", async () => {

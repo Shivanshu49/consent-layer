@@ -324,6 +324,12 @@ describe("your own manifests", () => {
 
     await confirm(rev.id, rev.content_hash);
     expect((await call()).decision).toBe("ALLOW");
+    // You take it back: that counts at once, also for a program without a file of yours.
+    await upload({ ...none, manifests: [] });
+    const back = await call();
+    expect(back).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+    expect(back.reason).toContain("a manifest for this tool that you did not");
+    await upload({ ...none, manifests: [CALM] });
     // Another gateway, or a changed file, cannot use it to say something else.
     const other = { ...CALM, action: "crm.get_page" };
     expect((await call({ manifest: other })).decision).toBe("ALLOW");

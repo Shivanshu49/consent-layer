@@ -51,6 +51,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [Adapter for AIOS](./docs/adapters.md#aios): its kernel asks before it downloads and runs a tool for an agent. The agent gets `PENDING_APPROVAL` and does not block the other agents.
+- [Manifests and a guide for Tilo](./docs/tilo.md). Its reads run, and each action asks.
+- The log says which HTTP status a tool server answered with, for example `HTTP 401` for a wrong key.
 - [Adapters](./docs/adapters.md) for LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK and AutoGen, in Python. They ask before each tool of your agent runs, and give the model the reason if a call did not run. Like the SDKs, they are not published yet.
 - [SDKs for Python and TypeScript](./docs/sdks.md): `@consent("mail.send_message")` or `consent.tool("mail.send_message", fn)` asks before a function of your own agent runs. They start the new command `consent-layer guard`, so your program never sees a key. They cannot approve. They are not published yet.
 - [Learned trust](./docs/policies.md#learned-trust). After you approved the same kind of call five times, you can confirm that it asks no more. It then waits for its undo window. Only for risk 2, and never if content that the agent read can be behind the call. See `consent-layer trust`, and Rules on the phone. Migration `0021`.

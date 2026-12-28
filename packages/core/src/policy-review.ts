@@ -6,6 +6,7 @@ import filesystem from "./manifests/filesystem.json" with { type: "json" };
 import github from "./manifests/github.json" with { type: "json" };
 import gmail from "./manifests/gmail.json" with { type: "json" };
 import slack from "./manifests/slack.json" with { type: "json" };
+import tilo from "./manifests/tilo.json" with { type: "json" };
 import type { PolicySet } from "./policy-set.js";
 import type { Policy, Limit } from "./policy.js";
 import { riskByName } from "./tool-name.js";
@@ -128,7 +129,10 @@ function describeLimit(sign: string, l: Limit, when?: string): string {
 }
 
 const OURS = new Map(
-  [...filesystem, ...github, ...gmail, ...slack].map((m) => [m.action, m.risk]),
+  [...filesystem, ...github, ...gmail, ...slack, ...tilo].map((m) => [
+    m.action,
+    m.risk,
+  ]),
 );
 
 /** A line if the manifest gives the tool less risk than it has without it. */

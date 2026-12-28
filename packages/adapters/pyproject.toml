@@ -1,7 +1,7 @@
 [project]
 name = "consent-layer-adapters"
 version = "0.2.0"
-description = "Consent Layer for LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK and AutoGen."
+description = "Consent Layer for LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen and AIOS."
 readme = "README.md"
 license = "AGPL-3.0-only"
 requires-python = ">=3.11,<3.14"
@@ -36,6 +36,13 @@ conflicts = [
 [dependency-groups]
 test = ["mypy==2.5.0", "pytest==9.2.0", "ruff==0.17.8"]
 crewai = [{ include-group = "test" }, "crewai==1.15.56"]
+# What the tool manager of AIOS and Cerebrum import. test.sh gets the two themselves.
+aios = [
+    { include-group = "test" },
+    "platformdirs==4.16.0",
+    "pyyaml==6.0.5",
+    "requests==2.34.2",
+]
 dev = [
     { include-group = "test" },
     "autogen-agentchat==0.7.5",
@@ -56,6 +63,11 @@ ignore = ["ANN401"]
 strict = true
 mypy_path = ["src", "tests", "examples"]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["aios.*", "cerebrum.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -29,7 +29,7 @@ class Fake:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.command = [sys.executable, str(FAKE), str(folder)]
-        self.consent = Consent("invoices", command=self.command)
+        self.consent = Consent("invoices", wait=0, command=self.command)
         self.answer(RUN)
 
     def answer(self, *answers: object) -> None:

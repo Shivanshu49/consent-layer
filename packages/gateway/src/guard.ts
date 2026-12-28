@@ -78,7 +78,7 @@ const stillWaiting = (id: string): Verdict => ({
 });
 const refused = (id: string) =>
   deny(`Consent Layer blocked this call. Check action ${id}.`, id);
-const WAIT_MS = 10_000;
+export const WAIT_MS = 10_000;
 export const DAY = 86_400_000;
 
 export interface ToolCall {
@@ -96,6 +96,8 @@ export interface ToolCall {
   runKey: string;
   /** The id in the "wait" that this invocation got before. */
   waiting_for?: string;
+  /** How long it waits for your approval. Default and most: WAIT_MS. */
+  wait_ms?: number;
   /** True in the state if a tool returned something since the last prompt. */
   taintKey: string;
   /** What the caller claims. Both only make it stricter. */
@@ -141,9 +143,16 @@ async function proposal(
   call: ToolCall,
   tainted = call.untrusted === true ||
     state.get(call.taintKey, z.boolean()) === true,
+  online = true,
 ): Promise<ProposeRequest> {
   const { agent, server, tool, params, cwd, shown_cwd = cwd } = call;
-  const own = await loadOwnManifests(config);
+  // Without a file, yours are the ones that you confirmed. Else a claim from the name alone would
+  // count where it is stricter. Offline it does: the rules that we have can be old.
+  const own = file
+    ? await loadOwnManifests(config)
+    : online
+      ? state.get("rules", EffectivePoliciesSchema)
+      : undefined;
   const resolved = manifestOf({ server, name: tool }, own);
   if (Object.hasOwn(params, "_consent_cwd"))
     throw new Error("Reserved parameter");
@@ -317,7 +326,7 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
   const { api, state, config, file } = guard;
   const { runKey } = call;
   if (state.get(runKey, Run)) return failed();
-  const req = await proposal(guard, call);
+  let online = true;
   try {
     await applySwitch(api, state, config.kill_switch);
     // Without a file there are no rules here, and an empty upload would ask to remove yours.
@@ -330,10 +339,11 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
       });
     state.set("rules", await api.effectivePolicies());
   } catch (error) {
-    if (error instanceof ApiUnreachableError)
-      return offline(guard, req, runKey);
-    throw error;
+    if (!(error instanceof ApiUnreachableError)) throw error;
+    online = false;
   }
+  const req = await proposal(guard, call, undefined, online);
+  if (!online) return offline(guard, req, runKey);
   await flush(api, state);
   const local = await decide(req, {
     protected_paths: req.protected_paths,
@@ -432,7 +442,8 @@ async function claimHeld(
     .claim({
       gateway_id: state.gatewayId,
       servers: [req.server],
-      wait_ms: res.status === "pending_approval" ? WAIT_MS : 0,
+      wait_ms:
+        res.status === "pending_approval" ? (call.wait_ms ?? WAIT_MS) : 0,
       hook: { id, key },
     })
     .catch(() => null);
