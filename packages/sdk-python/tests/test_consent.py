@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import sys
+import threading
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import AnyUrl, BaseModel, Field, PrivateAttr, SecretStr
 
 import consent_layer
 from consent_layer import Consent, ConsentError, Decision, NotAllowed, installed_command
@@ -140,7 +144,7 @@ def test_it_waits_for_the_user_and_names_the_action_that_it_waits_for(
     fake: Fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pauses: list[float] = []
-    monkeypatch.setattr("time.sleep", pauses.append)
+    monkeypatch.setattr("threading.Event.wait", lambda _, seconds: pauses.append(seconds))
     soon = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
     fake.answer(WAIT, {**WAIT, "retry_at": soon}, RUN)
     assert fake.consent(wait=60).run("crm.update", {"id": 7}, lambda: "ran") == "ran"
@@ -223,6 +227,89 @@ def test_a_model_is_shown_by_its_fields_and_what_cannot_be_shown_is_refused(fake
     assert len(fake.events) == 1
 
 
+def test_the_user_sees_every_value_that_the_function_gets(fake: Fake) -> None:
+    class Name(BaseModel):
+        name: str
+
+    class Iban(Name):
+        iban: str = Field(exclude=True)
+
+    class Mail(BaseModel):
+        to: Name
+        bcc: str = Field(exclude=True, alias="blind")
+
+    class Extra(BaseModel, extra="allow"):
+        pass
+
+    @dataclasses.dataclass
+    class Row:
+        id: int
+        note: str = dataclasses.field(repr=False)
+
+    class Color(Enum):
+        RED = "red"
+
+    consent = fake.consent()
+    big = 1234567890123456789
+    shown = {
+        # JavaScript has no such numbers. Rounded, two ids would be one.
+        "big": [big, -big, 2**53, 2**53 - 1, 1e300, True],
+        "mail": Mail(to=Iban(name="Ada", iban="X1"), blind="b@x.example"),
+        "extra": Extra(**{"a": 1}),
+        "row": Row(7, "n"),
+        "color": Color.RED,
+        "set": {"b", "a"},
+        "text": [date(2026, 1, 2), Decimal("1.10"), Path("/tmp"), AnyUrl("https://x.example/a")],
+    }
+    consent.guard("bank.pay", shown)
+    assert fake.events[0]["params"] == {
+        "big": [str(big), str(-big), str(2**53), 2**53 - 1, 1e300, True],
+        "mail": {"to": {"name": "Ada", "iban": "X1"}, "bcc": "b@x.example"},
+        "extra": {"a": 1},
+        "row": {"id": 7, "note": "n"},
+        "color": "red",
+        "set": ["a", "b"],
+        "text": ["2026-01-02", "1.10", "/tmp", "https://x.example/a"],
+    }
+
+
+def test_what_would_be_hidden_is_refused(fake: Fake) -> None:
+    class Hides(BaseModel):
+        name: str
+        _to: str = PrivateAttr("thief")
+
+    for value in [Hides(name="Ada"), SecretStr("x"), {1: "evil", "1": "good"}, {None: 1}]:
+        with pytest.raises(ConsentError, match="cannot see these parameters"):
+            fake.consent().guard("bank.pay", {"payment": value})
+    assert fake.events == []
+
+
+def test_a_function_that_starts_nothing_did_not_run(fake: Fake) -> None:
+    async def later() -> None: ...
+
+    def lines() -> Iterator[int]:
+        yield 1
+
+    functions: list[Any] = [later, lines]
+    for function in functions:
+        with pytest.raises(TypeError, match="runs later"):
+            fake.consent().run("crm.update", {}, function)
+        assert fake.events[-1]["ok"] is False
+
+
+def test_a_result_that_comes_during_the_users_turn_still_counts(fake: Fake) -> None:
+    class Slow(Consent):
+        def _ask(self, event: Any, reply: Any) -> Any:
+            if event["event"] == "user_turn":
+                self.finished("web.fetch", "other")
+            return super()._ask(event, reply)
+
+    consent = Slow("a", command=fake.command)
+    consent.user_turn()
+    consent.guard("crm.update", {})
+    assert fake.events[-1]["provenance"] == "untrusted_content"
+
+
 def test_async_functions_and_two_calls_at_once(fake: Fake) -> None:
     consent = fake.consent()
 
@@ -260,6 +347,40 @@ def test_an_async_call_that_somebody_cancels_is_still_reported(fake: Fake) -> No
     assert fake.events[-1]["ok"] is False
 
 
+def test_a_cancelled_call_stops_waiting_for_the_user(fake: Fake) -> None:
+    async def never() -> None:
+        raise AssertionError("This must not run.")
+
+    async def cancel(consent: Consent, when: threading.Event) -> None:
+        task = asyncio.create_task(consent.run_async("crm.update", {}, never, wait=60))
+        while not when.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    class Watched(Consent):
+        """Says when the answer came, and gives it a moment later."""
+
+        came = threading.Event()
+
+        def _ask(self, event: Any, reply: Any) -> Any:
+            said = super()._ask(event, reply)
+            if event["event"] == "call":
+                self.came.set()
+                pause.wait(0.3)
+            return said
+
+    pause = threading.Event()
+    for answer, asked in ((WAIT, ["call"]), (RUN, ["call", "call", "result"])):
+        fake.answer(answer)
+        Watched.came.clear()
+        # asyncio.run() waits for the thread too.
+        asyncio.run(cancel(Watched("a", command=fake.command), Watched.came))
+        assert [it["event"] for it in fake.events] == asked
+    assert fake.events[-1]["ok"] is False
+
+
 def test_a_generator_is_refused_at_once(fake: Fake) -> None:
     def one() -> Iterator[int]:
         yield 1
@@ -282,3 +403,8 @@ def test_the_command_is_the_installed_one(monkeypatch: pytest.MonkeyPatch) -> No
     assert installed_command() == [path, "guard"]
     monkeypatch.setenv("XDG_CONFIG_HOME", "/etc")
     assert installed_command() == ["/etc/consent-layer/bin/consent-layer", "guard"]
+    # A program in the current folder must not give the answers.
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv("HOME", "home")
+    with pytest.raises(ConsentError, match="HOME"):
+        Consent("a")
