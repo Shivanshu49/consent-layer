@@ -188,6 +188,9 @@ importers:
       '@consent-layer/gateway':
         specifier: workspace:^
         version: link:../../packages/gateway
+      '@consent-layer/sdk-ts':
+        specifier: workspace:^
+        version: link:../../packages/sdk-ts
 
   packages/cli:
     devDependencies:
@@ -247,7 +250,11 @@ importers:
         specifier: ^4
         version: 4.6.7
 
-  packages/sdk-ts: {}
+  packages/sdk-ts:
+    dependencies:
+      zod:
+        specifier: ^4
+        version: 4.6.7
 
 packages:
 

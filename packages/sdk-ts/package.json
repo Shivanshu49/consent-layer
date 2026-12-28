@@ -14,8 +14,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "lint": "eslint ."
+  },
+  "description": "Asks Consent Layer before a function of your AI agent runs.",
+  "dependencies": {
+    "zod": "^4"
   }
 }

@@ -7,6 +7,7 @@ import {
   setup,
 } from "@consent-layer/api/cli";
 import { consentCommand, forTerminal } from "@consent-layer/core";
+import { guardCommand } from "@consent-layer/gateway";
 import { runHook } from "./hook.js";
 import { runInstaller, type Terminal } from "./install.js";
 import { isInstalled } from "./installed.js";
@@ -42,6 +43,8 @@ const INSTALLED_ONLY = new Map<string, Command>([
   ["doctor", doctor],
   ["phone", phone],
   ["hook", runHook],
+  // For the SDKs, not for people: JSON in, JSON out.
+  ["guard", guardCommand],
   ["down", (args, io, stack) => down(args, io, { stack, installed: true })],
   [
     "delete-data",

@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@consent-layer/api": "workspace:^",
-    "@consent-layer/gateway": "workspace:^"
+    "@consent-layer/gateway": "workspace:^",
+    "@consent-layer/sdk-ts": "workspace:^"
   }
 }
