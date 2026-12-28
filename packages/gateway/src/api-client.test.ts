@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { verifyServiceToken } from "@consent-layer/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { proves } from "../../core/test/proves.js";
+import { proves } from "../test/proves.js";
 import {
   ApiRejectedError,
   ApiUnreachableError,

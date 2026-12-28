@@ -19,7 +19,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { makeCheckout } from "../../core/test/checkout.js";
 import { KEY_CLIS, forms, spellings } from "../../core/test/cli-spellings.js";
-import { provenResponse } from "../../core/test/proves.js";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runInstaller } from "../src/install.js";
 import { newHome, pack } from "./pack.js";
 

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { proves } from "../../../packages/core/test/proves.js";
+import { proves } from "../../../packages/gateway/test/proves.js";
 import { confirmPasskey } from "./enroll.js";
 import { PromptAborted } from "@consent-layer/core";
 

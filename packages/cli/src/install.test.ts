@@ -28,7 +28,7 @@ import {
   serverHeaders,
 } from "@consent-layer/gateway";
 import { z } from "zod";
-import { provenResponse } from "../../core/test/proves.js";
+import { provenResponse } from "../../gateway/test/proves.js";
 import { runInstaller, type Terminal } from "./install.js";
 
 let home: string;

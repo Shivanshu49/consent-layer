@@ -4,7 +4,7 @@ import {
   REPLY_HEADER,
   bodyHash,
   replyProof,
-} from "../src/reply.js";
+} from "@consent-layer/core";
 
 /** Makes a test's own API prove its answers, as the real one does. Set `statusCode`, then `end`. */
 export function proves(

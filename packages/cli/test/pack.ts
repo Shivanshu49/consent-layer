@@ -19,7 +19,7 @@ import {
   installedCommand,
   keyDirectory,
 } from "@consent-layer/core";
-import { proves } from "../../core/test/proves.js";
+import { proves } from "../../gateway/test/proves.ts";
 
 const windows = process.platform === "win32";
 
