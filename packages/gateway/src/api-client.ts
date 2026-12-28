@@ -6,6 +6,7 @@ import {
   EffectivePoliciesSchema,
   type KillSwitchResponse,
   KillSwitchResponseSchema,
+  KillSwitchStateSchema,
   type OfflineAction,
   type ProposeRequest,
   type ProposeResponse,
@@ -46,6 +47,8 @@ export interface ConsentApi {
   /** Cancels a held proposal this gateway will not run (gateway scope); default: reply lost. */
   withdraw(id: string, reason?: WithdrawReason): Promise<void>;
   cancelHeld(): Promise<KillSwitchResponse>;
+  /** The API's own switch, now. */
+  killSwitch(): Promise<boolean>;
   replay(gatewayId: string, actions: OfflineAction[]): Promise<void>;
   /** The config file's policies and limits, as a revision for the approver to confirm. */
   uploadRevision(req: RevisionUpload): Promise<RevisionView>;
@@ -147,6 +150,9 @@ export function httpConsentApi({
       call("POST", `/actions/${id}/withdraw`, {
         ...(reason ? { body: { reason } } : {}),
       }),
+    killSwitch: async () =>
+      (await call("GET", "/kill-switch", { schema: KillSwitchStateSchema }))
+        .kill_switch,
     cancelHeld: () =>
       call("POST", "/actions/cancel-held", {
         schema: KillSwitchResponseSchema,

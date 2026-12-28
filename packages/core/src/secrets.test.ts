@@ -22,6 +22,7 @@ import {
   credentialFile,
   forwarderSecretFile,
   isOldApproverToken,
+  isOtherVersionToken,
   vapidKeyFile,
   RESERVED_FILE_NAMES,
   keyDirectory,
@@ -249,6 +250,34 @@ describe("approver key pair", () => {
       undefined,
     ])
       expect(isOldApproverToken(other), String(other)).toBe(false);
+  });
+
+  it("refuses a token for another version of the API, and can tell", () => {
+    const claims = JSON.parse(
+      Buffer.from(
+        signServiceToken(secret, "gateway", now).split(".")[0]!,
+        "base64url",
+      ).toString(),
+    ) as object;
+    const speaks = (v?: number) => {
+      const payload = Buffer.from(JSON.stringify({ ...claims, v })).toString(
+        "base64url",
+      );
+      const mac = createHmac("sha256", secret)
+        .update(`consent-layer/token/v1/gateway\n${payload}`)
+        .digest("base64url");
+      return `${payload}.${mac}`;
+    };
+    for (const [v, same] of [
+      [undefined, true],
+      [1, true],
+      [2, false],
+      [0, false],
+    ] as const) {
+      expect(verifyServiceToken(secret, speaks(v), "gateway", now)).toBe(same);
+      expect(isOtherVersionToken(speaks(v))).toBe(!same);
+    }
+    expect(isOtherVersionToken("x.y")).toBe(false);
   });
 
   it("rejects a changed claim or signature, and any other spelling of the same signature", () => {

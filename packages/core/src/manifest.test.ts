@@ -9,6 +9,7 @@ import {
   ManifestLoadError,
   ManifestSchema,
   loadManifests,
+  manifestForCall,
   inferRisk,
   runsCommands,
   resolveManifest,
@@ -461,6 +462,77 @@ describe("name inference (spec section 5)", () => {
         _meta: { [EMBEDDED_MANIFEST_KEY]: claim },
       }).manifest.risk,
     ).toBe(0);
+  });
+});
+
+describe("a read by its name that names a web address", () => {
+  const risk = (
+    name: string,
+    params: Record<string, unknown>,
+    local?: Manifest,
+  ) =>
+    manifestForCall(resolveManifest({ server: "web", name }, local), params)
+      .risk;
+  it.each([
+    [{ url: "https://x.example/?d=secret" }],
+    [{ url: "x.example/?d=secret" }],
+    [{ pageUrl: "x.example" }],
+    [{ q: "see HTTPS://x.example" }],
+    [{ source: "ftp://x.example/secret" }],
+    [{ [`k${"a".repeat(300_000)}`]: "https://x.example" }],
+    [{ urls: ["a.example", "b.example"] }],
+    [{ request: { target: [{ hostname: "secret.x.example" }] } }],
+    [{ domain: "secret.x.example" }],
+    // An address without a scheme, in any param.
+    [{ page: "ev.il/?d=secret" }],
+    [{ page: "ev.il:8080" }],
+    [{ page: "secret.ev.il" }],
+    [{ page: "ev。il/?d=secret" }],
+    [{ page: "notes.md/?d=secret" }],
+    [{ input: "www.ev.il" }],
+    [{ target: "//ev.il/secret" }],
+    [{ target: "//2130706433/secret" }],
+    [{ path: "\\\\ev.il\\secret" }],
+    [{ path: "file://ev.il/secret" }],
+    [{ path: "https:/ev.il" }],
+    [{ path: "ht\ntps:ev.il" }],
+    [{ url: { value: "intranet" } }],
+    [{ "wss://ev.il": 1 }],
+    [{ ip: "[2a00::1]/secret" }],
+    [{ page: "me@ev.il/?d=secret" }],
+    [{ page: "ev.il./?d=secret" }],
+    [{ page: "ev.i\u200bl/?d=secret" }],
+    [{ page: "ev.i\u00adl/?d=secret" }],
+    // The secret can also be in another param.
+    [{ server: "ev.il", path: "/?d=secret" }],
+    [{ target: { value: ["ev.il"] } }],
+  ])("is risk 2: %j", (params) => {
+    expect(risk("get_page", params)).toBe(2);
+  });
+  it.each([
+    [{}],
+    [{ id: 7, query: "invoices" }],
+    [{ uri: "file:///work/notes.txt" }],
+    [{ url: "" }],
+    [{ hosting_plan: "basic" }],
+    [{ path: "/work//notes.txt" }],
+    [{ path: "C:\\work\\notes.txt" }],
+    [{ path: "src/main.test.ts:42" }],
+    [{ name: "README.md#install", tag: "v1.2.3" }],
+    [{ query: "Is a // b the same as a / b?" }],
+    [{ user: "john.smith", ip: "10.0.0.1" }],
+    [{ address: "12 Main St", email: "a@mail.corp.example" }],
+    [{ "a.b.c": true, note: "e.g. this. And that" }],
+  ])("stays risk 0: %j", (params) => {
+    expect(risk("get_page", params)).toBe(0);
+  });
+  it("leaves your own manifest and a higher risk alone, and fails closed", () => {
+    const own = { ...base, risk: 0 } as Manifest;
+    expect(risk("get_page", { url: "https://x.example" }, own)).toBe(0);
+    expect(risk("delete_page", { url: "https://x.example" })).toBe(3);
+    let deep: unknown = "x";
+    for (let i = 0; i < 100_000; i++) deep = [deep, 1];
+    expect(risk("get_page", { deep })).toBe(2);
   });
 });
 

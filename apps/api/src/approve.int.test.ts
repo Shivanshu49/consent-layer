@@ -1,3 +1,12 @@
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { RevisionViewSchema } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -230,5 +239,115 @@ describe("pnpm consent:audit against the API", () => {
     const changed = await cli(["audit"]);
     expect(changed.code).toBe(1);
     expect(changed.lines[0]).toMatch(/^The audit log FAILED its check/);
+  });
+});
+
+describe("export and erase", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "consent-export-"));
+    return () => rmSync(dir, { recursive: true, force: true });
+  });
+  const lines = (file: string) =>
+    readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  it("writes every action and event, over many pages, to a new private file", async () => {
+    // More than two pages of actions and events.
+    await t.sql.query(
+      `insert into actions (id, agent, server, tool, action, risk, provenance, decision, rule_id, reason, status, params_preview, limit_params, created_at, updated_at)
+       select '00' || lpad(i::text, 24, '0'), 'old', 'gmail', 'send', 'gmail.send', 2, 'agent', 'ASK', 'risk_tier', 'r', 'done', '{}', '{}', now(), now() from generate_series(1, 450) i`,
+    );
+    await t.service["audit"].appendNow(
+      Array.from({ length: 1100 }, (_, i) => ({
+        event_type: "test.event",
+        actor: "system" as const,
+        payload: { i },
+      })),
+    );
+    const { id } = await t.propose({ params: { to: "ann@old.example" } });
+    const file = join(dir, "me.jsonl");
+    const { code, lines: said } = await cli(["export", file]);
+    expect(code, said.join("\n")).toBe(0);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const rows = lines(file);
+    const ids = rows.filter((r) => r.type === "action").map((r) => r.id);
+    expect(ids).toHaveLength(451);
+    expect(new Set(ids).size).toBe(451);
+    const { rows: seqs } = await t.sql.query<{ count: string }>(
+      "select count(*) from audit_events",
+    );
+    const events = rows.filter((r) => r.type === "audit_event");
+    expect(events).toHaveLength(Number(seqs[0]!.count));
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(JSON.stringify(events)).toContain("ann@old.example");
+    expect(rows.some((r) => r.type === "gateway")).toBe(true);
+    expect(said.join("\n")).toContain("action: 451");
+    // Never a secret, and never an existing file.
+    expect(JSON.stringify(rows)).not.toMatch(/ciphertext|nonce|public_key/);
+    expect((await cli(["export", file])).code).toBe(1);
+    expect(lines(file)).toHaveLength(rows.length);
+    expect(ids).toContain(id);
+  });
+
+  it("leaves no half file if the API stops answering", async () => {
+    const io: Io = {
+      call: (method, path) =>
+        path.startsWith("/actions")
+          ? Promise.resolve([{ id: "1" }])
+          : Promise.reject(new Error("gone")),
+      ask: () => Promise.resolve(""),
+      print: () => undefined,
+      interactive: true,
+    };
+    expect(await run(["export", join(dir, "half.jsonl")], io)).toBe(1);
+    expect(readdirSync(dir)).toEqual([]);
+    // Ctrl-C ends the process at once.
+    const before = process.listeners("exit");
+    const stopped: Io = {
+      ...io,
+      call: () => {
+        expect(readdirSync(dir)).toEqual(["half.jsonl"]);
+        for (const it of process.listeners("exit"))
+          if (!before.includes(it)) it(130);
+        expect(readdirSync(dir)).toEqual([]);
+        return Promise.reject(new Error("stopped"));
+      },
+    };
+    expect(await run(["export", join(dir, "half.jsonl")], stopped)).toBe(1);
+    expect(process.listeners("exit")).toEqual(before);
+  });
+
+  it("erases on the typed word only", async () => {
+    const { id } = await t.propose({ params: { to: "ann@old.example" } });
+    await cli(["deny", id], "deny");
+    const kept = await cli(["erase", "all"], "yes");
+    expect(kept).toMatchObject({ code: 1 });
+    expect(kept.lines.at(-1)).toBe("Nothing was erased.");
+    expect(JSON.stringify(await t.get(id))).toContain("ann@old.example");
+    // Another day: this one stays.
+    expect((await cli(["erase", "2020-01-01"], "erase")).code).toBe(0);
+    expect(JSON.stringify(await t.get(id))).toContain("ann@old.example");
+
+    t.clock.advance(1);
+    const done = await cli(["erase", "all"], "erase");
+    expect(done.code, done.lines.join("\n")).toBe(0);
+    expect(done.lines.join("\n")).toMatch(
+      /Erased: \d+ actions, \d+ audit events/,
+    );
+    expect(await t.get(id)).toMatchObject({
+      status: "denied",
+      params_preview: {},
+      reason: "You erased the details of this action.",
+    });
+    for (const argv of [
+      ["erase"],
+      ["erase", "June"],
+      ["erase", "2026-02-31"],
+      ["export"],
+    ])
+      expect((await cli(argv)).code, argv.join(" ")).toBe(2);
   });
 });

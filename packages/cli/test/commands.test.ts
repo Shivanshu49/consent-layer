@@ -129,6 +129,13 @@ const replies: Record<string, (body: string) => unknown> = {
   "GET /gateways": () => [],
   "GET /tools/reviews?limit=100": () => [],
   "GET /passkeys": () => [],
+  "GET /actions?limit=200": () => [waiting],
+  "GET /audit?limit=500&after=0": () => ({
+    events: [{ seq: 1 }],
+    next_after: null,
+  }),
+  "GET /policies/revisions?limit=100": () => [],
+  "GET /gateways?limit=100": () => [],
   "GET /audit/verify": () => ({
     valid: true,
     events: 3,
@@ -214,6 +221,19 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     expect(calls).toEqual([call]);
     expect(stdout, stderr).toContain(says);
     expect(code).toBe(0);
+  });
+
+  it("exports to a new file, and erases only in a terminal", async () => {
+    const { code, stdout, stderr } = await run(["export", "me.jsonl"]);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain("audit_event: 1");
+    const file = join(home, "me.jsonl");
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
+    rmSync(file);
+    const erase = await run(["erase", "all"]);
+    expect(erase.calls).toEqual([]);
+    expect(erase.stdout).toContain("terminal");
+    expect(erase.code).toBe(1);
   });
 
   it("names itself in what it prints", async () => {

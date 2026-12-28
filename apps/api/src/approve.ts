@@ -1,9 +1,11 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways | tools | audit`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | tools | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   ABORTED_EXIT,
@@ -37,6 +39,7 @@ import {
   heldParamsHash,
   inPackage,
   isEntry,
+  keyDirectory,
   policySetHash,
   projectDirectory,
   readKeyFile,
@@ -51,6 +54,7 @@ import { reviewLines } from "@consent-layer/core/policy-review";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
+import { exportData } from "./export-data.js";
 import { CompileRequest, CompileResponse, reviewJson } from "./policy-draft.js";
 import { preparePolicySave, readPolicyFile } from "./policy-file.js";
 
@@ -562,6 +566,49 @@ async function audit(io: Io): Promise<Exit> {
   return intact ? 0 : 1;
 }
 
+const ErasedSchema = z.object({
+  actions: z.int(),
+  events: z.int(),
+  waiting: z.int(),
+  kept: z.int(),
+});
+
+/** POST /data/erase: `date` is the first day that keeps its details, or "all". */
+async function erase(io: Io, date: string): Promise<Exit> {
+  const before = date === "all" ? "now" : new Date(`${date}T00:00:00`);
+  io.print(
+    date === "all"
+      ? "This erases the details of every finished action and of the whole audit log:"
+      : `This erases the details of finished actions and audit events from before ${date}:`,
+  );
+  io.print(
+    "addresses, previews of parameters, reasons and errors. You cannot undo it.",
+  );
+  io.print(
+    "It stays visible which agent called which tool, when, and what was decided. The check of the audit log still works.",
+  );
+  const backups = join(keyDirectory(), "backups");
+  if (existsSync(backups))
+    io.print(
+      `Your backups keep their details. If you do not want that, delete them: ${safe(backups)}`,
+    );
+  if (!(await typed(io, "erase", 'Type "erase": ', "Nothing was erased.")))
+    return 1;
+  const r = ErasedSchema.parse(
+    await io.call("POST", "/data/erase", { before }),
+  );
+  io.print(`Erased: ${r.actions} actions, ${r.events} audit events.`);
+  if (r.waiting > 0)
+    io.print(
+      `${r.waiting} actions are not finished and keep their details. Run this again when they are.`,
+    );
+  if (r.kept > 0)
+    io.print(
+      `${r.kept} audit events come from v0.2 or older. Their details are part of the chain, so they stay until you delete the whole database.`,
+    );
+  return 0;
+}
+
 async function compile(io: Io, file?: string): Promise<Exit> {
   if (!io.interactive) {
     io.print(NO_TERMINAL);
@@ -639,6 +686,8 @@ const USAGE = [
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
   `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
   `  ${consentCommand("audit")}`,
+  `  ${consentCommand("export")} <new file>`,
+  `  ${consentCommand("erase")} <first day to keep, such as 2026-06-01> | all`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
   ...(inPackage
     ? []
@@ -659,6 +708,13 @@ function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
   switch (name) {
     case "audit":
       return a === undefined ? audit : undefined;
+    case "export":
+      return a && b === undefined ? (io) => exportData(io, a) : undefined;
+    case "erase":
+      return b === undefined &&
+        (a === "all" || z.iso.date().safeParse(a).success)
+        ? (io) => erase(io, a!)
+        : undefined;
     case "compile":
       if (a === undefined) return (io) => compile(io);
       return a === "--config" && b ? (io) => compile(io, b) : undefined;
@@ -735,7 +791,10 @@ export async function run(argv: string[], io: Io): Promise<Exit> {
     }
     guarded.print(
       err instanceof ApiError
-        ? `Nothing changed: ${err.reason ?? err.message}`
+        ? // An error of the API itself can come after the database made the change.
+          err.httpStatus >= 500
+          ? `The API failed: ${err.reason ?? err.message}. If you confirmed a change, it may have gone through. Look at its status before you try again.`
+          : `Nothing changed: ${err.reason ?? err.message}`
         : forTerminal(err instanceof Error ? err.message : "Failed", 500),
     );
     return 1;
@@ -748,8 +807,8 @@ export async function main(argv: string[]): Promise<void> {
     const api = approverClient(
       cliEnv(process.env, projectDirectory()).apiUrl,
       readKeyFile("CONSENT_APPROVER_SECRET_FILE", approverSecretFile()),
-      // Checking the whole audit log takes longer than any other call.
-      argv[0] === "audit" ? { timeoutMs: 60_000 } : {},
+      // These two read or change the whole audit log.
+      ["audit", "erase"].includes(argv[0]!) ? { timeoutMs: 120_000 } : {},
     );
     // Ctrl-C stops the whole run (exit 130); whether a POST was under way decides what it says.
     let posting = 0;

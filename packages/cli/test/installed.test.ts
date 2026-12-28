@@ -29,6 +29,8 @@ const AGENT_NEVER = [
   "setup --rotate postgres-app.password",
   "setup --rotate redis.password",
   "delete-data",
+  "export ./all.jsonl",
+  "erase all",
 ];
 const homes: string[] = [];
 afterEach(() => {

@@ -141,6 +141,8 @@ The gateway infers a manifest from the tool name, erring towards asking.
 | `get_shell_history`  | get, shell, history  | 3 (a read verb does not make a shell safe)  |
 | `list_commands`      | list, commands       | 0 (nothing runs)                            |
 
+**Reads that name a web address.** A tool that is risk 0 only by its name is risk 2 for a call that names a web address: a parameter holds `http:` or `https:`, or its name has a word such as `url`, `uri`, `link`, `domain`, `host` or `endpoint` (a `file:` address does not count). `get_page` can carry data out in the address, just like `fetch`.
+
 Inferred manifests use `action: "<server>.<tool>"`, `reversible: false`, `external: true`, `affects: ["data"]`, no `params_preview` (all parameters redacted), and a description saying the risk was inferred. Decision reasons SHOULD say when a manifest was inferred.
 
 Verbs that take a URL (`fetch`, `browse`, `open`, `navigate`) are deliberately not in the read list: a "read" that sends parameters to an arbitrary server can leak data.

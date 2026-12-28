@@ -1,6 +1,7 @@
 import { ForbiddenException } from "@nestjs/common";
 import type { ExecutionContext } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -164,8 +165,8 @@ describe("TokenGuard: which approver routes a browser session may call", () => {
 });
 
 describe("requestLog", () => {
-  it("logs one JSON line per request: method, path, status, duration; never the query or the body", async () => {
-    const lines: string[] = [];
+  it("logs one line per request: method, path, status, duration; never the query or the body", async () => {
+    const lines: Record<string, unknown>[] = [];
     const log = requestLog((line) => lines.push(line));
     const server = createServer((req, res) =>
       log(req, res, () => {
@@ -187,13 +188,32 @@ describe("requestLog", () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
-    expect(lines[0]).not.toMatch(/secret/);
-    const entry = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(JSON.stringify(lines)).not.toMatch(/secret/);
+    const entry = lines[0]!;
     expect(entry).toEqual({
+      event: "request",
       method: "POST",
       path: "/auth/passkey/generate-register-options",
       status: 400,
       ms: expect.any(Number) as number,
     });
+  });
+
+  it("names the action that a request proposes, and nothing else of the body", () => {
+    const lines: Record<string, unknown>[] = [];
+    const log = requestLog((line) => lines.push(line));
+    const id = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+    for (const [url, body] of [
+      ["/actions", { id, params: { to: "secret" } }],
+      ["/actions", { id: "secret" }],
+      ["/tools", { id }],
+    ] as const) {
+      const res = new EventEmitter();
+      const req = { method: "POST", url, body };
+      log(req as never, res as never, () => undefined);
+      res.emit("close");
+    }
+    expect(lines.map((line) => line.id)).toEqual([id, undefined, undefined]);
+    expect(JSON.stringify(lines)).not.toContain("secret");
   });
 });

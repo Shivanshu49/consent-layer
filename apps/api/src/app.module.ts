@@ -41,12 +41,13 @@ import {
   bodyErrorHandler,
   requestLog,
 } from "./http.js";
+import { JsonLog } from "./log.js";
 import { PoliciesController } from "./policies.controller.js";
 import { type LLMProvider, PolicyCompiler } from "./policy-compiler.js";
 import { PushController } from "./push.controller.js";
 import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
-import { BullTimers, startTimerWorker } from "./timers.js";
+import { BullTimers, closeSoon, startTimerWorker } from "./timers.js";
 import { ToolsController } from "./tools.controller.js";
 import { ToolsService } from "./tools.service.js";
 
@@ -242,7 +243,7 @@ export async function createApi(
       new PolicyCompiler(llm, now),
       tools,
     ),
-    { logger: logLevels },
+    { logger: new JsonLog(logLevels) },
   );
   const authHandler = toNodeHandler(auth);
   // First, so every request leaves a line, also those Better Auth or the forwarder check answer.
@@ -286,8 +287,7 @@ export async function createApi(
       push.close();
       service.close();
       await app.close();
-      await worker?.close();
-      await bull?.close();
+      await Promise.all([worker && closeSoon(worker), bull?.close()]);
       await activeSweep;
       await service.flushRefusals().catch(() => undefined);
       await flushFailures(true).catch(() => undefined);

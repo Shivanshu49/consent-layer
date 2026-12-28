@@ -90,7 +90,14 @@ function cachedConfig(): Config {
       loaded = { config: loadConfig(process.env) };
     } catch (err) {
       loaded = { error: err instanceof Error ? err : new Error(String(err)) };
-      console.error(`consent-layer web: ${loaded.error.message}`);
+      // The same format as the gateway and the API.
+      const line = {
+        ts: new Date().toISOString(),
+        level: "error",
+        event: "web_not_configured",
+        message: loaded.error.message,
+      };
+      console.error(JSON.stringify(line));
     }
   }
   if ("error" in loaded) throw loaded.error;

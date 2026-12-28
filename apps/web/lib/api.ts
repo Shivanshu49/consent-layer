@@ -49,7 +49,7 @@ export const KillSwitchResultSchema = z.strictObject({
 });
 
 export const FORWARDER_MISMATCH =
-  "The app and the API have different forwarder keys. Restart the approvals app.";
+  "The app and the API have different versions, or different forwarder keys. Update both, and restart them.";
 const UNREACHABLE =
   "Couldn't reach Consent Layer. Check that the API is running, then try again.";
 const UNREADABLE =

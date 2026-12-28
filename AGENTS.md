@@ -504,3 +504,18 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - An agent sees no word of a server about a tool that waits: a new tool is not listed, and a changed one is only `heldDefinition(name)`. Never add a name of a parameter or a value there, also not in an error message.
 - One server must not stop the others: `toolMessage()` refuses what is too long or too deep, the gateway cuts a list at the API's limits (`MAX_TOOLS`, `MAX_TOOLS_BYTES`), and a list that the API does not take holds only that server's tools.
 - `state_dir/tools/<server>.json` is one file for each server, because two gateways can share a `state_dir`.
+
+**M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
+
+- A tool call is never sent twice. A call without an answer is `failed`, and the agent is told that it may have run. Every error counts as "may have run", except the ones in `neverRan()`.
+- A database connection that is silent for 12 seconds is closed, never given back to the pool (`connect` in `db.ts`). Never use pg's `query_timeout`: it gives a connection back with its transaction open, and the next request then commits it.
+- Text from a tool server or an agent goes through core `storable()` before it is stored, or Postgres refuses it. Text that the API still cannot store is a 400, never a 503: the gateway sends again after a 503.
+- What a web address is stands in core `web-address.ts`, for the risk rule and for copy detection. Test a change there with the red-team suite.
+- `paramsProblem()` follows the params, never the server's schema. It must not run on a held tool, because its text names the server's params.
+- Private text goes into `AuditEntry.details`, never into `payload`: the chain has only its salted hash. A new event with an address, a preview, a reason or an error needs `details`.
+- `POST /data/erase` is `@BearerOnly`. It is no loosening, but nobody can undo it.
+- `red-team.test.ts` must stay at zero runs and zero delays, except its list of known gaps. If a change adds a gap, fix it or ask. Do not add it to the list on your own.
+- What a check on untrusted text cannot read is untrusted, never "not found". Every limit in `provenance.ts` has to say so.
+- `manifestForCall()` gives the risk of one call. Use it, not `resolveManifest()` alone, where a decision is made.
+- If a change breaks the interface between the gateway, the CLI or the app and the API, raise `API_VERSION`.
+- A log line is an object with `event`. If it is about an action, it has `id`.

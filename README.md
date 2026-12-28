@@ -70,6 +70,7 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 | Stop everything | Press "Stop everything" in the app, or run `~/.config/consent-layer/bin/consent-layer kill-switch on`. It blocks reads too. To go on, use your paired phone, or `kill-switch off` in the terminal |
 | Stop or start the services | `~/.config/consent-layer/bin/consent-layer down`, then `up`. Your data stays. `down` cancels nothing: a delayed action whose time is over runs after the next `up` |
 | Update | `cd ~ && npx consent-layer@latest up`. It makes a [checked backup](./docs/up.md#backups) before it changes the database. Then [update the clients](./docs/up.md#update) |
+| Get or erase your data | `~/.config/consent-layer/bin/consent-layer export <new file>`, or `erase`. [What Consent Layer keeps](./docs/privacy.md) |
 | Remove it | `~/.config/consent-layer/bin/consent-layer uninstall` restores your MCP settings, and `hook uninstall` removes the Claude Code hook. Then stop the services with `down`, or delete the database with [`delete-data`](./docs/up.md#delete-your-data) |
 
 If you used v0.1.0, `up` [takes over its data](./docs/up.md#upgrade-from-v010).
@@ -86,7 +87,7 @@ The API applies your [rules and limits](./docs/policies.md#how-a-decision-is-mad
 | ASK | The action waits for your approval. | Send to an address that the agent copied from an email. |
 | DENY | The tool cannot run. | Read a protected `.env` file. |
 
-- [Provenance tracking](./docs/provenance.md) finds calls that use information from tool results.
+- [Provenance tracking](./docs/provenance.md) finds calls that use information from tool results. A [red-team test](./docs/provenance.md#the-red-team-test) attacks it in CI.
 - A [new or changed tool description](./docs/policies.md#tool-definitions) waits for your review. Until then, your agent does not see it.
 - [Limits](./docs/policies.md#limits) can restrict the number of emails, the total spend or the number of recipients.
 - The approval view shows the whole request and the reason. Review it in your terminal or on a [paired phone](./docs/phone.md).

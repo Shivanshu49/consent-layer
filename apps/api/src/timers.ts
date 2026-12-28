@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { Logger } from "@nestjs/common";
 import { Queue, Worker } from "bullmq";
 import { z } from "zod";
@@ -45,8 +46,24 @@ export class BullTimers implements Timers {
   }
 
   close() {
-    return this.queue.close();
+    return closeSoon(this.queue);
   }
+}
+
+/** While Redis is gone, BullMQ's own close waits for it, without an end. */
+const CLOSE_MS = 3000;
+export async function closeSoon(it: Queue | Worker): Promise<void> {
+  const closed = it.close().then(
+    () => true,
+    () => true,
+  );
+  if (await Promise.race([closed, sleep(CLOSE_MS, false, { ref: false })]))
+    return;
+  logger.warn("Redis did not answer: its connection is cut.");
+  await Promise.race([
+    it.disconnect().catch(() => undefined),
+    sleep(CLOSE_MS, undefined, { ref: false }),
+  ]);
 }
 
 /** Runs the jobs. Both handlers re-check the row under its lock, so a late or repeated job is harmless. */

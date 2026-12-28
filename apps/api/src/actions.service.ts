@@ -21,6 +21,7 @@ import {
   canTransition,
   checksFor,
   consentCommand,
+  DEFAULT_LEASE_MS,
   decide,
   withGatewayHold,
   isTerminal,
@@ -32,10 +33,11 @@ import {
   recipientsOf,
   sendsDraft,
   redactParams,
+  storable,
   statusesThatCanBecome,
   summarize,
 } from "@consent-layer/core";
-import { Logger } from "@nestjs/common";
+import { BadRequestException, Logger } from "@nestjs/common";
 import {
   type SQL,
   and,
@@ -49,6 +51,7 @@ import {
   like,
   lt,
   lte,
+  ne,
   notInArray,
   notLike,
   or,
@@ -106,6 +109,10 @@ const MAX_AGENTS = 200;
 /** Actions in these states no longer count towards limits. */
 const RELEASED: ActionStatus[] = ["denied", "cancelled", "expired"];
 const TERMINAL = ACTION_STATUSES.filter(isTerminal);
+/** Instead of the reason of an action whose details you erased. */
+const ERASED = "You erased the details of this action.";
+/** Rows for each statement: one statement for all of them could take longer than it may. */
+const ERASE_BATCH = 5000;
 const LONGEST_WINDOW_MS = Math.max(...Object.values(WINDOW_MS));
 // ponytail: one global lock makes "count, decide, insert" atomic for limits; per-user when multi-user.
 const PROPOSE_LOCK = 0x434c0001;
@@ -160,9 +167,9 @@ function transition(
       to: row.status,
       ...(row.statusReason ? { status_reason: row.statusReason } : {}),
       ...via,
-      ...(row.error ? { error: row.error } : {}),
       ...(row.gatewayId ? { gateway_id: row.gatewayId } : {}),
     },
+    ...(row.error ? { details: { error: row.error } } : {}),
   };
 }
 
@@ -181,15 +188,17 @@ function proposedEntry(
       ...actionRef(row),
       risk: row.risk,
       provenance: row.provenance,
+      decision: row.decision,
+      rule_id: row.ruleId,
+      status: row.status,
+      ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
+    },
+    details: {
       ...(row.provenanceDetail
         ? { provenance_detail: row.provenanceDetail }
         : {}),
-      decision: row.decision,
-      rule_id: row.ruleId,
       reason: row.reason,
-      status: row.status,
       params_preview: row.paramsPreview,
-      ...(row.proposedBy ? { gateway_id: row.proposedBy } : {}),
     },
   };
 }
@@ -310,8 +319,19 @@ export class ActionsService {
       .where(and(eq(actions.id, row.id), eq(actions.status, row.status)))
       .returning();
     if (!updated) throw new ConflictError(`Action ${row.id} changed meanwhile`);
+    this.logStatus(updated);
     await this.audit.append(tx, [transition(updated, row.status, actor, via)]);
     return updated;
+  }
+
+  /** With the gateway's lines and the request line, all there is about one action, by its id. */
+  private logStatus(row: ActionRow): void {
+    this.logger.log({
+      event: "action_status",
+      id: row.id,
+      status: row.status,
+      ...(row.statusReason ? { reason: row.statusReason.slice(0, 200) } : {}),
+    });
   }
 
   /** Bulk form of `move` for the kill switch, checked against the same transition table. */
@@ -336,6 +356,7 @@ export class ActionsService {
       })
       .where(and(inArray(actions.status, from), where))
       .returning();
+    moved.forEach((row) => this.logStatus(row));
     // A bulk move has no single "from": each row's comes from the transition table's sources.
     await this.audit.append(
       tx,
@@ -423,12 +444,15 @@ export class ActionsService {
     // transaction, so the global lock is never held while they run.
     const checks = await checksFor(req, req.protected_paths);
     const now = this.now();
-    const callHash = dedupeKey(
-      this.env.dataKey,
-      req.server,
-      req.tool,
-      req.params,
-    );
+    let callHash: string;
+    try {
+      callHash = dedupeKey(this.env.dataKey, req.server, req.tool, req.params);
+    } catch {
+      // Not 503: the gateway would take the API for unreachable.
+      throw new BadRequestException(
+        "A parameter has half of a character, or is nested too deeply",
+      );
+    }
     // Read once, and before the transaction: it can take a while, and the lock is global.
     const who = recipientsOf(req.params);
     const keys =
@@ -570,17 +594,17 @@ export class ActionsService {
             action: req.manifest.action,
             risk: req.manifest.risk,
             provenance: req.provenance,
-            provenanceDetail: req.provenance_detail ?? null,
+            provenanceDetail: storable(req.provenance_detail ?? null),
             decision: decision.decision,
             ruleId: decision.rule_id,
-            reason: decision.reason,
+            reason: storable(decision.reason),
             status,
             paramsPreview: redactParams(req.params, req.manifest, {
               denied: decision.decision === "DENY",
             }),
             summary,
             recipients: reaches ? keys : null,
-            limitParams: limitParams(rules.limits, req.params),
+            limitParams: storable(limitParams(rules.limits, req.params)),
             ...(held ? sealParams(this.env.dataKey, req.id, req.params) : {}),
             dedupeKey: held ? dedupe : null,
             proposedBy: req.gateway_id,
@@ -1047,7 +1071,13 @@ export class ActionsService {
             payload: { ...actionRef(row), gateway_id },
           })),
       );
-      return { kill_switch: false, actions: claimed };
+      return {
+        kill_switch: false,
+        actions: claimed,
+        ...(this.env.leaseMs === DEFAULT_LEASE_MS
+          ? {}
+          : { lease_ms: this.env.leaseMs }),
+      };
     });
   }
 
@@ -1286,6 +1316,65 @@ export class ActionsService {
       .where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
     return view(row);
+  }
+
+  /**
+   * Erases what finished actions and the audit log say about you and others, up to `before`. What
+   * still waits keeps it: you need it to decide.
+   */
+  async erase(before = new Date(this.now()), via?: Via) {
+    if (before.getTime() > this.now())
+      throw new BadRequestException("`before` is in the future.");
+    return this.db.transaction(async (tx) => {
+      let erased = 0;
+      for (let count = ERASE_BATCH; count === ERASE_BATCH; erased += count) {
+        const batch = tx
+          .select({ id: actions.id })
+          .from(actions)
+          .where(
+            and(
+              inArray(actions.status, TERMINAL),
+              lt(actions.createdAt, before),
+              ne(actions.reason, ERASED),
+            ),
+          )
+          .limit(ERASE_BATCH);
+        const { rowCount } = await tx
+          .update(actions)
+          .set({
+            reason: ERASED,
+            paramsPreview: {},
+            provenanceDetail: null,
+            summary: null,
+            recipients: null,
+            error: null,
+          })
+          .where(inArray(actions.id, batch));
+        count = rowCount ?? 0;
+      }
+      const waiting = await tx.$count(
+        actions,
+        and(
+          notInArray(actions.status, TERMINAL),
+          lt(actions.createdAt, before),
+        ),
+      );
+      const { through, events, kept } = await this.audit.erase(tx, before);
+      const counts = { actions: erased, events, waiting, kept };
+      await this.audit.append(tx, [
+        {
+          event_type: "data.erased",
+          actor: "user",
+          payload: {
+            before: before.toISOString(),
+            through_seq: through,
+            ...counts,
+            ...via,
+          },
+        },
+      ]);
+      return counts;
+    });
   }
 
   /** Newest first (by id); `after` is the last id of the previous page. */
