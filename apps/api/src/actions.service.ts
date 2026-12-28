@@ -587,14 +587,14 @@ export class ActionsService {
         denied,
       });
     // Only a call that you could stop to be asked about has a kind.
-    const kinds =
+    const asked =
       confirmedGateway && !older && manifest.risk === 2 && !req.reverts
         ? this.trust.keysOf(req, previewOf(false))
         : { trustKey: null, trustWideKey: null };
     const sure = await this.trust.sure({
       ...{ agent: req.agent, server: req.server, tool: req.tool },
       ...{ provenance: req.provenance, approvedAt: null },
-      ...{ createdAt: new Date(now), ...kinds },
+      ...{ createdAt: new Date(now), ...asked },
     });
     const summary = summarize({
       server: req.server,
@@ -625,6 +625,13 @@ export class ActionsService {
         const reversed = req.reverts
           ? await this.askedRevert(tx, { ...req, reverts: req.reverts }, own)
           : undefined;
+        // Again under the lock: you can have revoked the gateway since.
+        const kinds = (await this.policies.isConfirmedGateway(
+          req.gateway_id,
+          tx,
+        ))
+          ? asked
+          : { trustKey: null, trustWideKey: null };
         const trusted = await this.trust.promoted(tx, kinds, sure);
         const { provenance, detail } = reversed ?? {
           provenance: req.provenance,
@@ -974,7 +981,9 @@ export class ActionsService {
    * no proposal may count on it meanwhile. The same order everywhere: settings, this lock, rows.
    */
   private async lockTrust(tx: Tx): Promise<void> {
-    await this.killSwitch(tx, "share");
+    // No timer and no claim beside it: they lock an action, then the audit log. One denial locks
+    // the audit log, and then more actions.
+    await this.killSwitch(tx, "update");
     await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
   }
 

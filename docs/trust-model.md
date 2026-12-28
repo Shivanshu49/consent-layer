@@ -24,7 +24,7 @@ The model never decides alone. All of these must be true, or the call asks you:
 
 1. You listed your own domains as [`my_domains`](./policies.md#the-summary-line) in `consent.config.json`, and everybody who gets the call has an address there. A domain where everybody can get an address, such as `gmail.com`, does not count.
 2. You approved such calls ten times in 30 days, for at least three different people, without a denial.
-3. You then confirmed the wider kind, "anybody at example.com", with `pnpm consent:trust <id> confirm` or on your phone. The agent, the tool and the parameters must still be the same.
+3. You then confirmed the wider kind, "anybody at example.com", with `pnpm consent:trust <id> confirm` or on your phone. The agent, the tool and every parameter but the text must still be the same. A call to one person and a call to twenty people are the same wider kind.
 4. The model is at least 95 % sure that you would approve this call, and it has seen enough of your decisions to say that. This usually takes 20 to 30 approvals.
 
 The call then waits for its undo window. It is never allowed at once. Everything in [learned trust](./policies.md#learned-trust) that still asks or denies does so here too: risk 3, untrusted content, your policies and limits, and a changed tool.
@@ -59,13 +59,14 @@ The careful user confirms a kind only if they would approve every such call, wha
 
 | User                                | Fewer questions | In the last two days | Calls without a question | Unsafe |
 | ----------------------------------- | --------------- | -------------------- | ------------------------ | ------ |
-| Careful, learned trust alone        | 5.0 %           | 10.6 %               | 1,327                    | 0      |
-| Careful, with the model             | 8.3 %           | 14.6 %               | 2,197                    | 0      |
-| Confirms all, learned trust alone   | 8.5 %           | 19.0 %               | 2,257                    | 41     |
-| Confirms all, with the model        | 13.6 %          | 25.0 %               | 3,597                    | 54     |
-| Confirms all, the wider kind always | 26.9 %          | 43.6 %               | 7,139                    | 242    |
+| Careful, learned trust alone        | 3.4 %           | 7.3 %                | 894                      | 0      |
+| Careful, with the model             | 4.9 %           | 9.4 %                | 1,295                    | 0      |
+| Confirms all, learned trust alone   | 5.8 %           | 12.8 %               | 1,529                    | 33     |
+| Confirms all, with the model        | 8.1 %           | 16.1 %               | 2,145                    | 39     |
+| Confirms all, the wider kind always | 12.2 %          | 20.8 %               | 3,225                    | 98     |
 
-- The zero for the careful user is a requirement, and a test makes sure of it. It shows that nothing gets into a trusted kind that the display did not name.
-- The other rows show what a confirmation without thought costs. Those calls went to the right people, but with a text or at a time that the user did not want. No rule and no model here reads the text.
-- The last row has no model. It shows what the model prevents: 188 of 242 unsafe calls, for half of the saved questions.
+- The zero for the careful user is a requirement, and a test makes sure of it. That user confirms a kind only if every call of it is fine for them. So the zero says that a careful confirmation is enough, not that nobody makes a mistake.
+- The simulation has its own short version of the rules. It does not test the real code. What counts as the same kind there has its own tests, with random calls: two calls of the same kind go to the same people and differ only in their text.
+- The other rows show what a confirmation without thought costs. With the model, 28 of the 39 calls had a text that the user did not want, and 11 came at night. No rule and no model here reads the text.
+- The last row has no model. Of its 98 unsafe calls, 20 went to a colleague whom the user never approves. With the model there was none of these.
 - The first two weeks have few trusted kinds. So "in the last two days" is closer to later use.

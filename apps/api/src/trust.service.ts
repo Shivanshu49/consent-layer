@@ -9,8 +9,8 @@ import {
   type TrustSubject,
   type TrustView,
   anybodySubject,
+  isShown,
   isWide,
-  showsTargets,
   trustHash,
   trustKey,
   trustKeys,
@@ -80,7 +80,7 @@ export class TrustService {
     preview: Record<string, unknown>,
   ): Kinds {
     const subject = trustSubject(call);
-    if (!subject || !showsTargets(subject, preview))
+    if (!subject || !isShown(subject, preview))
       return { trustKey: null, trustWideKey: null };
     const [exact = null, wide = null] = trustKeys(
       this.secret,
@@ -207,11 +207,11 @@ export class TrustService {
   /** Whether you approved this wide kind for enough different people since then. */
   private async manyTargets(
     tx: Tx,
-    { id, trustKey, trustWideKey }: ActionRow,
+    { id, recipients, trustWideKey }: ActionRow,
     since: number,
   ): Promise<boolean> {
     const rows = await tx
-      .selectDistinct({ key: actions.trustKey })
+      .selectDistinct({ key: sql<string>`unnest(${actions.recipients})` })
       .from(actions)
       .where(
         and(
@@ -221,7 +221,10 @@ export class TrustService {
         ),
       );
     // This one is approved right now, and has no time yet.
-    const targets = new Set([trustKey, ...rows.map(({ key }) => key)]);
+    const targets = new Set([
+      ...(recipients ?? []),
+      ...rows.map(({ key }) => key),
+    ]);
     return targets.size >= TRUST_WIDE_TARGETS;
   }
 

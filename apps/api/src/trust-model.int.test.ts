@@ -119,6 +119,12 @@ describe("anybody at your domain, with a model that a test controls", () => {
     const two = COLLEAGUES.slice(0, 2);
     await approve(TRUST_WIDE_APPROVALS, two);
     expect((await list()).flatMap((it) => it.targets).sort()).toEqual(two);
+    // Two people together are not a third one.
+    await fresh();
+    const both = [...two, two.join(", ")];
+    expect(await approve(TRUST_WIDE_APPROVALS - 1, both)).toBeUndefined();
+    expect(await approve(3, [both[2]!])).toBeTruthy();
+    expect((await list()).flatMap((it) => it.targets).sort()).toEqual(two);
     await fresh();
     stop();
     expect(await approve(TRUST_WIDE_APPROVALS)).toBeUndefined();
