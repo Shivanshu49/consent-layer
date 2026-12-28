@@ -203,6 +203,7 @@ describe("trustSubject", () => {
     ["a value that nobody can show", { ...mail, folder: "a\u202eb" }],
     ["a long value", { ...mail, folder: "x".repeat(300) }],
     ["a channel that is no text", { channel: { id: 1 }, text: "x" }],
+    ["an owner without a repository", { owner: "acme", repo: "", title: "x" }],
     ["a parameter name that nobody can show", { ...mail, "x\u202ey": "1" }],
     ["very deep parameters", { ...mail, a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } }],
     ["many parameters", { ...mail, ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`p${i}`, 1])) }],

@@ -33,7 +33,7 @@ const PLAIN = /^[\x21-\x7e]{1,200}$/;
 const NAME = /^[\x20-\x7e]{1,200}$/;
 const PARAMETER = /^[\w-]{1,64}$/;
 
-/** Nobody, in a parameter for a target. */
+/** Nobody, in a parameter for recipients. */
 const isNobody = (value: unknown): boolean =>
   value === undefined ||
   value === null ||
@@ -61,7 +61,8 @@ function targetsOf(params: Record<string, unknown>): string[] | undefined {
     ["repository ", REPOSITORY],
     ["owner ", OWNER],
   ] as const) {
-    const [value, ...more] = named(names);
+    const [value, ...more] = valuesNamed(params, names);
+    // An empty one can mean all of them.
     if (value !== undefined) targets.push([word, more.length ? NaN : value]);
   }
   if (targets.length === 0 || targets.length > MAX_TARGETS) return undefined;
@@ -94,9 +95,11 @@ function parametersOf(params: Record<string, unknown>): string[] | undefined {
         const plain = name.toLowerCase().replace(/[_-]/g, "");
         const at = path ? `${path}.${name}` : name;
         // Exactly where valuesNamed() reads one.
-        return names.length < 2 &&
-          [RECIPIENTS, CHANNEL, REPOSITORY, OWNER].some((it) => it.test(plain))
-          ? isNobody(it) || add(at)
+        const isAt = (...targets: RegExp[]) =>
+          names.length < 2 && targets.some((it) => it.test(plain));
+        if (isAt(RECIPIENTS) && isNobody(it)) return true;
+        return isAt(RECIPIENTS, CHANNEL, REPOSITORY, OWNER)
+          ? add(at)
           : walk(it, at, [...names, plain]);
       });
     if (typeof value !== "boolean" && names.every((it) => !it || TEXT.test(it)))
