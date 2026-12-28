@@ -579,6 +579,9 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `waiting_for` names an earlier action of the same gateway and tool. It must never match an action that is allowed and runs: that one can have other parameters.
 - Without `--config`, the command uploads no rules. An empty set would ask the user to remove theirs.
 - `packages/sdk-python` and `packages/sdk-ts` have the same behaviour. If you change one, change the other, with the same test. `sdk.int.test.ts` runs the example of each against the real API.
+- What the user sees must be all that the function gets. The SDKs copy the parameters by an allowlist of types, and refuse everything else. A new type there needs a test that nothing of it stays hidden, and that two values never look the same.
+- A prompt in Claude Code is not always the user's: subagents, other sessions and planned prompts use the same event. The hook takes one as the user's only if nothing speaks against it.
+- The check before a held call runs uses the mark from when the user was asked (`untrusted` in the record).
 - `provenance` and `risk` in a call can only make it stricter. The SDK remembers a tool's result by itself, so a lost report cannot make a later call look trusted.
 
 | Package (Python SDK)    | Pinned                | Licence | Maintenance (checked 2026-12-28)                                                           |
