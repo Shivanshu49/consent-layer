@@ -42,14 +42,10 @@ def ask_first(
         nonlocal planned
         assert event["hook_event_name"] == "PreToolUse"
         planned = planned or event["tool_name"] in ("CronCreate", "ScheduleWakeup")
-        ask = partial(
-            consent.guard,
-            named(event["tool_name"]),
-            event["tool_input"],
-            call=event["tool_use_id"],
-        )
         try:
-            decision = await asyncio.to_thread(ask)
+            decision = await consent.guard_async(
+                named(event["tool_name"]), event["tool_input"], call=event["tool_use_id"]
+            )
             if decision.allowed:
                 return {}
             reason = decision.reason

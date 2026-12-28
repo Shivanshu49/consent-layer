@@ -1,7 +1,7 @@
 """AutoGen: `AssistantAgent(tools=ask_first(consent, "gmail", [send_message]))`."""
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from autogen_core import CancellationToken
 from autogen_core.tools import BaseTool, ToolSchema
@@ -59,7 +59,9 @@ class _Guarded(BaseTool[Any, Any]):
 
     async def run(self, args: BaseModel, cancellation_token: CancellationToken) -> Any:
         # Not run_json(): a validator can change a value a second time.
-        return await self._ask(dict(args), lambda: self._tool.run(args, cancellation_token))
+        # `args` itself, or a private attribute of it would get lost on the way to the user.
+        shown = cast(Mapping[str, Any], args)
+        return await self._ask(shown, lambda: self._tool.run(args, cancellation_token))
 
     async def _ask(self, params: Mapping[str, Any], call: Callable[[], Awaitable[Any]]) -> Any:
         try:
