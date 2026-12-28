@@ -266,6 +266,7 @@ export function fakeApi() {
       check();
       calls.uploads.push(req);
       const { gateway_id: _, ...set }: { gateway_id: string } & PolicySet = req;
+      void _;
       if (state.autoConfirm) {
         revisions.confirmed = set;
         revisions.pending = undefined;

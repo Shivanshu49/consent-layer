@@ -505,6 +505,15 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - One server must not stop the others: `toolMessage()` refuses what is too long or too deep, the gateway cuts a list at the API's limits (`MAX_TOOLS`, `MAX_TOOLS_BYTES`), and a list that the API does not take holds only that server's tools.
 - `state_dir/tools/<server>.json` is one file for each server, because two gateways can share a `state_dir`.
 
+**M5, the rest of the backlog:** [plan](docs/design/plans/2026-12-28-m5-backlog.md). This changes four older decisions above.
+
+- **A user's own manifest counts only after the user confirmed it.** `settleManifest()` (core `settle-manifest.ts`) makes the manifest of a call from the one that the gateway sent, and what the API knows without it (confirmed, bundled or inferred). Where they differ, the stricter one wins, field by field. Never decide with `req.manifest` itself.
+- The bundled manifests are in `packages/core/src/manifests`, because the API, the gateway and the hook all need them. Nothing copies them any more.
+- `actionId(server, tool)` makes an action's name from a tool's name. Never build one by hand: our schema refuses capitals and slashes.
+- A tool server's token comes only from `tools/` in the key directory (`toolToken()` in the gateway's config).
+- `fetchProven()` (core `reply.ts`) is the only way for the gateway, the hook and the terminal commands to talk to the API. An answer without the proof counts as no answer. A test with a fake API uses `packages/core/test/proves.ts`.
+- A hash of something that a person could guess has a key: `derivedKey(secret, purpose)`.
+
 **M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
 
 - A tool call is never sent twice. A call without an answer is `failed`, and the agent is told that it may have run. Every error counts as "may have run", except the ones in `neverRan()`.

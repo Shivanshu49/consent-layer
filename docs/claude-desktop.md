@@ -45,11 +45,11 @@ Take the servers from Claude Desktop's `mcpServers` and list them in a `consent.
 ```
 
 - `name`: lowercase letters, digits and hyphens. It becomes the tool prefix and the action namespace (`github.merge_pull_request`).
-- `command` / `args` / `env`: how to start a local server. `env` is added to a minimal safe environment (`PATH`, `HOME`, …), not to your whole shell environment. A token is never written here: `{ "file": "github.token" }` names a `chmod 600` file in `~/.config/consent-layer` (below). The name is a plain file name, never one of Consent Layer's own keys or credentials (`approver.key`, `data.key`, `database.url`, ..., in any letter case or with a suffix such as `.bak`), and the gateway refuses a file that is one of them under another name (a link, or a file a `CONSENT_*_FILE` variable moved there).
-- `url`: a Streamable HTTP server. Servers that need authentication are not supported yet: a `url` server takes only `name`, `url` and `timeout_sec` (no headers, `env` or credential files; the gateway says so), and a token in the URL is refused like any secret in the config. Run such a server locally instead.
+- `command` / `args` / `env`: how to start a local server. `env` is added to a minimal safe environment (`PATH`, `HOME`, …), not to your whole shell environment. A token is never written here: `{ "file": "github.token" }` names a `chmod 600` file in `~/.config/consent-layer/tools` (below). The name is a plain file name, never one of Consent Layer's own keys or credentials (`approver.key`, `data.key`, `database.url`, ..., in any letter case or with a suffix such as `.bak`), and the gateway refuses a file that is one of them under another name (a link, or a file a `CONSENT_*_FILE` variable moved there).
+- `url` / `headers`: a Streamable HTTP server. A token goes in a header, from a file: `"headers": { "Authorization": { "file": "docs.token", "prefix": "Bearer " } }`. The URL must be `https`, or an address on this machine. A token in the URL is refused like any secret in the config. The gateway does not follow a redirect of a server that gets headers, because the token would go with it. Servers that need an OAuth sign-in are not supported yet.
 - `timeout_sec` (optional, for each server): how long one call can take, 1 to 540 seconds. The default is 60. [What happens then](./operations.md#if-a-tool-server-does-not-answer).
-- `manifests_dir` (optional): your own [Action Manifests](../spec/action-manifest-v0.1.md). They decide which parameters may appear in logs; without one, every parameter is logged as `[redacted]`.
-- `aliases` (optional): apply a local manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.
+- `manifests_dir` (optional): your own [Action Manifests](../spec/action-manifest-v0.1.md). They decide which parameters may appear in logs; without one, every parameter is logged as `[redacted]`. [Until you confirm them](./policies.md#your-own-manifests), they count only where they are stricter.
+- `aliases` (optional): apply a manifest to an upstream tool whose name differs. The gateway refuses to start if an alias points to a manifest that does not exist.
 - `kill_switch`, `policies`, `limits` (optional): see [Policies, limits and the kill switch](./policies.md).
 - `provenance` (optional): how long content the agent read keeps later actions untrusted; see [Provenance](./provenance.md). Claude Desktop does not signal new user turns, so by default this lasts until the gateway restarts.
 - `api_url` (optional, default `http://127.0.0.1:3001`): the Consent Layer API.
@@ -59,13 +59,16 @@ Name the official filesystem and GitHub servers `filesystem` and `github` to use
 
 Relative paths, and the working directory of every local server, resolve against the folder that holds `consent.config.json`.
 
-**This file holds no secrets.** Agents may read it (a content search over your project would), so tokens go in credential files beside the keys, one per token, and the config names them:
+**This file holds no secrets.** Agents may read it (a content search over your project would), so tokens go in files of their own, one per token, and the config names them:
 
 ```bash
-(umask 077; printf %s 'ghp_…' > ~/.config/consent-layer/github.token)
+mkdir -p -m 700 ~/.config/consent-layer/tools
+(umask 077; printf %s 'ghp_…' > ~/.config/consent-layer/tools/github.token)
 ```
 
-The gateway reads each file at startup and refuses to start if one is missing, empty or readable by others. It also refuses to start if the config holds what looks like a secret as text: an env value under a name like `*_TOKEN`, `*_KEY`, `*PASSWORD*` or that looks like a credential (`ghp_…`, `sk-…`, a URL with a password), an argument such as `--token=…`, or a server URL with a password or a `?api_key=` in it. The error names where (`servers[0].env.GITHUB_TOKEN`), never what. A token passed in `args` or a URL has no file form: pass it through `env` instead. For development only, `CONSENT_DEV_SECRETS_IN_ENV=1` starts anyway and logs it at level `error`. `pnpm consent:doctor` runs the same check.
+That folder holds only tokens of tool servers. So no copy of one of Consent Layer's own keys can go to a tool server by its name. In v0.1.0 the files were one folder higher. If yours still are, the gateway stops and prints the command that moves them.
+
+The gateway reads each file at startup and refuses to start if one is missing, empty or readable by others. It also refuses to start if the config holds what looks like a secret as text: an env value under a name like `*_TOKEN`, `*_KEY`, `*PASSWORD*` or that looks like a credential (`ghp_…`, `sk-…`, a URL with a password), an argument such as `--token=…`, or a server URL with a password or a `?api_key=` in it. The error names where (`servers[0].env.GITHUB_TOKEN`), never what. A token passed in `args` or a URL has no file form: pass it through `env` or `headers` instead. For development only, `CONSENT_DEV_SECRETS_IN_ENV=1` starts anyway and logs it at level `error`. `pnpm consent:doctor` runs the same check.
 
 ## 3. Point Claude Desktop at the gateway
 

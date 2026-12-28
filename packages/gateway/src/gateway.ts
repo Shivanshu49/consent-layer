@@ -33,7 +33,6 @@ import {
   derivedKey,
   manifestForCall,
   canonicalJson,
-  resolveManifest,
   storable,
   manifestOf,
   settleManifest,

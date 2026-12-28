@@ -20,6 +20,8 @@ None of them goes in the repo `.env`, in `consent.config.json` or anywhere else 
 
 **If you lose `approver.key`,** restore it from a backup. Without one, run `pnpm consent:setup --rotate approver.key`: it makes a new pair. Until then setup stops before it creates anything, because a new key would not match the `approver.pub` the API trusts.
 
+**The API proves its answers.** The gateway, the Claude Code hook and the terminal commands send 16 random bytes in `x-consent-nonce`. The API answers with `x-consent-reply`: an HMAC, with a key made from `service.key`, of those bytes, the request, the status and the answer. Without the right one, the answer counts as no answer. So a program that takes the API's port cannot allow a call, or tell you that everything is stopped. Two limits: a program that can read `service.key` can still do that, and the approvals app does not check the proof.
+
 The API accepts no approver token from before v0.2.0 (an HMAC): there is no fallback. An older command gets a `401` that says to update Consent Layer.
 
 The approver key, the audit key, the session key, the forwarder key and the push key are never read from the environment. If `CONSENT_APPROVER_SECRET`, `CONSENT_AUDIT_KEY`, `CONSENT_SESSION_SECRET`, `CONSENT_FORWARDER_SECRET` or `CONSENT_VAPID_KEY` is set, the API refuses to start. The gateway secret (`CONSENT_SERVICE_SECRET`) and the data key (`CONSENT_DATA_KEY`) are read from it only with `CONSENT_DEV_SECRETS_IN_ENV=1`, for development, with a warning. The gateway refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
@@ -38,7 +40,7 @@ The database URLs and the Redis password are `chmod 600` files in the same direc
 | `postgres.password`                         | `CONSENT_POSTGRES_PASSWORD_FILE` (compose: `CONSENT_CONFIG_DIR`)     | `pnpm infra:up` only: the owner role's password                                      |
 | `postgres-app.password`                     | `CONSENT_POSTGRES_APP_PASSWORD_FILE` (compose: `CONSENT_CONFIG_DIR`) | `pnpm infra:up` only: the runtime role's password                                    |
 
-**Your tool servers' tokens** go in the same directory, one file each under any plain name (`github.token`), and `consent.config.json` names them instead of holding them: `"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": { "file": "github.token" } }`. The gateway reads each at startup under the same rules (refused if it is not yours, others can read it or it is empty; a protected path, like everything in the directory) and hands it to that server only ([Claude Desktop](./claude-desktop.md)).
+**Your tool servers' tokens** go in `~/.config/consent-layer/tools`, one file each under any plain name (`github.token`), and `consent.config.json` names them instead of holding them: `"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": { "file": "github.token" } }`. The gateway reads each at startup under the same rules (refused if it is not yours, others can read it or it is empty; a protected path, like everything in the directory) and hands it to that server only ([Claude Desktop](./claude-desktop.md)).
 
 `REDIS_URL` itself (where Redis is) stays in the environment. Without a password, any process on the machine could change the timers that release held actions. `pnpm infra:up` reads all three of its files from `CONSENT_CONFIG_DIR` (default `$XDG_CONFIG_HOME/consent-layer`, else `~/.config/consent-layer`). The repo `.env` holds only names, ports and origins.
 

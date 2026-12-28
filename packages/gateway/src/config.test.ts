@@ -8,7 +8,6 @@ import {
   BUNDLED_MANIFESTS,
   checkProtectedCommand,
   findProtectedPath,
-  inferRisk,
 } from "@consent-layer/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
