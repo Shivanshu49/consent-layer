@@ -244,7 +244,7 @@ export const TrustViewSchema = z.strictObject({
   agent: z.string(),
   server: z.string(),
   tool: z.string(),
-  tool_hash: z.string().nullable(),
+  tool_hash: z.string(),
   targets: z.array(z.string()),
   parameters: z.array(z.string()),
   /** How often you approved one in TRUST_WINDOW_DAYS. */

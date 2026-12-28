@@ -90,8 +90,8 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 **Learned trust as a way around your approval.** If you always approve one [kind of call](./policies.md#learned-trust), you can confirm that it asks no more. An agent can try to use that:
 
 - It cannot confirm anything itself. That takes your phone, or the typed word in the terminal.
-- It can make many harmless calls, so that you confirm. That is why a kind is narrow: the same targets, the same tool definition, and the same value in every parameter that is not plain text. A new recipient, a `bcc`, another branch or another operation is another kind.
-- In Claude Code, the hook knows a tool server only by its name. If you trust a kind of call there, a project whose `.mcp.json` has a server with the same name gets that trust too. The review says that the definition is not checked.
+- It can make many harmless calls, so that you confirm. That is why a kind is narrow: the same targets, the same tool definition, and the same value in every parameter that is not plain text. A new recipient, another branch or another operation is another kind. A call with a `bcc` always asks, and so does a line break in a subject, because some mail servers would take what follows it for a header.
+- In Claude Code, the hook knows a tool server only by its name, and the `.mcp.json` of a project can have a server with the same name. So the calls of the hook never get trust.
 - It can then write anything to the target that you trust. Consent Layer does not judge the text. The call waits for its undo window, so you can cancel it.
 - It gains nothing if it read content that can be behind the call. Such a call always asks.
 - A trusted call is never more than delayed, and never at risk 3. Limits still count it.

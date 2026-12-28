@@ -109,7 +109,7 @@ const TRASH: Manifest = {
 const TRUST = {
   agent: "test-agent",
   server: "mail",
-  tool_hash: null,
+  tool_hash: "d".repeat(64),
   targets: ["bob@example.com"],
   parameters: ["to"],
 };

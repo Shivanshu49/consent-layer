@@ -21,8 +21,6 @@ import {
   manifestForCall,
   manifestOf,
   settleManifest,
-  CONFIRMED_TRUST,
-  trustKeys,
   type OfflineAction,
   type ProposeRequest,
   type OwnManifests,
@@ -122,7 +120,6 @@ interface HookCall {
   api: Api;
   key: string;
   taintKey: string;
-  secret: Buffer;
   contentKey: Buffer;
 }
 
@@ -435,12 +432,8 @@ async function claimHeld(
     const fresh = await api.effectivePolicies();
     const settled = settle(latest, fresh);
     const checks = await checksFor(settled, latest.protected_paths);
-    const kinds = trustKeys(call.secret, latest, latest.my_domains);
     const check = await decide(settled, {
       checks,
-      ...(kinds.some((key) => fresh.trusted.includes(key))
-        ? { trusted: CONFIRMED_TRUST }
-        : {}),
       policies: [
         ...fresh.policies,
         ...current.policies.filter((p) => p.effect === "deny"),
@@ -534,7 +527,6 @@ export async function runHook(
         state,
         key,
         taintKey: taint,
-        secret,
         contentKey: derivedKey(secret, CONTENT_KEY),
       },
       config,
