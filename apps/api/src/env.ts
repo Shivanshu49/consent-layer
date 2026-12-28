@@ -25,6 +25,7 @@ import {
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { type ChatConfig, loadChat } from "./chat-config.js";
 import { parseVapidKey } from "./web-push.js";
 
 const Url = (protocols: RegExp) => z.url({ protocol: protocols });
@@ -82,6 +83,8 @@ export interface ApiEnv {
   forwarderSecret: Buffer;
   /** Signs the push notifications to the phone (VAPID, a P-256 private key). Read from a 0600 file. */
   vapidKey: Buffer;
+  /** Your chat bots (chat.json). Undefined: you have none. */
+  chat?: ChatConfig;
   /** Where the approvals app is served; drives CSRF and Host checks and the passkey RP ID. */
   webOrigins: string[];
   /** The passkey relying party: the web origins' shared hostname. */
@@ -364,6 +367,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
       "BETTER_AUTH_TELEMETRY is set: Consent Layer runs with telemetry off; unset it",
     );
   const { webOrigins, rpId } = parseWebOrigins(env.CONSENT_WEB_ORIGINS);
+  const chat = loadChat(env);
   if (warning) warnings.push(warning);
   if (env.CONSENT_BROWSER_APPROVALS !== undefined)
     warnings.push(BROWSER_APPROVALS_REMOVED);
@@ -387,6 +391,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): ApiEnv {
     sessionSecret,
     forwarderSecret,
     vapidKey,
+    ...(chat ? { chat } : {}),
     webOrigins,
     rpId,
     ...(migrationDatabaseUrl ? { migrationDatabaseUrl } : {}),

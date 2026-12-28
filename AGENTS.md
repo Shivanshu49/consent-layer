@@ -624,3 +624,12 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 | `platformdirs`         | 4.16.0 | MIT        | Active (2026-12-18). AIOS and Cerebrum import these three. |
 | `pyyaml`               | 6.0.5  | MIT        | Active (2026-12-15).                                       |
 | `requests`             | 2.34.2 | Apache-2.0 | Active (2026-05-14).                                       |
+
+**M10, chat bots:** [plan](docs/design/plans/2026-12-28-m10-chat-bots.md), [docs](docs/chat.md).
+
+- An `Order` is `status`, `stop` or `deny`. Never add one that approves, turns the kill switch off or confirms anything. `requireTrustedDisplay()` refuses `via: "chat"` for all of these too.
+- `Chat.answer()` compares the user's ID first. A new way to give an order goes through it.
+- A message never has a parameter, the summary line or the agent's name: an agent with a chat tool can read it.
+- Outgoing connections only. The hosts are in `CHAT_HOSTS`, and no setting changes them: whoever picks the host gets the tokens.
+- A `ChatError` is the only error whose text goes to the log. The URL of a Telegram call has the token in it.
+- The tests use `apps/api/test/fake-chat.ts`. Never connect to the real services.

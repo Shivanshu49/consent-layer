@@ -30,6 +30,7 @@ import { inject } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import { migrateDb } from "../src/db.js";
+import type { ChatOptions } from "../src/chat.js";
 import type { ApiEnv } from "../src/env.js";
 import type { LLMProvider } from "../src/policy-compiler.js";
 import type { PushTransport } from "../src/push.js";
@@ -131,6 +132,7 @@ export async function startTestApi({
   realTimers = false,
   freshDatabase = false,
   pushTransport,
+  chatOptions,
   llm,
 }: {
   env?: Partial<ApiEnv>;
@@ -139,6 +141,7 @@ export async function startTestApi({
   freshDatabase?: boolean;
   /** Where the API's pushes go; the real fetch by default (no test subscribes). */
   pushTransport?: PushTransport;
+  chatOptions?: ChatOptions;
   llm?: LLMProvider;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
@@ -200,6 +203,7 @@ export async function startTestApi({
   const api = await createApi(env, {
     logLevels: ["error", "warn"],
     llm,
+    chatOptions,
     ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });

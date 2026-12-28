@@ -40,6 +40,8 @@ The database URLs and the Redis password are `chmod 600` files in the same direc
 | `postgres.password`                         | `CONSENT_POSTGRES_PASSWORD_FILE` (compose: `CONSENT_CONFIG_DIR`)     | `pnpm infra:up` only: the owner role's password                                      |
 | `postgres-app.password`                     | `CONSENT_POSTGRES_APP_PASSWORD_FILE` (compose: `CONSENT_CONFIG_DIR`) | `pnpm infra:up` only: the runtime role's password                                    |
 
+**Your chat bots' tokens** are in `chat.json` in the same directory, if you have [bots](./chat.md).
+
 **Your tool servers' tokens** go in `~/.config/consent-layer/tools`, one file each under any plain name (`github.token`), and `consent.config.json` names them instead of holding them: `"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": { "file": "github.token" } }`. The gateway reads each at startup under the same rules (refused if it is not yours, others can read it or it is empty; a protected path, like everything in the directory) and hands it to that server only ([Claude Desktop](./claude-desktop.md)).
 
 `REDIS_URL` itself (where Redis is) stays in the environment. Without a password, any process on the machine could change the timers that release held actions. `pnpm infra:up` reads all three of its files from `CONSENT_CONFIG_DIR` (default `$XDG_CONFIG_HOME/consent-layer`, else `~/.config/consent-layer`). The repo `.env` holds only names, ports and origins.
@@ -354,6 +356,12 @@ Every push is empty. The worker reads the count again and always shows a notific
 - **How:** `POST` to the endpoint with `Authorization: vapid t=<JWT>, k=<public key>` (an ES256 JWT signed with the push key, `aud` the push service's origin, 12 hours, `sub` `mailto:push@consent-layer.invalid`: no email address or tailnet name goes to a push service), `TTL` (the ASK expiry), `Urgency: high`; 10-second timeout, no redirect followed, never in the way of the proposal's reply. A `404` or `410` deletes the subscription (audited, reason `gone`); other failures are logged with their status, never the endpoint.
 - **Which push services:** an endpoint must be `https:` on port 443 with no user or password, on exactly one of `fcm.googleapis.com` (Chrome on Android), `updates.push.services.mozilla.com` (Firefox on Android) or `web.push.apple.com` (Safari on iPhone and iPad, iOS 16.4 or later, from the Home Screen). Anything else is `400 PUSH_SERVICE`, so the API cannot be used to send requests to a local service.
 - **Stored:** the endpoint, its passkey, creation time, last push time and pending flag. A phone keeps its five newest subscriptions; an endpoint another phone takes over moves to it. Removing the phone's passkey removes its subscriptions.
+
+## Chat bots
+
+The API can write to you in Telegram, Slack or Discord, and take two orders from you there: deny an action, or turn the kill switch on. [Set up a bot](./chat.md). The bots run in the API and read `~/.config/consent-layer/chat.json` at its start, like a key file: refused if it is not yours or if others can read it. No variable moves it. They have no route. Their orders are in the audit log with `via: "chat"` and the name of the service.
+
+The API only opens connections: to `api.telegram.org` (long polling), `slack.com` and the socket address that Slack gives (Socket Mode), and `discord.com` and `gateway.discord.gg`.
 
 ## The audit log
 

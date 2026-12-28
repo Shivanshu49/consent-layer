@@ -77,13 +77,15 @@ const DeviceSignatureSchema = z.strictObject({
 /**
  * How an approver action was authorised, for its audit event: the approver key's Bearer token, a
  * browser session alone (reads and tightening), a session with a paired phone's request proof
- * (deny), or a phone's step-up: its passkey and its device key (loosening). `credential` and
+ * (deny), a phone's step-up: its passkey and its device key (loosening), or your own user in a chat
+ * (docs/chat.md), which can only deny and turn the kill switch on. `credential` and
  * `device` are short references, never the ids themselves.
  */
 export type Via =
   | { via: "token" }
   | { via: "session" }
   | { via: "device"; device: string }
+  | { via: "chat"; chat: "telegram" | "slack" | "discord" }
   | { via: "passkey"; credential: string; channel: "phone"; device: string };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";

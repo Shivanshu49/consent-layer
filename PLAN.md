@@ -162,7 +162,7 @@ consent-layer/
 ### Phase 4: Consumer app (Months 4–8)
 - [ ] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics.
 - [ ] Hosted cloud (zero setup)
-- [ ] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone.
+- [x] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone. ([guide](./docs/chat.md), `apps/api/src/chat.int.test.ts` with fake servers)
 - [ ] One-click connectors for ChatGPT, Claude, OpenClaw users
 - **Done when:** 5,000 users, 30% weekly retention
 
@@ -235,7 +235,7 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 - [x] Check every tool parameter against the tool's own input schema before a decision: missing ones and wrong types. The tool server checks the rest. Code: `packages/gateway/src/params.ts`. Tests: `params.test.ts`, `reliability.test.ts`.
 - [x] Short-lived approval tokens: one minute, one use, for one exact request. Code: `apps/api/src/http.ts`, `packages/core/src/secrets.ts`. Tests: "token scopes" in `apps/api/src/actions.int.test.ts`, and `packages/core/src/secrets.test.ts` for the minute.
 - [x] Rate limits for proposals, step-up challenges and failed step-up proofs. A correct proof is never refused. Code: `ProposalRateLimiter` in `apps/api/src/policies.service.ts`, `failures.ts`, `step-up.ts`. Tests: `failures.test.ts`, `step-up.int.test.ts`, `policies.int.test.ts`.
-- [ ] Signed webhooks. There are no webhooks yet (they come with the chat bots).
+- Signed webhooks: not needed. There are none, because the chat bots only open connections to their services (`apps/api/src/chat-bots.ts`). If one comes, it needs a signature.
 - [x] Secrets in private files that you can rotate, nothing secret in the frontend or the images. Code: `packages/core/src/secrets.ts`, `apps/api/src/consent-setup.ts`, `packages/cli/src/rotate.ts`. Tests: `secrets.test.ts`, `consent-setup.test.ts`, `packages/cli/test/pasted-key.test.ts`, `apps/web/e2e/images.spec.ts`, `packages/cli/test/up/rotate*.ts`. A secrets manager is only for the hosted cloud (Phase 4).
 - [x] Auth via a proven library, with two factors: Better Auth passkeys that always ask for the device's PIN or biometrics. Code: `apps/api/src/auth.ts`. Tests: `auth.int.test.ts`, `apps/web/e2e/auth.spec.ts`.
 - [x] Red-team the prompt-injection defence before launch: about 3,000 attacks in CI, and an exact list of the known gaps. Code: `packages/gateway/src/provenance.ts`. Tests: `packages/gateway/src/red-team.test.ts`.
@@ -295,7 +295,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M7. Trust v1 and trust v2
 - [x] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
 - [x] M9. AIOS and Tilo adapters. The AIOS fix is a local patch
-- [ ] M10. Slack, Telegram and Discord bots
+- [x] M10. Slack, Telegram and Discord bots
 - [ ] M11. The Expo mobile app
 - [ ] M12. The Rust daemon and the token vault
 - [ ] M13. The verified registry

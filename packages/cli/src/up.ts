@@ -15,11 +15,12 @@ import {
 
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createKeys, writeSecret } from "@consent-layer/api/cli";
+import { createKeys, loadChat, writeSecret } from "@consent-layer/api/cli";
 import {
   ABORTED_EXIT,
   PromptAborted,
   auditAnchorFile,
+  chatFile,
   consentCommand,
   forTerminal,
   installedCommand,
@@ -58,7 +59,9 @@ import {
   containerName,
   PG_DATA,
   DATA,
-  MOUNTS,
+  CHAT_FILE,
+  mountedFiles,
+  mountsOf,
   bind,
   confined,
   configuration,
@@ -536,6 +539,8 @@ export async function up(
       owner = names.owner;
       const log = auditAnchorFile(env, home);
       if (!existsSync(log)) writeFileSync(log, "", { mode: 0o600, flag: "wx" });
+      // Else the API would not start, and the old one would be gone.
+      const bots = loadChat(env, home);
       plan = {
         stack,
         kind: engine!.kind,
@@ -543,11 +548,15 @@ export async function up(
         gid,
         apiPort: settings.api_port,
         webOrigins: settings.web_origins,
-        files: { ...keyFiles(env, home), [AUDIT_LOG]: log },
+        files: {
+          ...keyFiles(env, home),
+          [AUDIT_LOG]: log,
+          ...(bots ? { [CHAT_FILE]: chatFile(env, home) } : {}),
+        },
         database: { owner: names.owner, name: names.name },
         ...(env.XDG_CONFIG_HOME ? { hostCommand: command("").trim() } : {}),
       };
-      for (const name of new Set(Object.values(MOUNTS).flat()))
+      for (const name of mountedFiles(plan))
         checkSource(name, plan.files[name]!, uid);
       // While containers run on the saved ports, the other commands need those.
       if (mine.some(runs)) unsaved = true;
@@ -624,7 +633,7 @@ export async function up(
       await step("Ask you", () => agree(server.id));
 
     const recheck = (name: Service | "migrate") => {
-      for (const file of MOUNTS[name])
+      for (const file of mountsOf(name, plan))
         checkSource(file, plan.files[file]!, uid);
     };
     const start = async (name: Service) => {
@@ -730,9 +739,8 @@ export async function up(
       await step("Check that containers can read your key files", async () => {
         if (engine!.selinux && engine!.kind === "docker") {
           // Podman's mount option does this. Only these files, never the directory.
-          const sources = new Set(Object.values(MOUNTS).flat());
           await label(
-            [...sources].map((name) => plan.files[name]!),
+            mountedFiles(plan).map((name) => plan.files[name]!),
             env,
           );
         }
