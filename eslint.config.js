@@ -9,7 +9,7 @@ export default defineConfig(
     "**/.next/",
     "**/.turbo/",
     "**/next-env.d.ts",
-    "**/.venv/",
+    "**/.venv*/",
   ]),
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,

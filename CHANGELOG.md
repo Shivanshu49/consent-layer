@@ -51,6 +51,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [Adapters](./docs/adapters.md) for LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK and AutoGen, in Python. They ask before each tool of your agent runs, and give the model the reason if a call did not run. Like the SDKs, they are not published yet.
 - [SDKs for Python and TypeScript](./docs/sdks.md): `@consent("mail.send_message")` or `consent.tool("mail.send_message", fn)` asks before a function of your own agent runs. They start the new command `consent-layer guard`, so your program never sees a key. They cannot approve. They are not published yet.
 - [Learned trust](./docs/policies.md#learned-trust). After you approved the same kind of call five times, you can confirm that it asks no more. It then waits for its undo window. Only for risk 2, and never if content that the agent read can be behind the call. See `consent-layer trust`, and Rules on the phone. Migration `0021`.
 - [The trust model](./docs/trust-model.md), optional and off by default: `pnpm consent:trust-model`, in a checkout. With it, you can trust calls to anybody at your own domain. Each call must also look like what you approved before. It gets numbers and flags, no address and no text. Migration `0022`.

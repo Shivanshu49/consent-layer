@@ -96,7 +96,7 @@ consent-layer/
 │   ├── gateway/     # MCP proxy server and the Claude Code hook
 │   ├── sdk-ts/      # TS SDK (MIT), starts `consent-layer guard`
 │   ├── sdk-python/  # Python SDK (MIT), the same
-│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, aios, tilo: empty until Phase 3
+│   └── adapters/    # langgraph, crewai, openai-agents, claude-agent-sdk, autogen, (aios, tilo: M9)
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
@@ -153,7 +153,7 @@ consent-layer/
 - [x] Trust v2: preference model that asks only when uncertain ([docs](./docs/trust-model.md), `apps/trust-ml`, `trust-model.int.test.ts`)
 - [x] Python SDK (`packages/sdk-python`, [guide](./docs/sdks.md); its example runs against the real API in `sdk.int.test.ts`)
 - [x] TypeScript SDK (`packages/sdk-ts`, the same tests)
-- [ ] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen
+- [x] Adapters: LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK, AutoGen ([guide](./docs/adapters.md), `packages/adapters`)
 - [ ] AIOS adapter (tool manager `address_request` hook) + upstream bug-fix PR
 - [ ] Tilo adapter via MCP
 - **Done when:** ~70% fewer prompts after 2 weeks of use, zero unsafe auto-approvals in the test suite
@@ -292,7 +292,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M5. The rest of the backlog, security items first
 - [x] M6. The manifest undo spec, then Revert in the timeline
 - [x] M7. Trust v1 and trust v2
-- [ ] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
+- [x] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
 - [ ] M9. AIOS and Tilo adapters
 - [ ] M10. Slack, Telegram and Discord bots
 - [ ] M11. The Expo mobile app

@@ -1,0 +1,62 @@
+[project]
+name = "consent-layer-adapters"
+version = "0.2.0"
+description = "Consent Layer for LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK and AutoGen."
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11,<3.14"
+dependencies = ["consent-layer"]
+
+[project.optional-dependencies]
+langgraph = ["langgraph>=1.3,<2"]
+crewai = ["crewai>=1.15,<2"]
+openai-agents = ["openai-agents>=0.30,<1"]
+claude-agent-sdk = ["claude-agent-sdk>=0.2,<0.3"]
+autogen = ["autogen-core>=0.7,<0.8"]
+
+[tool.uv.sources]
+consent-layer = { path = "../sdk-python", editable = true }
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "consent_layer_adapters"
+
+[tool.uv]
+# CrewAI needs openai 2, the OpenAI Agents SDK needs openai 3.
+conflicts = [
+    [{ extra = "crewai" }, { extra = "openai-agents" }],
+    [{ group = "crewai" }, { group = "dev" }],
+    [{ extra = "crewai" }, { group = "dev" }],
+    [{ extra = "openai-agents" }, { group = "crewai" }],
+]
+
+[dependency-groups]
+test = ["mypy==2.5.0", "pytest==9.2.0", "ruff==0.17.8"]
+crewai = [{ include-group = "test" }, "crewai==1.15.56"]
+dev = [
+    { include-group = "test" },
+    "autogen-agentchat==0.7.5",
+    "autogen-ext==0.7.5",
+    "claude-agent-sdk==0.2.205",
+    "langgraph==1.3.6",
+    "openai-agents==0.30.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "ANN"]
+ignore = ["ANN401"]
+
+[tool.mypy]
+strict = true
+mypy_path = ["src", "tests", "examples"]
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests", "examples"]
