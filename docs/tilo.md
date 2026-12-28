@@ -49,7 +49,7 @@ mkdir -p -m 700 ~/.config/consent-layer/tools
 
 Paste the key, press Enter, and press Ctrl-D.
 
-The policy is an example. It refuses each action whose name starts with `delete`.
+The policy is an example. It denies a path with `#delete` in it, as Tilo writes it. It is no barrier: Tilo also takes the label of an action, a short form such as `#del`, and a space or a backslash in the name. The policy does not match these. They ask you, like every other action.
 
 ## 2. Remove the direct connection
 
@@ -71,7 +71,8 @@ To let `tilo_ask` or `tilo_link` run without a question, write [your own manifes
 
 ## Limits
 
-- **Every action has the same risk.** Consent Layer sees one tool, `tilo_do`, not the action behind it. So a delay policy for `tilo.tilo_do` counts for a new line in a note, a deleted note and a sent message. Never write one without a condition on `path`.
+- **Every action has the same risk.** Consent Layer sees one tool, `tilo_do`, not the action behind it. So a delay policy for `tilo.tilo_do` counts for a new line in a note, a deleted note and a sent message. Never write one without a condition on `path`, and use `equals` with the complete path. With `contains`, a path such as `notes/x\#add_text#delete` matches `#add_text` and deletes something.
 - **A policy on `path` does not see several actions in one call.** These are in `calls`. Such a call is not denied. It asks you, because its risk is 2.
+- **A value can point to an earlier result.** In `calls`, Tilo replaces `$1.<field>` and `$prev.<field>` after your approval. You see this name, not the value behind it. Deny a call if you cannot tell what it will do.
 - **Tilo can ask too.** It has permissions of its own, for example for an action that sends something. If you approve here, Tilo can still put its own question to you.
 - **No Revert in the timeline.** Tilo has its own undo for each author. Use that one.

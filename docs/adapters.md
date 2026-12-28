@@ -100,7 +100,7 @@ from runtime.launch import app
 
 Start the kernel with `python -m uvicorn guarded:app` instead of `runtime.launch:app`.
 
-The action of the tool `google/google_search` is `aios.tool/google/google_search`. Every tool asks, also one that only reads: AIOS downloads its code from a hub when an agent calls it, so its name says nothing. Consent Layer asks before the download. If you trust a tool, add an [alias](./policies.md#your-own-manifests) with this action and your own manifest, and confirm them.
+The action of the tool `google/google_search` is `aios.tool/google/google_search`. Every tool asks, also one that only reads: AIOS downloads its code from a hub when an agent calls it for the first time, so its name says nothing. Consent Layer asks before the download. A name with a word such as `payments` or `delete` in it, also in the author's part, has risk 3. After the first result of a tool, such a call is denied. If you trust a tool, add an [alias](./policies.md#your-own-manifests) with this action and your own manifest, and confirm them.
 
 A call never waits for you, because one thread runs the tools of all agents. The agent gets one of these errors, and the reason as the message:
 
@@ -112,7 +112,9 @@ A call never waits for you, because one thread runs the tools of all agents. The
 
 If a request has several calls, each one asks. The answer is then a JSON list with an entry for each call.
 
-The kernel does not know when a user writes. After the first result, all later calls of that agent count as untrusted until the kernel stops.
+The kernel does not know when a user writes. After the first result, all later calls of that agent count as untrusted until the kernel stops or loads its configuration again.
+
+At the commit that we tested, the kernel cannot run `call_tool()` of Cerebrum: the route answers with status 500 before any tool manager gets the call, also without this adapter. [Our fix for AIOS](../packages/adapters/upstream/aios-tool-manager.md) corrects that. Apply it first. Without it, only a model can call a tool (`action_type="call_tool"`). It chooses the parameters again each time, so your approval often does not match the next try.
 
 ## 3. Say when the user writes
 
@@ -125,7 +127,7 @@ Call `consent.user_turn()` for each new message of your user, before you give it
 - **A tool that hides its error counts as done.** If a tool returns its error as a text, the audit log says that it ran. A `function_tool` of the OpenAI Agents SDK does this unless you set `failure_error_function=None`.
 - **A saved agent has no adapter in it.** If you restore a crew or an AutoGen agent from a file, wrap its tools again. Until then, a wrapped tool fails and does not run.
 - **AIOS: only calls that go to the kernel are covered.** An agent program that loads a tool and runs it by itself is not. An agent chooses its name, so do not trust it.
-- **AIOS: you do not approve the code of a tool.** AIOS takes the newest version from its hub at each call.
+- **AIOS: you do not approve the code of a tool.** AIOS keeps the first version that it downloaded in `cerebrum_tools`, in the cache folder of its user, and runs it without a check. Every program of that user can change it.
 - The other [limits of the SDKs](./sdks.md#limits-of-the-sdks) count too.
 
 ## Tests

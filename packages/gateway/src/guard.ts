@@ -145,7 +145,11 @@ async function proposal(
     state.get(call.taintKey, z.boolean()) === true,
 ): Promise<ProposeRequest> {
   const { agent, server, tool, params, cwd, shown_cwd = cwd } = call;
-  const own = await loadOwnManifests(config);
+  // Without a file, yours are the ones that you confirmed. Else a claim from the name alone would
+  // count where it is stricter.
+  const own = file
+    ? await loadOwnManifests(config)
+    : state.get("rules", EffectivePoliciesSchema);
   const resolved = manifestOf({ server, name: tool }, own);
   if (Object.hasOwn(params, "_consent_cwd"))
     throw new Error("Reserved parameter");
@@ -319,7 +323,7 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
   const { api, state, config, file } = guard;
   const { runKey } = call;
   if (state.get(runKey, Run)) return failed();
-  const req = await proposal(guard, call);
+  let online = true;
   try {
     await applySwitch(api, state, config.kill_switch);
     // Without a file there are no rules here, and an empty upload would ask to remove yours.
@@ -332,10 +336,11 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
       });
     state.set("rules", await api.effectivePolicies());
   } catch (error) {
-    if (error instanceof ApiUnreachableError)
-      return offline(guard, req, runKey);
-    throw error;
+    if (!(error instanceof ApiUnreachableError)) throw error;
+    online = false;
   }
+  const req = await proposal(guard, call);
+  if (!online) return offline(guard, req, runKey);
   await flush(api, state);
   const local = await decide(req, {
     protected_paths: req.protected_paths,

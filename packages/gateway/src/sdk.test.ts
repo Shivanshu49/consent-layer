@@ -282,6 +282,31 @@ describe("consent-layer guard", () => {
     }
   });
 
+  it("lets a manifest that you confirmed lower the risk, also without a file", async () => {
+    const { guard, api, last } = setup();
+    const manifest = {
+      ...{ manifest_version: "0.2", action: "aios.search", risk: 0 },
+      ...{ reversible: true, external: false, affects: [] },
+      description: "Searches the web.",
+    };
+    const rules = {
+      ...{ policies: [], limits: [], trusted: [], manifests: [manifest] },
+      ...{ confirmed_revision: null, pending_revisions: [] },
+    };
+    const call = { action: "aios.tool/google/google_search" };
+    api.effectivePolicies.mockResolvedValue(rules);
+    expect(await guard(call)).toMatchObject({ decision: "wait" });
+    const aliases = { [call.action]: "aios.search" };
+    api.effectivePolicies.mockResolvedValue({ ...rules, aliases });
+    expect(await guard({ ...call, call: "2" })).toEqual({ decision: "run" });
+    expect(last().manifest).toMatchObject({ action: "aios.search", risk: 0 });
+    // You took it back.
+    api.effectivePolicies.mockResolvedValue({ ...rules, manifests: [] });
+    expect(await guard({ ...call, call: "3" })).toMatchObject({
+      decision: "wait",
+    });
+  });
+
   it("goes on waiting if a waiting call asked too often", async () => {
     const { guard, proposed } = setup();
     const { id } = (await guard()) as { id: string };

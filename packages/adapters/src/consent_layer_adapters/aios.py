@@ -12,6 +12,8 @@ Start the kernel with this file instead of `runtime.launch`:
 
 import json
 from collections.abc import Mapping
+from contextlib import suppress
+from functools import partial
 from typing import Any
 
 from aios.tool.manager import ToolManager
@@ -69,6 +71,9 @@ class GuardedToolManager(ToolManager):  # type: ignore[misc] # AIOS has no types
 
         try:
             name, params = call["name"], call["parameters"]
+            if name.count("/") != 1:
+                # AIOS reads only the first two parts. The user would see another name.
+                raise ValueError("The name of a tool is <author>/<tool>.")
             # The first word gives the risk. With "tool/", the author "get" does not make a read.
             result = consent.run(
                 f"aios.tool/{name}",
@@ -81,6 +86,14 @@ class GuardedToolManager(ToolManager):  # type: ignore[misc] # AIOS has no types
             return no(error, "DENIED", 403)
         except Exception as error:
             return no(error, "ERROR", 500)
-        # ToolResponse takes only text. An error here would make the agent call the tool again.
-        text = result if isinstance(result, str) else json.dumps(result, default=str)
-        return ToolResponse(response_message=text, finished=True)
+        return ToolResponse(response_message=_text(result), finished=True)
+
+
+def _text(result: Any) -> str:
+    """ToolResponse takes only text. The tool ran, so an error here must not reach the agent."""
+    if isinstance(result, str):
+        return result
+    for form in (partial(json.dumps, default=str), str):
+        with suppress(Exception):
+            return form(result)
+    return "The tool ran. Its result has no text."

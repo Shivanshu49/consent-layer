@@ -18,6 +18,11 @@ SEND = {"name": "acme/send_mail", "parameters": MAIL}
 SEARCH = {"name": "get/search", "parameters": {"query": "tea"}}
 
 
+class Strange:
+    def __repr__(self) -> str:
+        raise RuntimeError("no text")
+
+
 @pytest.fixture
 def seen(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """What AIOS loaded and ran. Nothing goes to its hub."""
@@ -31,6 +36,8 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             seen.append(params)
             if self.name == "acme/broken":
                 raise ZeroDivisionError("no")
+            if self.name == "acme/strange":
+                return {(1, 2): Strange()}
             return "sent" if self.name == SEND["name"] else {"found": [1]}
 
     def load(name: str) -> Tool:
@@ -114,6 +121,16 @@ def test_each_call_of_a_request_asks_and_gets_its_own_answer(
     assert [ok for _, ok in fake.calls() if isinstance(ok, bool)] == [False, True]
 
 
+def test_a_result_without_a_text_is_no_error(ask: Ask, fake: Fake) -> None:
+    # An error here would leave the agent without any answer, after the tool ran.
+    answer = ask({"name": "acme/strange", "parameters": {}})
+    assert (answer.finished, answer.response_message) == (
+        True,
+        "The tool ran. Its result has no text.",
+    )
+    assert fake.calls()[-1] == ("aios.tool/acme/strange", True)
+
+
 def test_after_a_result_the_calls_of_this_agent_are_untrusted(ask: Ask, fake: Fake) -> None:
     ask(SEARCH)
     ask(SEND)
@@ -123,7 +140,14 @@ def test_after_a_result_the_calls_of_this_agent_are_untrusted(ask: Ask, fake: Fa
     assert asked[0]["session"] == asked[1]["session"] != asked[2]["session"]
 
 
-@pytest.mark.parametrize("call", [{}, {"name": "a/b"}, {"name": "a/b", "parameters": None}])
+@pytest.mark.parametrize(
+    "call",
+    [
+        *({}, {"name": "a/b"}, {"name": "a/b", "parameters": None}),
+        # AIOS loads "acme/x" for this one.
+        *({"name": "acme/x/y", "parameters": {}}, {"name": "x", "parameters": {}}),
+    ],
+)
 def test_a_strange_call_does_not_run(ask: Ask, seen: list[Any], call: dict[str, Any]) -> None:
     assert ask(call).finished is False
     assert seen == []

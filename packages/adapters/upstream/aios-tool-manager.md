@@ -12,13 +12,15 @@ The file `LICENSE` of AIOS is empty at that commit, and its README names no lice
 ## Title
 
 ```text
-fix(tool): run every tool call of a request, and release a tool after an error
+fix(tool): let agents call tools again, run every call of a request, and release a tool after an error
 ```
 
 ## Text
 
 ```markdown
 ### Problem
+
+`POST /query` with `query_type: "tool"` always fails with status 500: `'ToolQuery' object has no attribute 'params'`. So `call_tool()` of Cerebrum never gets to the tool manager.
 
 `ToolManager.address_request` has these bugs:
 
@@ -31,14 +33,15 @@ To see 2, call a tool that raises, and then call it again.
 
 ### Change
 
+- `/query` passes `tool_calls` on.
 - Each tool call of a request runs. One call has the same response as before. Several calls get a JSON list with one entry for each, in the form that the docstring of `ToolResponse` in Cerebrum shows. The status code is 207 if one of them failed.
 - The lock covers only the map, and a `finally` takes the tool out of it.
 - If the tool already runs, the response is an error that says so.
-- A result that is not text becomes JSON.
+- A result that is not text becomes JSON. If JSON cannot hold it, it becomes `str(result)`.
 
 The scheduler runs tool calls in one thread, so nothing runs at the same time that did not before.
 
 ### Tests
 
-`tests/modules/tool/test_tool.py` was empty. It now has five tests with fake tools. They need no kernel, no tool hub and no key. Four of them fail without the change.
+`tests/modules/tool/test_tool.py` was empty. It now has five tests with fake tools. They need no kernel, no tool hub and no key. Four of them fail without the change. The change of `/query` has no test, because `runtime.launch` imports the whole kernel. I ran `handle_query` alone, with the real `ToolQuery`, before and after it.
 ```

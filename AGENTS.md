@@ -613,6 +613,9 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - It never waits (`wait=0`), because AIOS has one thread for all tools. `wait_ms` in a call of `consent-layer guard` says how long the command itself waits.
 - An AIOS action starts with `aios.tool/`, so the author's name can never be the word that makes it a read.
 - `packages/adapters/upstream` is our fix for AIOS. `test.sh` gets AIOS and Cerebrum at fixed commits into `.venv-aios`, and runs our tests before and after the fix. Never copy their code into this repository: the license file of AIOS is empty. Never open the pull request.
+- Without a configuration file, `guard` takes the user's manifests from the API: only the confirmed ones. A claim from the name alone would win where it is stricter, and no confirmed manifest could count for an SDK.
+- After a tool of AIOS ran, no error may reach the kernel: its agent then waits forever.
+- Tilo reads the name of an action loosely (labels, short forms, spaces, backslashes). Never call a policy on `path` a barrier.
 - Tilo has no adapter code. A server named `tilo` gets the bundled manifests. `packages/gateway/src/tilo.test.ts` starts the gateway with the configuration that docs/tilo.md shows.
 
 | Package (test of AIOS) | Pinned | Licence    | Maintenance (checked 2026-12-28)                           |
