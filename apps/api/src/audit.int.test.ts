@@ -38,6 +38,7 @@ interface EventView {
   agent: string | null;
   source: string;
   payload: Record<string, unknown>;
+  details: { salt: string; content: Record<string, unknown> } | null;
   occurred_at: string;
   prev_hash: string;
   hash: string;
@@ -127,7 +128,7 @@ describe("what the audit log records", () => {
     const text = JSON.stringify(log);
     expect(text).not.toContain(BODY);
     expect(
-      log.find((e) => e.event_type === "action.proposed")?.payload,
+      log.find((e) => e.event_type === "action.proposed")?.details?.content,
     ).toMatchObject({
       params_preview: {
         to: "bob@example.com",
@@ -367,6 +368,132 @@ describe("verify: tampering, deletion, truncation, rewrites", () => {
     expect(bare.problems).toContain(
       "checkpoints missing: 103 events since the last signed checkpoint (one is written every 100)",
     );
+  });
+});
+
+describe("erasing private details", () => {
+  const before = (t: TestApi) => new Date(t.clock.now()).toISOString();
+  /** One finished call with an address and an error in it, then one that waits. */
+  async function used() {
+    const t = await fresh();
+    const { id } = await t.propose({ params: { to: "ann@old.example" } });
+    await t.approve(id);
+    await t.claimAll();
+    await t.call("POST", `/actions/${id}/result`, {
+      gateway_id: GATEWAY,
+      status: "failed",
+      error: "no mailbox for ann@old.example",
+    });
+    const waiting = await t.propose({ params: { to: "bea@new.example" } });
+    t.clock.advance(1000);
+    return { t, id, waiting: waiting.id };
+  }
+
+  it("removes them from the actions and the log, and the chain stays whole", async () => {
+    const { t, id, waiting } = await used();
+    const old = await events(t);
+    expect(JSON.stringify(old)).toContain("ann@old.example");
+    const { status, body } = await t.user("POST", "/data/erase", {
+      before: before(t),
+    });
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ actions: 1, waiting: 1, kept: 0 });
+
+    const log = await events(t);
+    expect(JSON.stringify(log)).not.toMatch(/ann@|no mailbox/);
+    // The rest of each event is as it was, its hash too.
+    expect(
+      log.slice(0, old.length).map((e) => ({ ...e, details: null })),
+    ).toEqual(old.map((e) => ({ ...e, details: null })));
+    expect(log.at(-1)).toMatchObject({
+      event_type: "data.erased",
+      actor: "user",
+      payload: { through_seq: old.at(-1)!.seq, actions: 1, via: "token" },
+    });
+    const report = await verify(t);
+    expect(report).toMatchObject({ valid: true, problems: [] });
+    expect(report.warnings.join()).toContain(
+      `the details of the events up to ${old.at(-1)!.seq}`,
+    );
+
+    const { rows } = await t.sql.query("select * from actions where id = $1", [
+      id,
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/ann@|no mailbox/);
+    expect(rows[0]).toMatchObject({ status: "failed", recipients: null });
+    // What still waits keeps everything that you need to decide.
+    const held = await t.user("GET", `/actions/${waiting}`);
+    expect(JSON.stringify(held.body)).toContain("bea@new.example");
+    expect((await t.approve(waiting)).status).toBe(200);
+  });
+
+  it("leaves what came after the date", async () => {
+    const { t } = await used();
+    const at = before(t);
+    t.clock.advance(1000);
+    const later = await t.propose({ params: { to: "cid@late.example" } });
+    await t.user("POST", `/actions/${later.id}/deny`);
+    await t.user("POST", "/data/erase", { before: at });
+    const text = JSON.stringify(await events(t));
+    expect(text).toContain("cid@late.example");
+    expect(text).not.toContain("ann@old.example");
+    expect((await verify(t)).valid).toBe(true);
+  });
+
+  it("finds details that were edited, or removed without an erasure", async () => {
+    const { t } = await used();
+    await t.sql.query(
+      'alter table audit_details disable trigger user; update audit_details set content = \'{"reason": "x"}\' where seq = (select min(seq) from audit_details); alter table audit_details enable trigger user',
+    );
+    expect(await verify(t)).toMatchObject({
+      valid: false,
+      first_broken: { problem: expect.stringContaining("details") as string },
+    });
+    await t.sql.query(
+      "delete from audit_details where seq = (select min(seq) from audit_details)",
+    );
+    const report = await verify(t);
+    expect(report.valid).toBe(false);
+    expect(report.problems.join()).toMatch(/details of event \d+ are missing/);
+  });
+
+  it("does not take an erasure for more than it covers", async () => {
+    const { t } = await used();
+    await t.user("POST", "/data/erase", { before: before(t) });
+    const later = await t.propose({ params: { to: "cid@late.example" } });
+    await t.sql.query(
+      "delete from audit_details where seq in (select seq from audit_events where action_id = $1)",
+      [later.id],
+    );
+    expect((await verify(t)).valid).toBe(false);
+  });
+
+  it("is for the terminal only, and never for a date that has not come", async () => {
+    const t = await fresh();
+    expect(
+      (await t.call("POST", "/data/erase", { before: before(t) })).status,
+    ).toBe(403);
+    const future = new Date(t.clock.now() + 60_000).toISOString();
+    expect(
+      (await t.user("POST", "/data/erase", { before: future })).status,
+    ).toBe(400);
+    expect((await t.user("POST", "/data/erase", {})).status).toBe(400);
+  });
+
+  it("counts the events of an older version, which it cannot change", async () => {
+    const t = await fresh();
+    await t.service["audit"].appendNow([
+      {
+        event_type: "action.proposed",
+        actor: "agent",
+        payload: { params_preview: { to: "old@v1.example" } },
+      },
+    ]);
+    t.clock.advance(1000);
+    expect(
+      (await t.user("POST", "/data/erase", { before: before(t) })).body,
+    ).toMatchObject({ kept: 1 });
+    expect((await verify(t)).valid).toBe(true);
   });
 });
 

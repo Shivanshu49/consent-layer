@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import {
   ACTION_STATUSES,
@@ -209,6 +210,16 @@ export const auditEvents = pgTable(
     index("audit_events_occurred_idx").on(t.occurredAt),
   ],
 );
+
+/**
+ * What an event says about you or others, beside the chain: `payload.details_hash` is its salted
+ * hash. The runtime role can delete it (an erasure, which the log records) but never change it.
+ */
+export const auditDetails = pgTable("audit_details", {
+  seq: bigint({ mode: "number" }).primaryKey(),
+  salt: text().notNull(),
+  content: jsonb().$type<Record<string, unknown>>().notNull(),
+});
 
 /** Signed chain heads: HMAC(audit key, seq + head hash). The key is never in the database. */
 export const auditCheckpoints = pgTable("audit_checkpoints", {
@@ -474,7 +485,7 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews, audit_details to ${r}`,
   );
   // Nothing deletes these: without them, a server's next list would count as its first.
   await db.execute(
@@ -494,8 +505,41 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   await db.execute(sql`grant select on drizzle.__drizzle_migrations to ${r}`);
 }
 
-const connect = (connectionString: string, max: number) => {
-  const pool = new pg.Pool({ connectionString, max });
+/** Longer than statement_timeout: only a connection that is gone or hangs says nothing for so long. */
+const SILENT_MS = 12_000;
+type Connection = { stream: Socket };
+
+const connect = (connectionString: string, max: number, limits = false) => {
+  const pool = new pg.Pool({
+    connectionString,
+    max,
+    // A Postgres that hangs: the request fails, so the gateway fails closed. A session that never
+    // ends its transaction would keep the locks that every decision needs.
+    connectionTimeoutMillis: 5000,
+    ...(limits
+      ? {
+          statement_timeout: 10_000,
+          idle_in_transaction_session_timeout: 30_000,
+        }
+      : {}),
+  });
+  pool.on("connect", (client) => {
+    // pg's own query_timeout gives a connection back with its transaction still open, and the
+    // `commit` of the next request then commits it. So a silent connection is closed, never reused.
+    const { stream } = (client as unknown as { connection: Connection })
+      .connection;
+    if (limits) stream.setTimeout(SILENT_MS, () => stream.destroy());
+    // Drizzle does not give a client back if its `begin` fails: the pool would have one less.
+    client.on("error", () =>
+      setImmediate(() => {
+        try {
+          client.release(true);
+        } catch {
+          // Drizzle did.
+        }
+      }),
+    );
+  });
   // An idle client losing its connection must not crash the process.
   pool.on("error", () => undefined);
   return {
@@ -668,7 +712,7 @@ export async function checkDb(
 export async function openRuntimeDb(
   url: string,
 ): Promise<{ db: Db; close: () => Promise<void> }> {
-  const { db, close } = connect(url, 20);
+  const { db, close } = connect(url, 20, true);
   try {
     // session_user is who logged in. current_user can be another role (the URL's or PGOPTIONS'
     // `-c role=`, ALTER ROLE or ALTER DATABASE ... SET role) and is undone by RESET ROLE.
@@ -727,5 +771,5 @@ export async function openDb(
   }
   if (!migrationUrl) return owner;
   await owner.close();
-  return connect(url, 20);
+  return connect(url, 20, true);
 }

@@ -74,6 +74,10 @@ export class PoliciesController {
   @Effect("none")
   list(@Query() query: Record<string, unknown>) {
     if (!Object.keys(query).length) return this.policies.list();
+    if (query.status === undefined) {
+      const { limit, after } = parse(Page, query);
+      return this.policies.list(limit, after);
+    }
     const { limit, after } = parse(Pending, query);
     return this.policies.pendingPage(limit, after);
   }

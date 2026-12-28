@@ -319,12 +319,13 @@ export class PoliciesService {
     };
   }
 
-  async list(): Promise<RevisionView[]> {
+  async list(limit = 50, after?: string): Promise<RevisionView[]> {
     const rows = await this.db
       .select()
       .from(policyRevisions)
-      .orderBy(desc(policyRevisions.createdAt))
-      .limit(50);
+      .where(after ? lt(policyRevisions.id, after) : undefined)
+      .orderBy(desc(policyRevisions.id))
+      .limit(limit);
     return rows.map(viewOf);
   }
 

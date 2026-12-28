@@ -4,8 +4,10 @@ import {
   ReviewedContentSchema,
   type TokenScope,
   isOldApproverToken,
+  isOtherVersionToken,
   requestBinding,
   verifiedServiceClaims,
+  Ulid,
 } from "@consent-layer/core";
 import {
   type ArgumentsHost,
@@ -22,6 +24,7 @@ import {
 } from "@nestjs/common";
 import type { Reflector } from "@nestjs/core";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
 import type { SessionInfo } from "./auth.js";
 import { type Db, approverTokensSeen } from "./db.js";
@@ -295,7 +298,9 @@ export class TokenGuard implements CanActivate {
     throw new UnauthorizedException(
       isOldApproverToken(token)
         ? "This command is from an older Consent Layer, and this API refuses its approver tokens. Update Consent Layer, then run the command again. Your approver.key stays the same."
-        : "Invalid or expired token",
+        : isOtherVersionToken(token)
+          ? "This program and this API are from different versions of Consent Layer. Update both, then restart your MCP client."
+          : "Invalid or expired token",
     );
   }
 
@@ -410,6 +415,11 @@ export class ErrorFilter implements ExceptionFilter {
       res.status(429).json({ message: err.message });
     } else if (err instanceof IllegalTransitionError) {
       res.status(409).json({ message: err.message, status: err.from });
+    } else if (NOT_STORABLE.has(postgresCode(err) ?? "")) {
+      // The same request can never work: with a 503, the gateway would send it again for ever.
+      res.status(400).json({
+        message: "The request has a character that cannot be stored",
+      });
     } else {
       // Fail closed: the gateway treats 5xx as "API unreachable" and does not run the action.
       this.logger.error(safeMessage(err));
@@ -420,30 +430,40 @@ export class ErrorFilter implements ExceptionFilter {
   }
 }
 
+/** Text with a NUL, or with half of a character. */
+const NOT_STORABLE = new Set(["22021", "22P02", "22P05"]);
+const postgresCode = (err: unknown) =>
+  err instanceof DrizzleQueryError
+    ? (err.cause as { code?: string } | undefined)?.code
+    : undefined;
+
 const requestLogger = new Logger("Request");
 
 /**
  * One JSON line per request once it ends: method, path, status and milliseconds (`aborted` when
- * the client left first). Never the query string (it can carry an enrolment handle), the body or
- * a header. JSON.stringify escapes control characters.
+ * the client left first), and the action it proposes, so that you can find all lines about one
+ * action. Never the query string (it can carry an enrolment handle), the rest of the body or a
+ * header.
  */
 export function requestLog(
-  log: (line: string) => void = (line) => requestLogger.log(line),
+  log: (line: Record<string, unknown>) => void = (line) =>
+    requestLogger.log(line),
 ) {
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const start = performance.now();
     const path = (req.url ?? "").split("?", 1)[0]!.slice(0, 200);
-    res.once("close", () =>
-      log(
-        JSON.stringify({
-          method: req.method,
-          path,
-          status: res.statusCode,
-          ms: Math.round(performance.now() - start),
-          ...(res.writableFinished ? {} : { aborted: true }),
-        }),
-      ),
-    );
+    res.once("close", () => {
+      const id = (req as { body?: { id?: unknown } }).body?.id;
+      log({
+        event: "request",
+        method: req.method,
+        path,
+        status: res.statusCode,
+        ms: Math.round(performance.now() - start),
+        ...(path === "/actions" && Ulid.safeParse(id).success ? { id } : {}),
+        ...(res.writableFinished ? {} : { aborted: true }),
+      });
+    });
     next();
   };
 }

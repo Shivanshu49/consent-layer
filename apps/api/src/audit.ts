@@ -1,15 +1,33 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Logger } from "@nestjs/common";
 import { canonicalJson, fileReason, shownPath } from "@consent-layer/core";
-import { and, asc, desc, eq, gt, gte, lte, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { ulid } from "ulid";
-import { type Db, auditCheckpoints, auditEvents } from "./db.js";
+import { type Db, auditCheckpoints, auditDetails, auditEvents } from "./db.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Reader = Db | Tx;
 type EventRow = typeof auditEvents.$inferSelect;
+type DetailsRow = typeof auditDetails.$inferSelect;
 
 export type Actor = "agent" | "user" | "system";
 export type Source = "live" | "offline_replay";
@@ -21,6 +39,11 @@ export interface AuditEntry {
   action_id?: string | null;
   agent?: string | null;
   payload: Record<string, unknown>;
+  /**
+   * What says something about you or others: addresses, previews, errors. It stands beside the
+   * chain, which has only its salted hash. So you can erase it, and the chain stays whole.
+   */
+  details?: Record<string, unknown>;
   /** When it happened, if not now (offline replays keep their original time). */
   occurred_at?: Date;
   source?: Source;
@@ -32,6 +55,10 @@ const AUDIT_LOCK = 0x434c0003;
 export const CHECKPOINT_EVERY_EVENTS = 100;
 export const CHECKPOINT_EVERY_MS = 5 * 60_000;
 const VERIFY_BATCH = 1000;
+/** Rows for each statement: one statement for all of them could take longer than it may. */
+const ERASE_BATCH = 10_000;
+/** What an event of v0.2 and older has in its payload, where nobody can remove it. */
+const OLD_DETAILS = ["params_preview", "provenance_detail", "error"];
 
 /** What the hash covers: every stored field but the hash itself (prev_hash is prepended). */
 export function hashOf(row: Omit<EventRow, "hash">): string {
@@ -52,7 +79,10 @@ export function hashOf(row: Omit<EventRow, "hash">): string {
     .digest("hex");
 }
 
-export function viewEvent(row: EventRow) {
+const detailsHash = (salt: string, content: Record<string, unknown>) =>
+  createHmac("sha256", salt).update(canonicalJson(content)).digest("hex");
+
+export function viewEvent(row: EventRow, details: DetailsRow | null) {
   return {
     seq: row.seq,
     id: row.id,
@@ -62,6 +92,8 @@ export function viewEvent(row: EventRow) {
     agent: row.agent,
     source: row.source,
     payload: row.payload,
+    /** Null if it has none, or if they were erased: then `payload.details_hash` is still there. */
+    details: details && { salt: details.salt, content: details.content },
     occurred_at: row.occurredAt.toISOString(),
     recorded_at: row.recordedAt.toISOString(),
     prev_hash: row.prevHash,
@@ -139,8 +171,11 @@ export class AuditLog {
     let seq = head?.seq ?? 0;
     let prev = head?.hash ?? GENESIS_HASH;
     const recordedAt = new Date(this.now());
+    const details: DetailsRow[] = [];
     const rows: EventRow[] = entries.map((e) => {
       seq += 1;
+      const salt = randomBytes(32).toString("base64url");
+      if (e.details) details.push({ seq, salt, content: e.details });
       const row = {
         seq,
         id: ulid(this.now()),
@@ -149,7 +184,9 @@ export class AuditLog {
         actor: e.actor,
         agent: e.agent ?? null,
         source: e.source ?? "live",
-        payload: e.payload,
+        payload: e.details
+          ? { ...e.payload, details_hash: detailsHash(salt, e.details) }
+          : e.payload,
         occurredAt: e.occurred_at ?? recordedAt,
         recordedAt,
         prevHash: prev,
@@ -159,9 +196,42 @@ export class AuditLog {
       return { ...row, hash };
     });
     await tx.insert(auditEvents).values(rows);
+    if (details.length > 0) await tx.insert(auditDetails).values(details);
     const checkpoint = await this.lastCheckpoint(tx);
     if (seq - (checkpoint?.seq ?? 0) >= CHECKPOINT_EVERY_EVENTS)
       this.signWhenCommitted();
+  }
+
+  /** Deletes the details of all events recorded before `before`. The caller records it. */
+  async erase(tx: Tx, before: Date) {
+    await tx.execute(sql`select pg_advisory_xact_lock(${AUDIT_LOCK})`);
+    const [last] = await tx
+      .select({ seq: auditEvents.seq })
+      .from(auditEvents)
+      .where(lt(auditEvents.recordedAt, before))
+      .orderBy(desc(auditEvents.seq))
+      .limit(1);
+    const through = last?.seq ?? 0;
+    let events = 0;
+    for (let count = ERASE_BATCH; count === ERASE_BATCH; events += count) {
+      const batch = tx
+        .select({ seq: auditDetails.seq })
+        .from(auditDetails)
+        .where(lte(auditDetails.seq, through))
+        .limit(ERASE_BATCH);
+      const { rowCount } = await tx
+        .delete(auditDetails)
+        .where(inArray(auditDetails.seq, batch));
+      count = rowCount ?? 0;
+    }
+    const kept = await tx.$count(
+      auditEvents,
+      and(
+        lte(auditEvents.seq, through),
+        or(...OLD_DETAILS.map((key) => sql`${auditEvents.payload} ? ${key}`)),
+      ),
+    );
+    return { through, events, kept };
   }
 
   /** For callers without a transaction of their own; returns once any checkpoint is signed. */
@@ -328,6 +398,7 @@ export class AuditLog {
     const rows = await this.db
       .select()
       .from(auditEvents)
+      .leftJoin(auditDetails, eq(auditDetails.seq, auditEvents.seq))
       .where(
         and(
           filter.agent ? eq(auditEvents.agent, filter.agent) : undefined,
@@ -342,9 +413,11 @@ export class AuditLog {
       .limit(filter.limit + 1);
     const page = rows.slice(0, filter.limit);
     return {
-      events: page.map(viewEvent),
+      events: page.map((r) => viewEvent(r.audit_events, r.audit_details)),
       next_after:
-        rows.length > filter.limit ? (page.at(-1)?.seq ?? null) : null,
+        rows.length > filter.limit
+          ? (page.at(-1)?.audit_events.seq ?? null)
+          : null,
     };
   }
 
@@ -372,16 +445,20 @@ export class AuditLog {
     let head: VerifyReport["head"] = null;
     let count = 0;
     let lastRecordedAt: Date | null = null;
+    /** The newest event without its details, and the newest erasure. */
+    let missing = 0;
+    let erased: { through: number; at: Date } | undefined;
 
     for (let after = 0; ;) {
       const batch = await this.db
         .select()
         .from(auditEvents)
+        .leftJoin(auditDetails, eq(auditDetails.seq, auditEvents.seq))
         .where(gt(auditEvents.seq, after))
         .orderBy(asc(auditEvents.seq))
         .limit(VERIFY_BATCH);
       if (batch.length === 0) break;
-      for (const row of batch) {
+      for (const { audit_events: row, audit_details: details } of batch) {
         count += 1;
         head = { seq: row.seq, hash: row.hash };
         lastRecordedAt = row.recordedAt;
@@ -405,15 +482,43 @@ export class AuditLog {
             id: row.id,
             problem: "hash does not match the event's content (edited)",
           };
+        } else if (
+          details &&
+          detailsHash(details.salt, details.content) !==
+            row.payload.details_hash
+        ) {
+          firstBroken = {
+            seq: row.seq,
+            id: row.id,
+            problem: "its details do not match the event (edited)",
+          };
         }
+        if (!details && row.payload.details_hash) missing = row.seq;
+        if (row.eventType === "data.erased")
+          erased = {
+            through: Math.max(
+              erased?.through ?? 0,
+              // An erasure covers only what was there before it.
+              Math.min(Number(row.payload.through_seq) || 0, row.seq - 1),
+            ),
+            at: row.occurredAt,
+          };
         expected = row.seq + 1;
         prev = row.hash;
       }
-      after = batch.at(-1)?.seq ?? after;
+      after = batch.at(-1)?.audit_events.seq ?? after;
     }
 
     const problems: string[] = [];
     const warnings: string[] = [];
+    if (missing > (erased?.through ?? 0))
+      problems.push(
+        `the details of event ${missing} are missing, and the log has no erasure of them`,
+      );
+    if (erased)
+      warnings.push(
+        `the log says that the details of the events up to ${erased.through} were erased, the last time on ${erased.at.toISOString()}. If you did not do that, somebody else can write to the database`,
+      );
     let lastSigned = 0;
     for (const c of checkpoints) {
       if (!this.validMac(c)) {

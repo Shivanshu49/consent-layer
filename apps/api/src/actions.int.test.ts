@@ -66,6 +66,40 @@ describe("HTTP boundary", () => {
     expect((await t.call("GET", "/kill-switch")).status).toBe(200);
   });
 
+  it("stores what an agent sends with a NUL, and refuses the rest with 400", async () => {
+    await t.rules({
+      policies: [],
+      limits: [{ id: "few", action: "gmail.send", max: 9, per: "day" }],
+    });
+    // The preview is cut in the middle of the last one.
+    const to = `a\0@example.com ${"\u{1F600}".repeat(150)}`;
+    const held = await t.proposeRaw({
+      params: { to, ["\0"]: "\0" },
+      provenance_detail: "from \0",
+    });
+    expect(held.status).toBe("pending_approval");
+    // You approve exactly what will run.
+    expect((await t.service.params(held.id)).params).toMatchObject({ to });
+    // Not 503: the gateway would send that again and again.
+    const report = await t.call("POST", `/actions/${held.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "failed",
+      error: "no \0",
+    });
+    expect(report.status).toBeGreaterThanOrEqual(400);
+    expect(report.status).toBeLessThan(500);
+    const agent = await t.call("POST", "/actions", {
+      ...proposal(),
+      agent: "a\0",
+    });
+    expect(agent.status).toBe(400);
+    const text = JSON.stringify(proposal({ params: { bad: "HERE" } }));
+    for (const bad of ['"\\ud83d"', "[".repeat(50_000) + "]".repeat(50_000)])
+      expect(
+        (await t.call("POST", "/actions", text.replace('"HERE"', bad))).status,
+      ).toBe(400);
+  });
+
   it("rejects invalid input with 400, without echoing the body", async () => {
     const bad = await t.call("POST", "/actions", {
       id: "nope",

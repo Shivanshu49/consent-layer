@@ -692,6 +692,20 @@ describe("when the API says no", () => {
     );
   });
 
+  it("never says that nothing changed if the API itself failed: the change can be made", async () => {
+    const t = fake(
+      {
+        [`GET /actions/${ID}`]: action(),
+        [`GET /actions/${ID}/params`]: heldReply,
+        [`POST /actions/${ID}/approve`]: new ApiError("failed (503)", 503),
+      },
+      ["approve"],
+    );
+    expect(await run(["approve", ID], t.io)).toBe(1);
+    expect(t.lines.join("\n")).not.toContain("Nothing changed");
+    expect(t.lines.at(-1)).toContain("it may have gone through");
+  });
+
   it("refuses ids that are not ULIDs and unknown commands, without calling the API", async () => {
     for (const argv of [
       ["approve", "not-an-id"],

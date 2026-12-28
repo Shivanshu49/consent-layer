@@ -23,6 +23,7 @@ import {
 import { z } from "zod";
 import { ActionsService } from "./actions.service.js";
 import {
+  BearerOnly,
   DeviceProof,
   Effect,
   Scopes,
@@ -41,6 +42,11 @@ const ListQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   /** Newest first; `after` is the last id of the previous page (the next page is older). */
   after: Ulid.optional(),
+});
+
+const EraseSchema = z.strictObject({
+  /** "now": by the API's own clock. */
+  before: z.union([z.literal("now"), z.iso.datetime({ offset: true })]),
 });
 
 interface ClosableResponse {
@@ -197,6 +203,19 @@ export class ActionsController {
   }
 
   // --- kill switch: anyone may stop, only the approver may resume ----------------------------
+
+  /** Terminal only: nobody can bring it back, so a browser must not do it. */
+  @Post("data/erase")
+  @HttpCode(200)
+  @Scopes("approver")
+  @BearerOnly()
+  erase(@Body() body: unknown, @Req() req: ScopedRequest) {
+    const { before } = parse(EraseSchema, body);
+    return this.actions.erase(
+      before === "now" ? undefined : new Date(before),
+      req.consentVia,
+    );
+  }
 
   @Get("kill-switch")
   @Scopes("gateway", "approver")
