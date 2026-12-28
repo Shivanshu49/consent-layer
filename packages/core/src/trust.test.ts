@@ -17,7 +17,7 @@ const kind = (
     agent = "claude",
     server = "gmail",
     tool = "send_message",
-    tool_hash = undefined as string | undefined,
+    tool_hash = "d".repeat(64),
   } = {},
 ) => trustSubject({ agent, server, tool, tool_hash, params });
 const key = (...args: Parameters<typeof kind>) => {
@@ -32,7 +32,7 @@ describe("trustSubject", () => {
       agent: "claude",
       server: "gmail",
       tool: "send_message",
-      tool_hash: null,
+      tool_hash: "d".repeat(64),
       targets: ["sam@example.com"],
       parameters: ["body", "subject", "to"],
     });
@@ -76,9 +76,7 @@ describe("trustSubject", () => {
       confirmed_at: null,
     });
     expect(lines.join("\n")).toContain(subject.parameters.join(", "));
-    expect(lines).toContain(
-      "Definition: not checked (Consent Layer did not see one)",
-    );
+    expect(lines).toContain(`Definition: ${"d".repeat(16)}`);
   });
 
   // What the review of M7 found: the first five calls got approved, then the sixth was another one.
@@ -165,7 +163,10 @@ describe("trustSubject", () => {
   it.each([
     ["another person", { ...mail, to: "sam@example.org" }],
     ["one more person", { ...mail, to: "sam@example.com, eve@example.com" }],
-    ["a hidden copy", { ...mail, bcc: "eve@example.com" }],
+    [
+      "the same person in a hidden copy",
+      { ...mail, to: "", bcc: "sam@example.com" },
+    ],
     ["an attachment", { ...mail, attachments: ["/etc/passwd"] }],
     ["a switch", { ...mail, public: true }],
   ])("is another one with %s", (_, params) => {
@@ -199,6 +200,13 @@ describe("trustSubject", () => {
 
   it.each([
     ["nobody", { body: "x" }],
+    ["a hidden copy", { ...mail, bcc: "eve@example.com" }],
+    ["people in two places, who could change them", { ...mail, message: { cc: ["ann@example.com"] } }],
+    ["a line break in a header", { ...mail, subject: "Report\r\nBcc: eve@evil.example" }],
+    ["a line break alone", { ...mail, subject: "Report\nBcc: eve@evil.example" }],
+    ["a carriage return", { ...mail, title: "Report\rBcc: eve@evil.example" }],
+    ["another line break", { ...mail, caption: "Report\u2028Bcc: eve@evil.example" }],
+    ["a line break deeper inside", { ...mail, subject: { text: "Report\u0085Bcc: eve@evil.example" } }],
     ["a recipient that nobody can read", { ...mail, to: ["sam", "a@b.example"] }],
     ["two channels", { channel: "a", message: { channel_id: "b" } }],
     ["a person by another name", { channel: "email", user_id: "U1", text: "x" }],
@@ -219,6 +227,14 @@ describe("trustSubject", () => {
   ])("is nothing for %s", (_, params) => {
     expect(kind(params)).toBeUndefined();
   }); // prettier-ignore
+
+  it("is nothing without the tool's definition: another server can have the same name", () => {
+    const call = { agent: "claude", server: "gmail", tool: "send_message" };
+    expect(trustSubject({ ...call, params: mail })).toBeUndefined();
+    expect(
+      trustSubject({ ...call, tool_hash: null, params: mail }),
+    ).toBeUndefined();
+  });
 
   it("is nothing for a reply that also goes to the people of the first message", () => {
     const reply = { messageId: "m", body: "x", to: "sam@example.com" };
@@ -307,6 +323,11 @@ describe("anybody at your domain", () => {
     ["one of two in another domain", "sam@example.com, eve@example.org"],
     ["a domain that only ends like yours", "sam@notexample.com"],
     ["a domain that only starts like yours", "sam@example.com.evil.example"],
+    [
+      "an address that a mail server can send on",
+      "sam%evil.example@example.com",
+    ],
+    ["an older one", "evil.example!sam@example.com"],
   ])("is nothing for %s", (_, to) => {
     expect(wide(to)).toBeUndefined();
   });
@@ -348,7 +369,8 @@ describe("anybody at your domain", () => {
   });
 
   it("gives a second key, only with your domains", () => {
-    const call = { agent: "claude", server: "gmail", tool: "send" };
+    const tool_hash = "d".repeat(64);
+    const call = { agent: "claude", server: "gmail", tool: "send", tool_hash };
     const keys = (to: string, domains?: string[]) =>
       trustKeys(secret, { ...call, params: { ...mail, to } }, domains);
     expect(keys("sam@example.com")).toHaveLength(1);
@@ -407,6 +429,7 @@ it("shows nothing raw", () => {
         agent: name,
         server: "gmail",
         tool: "send",
+        tool_hash: "d".repeat(64),
         params: mail,
       }),
     ).toBeUndefined();

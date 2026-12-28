@@ -117,7 +117,7 @@ export async function runGuard(
     const agent = `sdk:${event.agent}`;
     const dot = action.indexOf(".");
     return await check(guard, {
-      // No program can use the name, and so the trust, of another kind of client.
+      // No program can use the name of another kind of client: you see the name when you decide.
       agent,
       server: action.slice(0, dot),
       tool: action.slice(dot + 1),

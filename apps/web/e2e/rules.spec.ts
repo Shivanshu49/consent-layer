@@ -1,3 +1,4 @@
+import { toolHash } from "@consent-layer/core";
 import { expect, type Page } from "@playwright/test";
 import {
   OWN,
@@ -159,10 +160,14 @@ test("stop being asked about a kind of call that you always approve, and be aske
   browser,
 }) => {
   await clearHeld();
+  const tool = { name: "send_email", description: "Sends an email." };
+  const offer = { gateway_id: ulid(), server: "mail", tools: [tool] };
+  expect((await gateway("POST", "/tools/definitions", offer)).status).toBe(200);
+  const raw = { tool_hash: toolHash(tool) };
   const agent = `trust-${ulid().toLowerCase()}`;
   let n = 0;
   const call = () => ({
-    ...{ agent, risk: 2 as const, preview: ["to", "subject"] },
+    ...{ agent, risk: 2 as const, preview: ["to", "subject"], raw },
     params: { to: "sam@example.com", subject: `Report ${(n += 1)}` },
   });
   for (let i = 0; i < 4; i += 1) {

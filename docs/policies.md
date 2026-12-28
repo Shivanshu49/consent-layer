@@ -205,7 +205,7 @@ Consent Layer finds a bundled manifest by the server's name only. So a server ca
 
 A manifest in your own `manifests_dir` with the same `action` replaces the bundled one. The server cannot change it. It can also lower a risk: a tool with your own manifest of risk 1 runs without a question.
 
-An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it.
+An agent that can write to that folder could do the same. So the gateway uploads your manifests and aliases with your policies, and you confirm them the same way: on the phone's Rules page, or with `consent:revisions`. Until then, a manifest counts only where it is stricter than what Consent Layer knows without it. For example, it can raise the risk, and it cannot show more parameters. The reason of the question says that you did not confirm it. Where a manifest or an alias gives a tool less risk than Consent Layer would, the review says `LOWERS THE RISK`. It also says so for a manifest below risk 2 of a tool that has no bundled one: a call that names a web address then runs without a question.
 
 Your deny policies and limits hold for each name of a tool: its own, the one that your alias gives it, and the one that its server claims. A limit counts earlier calls by the action in the log and by the tool's own name.
 
@@ -272,9 +272,9 @@ After you confirm, such a call is delayed, not allowed. It waits for its undo wi
 
 A kind of call is narrow on purpose. These parts must all be the same:
 
-- The agent, the server, the tool, and the tool's [definition](#tool-definitions). The Claude Code hook sees only names, so it cannot compare the definition, and another server with the same name counts as the same. The review then says that the definition is not checked.
-- Everybody who gets it: each address, or the channel, or the repository.
-- Every parameter and its value. Another branch, file or operation is another kind, and so is an email with a `bcc` or an attachment.
+- The agent, the server, the tool, and the tool's [definition](#tool-definitions).
+- Everybody who gets it: each address, or the channel, or the repository, and the parameter that names them.
+- Every parameter and its value. Another branch, file or operation is another kind, and so is an email with an attachment.
 
 Only the parameters that hold text for people can be different: subject, body, text, message, content, title, description, comment, note, caption, and their HTML versions.
 
@@ -285,7 +285,10 @@ You are still asked in all of these cases:
 - The risk is 3.
 - The agent read content that can be behind the call.
 - Another rule asks, or a rule could not read a value.
-- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, and an address with a name beside it, and a parameter such as `phone` or `webhook`.
+- Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, an address with a name beside it, and a parameter such as `phone` or `webhook`.
+- Two parameters name people, such as `to` and `bcc`.
+- A subject, a title or a caption has a line break. Some mail servers write it into the header of the email, where a line break can add a recipient.
+- The call comes from the [Claude Code hook](./claude-code.md) or an [SDK](./sdks.md). They see only names, not the tool's definition, and another server can have the same name. Use a delay policy there, or connect the server through the gateway.
 - The preview does not show who gets it, or one of the values, because the manifest does not list that parameter. A value that is long or has special characters counts as not shown.
 - Your gateway is not confirmed, or is older than the API.
 
