@@ -18,6 +18,7 @@ import {
   OWN,
   SEND,
   type TestApi,
+  proposal,
   startTestApi,
 } from "../test/harness.js";
 
@@ -217,6 +218,20 @@ describe("learned trust", () => {
       manifest: { ...SEND, params_preview: ["subject"] },
     });
     expect((await t.sql.query("select 1 from trust")).rowCount).toBe(0);
+  });
+
+  it("does not count for an older gateway: it would refuse to run the call", async () => {
+    await trusted();
+    const { body } = await t.call(
+      "POST",
+      "/actions",
+      proposal({
+        params: { to: "bob@example.com", subject: "x", body: "y" },
+      }),
+      t.tokens.old(),
+    );
+    expect(body).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+    expect((await send()).decision).toBe("DELAY");
   });
 
   it("counts the approvals of thirty days only", async () => {

@@ -527,7 +527,11 @@ export class ActionsService {
    * Decides one tools/call with the API's own rules (core decide, limits counted from Postgres)
    * and records it. Rate-limited per gateway; unconfirmed gateways tightly.
    */
-  async propose(req: ProposeRequest): Promise<ProposeResponse> {
+  async propose(
+    req: ProposeRequest,
+    /** An older gateway does not know learned trust: it would refuse what that let through. */
+    older = false,
+  ): Promise<ProposeResponse> {
     const confirmedGateway = await this.policies.isConfirmedGateway(
       req.gateway_id,
     );
@@ -583,7 +587,7 @@ export class ActionsService {
       });
     // Only a call that you could stop to be asked about has a kind.
     const trustKey =
-      confirmedGateway && manifest.risk === 2 && !req.reverts
+      confirmedGateway && !older && manifest.risk === 2 && !req.reverts
         ? this.trust.keyOf(req, previewOf(false))
         : undefined;
     const summary = summarize({

@@ -285,7 +285,7 @@ You are still asked in all of these cases:
 - Another rule asks, or a rule could not read a value.
 - Consent Layer cannot tell who gets it. Examples are a reply to a thread, a saved draft that is sent, and a parameter such as `phone` or `webhook` that it does not know.
 - The preview does not show who gets it, because the manifest does not list that parameter.
-- Your gateway is not confirmed.
+- Your gateway is not confirmed, or is older than the API.
 
 Deny policies, limits, protected paths and the kill switch come first, as always.
 
