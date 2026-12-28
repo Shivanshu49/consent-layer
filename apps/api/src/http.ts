@@ -5,6 +5,7 @@ import {
   type TokenScope,
   isOldApproverToken,
   isOtherVersionToken,
+  API_VERSION,
   requestBinding,
   verifiedServiceClaims,
   Ulid,
@@ -75,6 +76,8 @@ export interface ScopedRequest {
   body?: unknown;
   /** Set by TokenGuard: the scope the token was verified for. */
   consentScope?: TokenScope;
+  /** Set by TokenGuard: the token is of a gateway from before API_VERSION. */
+  consentOlder?: boolean;
   /** Set by TokenGuard when the approver is a signed-in browser rather than a Bearer token. */
   consentSession?: SessionInfo;
   /** Set by TokenGuard on approver requests: how the action was authorised, for its audit event. */
@@ -297,6 +300,7 @@ export class TokenGuard implements CanActivate {
         req.consentVia = { via: "token" };
       }
       req.consentScope = scope;
+      req.consentOlder = (claims.v ?? 1) < API_VERSION;
       return true;
     }
     throw new UnauthorizedException(

@@ -5,11 +5,13 @@ import {
   type PolicySet,
   type ProposeRequest,
   RevisionViewSchema,
+  SERVICE_TOKEN_TTL_MS,
   gatewayHash,
   manifestOf,
   policySetHash,
   toolHash,
 } from "@consent-layer/core";
+import { createHmac } from "node:crypto";
 import { ulid } from "ulid";
 import { pairPhone } from "../test/enrol.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -287,6 +289,35 @@ describe("your own manifests", () => {
       ...over,
     });
   const none = { policies: [], limits: [], manifests: [], aliases: {} };
+
+  it("are left out for a gateway of before, which refuses a reply that has them", async () => {
+    await t.rules({ ...none, manifests: [CALM] });
+    const payload = Buffer.from(
+      JSON.stringify({
+        sub: "gateway",
+        iat: Date.now(),
+        exp: Date.now() + SERVICE_TOKEN_TTL_MS,
+      }),
+    ).toString("base64url");
+    const mac = createHmac("sha256", t.env.serviceSecret)
+      .update(`consent-layer/token/v1/gateway\n${payload}`)
+      .digest("base64url");
+    const old = `${payload}.${mac}`;
+    const rules = await t.call("GET", "/policies/effective", undefined, old);
+    // The keys of v0.1.0's strict schemas.
+    expect(rules.status).toBe(200);
+    expect(Object.keys(rules.body as object).sort()).toEqual([
+      ...["confirmed_revision", "limits", "pending_revisions", "policies"],
+    ]);
+    const body = { gateway_id: ulid(), policies: [NO_EVIL], limits: [] };
+    const sent = await t.call("POST", "/policies/revisions", body, old);
+    expect(sent.status).toBe(200);
+    expect(sent.body).not.toHaveProperty("manifests");
+    expect(sent.body).not.toHaveProperty("aliases");
+    expect((await t.call("GET", "/policies/effective")).body).toMatchObject({
+      manifests: [CALM],
+    });
+  });
 
   it("count when you confirm them, and until then only where they are stricter", async () => {
     await t.rules(none);

@@ -255,31 +255,33 @@ describe("approver key pair", () => {
       expect(isOldApproverToken(other), String(other)).toBe(false);
   });
 
-  it("refuses a token for another version of the API, and can tell", () => {
-    const claims = JSON.parse(
-      Buffer.from(
-        signServiceToken(secret, "gateway", now).split(".")[0]!,
-        "base64url",
-      ).toString(),
-    ) as object;
-    const speaks = (v?: number) => {
-      const payload = Buffer.from(JSON.stringify({ ...claims, v })).toString(
-        "base64url",
-      );
+  it("takes an older gateway, no other older program and nothing newer, and can tell", () => {
+    const says = (sub: "gateway" | "forwarder", v?: number) => {
+      const payload = Buffer.from(
+        JSON.stringify({ sub, v, iat: now, exp: now + SERVICE_TOKEN_TTL_MS }),
+      ).toString("base64url");
       const mac = createHmac("sha256", secret)
-        .update(`consent-layer/token/v1/gateway\n${payload}`)
+        .update(`consent-layer/token/v1/${sub}\n${payload}`)
         .digest("base64url");
       return `${payload}.${mac}`;
     };
-    for (const [v, same] of [
+    for (const [sub, v, taken] of [
       // A token of v0.1.0 names no version.
-      [undefined, false],
-      [1, false],
-      [API_VERSION, true],
-      [API_VERSION + 1, false],
+      ["gateway", undefined, true],
+      ["gateway", 1, true],
+      ["gateway", 0, false],
+      ["gateway", API_VERSION, true],
+      ["gateway", API_VERSION + 1, false],
+      // The app comes with the API.
+      ["forwarder", undefined, false],
+      ["forwarder", 1, false],
+      ["forwarder", API_VERSION, true],
     ] as const) {
-      expect(verifyServiceToken(secret, speaks(v), "gateway", now)).toBe(same);
-      expect(isOtherVersionToken(speaks(v))).toBe(!same);
+      const token = says(sub, v);
+      expect(verifyServiceToken(secret, token, sub, now), `${sub} ${v}`).toBe(
+        taken,
+      );
+      expect(isOtherVersionToken(token)).toBe(!taken);
     }
     expect(isOtherVersionToken("x.y")).toBe(false);
   });

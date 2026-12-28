@@ -466,6 +466,14 @@ const MAX_SKEW_MS = 30_000;
  * change that an older one of them cannot work with. Each token names it; without a name it is 1.
  */
 export const API_VERSION: number = 2;
+/**
+ * The oldest gateway that the API works with. Each MCP client and the hook have a copy of the
+ * gateway of their own, and an upgrade of the API does not change it.
+ */
+const OLDEST_GATEWAY = 1;
+const speaksOurs = ({ sub, v = 1 }: z.infer<typeof Claims>) =>
+  v === API_VERSION ||
+  (sub === "gateway" && v >= OLDEST_GATEWAY && v < API_VERSION);
 const Claims = z.strictObject({
   v: z.int().optional(),
   sub: z.enum(["gateway", "approver", "forwarder"]),
@@ -619,7 +627,7 @@ export function isOldApproverToken(token: unknown): boolean {
 /** True for a token of a gateway, a command or an app that speaks another version of the API. */
 export function isOtherVersionToken(token: unknown): boolean {
   const claims = claimed(token);
-  return claims !== undefined && (claims.v ?? 1) !== API_VERSION;
+  return claims !== undefined && !speaksOurs(claims);
 }
 
 /** The guard uses the verified id and expiry to spend an approver token exactly once. */
@@ -642,9 +650,9 @@ export function verifiedServiceClaims(
   }
   const parsed = Claims.safeParse(claims);
   if (!parsed.success) return null;
-  const { v = 1, sub, iat, exp, req, jti } = parsed.data;
+  const { sub, iat, exp, req, jti } = parsed.data;
   if (
-    v !== API_VERSION ||
+    !speaksOurs(parsed.data) ||
     sub !== scope ||
     (scope === "approver" && (!jti || request === undefined)) ||
     (request !== undefined && req !== request) ||
