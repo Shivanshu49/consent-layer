@@ -39,6 +39,12 @@ export const ActionSchema = z.looseObject({
   created_at: z.nullable(z.string()),
   execute_at: z.nullable(z.string()),
   expires_at: z.nullable(z.string()),
+  /** The action that this one reverses. */
+  reverts: z.optional(z.string().check(z.regex(ULID))),
+  /** How far the revert of this one is (`ready`, `asked`, `proposed`), and the last one's status. */
+  revert: z.optional(
+    z.object({ state: z.string(), status: z.nullable(z.string()) }),
+  ),
 });
 export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);
