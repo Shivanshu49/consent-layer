@@ -1,4 +1,5 @@
 import {
+  type OwnManifests,
   ReviewedContentSchema,
   RevisionUploadSchema,
   Ulid,
@@ -35,6 +36,15 @@ export const Page = z.strictObject({
 const Pending = Page.extend({ status: z.literal("pending") });
 
 /**
+ * An older gateway refuses a whole reply that has your manifests, and would have no rules at all.
+ * It does not need them: the API decides each call with them.
+ */
+const forGateway = (req: ScopedRequest, reply: OwnManifests): object =>
+  req.consentOlder
+    ? { ...reply, manifests: undefined, aliases: undefined }
+    : reply;
+
+/**
  * Policies and limits (P1.4b). Gateways upload their config as a pending revision and read the
  * rules in force; only the approver reviews and confirms revisions and gateways.
  */
@@ -58,15 +68,16 @@ export class PoliciesController {
   @Post("policies/revisions")
   @HttpCode(200)
   @Scopes("gateway")
-  upload(@Body() body: unknown) {
-    return this.policies.upload(parse(RevisionUploadSchema, body));
+  async upload(@Body() body: unknown, @Req() req: ScopedRequest) {
+    const upload = parse(RevisionUploadSchema, body);
+    return forGateway(req, await this.policies.upload(upload));
   }
 
   @Get("policies/effective")
   @Scopes("gateway", "approver")
   @Effect("none")
-  effective() {
-    return this.policies.effective();
+  async effective(@Req() req: ScopedRequest) {
+    return forGateway(req, await this.policies.effective());
   }
 
   @Get("policies/revisions")
