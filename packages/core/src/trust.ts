@@ -4,8 +4,8 @@
  */
 import { createHash, createHmac } from "node:crypto";
 import { derivedKey } from "./secrets.js";
-import { openTargets, recipientsOf, valuesNamed } from "./summary.js";
-import { type TrustSubject, trustMessage } from "./trust-review.js";
+import { isMine, openTargets, recipientsOf, valuesNamed } from "./summary.js";
+import { ANYBODY, type TrustSubject, trustMessage } from "./trust-review.js";
 
 const CHANNEL = /^(channel|conversation|chat)(id)?$/;
 /** Other names for who or what gets it. We do not read them, so such a call always asks. */
@@ -79,6 +79,35 @@ export function trustSubject(call: {
   return parameters && { agent, server, tool, tool_hash, targets, parameters };
 }
 
+/**
+ * Everybody can get an address here, so "anybody at" one of these is no kind of call, also if it is
+ * in `my_domains`. ponytail: the best known ones; a real list if somebody needs it.
+ */
+const PUBLIC_MAIL =
+  /^((google|g|rediff|fast|proton|hot|t-online|zoho|tuta)?mail\.[a-z.]+|(outlook|live|msn|yahoo|ymail|icloud|me|mac|aol|gmx|web|yandex|qq|163|126|proton|pm|hey|tutanota|zoho|t-online)\.[a-z.]{2,6})$/;
+
+/**
+ * The same call to anybody in the same domains: undefined if somebody has no address, or is not in
+ * one of `my_domains` (not checked if you leave it out).
+ */
+export function anybodySubject(
+  subject: TrustSubject,
+  my_domains?: readonly string[],
+): TrustSubject | undefined {
+  const domains = subject.targets.map((target) => {
+    // "channel x@y" and the like have a space: a plain target never has one.
+    const domain = /^[^ @]+@([^ @]+)$/.exec(target)?.[1];
+    return domain &&
+      !PUBLIC_MAIL.test(domain) &&
+      (!my_domains || isMine(target, my_domains))
+      ? ANYBODY + domain
+      : undefined;
+  });
+  return domains.every((it) => it !== undefined)
+    ? { ...subject, targets: [...new Set(domains)].sort() }
+    : undefined;
+}
+
 /** Whether the redacted preview shows every target, so that you see who gets it. */
 export const showsTargets = (
   subject: TrustSubject,
@@ -91,6 +120,23 @@ export const trustKey = (secret: Buffer, subject: TrustSubject): string =>
   createHmac("sha256", derivedKey(secret, "trust/v1"))
     .update(trustMessage(subject))
     .digest("base64url");
+
+/** The keys that can let this call wait and not ask: its own kind, and anybody in your domains. */
+export function trustKeys(
+  secret: Buffer,
+  call: Parameters<typeof trustSubject>[0],
+  my_domains: readonly string[] = [],
+): string[] {
+  const subject = trustSubject(call);
+  const anybody = subject && anybodySubject(subject, my_domains);
+  return [subject, anybody].flatMap((it) => (it ? [trustKey(secret, it)] : []));
+}
+
+/** For the check of a gateway or the hook, before a call runs that the API let wait. */
+export const CONFIRMED_TRUST = {
+  rule: "trust",
+  reason: "you confirmed that such calls need no question",
+} as const;
 
 /** What `consent:trust <id> confirm` and the phone confirm. */
 export const trustHash = (subject: TrustSubject): string =>

@@ -35,6 +35,8 @@ If `pnpm install` cannot link `consent-gateway`, run `pnpm build` and install ag
 
 `pnpm test` needs no services. `pnpm test:integration` runs the API's Postgres and Redis tests (`apps/api/src/*.int.test.ts`, including the lifecycle races). [Testcontainers](https://node.testcontainers.org/) starts throwaway `postgres:16-alpine` and `redis:7-alpine` containers, so it needs a container runtime.
 
+One of them also starts the [trust model](./docs/trust-model.md) with uv. `pnpm test:python` checks the Python code of `apps/trust-ml`: Ruff, mypy and Pytest. It needs no container.
+
 **Docker** (and CI, which uses GitHub's Docker): nothing to configure.
 
 ```bash

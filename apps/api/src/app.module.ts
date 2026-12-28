@@ -167,7 +167,13 @@ export async function createApi(
   const audit = new AuditLog(db, env.auditKey, now, env.auditAnchorFile);
   const policies = new PoliciesService(db, audit, now);
   const tools = new ToolsService(db, audit, policies, now);
-  const trust = new TrustService(db, audit, env.serviceSecret, now);
+  const trust = new TrustService(
+    db,
+    audit,
+    env.serviceSecret,
+    env.trustModelSocket,
+    now,
+  );
   const limiter = new ProposalRateLimiter(db, "proposals", env.rates, now);
   const push = new Push(
     db,

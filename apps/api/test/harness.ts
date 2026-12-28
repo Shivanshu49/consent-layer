@@ -175,6 +175,10 @@ export async function startTestApi({
       mkdtempSync(join(tmpdir(), "consent-anchor-")),
       "audit-checkpoints.log",
     ),
+    trustModelSocket: join(
+      mkdtempSync(join(tmpdir(), "consent-model-")),
+      "trust-model.sock",
+    ),
     askExpiryMs: 3_600_000,
     leaseMs: 600_000,
     // Generous for the test gateway (confirmed); the defaults for unconfirmed ones.

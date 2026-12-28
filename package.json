@@ -11,6 +11,7 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "test:integration": "turbo run test:integration --filter=!@consent-layer/injection-demo && turbo run test:integration --filter=@consent-layer/injection-demo",
+    "test:python": "sh infra/test-python.sh apps/trust-ml",
     "test:e2e": "turbo run test:e2e",
     "test:images": "turbo run test:images",
     "test:up": "turbo run test:up",
@@ -37,6 +38,7 @@
     "consent:gateways": "node apps/api/dist/approve.js gateways",
     "consent:tools": "node apps/api/dist/approve.js tools",
     "consent:trust": "node apps/api/dist/approve.js trust",
+    "consent:trust-model": "uv run --locked --no-dev --project apps/trust-ml consent-trust-model",
     "consent:setup": "node apps/api/dist/consent-setup.js",
     "consent:doctor": "node apps/api/dist/doctor.js",
     "consent:phone": "node apps/api/dist/phone.js"

@@ -542,6 +542,18 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - Only approvals of a confirmed gateway count, only those that were asked because of the risk tier, and never those of a revert.
 - `confirm_trust` is the eighth loosening operation, bound to `trustHash()`. A reset only tightens.
 - Lock order in the API: first the row of `trust`, then the action, then the audit lock. The other way round is a deadlock.
+- **The trust model** ([docs](docs/trust-model.md), `apps/trust-ml`) counts only for a second, wider kind, "anybody at example.com" (`anybodySubject()`), that the user confirmed too, and only above `TRUST_MODEL_SURE` and below `TRUST_MODEL_UNCERTAINTY`. It has its own rule, `trust_model`.
+- The API asks the model before the transaction of the proposal, because a lock is global there, and then looks again in the transaction if the user still trusts the kind. Any trouble with the model means `undefined`, and so ASK.
+- The model gets numbers and flags only. Never send it an address, a name or a text.
+- `evaluate.py` has the rules of learned trust a second time, in short. If you change them in core, change them there. Zero unsafe calls for the careful user is required. Always say that the dataset is synthetic.
+- `pnpm test:python` runs Ruff, mypy and Pytest. `trust-model.int.test.ts` starts the real model with uv, so `pnpm test:integration` needs uv.
+
+| Package (Python, `apps/trust-ml`)       | Pinned                       | Licence           | Maintenance (checked 2026-12-28)                                                                     |
+| --------------------------------------- | ---------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `fastapi` (with `pydantic`)             | 0.169.1                      | MIT               | Active, frequent releases (0.169.1 on 2026-12-27). Pydantic 2.14.4 comes with it, pinned in uv.lock. |
+| `numpy`                                 | 2.5.5                        | BSD-3-Clause      | Active (2.5.5 on 2026-11-15). Instead of scikit-learn: the model is 40 lines, with a prior.          |
+| `uvicorn`                               | 0.58.0                       | BSD-3-Clause      | Active (0.58.0 on 2026-12-16). Serves the Unix socket.                                               |
+| `pytest`, `httpx`, `ruff`, `mypy` (dev) | 9.2.0, 0.29.0, 0.17.8, 2.5.0 | MIT, BSD-3-Clause | All active, newest releases of 2026-10 to 2026-12.                                                   |
 
 **M4, production:** [plan](docs/design/plans/2026-12-27-m4-production.md).
 

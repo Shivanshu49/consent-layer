@@ -21,8 +21,8 @@ import {
   manifestForCall,
   manifestOf,
   settleManifest,
-  trustKey,
-  trustSubject,
+  CONFIRMED_TRUST,
+  trustKeys,
   type OfflineAction,
   type ProposeRequest,
   type OwnManifests,
@@ -435,11 +435,11 @@ async function claimHeld(
     const fresh = await api.effectivePolicies();
     const settled = settle(latest, fresh);
     const checks = await checksFor(settled, latest.protected_paths);
-    const kind = trustSubject(latest);
+    const kinds = trustKeys(call.secret, latest, latest.my_domains);
     const check = await decide(settled, {
       checks,
-      ...(kind && fresh.trusted.includes(trustKey(call.secret, kind))
-        ? { trusted: "you confirmed that such calls need no question" }
+      ...(kinds.some((key) => fresh.trusted.includes(key))
+        ? { trusted: CONFIRMED_TRUST }
         : {}),
       policies: [
         ...fresh.policies,

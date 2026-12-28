@@ -291,6 +291,8 @@ Deny policies, limits, protected paths and the kill switch come first, as always
 
 If you deny or cancel one of these calls, Consent Layer asks about all of them again, and the count starts at zero. It also cancels the calls that wait only because of this trust. `reset` does the same.
 
+A new colleague is a new kind, so an email to them asks you. If you want that to change, read about [the trust model](./trust-model.md). It is optional, and off by default.
+
 ## Tool definitions
 
 A tool server tells your agent what each tool does: a name, a description and the parameters. The agent reads these texts as instructions. A bad server can use them to attack the agent, from the start or after an update.

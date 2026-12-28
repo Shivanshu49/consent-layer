@@ -1,0 +1,47 @@
+[project]
+name = "consent-layer-trust-ml"
+version = "0.0.0"
+description = "How sure is it that you would approve this call? For Consent Layer's learned trust."
+requires-python = ">=3.12,<3.13"
+license = "AGPL-3.0-only"
+dependencies = [
+    "fastapi==0.169.1",
+    "numpy==2.5.5",
+    "uvicorn==0.58.0",
+]
+
+[project.scripts]
+consent-trust-model = "trust_ml.main:main"
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "trust_ml"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "RUF", "PT", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+"evaluate.py" = ["S311"]
+
+[tool.mypy]
+strict = true
+files = ["trust_ml", "evaluate.py", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "httpx==0.29.0",
+    "mypy==2.5.0",
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+]

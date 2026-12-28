@@ -21,6 +21,19 @@ export interface TrustSubject {
 /** Approvals without a denial in TRUST_WINDOW_DAYS before a kind of call is offered. */
 export const TRUST_APPROVALS = 5;
 export const TRUST_WINDOW_DAYS = 30;
+/** Before "anybody at your domain" is offered: approvals, and to how many different targets. */
+export const TRUST_WIDE_APPROVALS = 10;
+export const TRUST_WIDE_TARGETS = 3;
+/** The model counts only above this probability and below this uncertainty (of the log odds). */
+export const TRUST_MODEL_SURE = 0.95;
+export const TRUST_MODEL_UNCERTAINTY = 1.5;
+/** How many of your last decisions it gets. */
+export const TRUST_MODEL_HISTORY = 200;
+/** No address, channel or repository starts like this: they have no space, or another word first. */
+export const ANYBODY = "anybody at ";
+/** Everybody at one of your own domains, and not only the people that you approved so far. */
+export const isWide = (it: Pick<TrustSubject, "targets">): boolean =>
+  it.targets.some((target) => target.startsWith(ANYBODY));
 
 /** What a confirmation names. The domain tag keeps it apart from every other hash. */
 export const trustMessage = ({
@@ -46,6 +59,7 @@ export function describeTrust(
   it: TrustSubject & { approvals: number; confirmed_at: string | null },
 ): string[] {
   const list = (items: string[]) => items.map((i) => safe(i, 1000)).join(", ");
+  const wide = isWide(it);
   return [
     `Agent:      ${safe(it.agent, 200)}`,
     `Tool:       ${safe(it.tool, 200)} of the server "${safe(it.server, 200)}"`,
@@ -56,10 +70,15 @@ export function describeTrust(
     `Parameters: ${list(it.parameters)}`,
     `Approved:   ${it.approvals} times, and never denied since then`,
     "",
+    ...(wide
+      ? [
+          "This is wider: it also counts for people that you never approved. The trust model on your computer looks at each call. If it is not running, or not at least 95% sure that you would approve, you are asked.",
+        ]
+      : []),
     it.confirmed_at
       ? "These calls do not ask you. Each waits for its undo window first, so that you can cancel it."
       : "If you confirm, these calls do not ask you any more. Each waits for its undo window first (2 minutes, if its manifest says nothing else), so that you can cancel it.",
-    "What the parameters say can be anything: a new text or another file counts as the same kind of call.",
+    "What the parameters say can be anything, at any time of the day: a new text or another file counts as the same kind of call.",
     "You are still asked if content that the agent read is behind the call, or if anything else in this list is different, also the tool's definition. If you deny or cancel one of these calls, all of them ask again.",
   ];
 }

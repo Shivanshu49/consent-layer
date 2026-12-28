@@ -32,10 +32,16 @@ jobs:
         with:
           node-version-file: .node-version
           cache: ${{ github.ref_type != 'tag' && 'pnpm' || '' }}
+      # Python for apps/trust-ml. uv installs the version in .python-version.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.17"
+          enable-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm test:python
       # Testcontainers: Postgres + Redis on the runner's Docker.
       - run: pnpm test:integration
       - run: pnpm build
