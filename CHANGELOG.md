@@ -24,7 +24,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Security
 
 - **Your own manifests now need your confirmation, like your policies.** The gateway uploads `manifests_dir` and `aliases`. Confirm them with `consent:revisions`, or on the phone. Until then, a manifest counts [only where it is stricter](./docs/policies.md#your-own-manifests). Before, whoever could write to that folder could lower a risk. A manifest also counts only for [exactly the tool that it names](./docs/policies.md#your-own-manifests). If you have one for a tool of Claude Code with a capital in its name (`WebFetch`), add an alias.
-- Your deny policies and limits hold for the tool's own name too, also if an alias or its server gives it another one.
+- Your deny policies and limits hold for the tool's own name too, also if an alias or its server gives it another one. A limit now counts the earlier calls of all these names together.
+- **A delay policy counts only for [the exact name of a tool](./docs/policies.md#your-own-manifests) or its alias.** Before, a policy for `crm.save_draft` also let the tool `saveDraft` run without a question, and any tool whose server claimed that action. If a tool has capitals in its name, add an alias, or use `crm.*`.
 - **Move the tokens of your tool servers to `~/.config/consent-layer/tools`.** The gateway takes them only from there, so it cannot hand one of Consent Layer's own keys to a tool server. If a file is still at the old place, the gateway stops and prints the command that moves it. `init` writes new files there.
 - The API proves each answer with a key made from `service.key`. The gateway, the Claude Code hook and the terminal commands refuse an answer without the proof. So another program on the API's port cannot allow a call.
 - The hash of written content (in previews and the audit log) and of held parameters (in `state_dir`) now has a key. Nobody can test guesses for a short secret against it.

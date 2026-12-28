@@ -265,6 +265,36 @@ describe("settleManifest", () => {
     });
   });
 
+  it("says which exact name a delay policy must match", () => {
+    const settled = (
+      name: string,
+      confirmed = {},
+      _meta?: Record<string, unknown>,
+    ) => {
+      const it = { server: "crm", name, ...(_meta ? { _meta } : {}) };
+      const claimed = manifestOf(it, confirmed).manifest;
+      return settleManifest(it, claimed, confirmed, {});
+    };
+    expect(settled("save_draft").exact_name).toBeUndefined();
+    expect(settled("saveDraft").exact_name).toBe("crm.saveDraft");
+    const save = mine({ action: "crm.save_draft" });
+    const aliases = { "crm.saveDraft": "crm.save_draft" };
+    const yours = settled("saveDraft", { manifests: [save], aliases });
+    expect(yours.exact_name).toBeUndefined();
+    // The server's own claim: not the exact name, but one that your deny policies see.
+    const _meta = { "consent-layer/manifest": save };
+    const claims = settled("post_public", {}, _meta);
+    expect(claims).toMatchObject({
+      manifest: { action: "crm.save_draft" },
+      exact_name: "crm.post_public",
+      also_named: ["crm.post_public"],
+    });
+    const calm = { manifests: [mine({ action: "crm.sync", risk: 0 })] };
+    const known = settled("sync", calm, _meta);
+    expect(known.also_named).toEqual(["crm.save_draft"]);
+    expect(known.exact_name).toBeUndefined();
+  });
+
   it("a confirmed one stays when its file is gone or was changed", () => {
     const strict = mine({ risk: 3, action: "crm.get_record" });
     const read = { server: "crm", name: "get_record" };

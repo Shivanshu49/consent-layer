@@ -79,10 +79,16 @@ export interface SettledManifest {
   manifest: Manifest;
   manifest_source: ResolvedManifest["source"];
   /**
-   * The tool's own full name, and the one that an unconfirmed manifest gives it, if the action is
-   * another one: your deny policies and limits count for these too.
+   * The tool's own full name, and the ones that its server and an unconfirmed manifest give it, if
+   * the action is another one: your deny policies and limits count for these too.
    */
   also_named?: string[];
+  /**
+   * `<server>.<tool>` as it is, if the action is neither that nor its alias. A delay policy must
+   * match this too: a tool with a similar name, or whose server claims another one, is not the
+   * tool that you wrote the policy for.
+   */
+  exact_name?: string;
   /** The gateway has a manifest for this tool that you did not confirm. */
   unconfirmed: boolean;
 }
@@ -101,12 +107,22 @@ export function settleManifest(
   const floor = manifestForCall(resolved, params);
   const unconfirmed = canonicalJson(claimed) !== canonicalJson(floor);
   const names = [
-    ...new Set([toolAction(tool.server, tool.name), claimed.action]),
+    ...new Set([
+      toolAction(tool.server, tool.name),
+      claimed.action,
+      resolveManifest(tool).manifest.action,
+    ]),
   ].filter((name) => name !== floor.action);
+  const exact = `${tool.server}.${tool.name}`;
+  const { aliases = {} } = confirmed;
+  const alias = Object.hasOwn(aliases, exact) ? aliases[exact] : undefined;
   return {
     manifest: unconfirmed ? stricter(claimed, floor) : floor,
     manifest_source: resolved.source,
     ...(names.length > 0 ? { also_named: names } : {}),
+    ...(floor.action === exact || floor.action === alias
+      ? {}
+      : { exact_name: exact }),
     unconfirmed,
   };
 }

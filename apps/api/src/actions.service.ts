@@ -39,6 +39,7 @@ import {
   settleManifest,
   statusesThatCanBecome,
   summarize,
+  toolAction,
 } from "@consent-layer/core";
 import { BadRequestException, Logger } from "@nestjs/common";
 import {
@@ -404,6 +405,8 @@ export class ActionsService {
     const rows = await tx
       .select({
         id: actions.id,
+        server: actions.server,
+        tool: actions.tool,
         action: actions.action,
         createdAt: actions.createdAt,
         limitParams: actions.limitParams,
@@ -421,6 +424,7 @@ export class ActionsService {
     return rows.map((r) => ({
       id: r.id,
       action: r.action,
+      own_name: toolAction(r.server, r.tool),
       at: r.createdAt.getTime(),
       params: r.limitParams,
     }));
