@@ -488,6 +488,8 @@ test("a device warns if the audit log is not the one that it saw, until you acce
     page.evaluate(() => localStorage.getItem("consent-layer:audit-head"));
   await page.goto("/timeline");
   await expect.poll(kept).toMatch(/^\d+\.[0-9a-f]{64}$/);
+  // Off the app: a check that is still on its way would write over the forged one.
+  await page.goto("/api/health");
   // As if somebody wrote the log again, with a new chain and a new checkpoint file.
   const forged = `1.${"0".repeat(64)}`;
   await page.evaluate(

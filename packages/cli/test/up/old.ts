@@ -171,9 +171,12 @@ export type Tables = Map<string, string[]>;
 /** Every column with a value: one that a new version adds, and that stays empty, changes nothing. */
 const FILLED =
   "(select jsonb_object_agg(key, value) from jsonb_each(to_jsonb(_row)) where value <> 'null')";
-/** What only time changes is left out: how an action ends, and when a gateway was last seen. */
+/**
+ * What only time changes is left out: how an action ends, and when a gateway was last seen. So is
+ * the order of the actions, which the new version numbers.
+ */
 const STAYS: Record<string, string> = {
-  "public.actions": `${FILLED} - array['status', 'status_reason', 'error', 'params_ciphertext', 'params_nonce', 'key_version', 'dedupe_key', 'gateway_id', 'updated_at', 'approved_at', 'finished_at', 'expires_at', 'lease_expires_at']`,
+  "public.actions": `${FILLED} - array['seq', 'status', 'status_reason', 'error', 'params_ciphertext', 'params_nonce', 'key_version', 'dedupe_key', 'gateway_id', 'updated_at', 'approved_at', 'finished_at', 'expires_at', 'lease_expires_at']`,
   "public.gateways": `${FILLED} - 'last_seen_at'`,
 };
 /** A hash of every row in every table, read in a Postgres container that runs. */
@@ -197,7 +200,7 @@ export function snapshot(database = DATABASE.POSTGRES_DB): Tables {
   ]);
   // These wait for an hour, longer than any test: with everything that they need to run.
   const waiting = psql(
-    `select md5(${FILLED}::text) from public.actions _row where status = 'pending_approval' order by 1`,
+    `select md5((${FILLED} - 'seq')::text) from public.actions _row where status = 'pending_approval' order by 1`,
   );
   return new Map([...all, ["waiting actions", waiting]]);
 }
