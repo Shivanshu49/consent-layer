@@ -631,6 +631,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `Chat.answer()` compares the user's ID first. A new way to give an order goes through it.
 - A message never has a parameter, the summary line or the agent's name: an agent with a chat tool can read it.
 - Outgoing connections only. The hosts are in `CHAT_HOSTS`, and no setting changes them: whoever picks the host gets the tokens.
+- An order never waits for the answer to an earlier one: it can be your "stop". The text after a stop says that a call that runs already goes on.
 - A `ChatError` is the only error whose text goes to the log. The URL of a Telegram call has the token in it.
 - The tests use `apps/api/test/fake-chat.ts`. Never connect to the real services.
 

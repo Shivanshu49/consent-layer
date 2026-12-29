@@ -282,13 +282,17 @@ export class Chat {
     try {
       if (order === "status") return await this.status();
       if (order === "stop") {
-        const { cancelled } = await this.actionsService.setKillSwitch(
+        const { cancelled, failed } = await this.actionsService.setKillSwitch(
           true,
           "user",
           via,
         );
         return {
-          text: `Everything is stopped. Cancelled: ${cancelled}. To go on, turn the kill switch off on your phone or in the terminal.`,
+          text: [
+            `The kill switch is on. Stopped: ${cancelled + failed}.`,
+            "A call that runs already goes on. Nothing new starts.",
+            "To go on, turn the kill switch off on your phone or in the terminal.",
+          ].join("\n"),
         };
       }
       const { action } = await this.actionsService.deny(order.deny, via);
@@ -321,7 +325,7 @@ export class Chat {
       .from(settings)
       .where(eq(settings.id, 1));
     if (!row || row.on)
-      return { text: "Everything is stopped: the kill switch is on." };
+      return { text: "The kill switch is on. Nothing new starts." };
     return {
       text: `Waiting for your approval: ${row.n}. To stop everything, write "stop".`,
       buttons: [STOP, ...this.open("/")],

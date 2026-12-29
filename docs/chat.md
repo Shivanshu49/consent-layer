@@ -19,7 +19,7 @@ Read it on your phone before you approve.
 ```
 
 - **Deny** denies this action. It works as in the app, and the audit log says which chat it came from.
-- **Stop everything** turns the kill switch on. It also cancels what waits. To go on, use your phone or the terminal. No chat can turn it off.
+- **Stop everything** turns the kill switch on. It also cancels what waits. A call that runs already goes on. To go on, use your phone or the terminal. No chat can turn it off.
 - **Open on your phone** opens the action in the approvals app. Without a [phone's address](./phone.md#3-set-the-apps-address), the message has the terminal command instead. On an iPhone, the link opens Safari, not the app on your Home Screen. Open that app yourself to approve.
 - Write `stop` to stop everything. Any other text gets the number of waiting actions as its answer.
 
@@ -27,7 +27,7 @@ You get at most three messages every 15 seconds. If more actions wait, you get o
 
 ## 1. Make a bot
 
-Use a bot for Consent Layer only. Two programs cannot share one: Telegram and Discord then give an order to one of them.
+Use a bot for Consent Layer only. Two programs cannot share one: Slack then gives an order to only one of them, and Telegram refuses the second one.
 
 ### Telegram
 
@@ -110,18 +110,18 @@ Anybody can write to a Telegram bot. Make sure that the time is the time of your
 
 Write `hello` to the bot. It answers with the number of actions that wait.
 
-| The API's log has                         | What it means                                                                       |
-| ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| `chat_up`                                 | The bot listens.                                                                    |
-| `chat_ignored`                            | Somebody else wrote to the bot, or `user` is wrong.                                 |
-| `chat_down` with `HTTP 401` or `HTTP 404` | The token is wrong.                                                                 |
-| `chat_down` with `HTTP 409`               | Another program uses the same Telegram bot. Give each one its own.                  |
-| `chat_down` with another reason           | The service does not answer. The bot tries again, at the latest after five minutes. |
-| `chat_not_sent`                           | A message was lost after three tries. The action still waits.                       |
+| The API's log has                                                   | What it means                                                                                                      |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `chat_up`                                                           | The bot listens.                                                                                                   |
+| `chat_ignored`                                                      | Somebody else wrote to the bot, or `user` is wrong.                                                                |
+| `chat_down` with `HTTP 401`, `HTTP 404`, `invalid_auth` or `(4004)` | The token is wrong.                                                                                                |
+| `chat_down` with `HTTP 409`                                         | Another program uses the same Telegram bot. Give each one its own.                                                 |
+| `chat_down` with another reason                                     | The service does not answer. The bot tries again, at the latest after five minutes, or when the service allows it. |
+| `chat_not_sent`                                                     | A message was lost after three tries. The action still waits.                                                      |
 
 If `chat.json` is wrong, the API does not start. `~/.config/consent-layer/bin/consent-layer doctor` says which field is wrong. It never shows what is in the file.
 
-To remove a bot, delete its part of `chat.json` and run `up`. Then delete the bot in its service.
+To remove a bot, delete its part of `chat.json` and run `up`. If you delete the whole file, run `up` at once: the API's container cannot start again without the file that it was made with. Then delete the bot in its service.
 
 ## What to know
 

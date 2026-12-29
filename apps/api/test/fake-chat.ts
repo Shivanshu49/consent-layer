@@ -57,8 +57,11 @@ class Socket {
   }
 }
 
-async function until<T>(read: () => T | undefined | false): Promise<T> {
-  const end = Date.now() + 8000;
+async function until<T>(
+  read: () => T | undefined | false,
+  ms = 8000,
+): Promise<T> {
+  const end = Date.now() + ms;
   for (;;) {
     const found = read();
     if (found) return found;
@@ -79,6 +82,8 @@ export async function fakeChat() {
   let heartbeat = 40_000;
   let acknowledges = true;
   let updateId = 100;
+  let silent = false;
+  let polls = 0;
 
   const reply = (path: string, body: Record<string, unknown>): unknown => {
     if (path.endsWith("/getUpdates")) {
@@ -102,19 +107,26 @@ export async function fakeChat() {
       const path = req.url ?? "";
       const text = Buffer.concat(parts).toString();
       const body = JSON.parse(text || "{}") as Record<string, unknown>;
-      if (!path.endsWith("/getUpdates"))
-        sent.push({ path, auth: req.headers.authorization, body });
+      if (path.endsWith("/getUpdates")) polls++;
+      else sent.push({ path, auth: req.headers.authorization, body });
       const at = answers.findIndex((a) => a.path.test(path));
       const [forced] = at < 0 ? [] : answers.splice(at, 1);
+      if (forced?.status === 0) return;
       const send = () => {
         res.writeHead(forced?.status ?? 200, {
           "content-type": "application/json",
+          ...(forced?.status === 307 ? { location: "/elsewhere" } : {}),
         });
         res.end(JSON.stringify(forced ? forced.body : reply(path, body)));
       };
-      // A long poll without news waits a little, as Telegram's does.
-      if (path.endsWith("/getUpdates") && !forced) setTimeout(send, 20);
-      else send();
+      // As Telegram's: without news, a long poll waits.
+      if (path.endsWith("/getUpdates") && !forced) {
+        const offset = Number(body.offset);
+        const news = () => updates.some((u) => Number(u.update_id) >= offset);
+        void until(() => res.destroyed || news(), 2000)
+          .catch(() => undefined)
+          .then(send);
+      } else send();
     });
   });
   server.on("upgrade", (req: IncomingMessage, raw: Duplex) => {
@@ -135,7 +147,7 @@ export async function fakeChat() {
     });
     socket = mine;
     sockets++;
-    mine.send(discord ? { op: 10, d: { heartbeat_interval: heartbeat } } : { type: "hello" }); // prettier-ignore
+    if (!silent) mine.send(discord ? { op: 10, d: { heartbeat_interval: heartbeat } } : { type: "hello" }); // prettier-ignore
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -148,12 +160,16 @@ export async function fakeChat() {
       slackSocket: /^ws:\/\/127\.0\.0\.1:/,
       discord: `${base}/discord`,
       discordSocket: `ws://127.0.0.1:${port}/socket/discord`,
+      helloMs: 200,
     },
     sent,
     frames,
     /** The next request to this path gets this answer. */
     next: (path: RegExp, status: number, body: unknown) =>
       answers.push({ path, status, body }),
+    /** The next request to this path gets no answer. */
+    hang: (path: RegExp) => answers.push({ path, status: 0, body: undefined }),
+    forget: () => (answers.length = 0),
     /** Telegram's next update. */
     update: (value: Record<string, unknown>) =>
       updates.push({ update_id: updateId++, ...value }),
@@ -161,6 +177,9 @@ export async function fakeChat() {
     push: async (value: unknown) => (await until(() => socket)).send(value),
     drop: (code: number) => socket?.close(code),
     connections: () => sockets,
+    polls: () => polls,
+    /** New sockets open, and then nothing comes. */
+    silence: (on: boolean) => (silent = on),
     beat: (ms: number, answered = true) => {
       heartbeat = ms;
       acknowledges = answered;
