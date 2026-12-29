@@ -10,6 +10,10 @@ export default defineConfig(
     "**/.turbo/",
     "**/next-env.d.ts",
     "**/.venv*/",
+    // The native projects are made by Expo. Its configuration has no type.
+    "apps/mobile/android/",
+    "apps/mobile/ios/",
+    "apps/mobile/metro.config.mjs",
   ]),
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,

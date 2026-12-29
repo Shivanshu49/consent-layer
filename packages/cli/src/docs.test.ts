@@ -20,14 +20,15 @@ const docs = files.filter(
 const code = files.filter(
   (f) =>
     /\.(ts|tsx|mjs|json|ya?ml|sh|py|rs|example)$|Dockerfile$/.test(f) &&
-    f !== "pnpm-lock.yaml" &&
+    !f.endsWith("pnpm-lock.yaml") &&
     f !== "packages/cli/src/docs.test.ts",
 );
 const names = (text: string) =>
   new Set(text.match(/\bCONSENT_[A-Z0-9_]*[A-Z0-9]\b/g) ?? []);
-const scripts = Object.keys(
-  (JSON.parse(read("package.json")) as { scripts: Record<string, string> })
-    .scripts,
+const scripts = ["package.json", "apps/mobile/package.json"].flatMap((file) =>
+  Object.keys(
+    (JSON.parse(read(file)) as { scripts: Record<string, string> }).scripts,
+  ),
 );
 
 /** GitHub's id for a heading, near enough for ours. */

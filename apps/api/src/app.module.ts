@@ -261,10 +261,11 @@ export async function createApi(
         .delete(authSession)
         .where(lte(authSession.expiresAt, new Date(now?.() ?? Date.now())))
         .catch(warn),
-      // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking).
+      // Passkey ceremonies Better Auth started that nobody finished (nothing limits asking). It
+      // sets and checks their expiry with wall time.
       db
         .delete(authVerification)
-        .where(lte(authVerification.expiresAt, new Date(now?.() ?? Date.now())))
+        .where(lte(authVerification.expiresAt, new Date()))
         .catch(warn),
       flushFailures().catch(warn),
     ]);

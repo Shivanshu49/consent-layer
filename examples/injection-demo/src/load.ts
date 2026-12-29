@@ -17,9 +17,9 @@ import type { CallToolResult, Client } from "@modelcontextprotocol/client";
 import { AuditVerifySchema } from "./run.js";
 import {
   FAKE_GMAIL,
-  GATEWAY_MAIN,
   MANIFESTS,
   connect,
+  gateway,
   startStack,
 } from "./stack.js";
 
@@ -119,11 +119,7 @@ export async function loadTest({
     );
     const direct = await connect(process.execPath, [FAKE_GMAIL], baseEnv);
     clients.push(direct);
-    const guarded = await connect(
-      process.execPath,
-      [GATEWAY_MAIN, "--config", config],
-      baseEnv,
-    );
+    const guarded = await connect(...gateway(config), baseEnv);
     clients.push(guarded);
 
     /** Undefined if the answer has these words, or else the answer. */

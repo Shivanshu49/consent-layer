@@ -1,0 +1,6 @@
+# Made by Expo.
+.expo/
+expo-env.d.ts
+android/
+ios/
+dist/

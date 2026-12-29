@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { approverPublicKey, readKeyFile } from "@consent-layer/core";
+import {
+  approverPublicKey,
+  readKeyFile,
+  requestBinding,
+  signServiceToken,
+} from "@consent-layer/core";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
@@ -18,6 +23,12 @@ const REPO = here("../../../");
 export const FAKE_GMAIL = here("../dist/fake-gmail.js");
 export const API_MAIN = join(REPO, "apps/api/dist/main.js");
 export const GATEWAY_MAIN = join(REPO, "packages/gateway/dist/main.js");
+/** The gateway: ours, or the Rust daemon that DAEMON_BIN names (docs/daemon.md). */
+export const gateway = (config: string): [string, string[]] => {
+  const daemon = process.env.DAEMON_BIN;
+  const args = ["--config", config];
+  return daemon ? [daemon, args] : [process.execPath, [GATEWAY_MAIN, ...args]];
+};
 export const MANIFESTS = here("../manifests");
 
 function freePort(): Promise<number> {
@@ -161,4 +172,29 @@ export async function startStack(
     await stop();
     throw err;
   }
+}
+
+/** What you do in the terminal, with the approver's key. */
+export async function asApprover(
+  { keys, apiUrl }: Stack,
+  method: "GET" | "POST",
+  path: string,
+  body?: object,
+) {
+  const token = signServiceToken(
+    readKeyFile("approver", join(keys, "approver.key")),
+    "approver",
+    Date.now(),
+    requestBinding(method, path, body),
+  );
+  const reply = await fetch(apiUrl + path, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!reply.ok) throw new Error(`${path}: ${await reply.text()}`);
+  return (await reply.json()) as Record<string, unknown>;
 }

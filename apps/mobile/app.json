@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Consent Layer",
+    "slug": "consent-layer",
+    "version": "0.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "../web/public/icon-512.png",
+    "platforms": ["android", "ios"],
+    "android": {
+      "package": "dev.consentlayer.app",
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "foregroundImage": "../web/public/icon-512.png",
+        "backgroundColor": "#2744c2"
+      },
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "dev.consentlayer.app",
+      "supportsTablet": true
+    },
+    "plugins": [
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Consent Layer asks for your face before it approves an action."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Consent Layer reads the QR code in your terminal, to pair this phone.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      "expo-notifications"
+    ]
+  }
+}

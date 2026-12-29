@@ -2,14 +2,9 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  heldParamsHash,
-  readKeyFile,
-  requestBinding,
-  signServiceToken,
-} from "@consent-layer/core";
+import { heldParamsHash } from "@consent-layer/core";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { GATEWAY_MAIN, type Stack, startStack } from "./stack.js";
+import { GATEWAY_MAIN, type Stack, asApprover, startStack } from "./stack.js";
 
 // Both SDKs' own examples, with the real command, API and database.
 const PYTHON = fileURLToPath(
@@ -39,24 +34,8 @@ beforeAll(async () => {
 });
 afterAll(() => stack?.stop());
 
-async function user(method: "GET" | "POST", path: string, body?: object) {
-  const token = signServiceToken(
-    readKeyFile("approver", join(stack.keys, "approver.key")),
-    "approver",
-    Date.now(),
-    requestBinding(method, path, body),
-  );
-  const reply = await fetch(stack.apiUrl + path, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  if (!reply.ok) throw new Error(`${path}: ${await reply.text()}`);
-  return (await reply.json()) as Record<string, unknown>;
-}
+const user = (method: "GET" | "POST", path: string, body?: object) =>
+  asApprover(stack, method, path, body);
 
 const waiting = async () =>
   (await user("GET", "/actions?status=pending_approval")) as unknown as {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ulid } from "ulid";
 import {
@@ -27,6 +28,9 @@ import {
   ApiUnreachableError,
   type ConsentApi,
 } from "../src/api-client.js";
+
+/** The key that a test's gateway shares with its API. The daemon refuses one of equal bytes. */
+export const SECRET = createHash("sha256").update("a test").digest();
 
 const STATUS = {
   ALLOW: "executing",
