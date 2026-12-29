@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect } from "@playwright/test";
 import {
   approver,
@@ -104,9 +106,39 @@ async function addFinger() {
   shell("input keyevent 3");
 }
 
+/**
+ * Between the phone and the web app. Android keeps a `Secure` cookie only from an https address,
+ * which the one of a real phone always is, and this test has no certificate. So on the way to the
+ * phone the cookies get other names, and on the way back their own ones.
+ */
+const withoutHttps = (port: string) =>
+  createServer((req, res) => {
+    const headers = { ...req.headers };
+    if (headers.cookie)
+      headers.cookie = headers.cookie.replaceAll("plain-", "__Secure-");
+    const { url: path, method } = req;
+    const to = request(
+      { host: "127.0.0.1", port, path, method, headers },
+      (from) => {
+        const back = { ...from.headers };
+        if (back["set-cookie"])
+          back["set-cookie"] = back["set-cookie"].map((it) =>
+            it.replace("__Secure-", "plain-").replace(/; *secure/i, ""),
+          );
+        res.writeHead(from.statusCode!, back);
+        from.pipe(res);
+      },
+    );
+    to.on("error", () => res.destroy());
+    req.pipe(to);
+  });
+
 test("on a phone, nothing is approved without the finger", async () => {
   const port = process.env.E2E_WEB_PORT!;
-  adb("reverse", `tcp:${port}`, `tcp:${port}`);
+  const server = withoutHttps(port).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const { port: here } = server.address() as AddressInfo;
+  adb("reverse", `tcp:${port}`, `tcp:${here}`);
   await clearHeld();
   await confirmDelayPolicy();
 

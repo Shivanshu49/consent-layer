@@ -6,6 +6,7 @@ import {
   ScrollView,
   StatusBar,
   View,
+  useColorScheme,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { SessionSchema, api, reasonOf } from "@consent-layer/web/lib/api";
@@ -34,7 +35,11 @@ export function App() {
   const colors = useColors();
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="default" />
+      <StatusBar
+        barStyle={
+          useColorScheme() === "dark" ? "light-content" : "dark-content"
+        }
+      />
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
         <Shell />
       </SafeAreaView>
