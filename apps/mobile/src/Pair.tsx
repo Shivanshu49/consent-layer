@@ -5,7 +5,7 @@ import { command } from "@consent-layer/web/lib/command";
 import { ApiError } from "@consent-layer/web/lib/api";
 import { pairWith, readLink } from "@consent-layer/web/lib/mobile/pairing";
 import { spelled } from "@consent-layer/web/lib/pairing";
-import { errorDetail, passkeyError } from "@consent-layer/web/lib/passkey";
+import { errorDetail } from "@consent-layer/web/lib/passkey";
 import {
   TEST_BUILD,
   authenticator,
@@ -15,11 +15,14 @@ import {
   openOrigin,
   store,
 } from "./phone";
-import { Alert, Button, Text, useColors } from "./ui";
+import { reasonFor } from "./SignIn";
+import { Alert, Button, MONO, Text, useColors } from "./ui";
 
+const INSTALLED = "~/.config/consent-layer/bin/consent-layer enroll --phone";
 const NOT_A_LINK =
   "This is not a pairing link. Scan the QR code in your terminal again.";
-const USED = `This link was used or has expired. Do not type a code in your terminal. Press Ctrl-C there, then run ${command("enroll --phone")} again.`;
+const USED =
+  "This link was used or has expired. Do not type a code in your terminal. Press Ctrl-C there, then run the command again.";
 
 /** Pairs this phone: the QR code of the terminal, a fingerprint, the code to type back. */
 export function Pair({ onPaired }: { onPaired: () => void }) {
@@ -61,11 +64,12 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
         err.status === 401 &&
         err.code !== "FORWARDER_MISMATCH";
       if (used) {
-        await forget();
+        // Nothing of this link counts any more, also if the storage does not open now.
+        await forget().catch(() => undefined);
         setHost("");
         setTyped("");
       }
-      setError(used ? USED : passkeyError(err));
+      setError(used ? USED : reasonFor(err));
       setDetail(used ? "" : errorDetail(err));
     } finally {
       setPending(false);
@@ -148,10 +152,9 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
       <Text size="title">Pair this phone</Text>
       <Text>
         On your computer, run{" "}
-        <Text style={{ fontFamily: "monospace" }}>
-          {command("enroll --phone")}
-        </Text>
-        . Then scan the QR code that it shows.
+        <Text style={{ fontFamily: MONO }}>{INSTALLED}</Text> (in a checkout:{" "}
+        <Text style={{ fontFamily: MONO }}>{command("enroll --phone")}</Text>).
+        Then scan the QR code that it shows.
       </Text>
       {failed}
       {scanning && permission?.granted ? (

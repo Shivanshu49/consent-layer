@@ -55,8 +55,6 @@ if (typeof globalThis.crypto.getRandomValues !== "function")
     value: getRandomValues,
   });
 installBrowser({ origin: () => origin, authenticator });
-// The texts name the installed command: ~/.config/consent-layer/bin/consent-layer.
-process.env.CONSENT_CONTAINER = "1";
 
 /** `auditHeadKept` keeps what it saw last here. */
 export const kept = {

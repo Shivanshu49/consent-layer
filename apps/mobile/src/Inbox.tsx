@@ -5,12 +5,11 @@ import {
   type Action,
   ActionListSchema,
   CAP,
-  countdown,
   plain,
 } from "@consent-layer/web/lib/actions";
 import { api, reasonOf } from "@consent-layer/web/lib/api";
 import { signedOut } from "./KillSwitch";
-import { Alert, Text, useColors, useEvery, useNow } from "./ui";
+import { Alert, Text, timeLeft, useColors, useEvery, useNow } from "./ui";
 
 const LIMIT = 200;
 
@@ -86,7 +85,7 @@ export function Inbox({
             )}
             {action.expires_at && (
               <Text size="small" tone="muted">
-                Expires in {countdown(Date.parse(action.expires_at) - now)}
+                Expires in {timeLeft(Date.parse(action.expires_at) - now)}
               </Text>
             )}
           </Pressable>

@@ -3,6 +3,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   AppState,
+  Platform,
   Pressable,
   Text as NativeText,
   type TextProps,
@@ -10,6 +11,7 @@ import {
   type ViewStyle,
   useColorScheme,
 } from "react-native";
+import { countdown } from "@consent-layer/web/lib/actions";
 
 /** The colours of the web app (apps/web/app/tokens.css): AA contrast in both themes. */
 const LIGHT = {
@@ -35,6 +37,12 @@ const DARK: typeof LIGHT = {
   dangerBg: "#2a1715",
 };
 export const useColors = () => (useColorScheme() === "dark" ? DARK : LIGHT);
+
+/** Each character has the same width. An iPhone has no font with the name `monospace`. */
+export const MONO = Platform.select({
+  ios: "ui-monospace",
+  default: "monospace",
+});
 
 const SIZES = {
   title: { fontSize: 28, lineHeight: 34, fontWeight: "700" },
@@ -176,6 +184,17 @@ export function useEvery(ms: number, work: () => Promise<void>): void {
     };
   }, [ms]);
 }
+
+/**
+ * Whole hours or minutes, then seconds in the last minute. A text that changes each second costs
+ * battery, and a screen reader never comes to rest.
+ */
+export const timeLeft = (ms: number) =>
+  ms >= 7_200_000
+    ? `${Math.floor(ms / 3_600_000)} h`
+    : ms >= 60_000
+      ? `${Math.floor(ms / 60_000)} min`
+      : countdown(ms);
 
 /** The time now, once a second, for a countdown. */
 export function useNow(): number {

@@ -4,7 +4,8 @@
 # then make an "update" that reads what this app keeps.
 set -eu
 cd "$(dirname "$0")"
-keys="${XDG_CONFIG_HOME:-$HOME/.config}/consent-layer-app"
+# In the key directory: Consent Layer denies each tool call that names a file there.
+keys="${XDG_CONFIG_HOME:-$HOME/.config}/consent-layer/app"
 apk=android/app/build/outputs/apk/release/app-release.apk
 export EXPO_NO_TELEMETRY=1 DO_NOT_TRACK=1
 
@@ -29,11 +30,12 @@ fi
 password="$(cat "$keys/signing.password")"
 (
   cd android
+  # bash: on Debian and Ubuntu, sh drops each variable with a dot in its name.
   env "ORG_GRADLE_PROJECT_android.injected.signing.store.file=$keys/signing.p12" \
     "ORG_GRADLE_PROJECT_android.injected.signing.store.password=$password" \
     "ORG_GRADLE_PROJECT_android.injected.signing.key.alias=app" \
     "ORG_GRADLE_PROJECT_android.injected.signing.key.password=$password" \
-    ./gradlew --no-daemon :app:assembleRelease "$@"
+    bash ./gradlew --no-daemon :app:assembleRelease "$@"
 )
 
 digest() { tr -d ': ' | tr 'A-F' 'a-f'; }
@@ -46,3 +48,6 @@ tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
   exit 1
 }
 echo "Built and signed with your key: apps/mobile/$apk"
+if [ "${EXPO_PUBLIC_TEST_BUILD:-}" = 1 ]; then
+  echo "This is a test build, for an emulator only: it also takes an address without https."
+fi

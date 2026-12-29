@@ -7,7 +7,6 @@ import {
 } from "@consent-layer/web/lib/passkey";
 import { confirmPendingKey } from "@consent-layer/web/lib/phone-actions";
 import { ApiError } from "@consent-layer/web/lib/api";
-import { command } from "@consent-layer/web/lib/command";
 import { authenticator, store } from "./phone";
 import { Alert, Button, Text } from "./ui";
 
@@ -15,8 +14,13 @@ import { Alert, Button, Text } from "./ui";
 export function reasonFor(err: unknown): string {
   if (err instanceof PasskeyGone) return err.message;
   if (err instanceof ApiError && err.code === "PASSKEY_NOT_FOUND")
-    return `Your computer does not know this phone. If you just paired it, type the code in your terminal first. If not, unpair this phone, then run ${command("enroll --phone")}.`;
-  return passkeyError(err);
+    return `Your computer does not know this phone. If you just paired it, type the code in your terminal first. If not, unpair this phone, then pair it again.`;
+  // The other texts of the web app talk about the browser.
+  if (err instanceof DOMException && err.name === "SecurityError")
+    return "The passkey of this phone is for another address. Unpair this phone, then pair it again.";
+  if (err instanceof ApiError || err instanceof DOMException)
+    return passkeyError(err);
+  return "The passkey did not work. Try again. If it fails again, pair this phone again.";
 }
 
 export function SignIn({

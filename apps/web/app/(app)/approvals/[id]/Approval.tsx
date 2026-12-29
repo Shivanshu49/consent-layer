@@ -39,6 +39,7 @@ import {
   prepareApproval,
   readParams,
 } from "../../../../lib/phone-actions";
+import { useWhileShown } from "../../../../lib/while-shown";
 import styles from "./Approval.module.css";
 
 /** After approving: read the action every 2 s until the gateway reports, at most 10 minutes. */
@@ -97,6 +98,7 @@ function Review({ id }: { id: string }) {
   const focusStatus = useRef(false);
   const prepared = useRef<Prepared | null>(null);
   const busy = useRef(false);
+  const whileShown = useWhileShown();
   // Off once the API refused this browser's key: a deny then goes without a proof.
   const proof = useRef(true);
 
@@ -216,7 +218,7 @@ function Review({ id }: { id: string }) {
     setDetail("");
     try {
       await runPrepared(prepared, () =>
-        prepareApproval(id, shown, undefined, setOffer),
+        whileShown(prepareApproval(id, shown, undefined, setOffer)),
       );
       // The decision succeeded even if the next status poll cannot reach the API.
       if (action) setAction({ ...action, status: "executing" });

@@ -12,8 +12,8 @@ import { Alert, Text, useColors, useEvery } from "./ui";
 const times = (n: number) => (n === 1 ? "1 action" : `${n} actions`);
 
 /** The day in sentences, the ones that need you first. Those with nothing to say are left out. */
-export const sentences = (d: Digest): string[] =>
-  [
+export function sentences(d: Digest): string[] {
+  const all = [
     d.waiting &&
       `${times(d.waiting)} ${d.waiting === 1 ? "waits" : "wait"} for you now.`,
     d.untrusted &&
@@ -23,6 +23,9 @@ export const sentences = (d: Digest): string[] =>
     d.denied && `You denied ${times(d.denied)}.`,
     d.ran && `${times(d.ran)} ran.`,
   ].filter((s): s is string => Boolean(s));
+  // They expired, or you cancelled them.
+  return all.length || !d.total ? all : [`${times(d.total)}, and none ran.`];
+}
 
 export function Today({ onSignedOut }: { onSignedOut: () => void }) {
   const colors = useColors();

@@ -9,6 +9,7 @@ on:
       - "apps/web/e2e/android.spec.ts"
       - "packages/core/src/**"
       - "infra/test-mobile.sh"
+      - "pnpm-lock.yaml"
       - ".github/workflows/mobile.yml"
 
 permissions:
@@ -31,6 +32,8 @@ jobs:
     env:
       # The runner has the SDK, and GitHub accepted its licences.
       IMAGE: system-images;android-34;google_apis;x86_64
+      # avdmanager follows XDG_CONFIG_HOME, which the runner sets. The emulator does not.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -60,6 +63,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           bin="$ANDROID_HOME/cmdline-tools/latest/bin"
           "$bin/sdkmanager" --install emulator platform-tools "$IMAGE" < /dev/null > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$bin/avdmanager" create avd --name test --package "$IMAGE" --device pixel_6
           "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
@@ -76,6 +80,7 @@ jobs:
       - name: What the phone showed last
         if: failure()
         run: |
+          tail -40 emulator.log
           mkdir -p apps/web/test-results/android
           adb exec-out screencap -p > apps/web/test-results/android/last.png
           adb logcat -d -t 400 ReactNativeJS:V AndroidRuntime:E '*:S'
@@ -109,17 +114,31 @@ jobs:
           pod install
           xcodebuild -workspace ConsentLayer.xcworkspace -scheme ConsentLayer -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ONLY_ACTIVE_ARCH=YES ARCHS=arm64 \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+            -derivedDataPath build -quiet
       - name: Start it
         run: |
           device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
+          # With a face, as on your phone.
+          xcrun simctl spawn "$device" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+          xcrun simctl spawn "$device" notifyutil -p com.apple.BiometricKit.enrollmentChanged
           xcrun simctl install "$device" apps/mobile/ios/build/Build/Products/Release-iphonesimulator/ConsentLayer.app
           xcrun simctl launch "$device" dev.consentlayer.app | tee launched.txt
           sleep 20
           xcrun simctl io "$device" screenshot screen.png
           # Still the same process: it did not crash.
           kill -0 "$(sed 's/.*: //' launched.txt)"
+      - name: Read what it shows
+        run: |
+          cat > read.swift <<'EOF'
+          import Foundation
+          import Vision
+          let request = VNRecognizeTextRequest()
+          try VNImageRequestHandler(url: URL(fileURLWithPath: "screen.png")).perform([request])
+          for line in request.results ?? [] { print(line.topCandidates(1)[0].string) }
+          EOF
+          swift read.swift | tee screen.txt
+          grep -qx 'Scan the QR code' screen.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

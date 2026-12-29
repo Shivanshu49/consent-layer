@@ -119,6 +119,9 @@ export type PhoneChange =
       content_hash: string;
     };
 
+/** The newest tap that asks for the passkey, on any part of the page. */
+let newest = 0;
+
 /** One operation and target for the request proof, device signature and final POST. */
 export async function prepareChange(
   body: PhoneChange,
@@ -126,6 +129,7 @@ export async function prepareChange(
   /** Called with the id of a kind of call that you always approve, if there is one to offer. */
   offer?: (id: string) => void,
 ): Promise<Prepared> {
+  let mine = (newest += 1);
   if (!(await deviceKey(store))) throw noKey();
   requireSupport();
   const { op, target } = body;
@@ -136,6 +140,12 @@ export async function prepareChange(
   return {
     madeAt: Date.now(),
     run: async () => {
+      // The prompt does not say what it is for, so one finger must answer the last tap only.
+      if (mine && mine !== newest)
+        throw new DOMException("You pressed another button.", "AbortError");
+      // Once it asked, running it again is a new tap.
+      mine = 0;
+      newest += 1;
       const credential = asPasskey(
         await navigator.credentials.get({
           publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(

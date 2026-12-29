@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, hexToBytes } from "@noble/hashes/utils.js";
 import * as z from "zod/mini";
 import { server } from "../api";
+import { page } from "../command";
 import { type KeyStore, type StoredKey, nextDeviceAt } from "../device";
 import type { Authenticator } from "./authenticator";
 
@@ -195,5 +196,7 @@ export function installBrowser({
       new Credential(await authenticator.get(publicKey)),
   });
   put(server, "origin", origin);
+  // You build this app in a checkout, so that is where you have the commands.
+  put(page, "prefix", () => "pnpm consent:");
   return () => undo.forEach((step) => step());
 }

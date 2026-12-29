@@ -52,8 +52,8 @@ export const FORWARDER_MISMATCH =
   "The app and the API have different versions, or different forwarder keys. Update both, and restart them.";
 const UNREACHABLE =
   "Couldn't reach Consent Layer. Check that the API is running, then try again.";
-const UNREADABLE =
-  "Consent Layer sent a reply this page can't read. Reload the page and try again.";
+const unreadable = () =>
+  `Consent Layer sent a reply this page can't read. ${reload()} and try again.`;
 const TIMEOUT_MS = 10_000;
 const MAX_REASON = 300;
 
@@ -66,7 +66,7 @@ function generic(status: number): string {
     return "Too many attempts. Wait a minute, then try again.";
   if (status >= 500)
     return "Consent Layer couldn't finish this. Try again; if it keeps happening, check the API's log.";
-  return `Consent Layer refused this request (HTTP ${status}). Reload the page and try again.`;
+  return `Consent Layer refused this request (HTTP ${status}). ${reload()} and try again.`;
 }
 
 /**
@@ -74,6 +74,8 @@ function generic(status: number): string {
  * address that it is paired with, and sends that as the `Origin`, as a browser does by itself.
  */
 export const server: { origin: () => string } = { origin: () => "" };
+const reload = () =>
+  server.origin() ? "Close the app, open it again," : "Reload the page";
 
 const lost = (err: unknown, timeoutMs: number) =>
   new ApiError(
@@ -145,10 +147,10 @@ export async function api<T>(
     );
   }
   const parsed = schema.safeParse(data);
-  if (!parsed.success) throw new ApiError(res.status, UNREADABLE);
+  if (!parsed.success) throw new ApiError(res.status, unreadable());
   return parsed.data;
 }
 
 /** What went wrong, for a page's alert: the API's reason, or what to do when there is none. */
 export const reasonOf = (err: unknown) =>
-  err instanceof ApiError ? err.reason : "Reload the page to try again.";
+  err instanceof ApiError ? err.reason : `${reload()} and try again.`;
