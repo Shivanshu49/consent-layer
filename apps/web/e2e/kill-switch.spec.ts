@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import {
   approver,
+  clearHeld,
   cspViolations,
   enrolAndActivate,
   expectAccessible,
@@ -52,6 +53,8 @@ test.describe("signed in", () => {
     page,
     context,
   }) => {
+    // Another file can leave an action: the bar counts them all.
+    await clearHeld();
     await proposeHeld();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();

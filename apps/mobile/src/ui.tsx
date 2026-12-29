@@ -3,6 +3,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   AppState,
+  Platform,
   Pressable,
   Text as NativeText,
   type TextProps,
@@ -35,6 +36,12 @@ const DARK: typeof LIGHT = {
   dangerBg: "#2a1715",
 };
 export const useColors = () => (useColorScheme() === "dark" ? DARK : LIGHT);
+
+/** Each character has the same width. An iPhone has no font with the name `monospace`. */
+export const MONO = Platform.select({
+  ios: "ui-monospace",
+  default: "monospace",
+});
 
 const SIZES = {
   title: { fontSize: 28, lineHeight: 34, fontWeight: "700" },

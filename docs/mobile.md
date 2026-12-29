@@ -35,7 +35,7 @@ You need the Android SDK (`ANDROID_HOME`), Java 17, and a checkout of this repos
    pnpm build:android
    ```
 
-   The first time, this makes a signing key in `~/.config/consent-layer-app`. Keep it: a phone takes an update only from the same key. Do not give it to anybody.
+   The first time, this makes a signing key in `~/.config/consent-layer/app`. Keep it: a phone takes an update only from the same key. Do not give it to anybody.
 
 3. Connect the phone with USB debugging on, and install the app:
 
@@ -63,7 +63,8 @@ Then sign in with your finger. A session lasts seven days.
 
 - **The app has a passkey of its own,** not one from Google or Apple. A native app can use theirs only for a public domain. The terminal calls it "Consent Layer app".
 - **If somebody adds a fingerprint or a face to the phone, the phone deletes the passkey.** Then pair the app again. So a person who knows your PIN cannot add a finger and approve.
+- **If you go back before the phone asks for your finger, it does not ask.** So a finger never approves an action that you left.
 - **Deny and "Stop everything" take no fingerprint.** To turn the kill switch off, you need one.
 - **The reminder** comes from the phone itself. It has no name, no number and no button. A tap opens the digest.
-- **Unpair this phone** deletes the keys on the phone. Remove the phone on the computer too: `~/.config/consent-layer/bin/consent-layer passkeys remove <id>`.
+- **Unpair this phone** deletes the keys on the phone. Do it before you delete the app, because an iPhone keeps them. Without a network, the session on the computer lasts up to seven days more. Remove the phone on the computer too: `~/.config/consent-layer/bin/consent-layer passkeys remove <id>`. This ends the session.
 - **A lost phone:** remove it on the computer, as above. This also ends its session.

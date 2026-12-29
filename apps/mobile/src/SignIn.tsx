@@ -16,7 +16,12 @@ export function reasonFor(err: unknown): string {
   if (err instanceof PasskeyGone) return err.message;
   if (err instanceof ApiError && err.code === "PASSKEY_NOT_FOUND")
     return `Your computer does not know this phone. If you just paired it, type the code in your terminal first. If not, unpair this phone, then run ${command("enroll --phone")}.`;
-  return passkeyError(err);
+  // The other texts of the web app talk about the browser.
+  if (err instanceof DOMException && err.name === "SecurityError")
+    return "The passkey of this phone is for another address. Unpair this phone, then pair it again.";
+  if (err instanceof ApiError || err instanceof DOMException)
+    return passkeyError(err);
+  return "The passkey did not work. Try again. If it fails again, unpair this phone, then pair it again.";
 }
 
 export function SignIn({

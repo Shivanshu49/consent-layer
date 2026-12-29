@@ -71,11 +71,12 @@ export function KillSwitch({
           `The kill switch is on. ${stopped} ${stopped === 1 ? "action" : "actions"} stopped.`,
         );
       } else {
-        authenticator.prompt = "Turn the kill switch off";
         const change = await prepareChange(
           { op: "kill_switch_off", target: "kill-switch" },
           store,
         );
+        // Just before the question: an approval asks with the same authenticator.
+        authenticator.prompt = "Turn the kill switch off";
         await change.run();
         setOn(false);
         announce("The kill switch is off.");

@@ -14,11 +14,12 @@ import {
   auditHeadKept,
 } from "@consent-layer/web/lib/audit-head";
 import { signOut } from "@consent-layer/web/lib/passkey";
+import { confirmPendingKey } from "@consent-layer/web/lib/phone-actions";
 import { Approval } from "./Approval";
 import { Inbox } from "./Inbox";
 import { KillSwitch } from "./KillSwitch";
 import { Pair } from "./Pair";
-import { forget, kept, pairedWith } from "./phone";
+import { forget, kept, pairedWith, store } from "./phone";
 import { onReminder, setReminder } from "./reminder";
 import { Settings, askToUnpair } from "./Settings";
 import { SignIn } from "./SignIn";
@@ -74,6 +75,8 @@ function Shell() {
     const session = await api("GET", "/auth/get-session", SessionSchema).catch(
       () => undefined,
     );
+    // The key of a new pairing, if the API did not answer about it at the sign-in.
+    if (session) await confirmPendingKey(store).catch(() => false);
     setState(session === null ? "signed-out" : "signed-in");
   }, []);
   useEffect(() => void start(), [start]);

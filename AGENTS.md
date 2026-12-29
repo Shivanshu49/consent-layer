@@ -642,9 +642,11 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - The passkey opens only with `requireAuthentication`. Never add a way with the PIN, and never keep the passkey in memory between two uses.
 - Pass `store` to each function of `phone-actions.ts`. Without it, they use the browser's store.
 - Approve exists only while the full parameters are on the screen, for the hash of exactly those, as in the web app.
+- Set `authenticator.prompt` in the same step as `run()`, and only if the screen is still there. The review found that a finger given for action B approved action A, because the answer for A came late. In the web app, `useWhileShown()` does the same for the passkey.
 - A notification has no name, no number and no button. The app loads no code from a server: never add `expo-updates`.
 - `build-android.sh` signs with the user's own key and checks that. Expo's template signs with a public one. `EXPO_PUBLIC_TEST_BUILD` is only for the emulator.
-- `.github/workflows/mobile.yml` runs only if files change that the app uses. If an import leaves these folders, add the folder there.
+- `.github/workflows/mobile.yml` runs only if files change that the app uses. If an import leaves these folders, add the folder there. A green iOS job once showed only an error on the screen, so the job reads the screen. Look at its picture after a change.
+- Better Auth has only the real clock. Compare what it stores with `new Date()`, never with the API's `now()`.
 
 | Package                                                                                      | Pinned                                   | Licence | Maintenance (checked 2026-12-29)                                                                                           |
 | -------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |

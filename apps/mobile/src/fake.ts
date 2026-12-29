@@ -6,10 +6,15 @@ export const phone = {
   finger: true,
   hasBiometrics: true,
   asked: [] as string[],
+  /** The storage refuses to keep this item. */
+  full: "",
   items: new Map<string, { value: string; locked: boolean }>(),
+  /** When the phone opens an item: `keychainAccessible` of the last write. */
+  opens: new Map<string, number | undefined>(),
 };
 interface Options {
   requireAuthentication?: boolean;
+  keychainAccessible?: number;
   authenticationPrompt?: string;
 }
 const ask = ({ requireAuthentication, authenticationPrompt }: Options) => {
@@ -27,6 +32,8 @@ const read = (key: string, options: Options) => {
 const write = (key: string, value: string, options: Options) => {
   // An iPhone asks only before it changes something that is there.
   if (Platform.OS !== "ios" || phone.items.has(key)) ask(options);
+  if (key === phone.full) throw new Error("The storage is full");
+  phone.opens.set(key, options.keychainAccessible);
   phone.items.set(key, {
     value,
     locked: options.requireAuthentication === true,
@@ -75,9 +82,16 @@ export const action = (over: Partial<Action> = {}): Action => ({
 export const computer = {
   answers: new Map<string, unknown>(),
   /** Every request that changes something. */
-  posts: [] as { path: string; body: Record<string, unknown> }[],
+  posts: [] as {
+    path: string;
+    body: Record<string, unknown>;
+    /** Signed with the device key. */
+    proof: boolean;
+  }[],
   asked: [] as string[],
 };
+/** The answer of a computer whose answer gets lost. */
+export const LOST = Symbol("lost");
 export const fakeFetch = (url: string, init: RequestInit = {}) => {
   const path = url.replace(`${ORIGIN}/api`, "");
   const method = init.method ?? "GET";
@@ -86,9 +100,13 @@ export const fakeFetch = (url: string, init: RequestInit = {}) => {
     typeof init.body === "string"
       ? (JSON.parse(init.body) as Record<string, unknown>)
       : {};
-  if (method === "POST") computer.posts.push({ path, body });
+  const proof = "x-consent-device" in (init.headers ?? {});
+  if (method === "POST") computer.posts.push({ path, body, proof });
   const key = `${method} ${path.replace(/\?.*/, "")}`;
-  const answer = computer.answers.get(key);
+  let answer = computer.answers.get(key);
+  if (typeof answer === "function") answer = (answer as () => unknown)();
+  // As a phone without a network: the request can have arrived.
+  if (answer === LOST) return Promise.reject(new TypeError("Network failed"));
   const [status, reply] = (
     Array.isArray(answer) && typeof answer[0] === "number"
       ? answer
@@ -107,7 +125,9 @@ export const fakeFetch = (url: string, init: RequestInit = {}) => {
 export function reset(waiting: Action[] = [action()]): void {
   phone.finger = phone.hasBiometrics = true;
   phone.asked = [];
+  phone.full = "";
   phone.items.clear();
+  phone.opens.clear();
   computer.posts = [];
   computer.asked = [];
   const challenge = {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import {
   HOOK_APPROVED,
@@ -33,6 +33,7 @@ import { reasonFor } from "./SignIn";
 import {
   Alert,
   Button,
+  MONO,
   Text,
   announce,
   useColors,
@@ -75,6 +76,12 @@ export function Approval({
     "loading",
   );
   const busy = useRef(false);
+  // A finger that you give after you left this action must not approve it.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => void (gone.current = true);
+  }, []);
   const settle = (text: string) => {
     setResult(text);
     announce(text);
@@ -135,6 +142,8 @@ export function Approval({
     )
       return;
     setRead((r) => r && { ...r, action: next });
+    setError("");
+    setDetail("");
     if (running && next.status === "done") settle("Done.");
     else if (next.status !== "executing" || !running) settle(outcome(next));
   });
@@ -146,6 +155,7 @@ export function Approval({
     setError("");
     setDetail("");
     const name = plain(read.action.action, CAP.name);
+    let sent = false;
     try {
       if (what === "deny") {
         await denyWithPhone(id, { store }).catch((err: unknown) => {
@@ -157,17 +167,25 @@ export function Approval({
         settle(`${name} denied. Nothing was sent.`);
       } else {
         if (!read.shown) return;
+        const change = await prepareApproval(id, read.shown, store);
+        if (gone.current) return;
+        // Just before the question: the kill switch asks with the same authenticator.
         authenticator.prompt = `Approve ${plain(read.action.action, 60)}`;
-        await (await prepareApproval(id, read.shown, store)).run();
+        sent = true;
+        await change.run();
         setRead({ ...read, action: { ...read.action, status: "executing" } });
         settle(read.action.hook ? HOOK_APPROVED : "Approved. It runs now.");
       }
     } catch (err) {
       if (signedOut(err)) return onSignedOut();
+      // The request can have arrived, although its answer did not.
+      const lost = err instanceof ApiError && err.status === 0;
       setError(
         what === "deny"
-          ? `${name} is not denied. ${reasonOf(err)}`
-          : `Not approved. ${refused(err) ? NOT_PAIRED : reasonFor(err)}`,
+          ? `${lost ? `${name} may not be denied.` : `${name} is not denied.`} ${reasonOf(err)}`
+          : sent && lost
+            ? "No answer came, so it may be approved. This screen looks again every few seconds."
+            : `Not approved. ${refused(err) ? NOT_PAIRED : reasonFor(err)}`,
       );
       if (what === "approve") setDetail(errorDetail(err));
     } finally {
@@ -175,6 +193,29 @@ export function Approval({
       setDoing("");
     }
   }
+
+  const { action, params } = read ?? {};
+  // The countdown draws this screen again each second: an action can have thousands of lines.
+  const lines = useMemo(() => {
+    if (!action) return null;
+    const texts = params?.held
+      ? [
+          ...describeHeader(action),
+          ...describeParams(
+            params.params,
+            params.secrets_files ?? [],
+            full,
+            PHONE_SHOW_ALL,
+            params.omitted,
+          ),
+        ]
+      : describeAction(action);
+    return texts.map((line, i) => (
+      <Text key={i} selectable size="small" style={{ fontFamily: MONO }}>
+        {line}
+      </Text>
+    ));
+  }, [action, params, full]);
 
   const back = (
     <Button kind="quiet" style={{ alignSelf: "flex-start" }} onPress={onBack}>
@@ -191,7 +232,7 @@ export function Approval({
       )}
     </>
   );
-  if (!read)
+  if (!read || !action)
     return (
       <>
         {back}
@@ -207,19 +248,7 @@ export function Approval({
       </>
     );
 
-  const { action, params, shown, tooLarge } = read;
-  const lines = params?.held
-    ? [
-        ...describeHeader(action),
-        ...describeParams(
-          params.params,
-          params.secrets_files ?? [],
-          full,
-          PHONE_SHOW_ALL,
-          params.omitted,
-        ),
-      ]
-    : describeAction(action);
+  const { shown, tooLarge } = read;
   const left = action.expires_at ? Date.parse(action.expires_at) - now : null;
   const first = denyFirst(action);
 
@@ -237,16 +266,7 @@ export function Approval({
           gap: 2,
         }}
       >
-        {lines.map((line, i) => (
-          <Text
-            key={i}
-            selectable
-            size="small"
-            style={{ fontFamily: "monospace" }}
-          >
-            {line}
-          </Text>
-        ))}
+        {lines}
       </View>
       {params?.held && !full && (
         <Button kind="quiet" onPress={() => setFull(true)}>
