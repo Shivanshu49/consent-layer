@@ -190,7 +190,7 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
         </Text>
         <TextInput
           accessibilityLabel="Pairing link"
-          value={typed}
+          // Not `value`: on a slow phone, React puts an older text back over fast typing.
           onChangeText={setTyped}
           onSubmitEditing={() => open(typed)}
           autoCapitalize="none"
