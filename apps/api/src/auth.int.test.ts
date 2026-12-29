@@ -834,6 +834,26 @@ describe("starting a sign-in (no session needed, so it is bounded)", () => {
     expect(await challenges()).toBe(2);
   });
 
+  it("the minute sweep leaves a sign-in alone that has just begun", async () => {
+    const { key } = await enrolled();
+    // The API's test clock is ahead, as after some tests. Better Auth has only the real one.
+    t.clock.advance(10 * 60_000);
+    const browser = new Browser(t.base);
+    const options = await browser.fetch("GET", OPTIONS);
+    await t.sweep();
+    const reply = await browser.fetch(
+      "POST",
+      "/auth/passkey/verify-authentication",
+      {
+        response: key.assert(
+          options.body as Parameters<SoftAuthenticator["assert"]>[0],
+          browser.origin,
+        ),
+      },
+    );
+    expect(reply.status).toBe(200);
+  });
+
   it(`keeps at most ${MAX_AUTH_CHALLENGES} challenges: a flood drops the oldest, and the user can still sign in`, async () => {
     const { key } = await enrolled();
     const early = new Browser(t.base);
