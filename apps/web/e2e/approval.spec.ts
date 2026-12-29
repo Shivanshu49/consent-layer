@@ -317,6 +317,39 @@ test.describe("on a paired phone", () => {
     await expect(page.locator("main").getByRole("button")).toHaveCount(0);
   });
 
+  test("a passkey given after you left the action approves nothing", async ({
+    page,
+  }) => {
+    await asPhone(page);
+    const { id } = await held();
+    const other = await held({ note: "harmless" });
+    await page.goto(`/approvals/${id}`);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answered = page.waitForResponse("**/api/step-up");
+    await page.route("**/api/step-up", async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const approvals = await count(page, `/actions/${id}/approve`);
+    await approve(page).click();
+    // Without a new page: a click in the app, as you do it.
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Inbox" })
+      .click();
+    await expect(page).toHaveURL(/:\d+\/$/);
+    release();
+    await answered;
+    // The virtual passkey answers at once, so a prompt would have approved it by now.
+    await page.goto(`/approvals/${other.id}`);
+    await expect(approve(page)).toBeVisible();
+    expect(approvals).toEqual([]);
+    expect(await statusOf(id)).toBe("pending_approval");
+    await approve(page).click();
+    await expect.poll(() => statusOf(other.id)).not.toBe("pending_approval");
+  });
+
   test("a cancelled passkey: trying again asks for no new challenge", async ({
     page,
   }) => {
