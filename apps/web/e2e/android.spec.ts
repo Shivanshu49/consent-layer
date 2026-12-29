@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect } from "@playwright/test";
 import {
   approver,
@@ -66,6 +67,14 @@ const tap = async (what: RegExp) => {
   const { x, y } = await see(what);
   shell(`input tap ${x} ${y}`);
 };
+/** For the eye: the workflow keeps these for three days. */
+function shot(name: string) {
+  mkdirSync("test-results/android", { recursive: true });
+  const png = execFileSync("adb", ["exec-out", "screencap", "-p"], {
+    maxBuffer: 20_000_000,
+  });
+  writeFileSync(`test-results/android/${name}.png`, png);
+}
 const open = () => shell(`am start -W -n ${APP}/.MainActivity`);
 const status = async (id: string) =>
   ((await approver("GET", `/actions/${id}`)).body as { status: string }).status;
@@ -104,6 +113,7 @@ test("on a phone, nothing is approved without the finger", async () => {
   // Without a fingerprint, the app does not even pair.
   open();
   await see(/^Add a fingerprint or a face first$/);
+  shot("1-no-finger");
   await addFinger();
   shell(`am force-stop ${APP}`);
   open();
@@ -117,6 +127,7 @@ test("on a phone, nothing is approved without the finger", async () => {
   await see(new RegExp(`^Pair with localhost:${port}$`));
   finger(1);
   const { text: code } = await see(/^[0-9A-Z]{4} [0-9A-Z]{4}$/);
+  shot("2-code");
   const activated = await approver("POST", `/enrollments/${enrolment}/activate`, { pairing_code: code }); // prettier-ignore
   expect(activated).toMatchObject({
     status: 200,
@@ -129,9 +140,14 @@ test("on a phone, nothing is approved without the finger", async () => {
   await see(/^Nothing waits for you/);
 
   const id = await proposeHeld({ agent: "android" });
+  await see(/^mail\.send$/);
+  shot("3-inbox");
   await tap(/^mail\.send$/);
+  await see(/^Approve$/);
+  shot("4-action");
   await tap(/^Approve$/);
   await see(/^Approve mail\.send$/);
+  shot("5-prompt");
   // Another person's finger.
   finger(2);
   await sleep(2000);
@@ -158,6 +174,7 @@ test("on a phone, nothing is approved without the finger", async () => {
 
   await tap(/^Stop everything$/);
   await see(/^Everything is stopped$/);
+  shot("6-stopped");
   await tap(/^Turn off$/);
   await see(/^Turn the kill switch off$/);
   const on = async () =>
@@ -167,4 +184,10 @@ test("on a phone, nothing is approved without the finger", async () => {
   finger(1);
   await see(/^Agents can ask$/);
   expect(await on()).toBe(false);
+  await tap(/^Today$/);
+  await see(/^The last 24 hours$/);
+  await sleep(1000);
+  shell("cmd uimode night yes");
+  await sleep(1000);
+  shot("7-today-dark");
 });

@@ -144,9 +144,9 @@ test("approves only with a finger, and only what it showed", async () => {
   await (await prepareApproval(id, shown, phone.store)).run();
   expect(phone.asked).toEqual(["Approve mail.send"]);
   expect(await status(id)).toBe("executing");
-  expect((await auditOf("mobile-approve")).map((e) => e.payload)).toContainEqual(
-    expect.objectContaining({ to: "approved", via: "passkey" }),
-  );
+  expect(
+    (await auditOf("mobile-approve")).map((e) => e.payload),
+  ).toContainEqual(expect.objectContaining({ to: "approved", via: "passkey" }));
 });
 
 test("a session without the passkey approves nothing", async () => {

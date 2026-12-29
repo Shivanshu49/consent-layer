@@ -57,8 +57,7 @@ export async function signInWithPasskey(): Promise<void> {
 }
 
 /** Ends the session. */
-export const signOut = () =>
-  api("POST", "/auth/sign-out", z.looseObject({}));
+export const signOut = () => api("POST", "/auth/sign-out", z.looseObject({}));
 
 /**
  * A passkey ceremony whose requests are done: `run()` asks for the passkey before its first

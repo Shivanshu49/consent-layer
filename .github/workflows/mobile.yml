@@ -76,13 +76,15 @@ jobs:
       - name: What the phone showed last
         if: failure()
         run: |
-          adb exec-out screencap -p > screen.png
+          mkdir -p apps/web/test-results/android
+          adb exec-out screencap -p > apps/web/test-results/android/last.png
           adb logcat -d -t 400 ReactNativeJS:V AndroidRuntime:E '*:S'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: ${{ !cancelled() }}
         with:
-          name: android-screen
-          path: screen.png
+          name: android-screens
+          path: apps/web/test-results/android
+          if-no-files-found: ignore
           retention-days: 3
 
   ios:
