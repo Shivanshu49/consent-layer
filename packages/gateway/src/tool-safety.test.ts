@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server, type Tool } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
 import { ApiUnreachableError } from "./api-client.js";
 import { type GatewayOptions, type LogEvent, startGateway } from "./gateway.js";
 import { openProposalStore } from "./proposal-store.js";
@@ -58,7 +58,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
-    secret: Buffer.alloc(32, 7),
+    secret: SECRET,
     upstreams: [upstream.upstream],
     api: fake.api,
     claimWaitMs: 50,

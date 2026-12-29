@@ -212,6 +212,8 @@ export const RESERVED_FILE_NAMES: readonly string[] = [
   "delete-data.json",
   // The tokens of your chat bots (docs/chat.md).
   "chat.json",
+  // The encrypted tokens of the Rust daemon (docs/daemon.md).
+  "vault.json",
   ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
 ];
 

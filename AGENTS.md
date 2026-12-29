@@ -654,3 +654,25 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 | `expo` with `expo-camera`, `expo-crypto`, `expo-notifications`, `expo-secure-store` (mobile) | 58.1.5; 58.0.15, 58.0.9, 58.1.12, 58.0.4 | MIT     | Active, one release of the SDK every few months (58.1.5 on 2026-12-22). Update all of them together, and the template too. |
 | `react-native`, `react-native-safe-area-context` (mobile)                                    | 0.88.2, 5.11.1                           | MIT     | Active (2026-12-07 and 2026-11-03). The versions that Expo 58 wants.                                                       |
 | `jest`, `jest-expo`, `@testing-library/react-native`, `test-renderer` (mobile, tests)        | 30.5.2, 58.0.18, 14.2.0, 1.3.4           | MIT     | Active (2026-09-18 to 2026-12-28). Vitest cannot run React Native's own files.                                             |
+
+**M12, the Rust daemon:** [plan](docs/design/plans/2026-12-29-m12-daemon.md), [docs](docs/daemon.md).
+
+- The TypeScript code is the model. If you change a rule in `packages/core` (or `provenance.ts`, `config.ts` or `gateway.ts` in `packages/gateway`), change it in `daemon/src` too. Each file there starts with the name of the file that it follows. `pnpm test:daemon` compares them, and `.github/workflows/daemon.yml` runs it.
+- Never make the daemon looser to fit a test. Where it does less, it must run less. Put each new difference into the table in `docs/daemon.md`, and the exact test name with a reason into `NOT_HERE` in `packages/gateway/test/daemon.gateway.ts`.
+- `packages/core/test/second-opinion.ts` asks the daemon each question that a test asks our own code. A new exported rule that the daemon has too needs a line in `second-opinion.core.ts` or `second-opinion.gateway.ts`, or nobody compares it.
+- After a change of a rule, run `pnpm --filter @consent-layer/core export:decisions`. It writes `daemon/tests/decisions.jsonl` again.
+- `js.rs` does what JavaScript does with texts, numbers and paths (UTF-16 lengths, `Number()`, `toLowerCase()`, `path.resolve()`). Never use Rust's own function for one of these in a rule.
+- Rules 1b and 1c have the same time limit as ours, by `tick()` in each loop. No time left means "not checked", never "found nothing".
+- No parameter goes into its log, and no token goes anywhere but to its tool server. No command shows a token of the vault. Without a keychain there is no vault: never write its key into a file.
+- `infra/test-vault.sh` uses a home and a keyring of its own. Never run the ignored test of `daemon/tests/vault.rs` with your own keychain.
+- `cargo audit` on 2026-12-29: no known vulnerability. It calls `zvariant`, `zvariant_derive` and `zbus_names` unmaintained, because zbus 6 contains them. `keyring` 4.2.0 still needs zbus 5.
+
+| Crate (`daemon`)                           | Pinned                           | Licence                                         | Maintenance (checked 2026-12-29)                                                             |
+| ------------------------------------------ | -------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `rmcp`                                     | 3.17.1                           | Apache-2.0                                      | The official Rust SDK of the Model Context Protocol, frequent releases (2026-12-28).         |
+| `tokio`, `nix`                             | 1.55.1, 0.32.0                   | MIT                                             | Active (2026-12-27 and 2026-11-14). `nix` reads owners and modes of files, and the terminal. |
+| `serde`, `serde_json`, `indexmap`, `regex` | 1.0.230, 1.0.157, 2.15.0, 1.13.2 | MIT or Apache-2.0                               | Active (2026-11-18 to 2026-12-12).                                                           |
+| `url`, `unicode-normalization`             | 2.5.9, 0.1.26                    | MIT or Apache-2.0 (the second also Unicode-3.0) | Active (2026-11-20 and 2026-10-16).                                                          |
+| `ryu-js`                                   | 1.0.4                            | Apache-2.0 or BSL-1.0                           | From the Boa project (2026-11-22). Writes a number as JavaScript does.                       |
+| `aes-gcm`, `hmac`, `sha2`                  | 0.11.1, 0.13.0, 0.11.3           | MIT or Apache-2.0                               | The RustCrypto project (2026-03-29 to 2026-11-30).                                           |
+| `keyring`                                  | 4.2.0                            | MIT or Apache-2.0                               | Open Source Cooperative, first published 2016 (2026-08-29). Only the vault uses it.          |

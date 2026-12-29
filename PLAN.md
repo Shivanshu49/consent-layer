@@ -78,10 +78,10 @@ The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/po
 | Trust ML | Python 3.12, FastAPI and NumPy (`apps/trust-ml`), optional | Built |
 | SDKs | TypeScript + Python (most agent developers use Python) | Built, not published |
 | Mobile app | React Native (Expo), in `apps/mobile` with a lockfile of its own | Phase 4 |
-| Local daemon | Rust: one small binary, low memory | Phase 5 |
+| Local daemon | Rust: the gateway as one small program (`daemon/`), optional | Built, not published |
 | Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv, Ruff, mypy, Pytest | Built |
 
-**Rust strategy:** ship v1 in TypeScript; port only the hot path (policy engine + gateway) to Rust once demand is proven.
+**Rust strategy:** v1 is in TypeScript. Only the policy engine and the gateway exist in Rust too, and tests compare the two. The TypeScript gateway stays the default.
 
 ---
 
@@ -102,7 +102,7 @@ consent-layer/
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
 │   ├── mobile/      # Expo app for Android and iOS, with packages of its own
 │   └── trust-ml/    # Python FastAPI: the optional trust model
-├── daemon/          # Rust: empty until Phase 5
+├── daemon/          # Rust: the gateway as one small program, with a token vault
 ├── examples/        # injection-demo
 ├── infra/           # docker-compose.yml for a checkout, and its checks
 ├── docs/            # guides, threat model, design plans, and the live guide (docs/site)
@@ -168,11 +168,12 @@ consent-layer/
 - **Done when:** 5,000 users, 30% weekly retention
 
 ### Phase 5: Rust daemon + verified registry (Months 6–10)
-- [ ] Rust single-binary gateway + policy engine
-- [ ] Encrypted local token vault
+- [x] Rust single-binary gateway + policy engine. The TypeScript gateway stays the default ([guide](./docs/daemon.md), `pnpm test:daemon` compares the two)
+- [x] Encrypted local token vault, with its key in the keychain of the system (`daemon/tests/vault.rs`, `infra/test-vault.sh`)
+- [ ] The daemon as its own OS user, which owns the secrets ([threat model](./docs/THREAT_MODEL.md#planned-fixes))
 - [ ] Verified tool registry (signed MCP servers, community risk ratings)
 - [ ] Propose Action Manifest as an MCP extension
-- **Done when:** daemon under 20 MB RAM, 3+ external MCP servers ship the manifest
+- **Done when:** daemon under 20 MB RAM (9 MB, measured), 3+ external MCP servers ship the manifest
 
 ### Phase 6: Teams + revenue (Months 10–14)
 - [ ] Org policies, roles, multi-approver flows
@@ -300,7 +301,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M9. AIOS and Tilo adapters. The AIOS fix is a local patch
 - [x] M10. Slack, Telegram and Discord bots
 - [x] M11. The Expo mobile app
-- [ ] M12. The Rust daemon and the token vault
+- [x] M12. The Rust daemon and the token vault
 - [ ] M13. The verified registry
 - [ ] M14. Teams
 - [ ] M15. Design document for the hosted cloud and pricing

@@ -17,6 +17,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:conformance": "vitest run --config test/conformance.config.ts",
+    "test:daemon": "vitest run --config test/daemon.config.ts",
     "lint": "eslint ."
   },
   "dependencies": {

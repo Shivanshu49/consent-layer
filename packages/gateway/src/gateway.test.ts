@@ -27,7 +27,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
 import { loadConfig, watchKillSwitch } from "./config.js";
 import { memoryBuffer, openOfflineBuffer } from "./offline-buffer.js";
 import {
@@ -137,7 +137,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
-    secret: Buffer.alloc(32, 7),
+    secret: SECRET,
     upstreams,
     api: fake.api,
     claimWaitMs: 50,
@@ -2289,7 +2289,7 @@ describe("gateway: stays responsive while hostile calls are checked", () => {
     );
     await sleep(10);
     const start = performance.now();
-    const normal = await decide({
+    const asked = decide({
       manifest: {
         action: "files.read_file",
         risk: 0,
@@ -2301,8 +2301,10 @@ describe("gateway: stays responsive while hostile calls are checked", () => {
       params: { path: "notes.txt" },
       provenance: "agent",
     });
-    const ms = performance.now() - start;
+    // Now, not after the check: that can take nearly as long as the flood.
     killSwitchOn();
+    const normal = await asked;
+    const ms = performance.now() - start;
     const results = await Promise.all(flood);
 
     expect(ms).toBeLessThan(CHECK_BUDGET_MS + 100);
