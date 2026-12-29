@@ -1936,6 +1936,47 @@ export class ActionsService {
     };
   }
 
+  /** What your agents did in the last 24 hours, in numbers, and how many actions wait now. */
+  async digest() {
+    const now = this.now();
+    const since = new Date(now - 86_400_000);
+    const recent = gt(actions.createdAt, since);
+    const n = (where: SQL) =>
+      sql<number>`count(*) filter (where ${where})::int`;
+    const [counts] = await this.db
+      .select({
+        total: n(recent),
+        waiting: n(
+          sql`${actions.status} = 'pending_approval' and ${gt(actions.expiresAt, new Date(now))}`,
+        ),
+        ran: n(sql`${recent} and ${actions.status} = 'done'`),
+        failed: n(sql`${recent} and ${actions.status} = 'failed'`),
+        denied: n(
+          sql`${recent} and ${actions.status} = 'denied' and ${actions.decision} <> 'DENY'`,
+        ),
+        blocked: n(sql`${recent} and ${actions.decision} = 'DENY'`),
+        untrusted: n(
+          sql`${recent} and ${actions.provenance} = 'untrusted_content'`,
+        ),
+      })
+      .from(actions)
+      .where(or(recent, eq(actions.status, "pending_approval")));
+    const count = sql<number>`count(*)::int`;
+    const top = await this.db
+      .select({ action: actions.action, count })
+      .from(actions)
+      .where(recent)
+      .groupBy(actions.action)
+      .orderBy(desc(count), actions.action)
+      .limit(10);
+    return {
+      since: since.toISOString(),
+      until: new Date(now).toISOString(),
+      ...counts!,
+      top,
+    };
+  }
+
   /**
    * A held action's params as `params()` sends them (known credentials masked); undefined if
    * none are held. Throws if they cannot be decrypted.

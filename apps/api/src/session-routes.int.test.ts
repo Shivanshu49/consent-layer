@@ -332,6 +332,11 @@ const CASES: Case[] = [
     session: "allowed",
   },
   {
+    route: "GET /digest",
+    call: () => ["GET", "/digest"],
+    session: "allowed",
+  },
+  {
     route: "POST /actions/:id/cancel",
     call: (w) => ["POST", `/actions/${w.stagedAction}/cancel`],
     session: "allowed",

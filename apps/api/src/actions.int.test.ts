@@ -713,6 +713,59 @@ describe("GET /actions?agent= and GET /agents", () => {
   });
 });
 
+describe("GET /digest", () => {
+  it("counts the last 24 hours, and what waits now", async () => {
+    await t.rules({
+      policies: [
+        {
+          id: "no-eve",
+          effect: "deny",
+          action: "gmail.send",
+          when: [{ param: "to", op: "equals", value: "eve@example.com" }],
+        },
+      ],
+      limits: [],
+    });
+    const send = (to: string, over: object = {}) =>
+      t.proposeRaw({ params: { to, subject: "S", body: BODY }, ...over });
+    // Yesterday's still waits, but is not one of today's.
+    await send("old@example.com");
+    t.clock.advance(25 * 60 * 60_000);
+    const { id } = await send("bob@example.com");
+    expect((await t.user("POST", `/actions/${id}/deny`)).status).toBe(200);
+    await send("eve@example.com");
+    await send("carol@example.com", { provenance: "untrusted_content" });
+    const read = await t.proposeRaw(READ_CALL);
+    await t.call("POST", `/actions/${read.id}/result`, {
+      gateway_id: GATEWAY,
+      status: "done",
+    });
+    const { status, body } = await t.user("GET", "/digest");
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      since: expect.any(String) as string,
+      until: expect.any(String) as string,
+      total: 4,
+      waiting: 1,
+      ran: 1,
+      failed: 0,
+      denied: 1,
+      blocked: 1,
+      untrusted: 1,
+      top: [
+        { action: "gmail.send", count: 3 },
+        { action: "gmail.read", count: 1 },
+      ],
+    });
+    const { since, until } = body as { since: string; until: string };
+    expect(Date.parse(until) - Date.parse(since)).toBe(24 * 60 * 60_000);
+  });
+
+  it("is not for the gateway's token", async () => {
+    expect((await t.call("GET", "/digest")).status).toBe(403);
+  });
+});
+
 describe("limits count held actions and release them", () => {
   // A day-long window outlives the one-hour approval window.
   const limit = {

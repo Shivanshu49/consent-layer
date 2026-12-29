@@ -12,6 +12,7 @@
     "test": "turbo run test",
     "test:integration": "turbo run test:integration --filter=!@consent-layer/injection-demo && turbo run test:integration --filter=@consent-layer/injection-demo",
     "test:python": "sh infra/test-python.sh apps/trust-ml packages/sdk-python && sh packages/adapters/test.sh",
+    "test:mobile": "sh infra/test-mobile.sh",
     "test:e2e": "turbo run test:e2e",
     "test:images": "turbo run test:images",
     "test:up": "turbo run test:up",

@@ -77,7 +77,7 @@ The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/po
 | Containers | Two images (API, app) on distroless Node.js 24, started by `consent-layer up` with Docker or Podman | Built, not published |
 | Trust ML | Python 3.12, FastAPI and NumPy (`apps/trust-ml`), optional | Built |
 | SDKs | TypeScript + Python (most agent developers use Python) | Built, not published |
-| Mobile app | React Native (Expo) | Phase 4 |
+| Mobile app | React Native (Expo), in `apps/mobile` with a lockfile of its own | Phase 4 |
 | Local daemon | Rust: one small binary, low memory | Phase 5 |
 | Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv, Ruff, mypy, Pytest | Built |
 
@@ -100,6 +100,7 @@ consent-layer/
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
+│   ├── mobile/      # Expo app for Android and iOS, with packages of its own
 │   └── trust-ml/    # Python FastAPI: the optional trust model
 ├── daemon/          # Rust: empty until Phase 5
 ├── examples/        # injection-demo
@@ -160,7 +161,7 @@ consent-layer/
 - **Done when:** ~70% fewer prompts after 2 weeks of use, zero unsafe auto-approvals in the test suite
 
 ### Phase 4: Consumer app (Months 4–8)
-- [ ] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics.
+- [x] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics. You build it yourself, it is in no store. ([guide](./docs/mobile.md), `apps/mobile`, `apps/web/lib/mobile`, `apps/web/e2e/mobile.spec.ts`, and `android.spec.ts` on an emulator in `.github/workflows/mobile.yml`)
 - [ ] Hosted cloud (zero setup)
 - [x] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone. ([guide](./docs/chat.md), `apps/api/src/chat.int.test.ts` with fake servers)
 - [ ] One-click connectors for ChatGPT, Claude, OpenClaw users
@@ -220,6 +221,8 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [x] Core tests under a temp folder whose path contains `consent-layer` (PR 3a review): "does not ask about the workspace itself" fails, once as each gateway, because rule 1c asks about that name in any path. Give the test a workspace path without the name. Done by PR 3c: relative paths no longer depend on the folder that the tests run in. Checked in a folder with that name.
 - [x] Flaky e2e test (seen once, 2026-12-23): `apps/web/e2e/push.spec.ts:565` ("without the device key or the session: the generic text and the inbox") failed once and passed on a rerun. Find the race; do not add a retry. The cause was the app's own silent notification: fixed in 3e8db6b. 25 of 25 runs passed on 2026-12-28.
 - [x] Approval summary line (real-user feedback on X, 2026-12-16): one line from the params, never from the agent. Counts: recipients, attachments, files. Flags: outside the user's domain, first-time recipient, from untrusted content. The API makes it, because only the API knows earlier recipients. Code: `packages/core/src/summary.ts`, `apps/api/src/actions.service.ts`. Tests: `summary.test.ts`, "sums the call up in one line" in `actions.int.test.ts`.
+- [ ] Sign the whole action, not only its parameters (M11 review): the phone's signature covers the hash of the parameters. The name of the action, the server, the agent, the risk and the provenance are not in it, so a changed app server can show other ones. Put them into the signed content.
+- [ ] A secret for the pairing in the QR code (M11 review): the pairing code has 40 bits, and the server picks the token that goes into it. A secret in the QR code that goes into the code, and that the phone never sends to the server, stops a server that searches for a matching code.
 
 > Targets and prices are working estimates; revise after launch data.
 
@@ -296,7 +299,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
 - [x] M9. AIOS and Tilo adapters. The AIOS fix is a local patch
 - [x] M10. Slack, Telegram and Discord bots
-- [ ] M11. The Expo mobile app
+- [x] M11. The Expo mobile app
 - [ ] M12. The Rust daemon and the token vault
 - [ ] M13. The verified registry
 - [ ] M14. Teams

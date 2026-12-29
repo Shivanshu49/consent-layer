@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, createContext, useEffect, useState } from "react";
-import * as z from "zod/mini";
 import { ApiError, SessionSchema, api, reasonOf } from "../lib/api";
 import {
   checkWaitingNotifications,
   confirmPendingKey,
 } from "../lib/phone-actions";
 import { deviceKey } from "../lib/device";
+import { signOut as endSession } from "../lib/passkey";
 import { acceptAuditLog, auditHeadKept } from "../lib/audit-head";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
@@ -89,7 +89,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     setSigningOut(true);
     setError("");
     try {
-      await api("POST", "/auth/sign-out", z.looseObject({}));
+      await endSession();
       router.replace("/sign-in?signed-out");
     } catch (err) {
       setError(

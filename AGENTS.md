@@ -634,3 +634,23 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - An order never waits for the answer to an earlier one: it can be your "stop". The text after a stop says that a call that runs already goes on.
 - A `ChatError` is the only error whose text goes to the log. The URL of a Telegram call has the token in it.
 - The tests use `apps/api/test/fake-chat.ts`. Never connect to the real services.
+
+**M11, the mobile app:** [plan](docs/design/plans/2026-12-29-m11-mobile.md), [docs](docs/mobile.md).
+
+- `apps/mobile` is not in the pnpm workspace, on purpose: Expo doubled the shared lockfile and changed versions of packages that the API and the app use. It has its own lockfile, and `pnpm test:mobile` checks it. `pnpm test` does not.
+- It holds only screens and what is native. All code for the protocol is in `apps/web/lib` and `apps/web/lib/mobile`, where Vitest and the browser suite test it. Never write a second copy of a request proof, a step-up or a text from the API.
+- The passkey opens only with `requireAuthentication`. Never add a way with the PIN, and never keep the passkey in memory between two uses.
+- Pass `store` to each function of `phone-actions.ts`. Without it, they use the browser's store.
+- Approve exists only while the full parameters are on the screen, for the hash of exactly those, as in the web app.
+- Set `authenticator.prompt` in the same step as `run()`, and only if the screen is still there. The review found that a finger given for action B approved action A, because the answer for A came late. In the web app, `useWhileShown()` does the same for the passkey.
+- A notification has no name, no number and no button. The app loads no code from a server: never add `expo-updates`.
+- `build-android.sh` signs with the user's own key and checks that. Expo's template signs with a public one. `EXPO_PUBLIC_TEST_BUILD` is only for the emulator.
+- `.github/workflows/mobile.yml` runs only if files change that the app uses. If an import leaves these folders, add the folder there. A green iOS job once showed only an error on the screen, so the job reads the screen. Look at its picture after a change.
+- Better Auth has only the real clock. Compare what it stores with `new Date()`, never with the API's `now()`.
+
+| Package                                                                                      | Pinned                                   | Licence | Maintenance (checked 2026-12-29)                                                                                           |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `@noble/curves`, `@noble/hashes` (web, only the mobile app uses them)                        | 2.5.2, 2.5.1                             | MIT     | Active (2026-12-22 and 2026-12-18), one maintainer, audited, no other dependencies. React Native has no WebCrypto.         |
+| `expo` with `expo-camera`, `expo-crypto`, `expo-notifications`, `expo-secure-store` (mobile) | 58.1.5; 58.0.15, 58.0.9, 58.1.12, 58.0.4 | MIT     | Active, one release of the SDK every few months (58.1.5 on 2026-12-22). Update all of them together, and the template too. |
+| `react-native`, `react-native-safe-area-context` (mobile)                                    | 0.88.2, 5.11.1                           | MIT     | Active (2026-12-07 and 2026-11-03). The versions that Expo 58 wants.                                                       |
+| `jest`, `jest-expo`, `@testing-library/react-native`, `test-renderer` (mobile, tests)        | 30.5.2, 58.0.18, 14.2.0, 1.3.4           | MIT     | Active (2026-09-18 to 2026-12-28). Vitest cannot run React Native's own files.                                             |

@@ -22,6 +22,7 @@ import {
   resetTrust,
   reviewGateway,
 } from "../../../lib/rules";
+import { useWhileShown } from "../../../lib/while-shown";
 import styles from "./Rules.module.css";
 
 type Row = Gateway | Pending | ToolReview | Trust;
@@ -272,6 +273,7 @@ function Details({
   const alert = useRef<HTMLParagraphElement>(null);
   const prepared = useRef<Prepared | null>(null);
   const operation = useRef<Op | null>(null);
+  const whileShown = useWhileShown();
   useEffect(() => {
     let gone = false;
     const read =
@@ -313,7 +315,7 @@ function Details({
       content_hash: review.hash,
     };
     try {
-      await runPrepared(prepared, () => prepareChange(change));
+      await runPrepared(prepared, () => whileShown(prepareChange(change)));
       close(success[op]);
     } catch (err) {
       if (

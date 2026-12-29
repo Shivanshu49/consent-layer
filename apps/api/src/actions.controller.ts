@@ -151,6 +151,14 @@ export class ActionsController {
     return this.actions.agents();
   }
 
+  /** The last 24 hours in numbers, for the mobile app. */
+  @Get("digest")
+  @Scopes("approver")
+  @Effect("none")
+  digest() {
+    return this.actions.digest();
+  }
+
   @Get("actions/:id")
   @Scopes("approver")
   @Effect("none")
