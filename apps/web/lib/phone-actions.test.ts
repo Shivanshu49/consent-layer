@@ -346,6 +346,42 @@ describe("user activation: run() asks for the passkey before anything it awaits"
     expect(get).toHaveBeenCalledTimes(1);
     expect(sent).toHaveLength(1);
   });
+
+  it("only the last tap asks for the passkey, whatever answer comes first; a retry is a tap", async () => {
+    answering({
+      id: "challenge-1",
+      options: { challenge: "abc" },
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+    });
+    const cancelled = new DOMException("no", "NotAllowedError");
+    const get = vi.fn(() => Promise.reject(cancelled));
+    vi.stubGlobal("navigator", { credentials: { get, create: vi.fn() } });
+    vi.stubGlobal(
+      "PublicKeyCredential",
+      class {
+        static parseRequestOptionsFromJSON = (o: unknown) => o;
+        static parseCreationOptionsFromJSON = (o: unknown) => o;
+      },
+    );
+    const key = await paired();
+    const resume = () =>
+      prepareChange({ op: "kill_switch_off", target: "kill-switch" }, key);
+    const reject = () =>
+      prepareChange(
+        { op: "reject_revision", target: ID, content_hash: SHOWN },
+        key,
+      );
+    const [first, second] = await Promise.all([resume(), reject()]);
+    await expect(first.run()).rejects.toThrow("You pressed another button.");
+    expect(get).not.toHaveBeenCalled();
+    await expect(second.run()).rejects.toBe(cancelled);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const third = await resume();
+    await expect(second.run()).rejects.toBe(cancelled);
+    await expect(third.run()).rejects.toThrow("You pressed another button.");
+    expect(get).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("web push", () => {

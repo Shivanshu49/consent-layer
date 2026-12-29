@@ -159,8 +159,10 @@ describe("pairing", () => {
     await tap("Open the link");
     await tap("Pair this phone");
     await screen.findByText(
-      /Do not type a code in your terminal.*run pnpm consent:enroll --phone/,
+      /Do not type a code in your terminal.*run the command again/,
     );
+    expect(screen.getByText("pnpm consent:enroll --phone")).toBeTruthy();
+    expect(screen.getByText(/bin\/consent-layer enroll --phone$/)).toBeTruthy();
     expect(phone.items.size).toBe(0);
   });
 
@@ -220,6 +222,30 @@ describe("pairing", () => {
 });
 
 describe("an action", () => {
+  it("can be approved once the computer answers about the key of a new pairing", async () => {
+    computer.answers.set("GET /push/waiting", [503, {}]);
+    await pair();
+    expect(phone.items.has("device-key")).toBe(false);
+    computer.answers.set("GET /push/waiting", {});
+    await tap(/mail\.send/);
+    await screen.findByRole("button", { name: "Approve" });
+    expect(phone.items.has("device-key")).toBe(true);
+  });
+
+  it("shows a long value in full when you ask for it", async () => {
+    const end = "the end of a long text";
+    computer.answers.set(`GET /actions/${ID}/params`, {
+      held: true,
+      params: { body: `${"x ".repeat(3_000)}${end}` },
+    });
+    await pair();
+    await tap(/mail\.send/);
+    const all = await screen.findByRole("button", { name: "Show everything" });
+    expect(screen.queryByText(new RegExp(end))).toBeNull();
+    await fireEvent.press(all);
+    await screen.findByText(new RegExp(end));
+  });
+
   it("is approved with a finger, for the parameters on the screen", async () => {
     await review();
     expect(screen.getByText(/Numbers/)).toBeTruthy();

@@ -39,7 +39,6 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Fixed
 
 - On the phone, a passkey that you gave for one action can no longer approve another one. This needed a slow answer: you opened an action, pressed Approve, went to a second action, and then the question for the first one came.
-- A sign-in no longer fails if the clock of the API's timers is ahead of the clock of its sign-in library. The minute sweep deleted the sign-in that had just begun.
 - A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.
 - The limit on proposals of a gateway counts in Postgres. A restart does not reset it, and two API processes share it.

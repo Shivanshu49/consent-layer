@@ -22,6 +22,7 @@ import {
 import { ApiError, api, reasonOf } from "@consent-layer/web/lib/api";
 import { errorDetail } from "@consent-layer/web/lib/passkey";
 import {
+  confirmPendingKey,
   denyWithPhone,
   paramsHash,
   prepareApproval,
@@ -98,6 +99,8 @@ export function Approval({
       let tooLarge = false;
       if (action.status === "pending_approval")
         try {
+          // The key of a new pairing, if the API did not answer about it before.
+          await confirmPendingKey(store);
           params = await readParams(id, store);
           if (
             params.held &&

@@ -18,9 +18,11 @@ import {
 import { reasonFor } from "./SignIn";
 import { Alert, Button, MONO, Text, useColors } from "./ui";
 
+const INSTALLED = "~/.config/consent-layer/bin/consent-layer enroll --phone";
 const NOT_A_LINK =
   "This is not a pairing link. Scan the QR code in your terminal again.";
-const USED = `This link was used or has expired. Do not type a code in your terminal. Press Ctrl-C there, then run ${command("enroll --phone")} again.`;
+const USED =
+  "This link was used or has expired. Do not type a code in your terminal. Press Ctrl-C there, then run the command again.";
 
 /** Pairs this phone: the QR code of the terminal, a fingerprint, the code to type back. */
 export function Pair({ onPaired }: { onPaired: () => void }) {
@@ -150,7 +152,8 @@ export function Pair({ onPaired }: { onPaired: () => void }) {
       <Text size="title">Pair this phone</Text>
       <Text>
         On your computer, run{" "}
-        <Text style={{ fontFamily: MONO }}>{command("enroll --phone")}</Text>.
+        <Text style={{ fontFamily: MONO }}>{INSTALLED}</Text> (in a checkout:{" "}
+        <Text style={{ fontFamily: MONO }}>{command("enroll --phone")}</Text>).
         Then scan the QR code that it shows.
       </Text>
       {failed}

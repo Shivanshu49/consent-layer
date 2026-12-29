@@ -282,6 +282,42 @@ test("review, reject or confirm the verified revision and change its gateway", a
   expect(await cspViolations(page)).toEqual([]);
 });
 
+test("a passkey given after you left the rules changes nothing", async ({
+  page,
+}) => {
+  await phone(page);
+  const revision = await upload(ulid());
+  await rules(page).click();
+  await page.getByRole("button").filter({ hasText: revision }).click();
+  await expect(button(page, "Reject revision")).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const answered = page.waitForResponse("**/api/step-up");
+  await page.route("**/api/step-up", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const status = async () =>
+    (
+      (await approver("GET", `/policies/revisions/${revision}`)).body as {
+        status: string;
+      }
+    ).status;
+  await button(page, "Reject revision").click();
+  await page.getByRole("link", { name: "Inbox" }).click();
+  await expect(page).toHaveURL(/:\d+\/$/);
+  release();
+  await answered;
+  // The virtual passkey answers at once: the next one that it gives comes after this one.
+  await rules(page).click();
+  await page.getByRole("button").filter({ hasText: revision }).click();
+  await expect(button(page, "Reject revision")).toBeVisible();
+  expect(await status()).toBe("pending");
+  await button(page, "Reject revision").click();
+  await expect(page.getByText("Revision rejected.")).toBeVisible();
+  expect(await status()).toBe("superseded");
+});
+
 test("a changed rule set cannot be confirmed or rejected and a lost key cannot change a gateway", async ({
   page,
 }) => {
