@@ -20,6 +20,8 @@ const PROVIDERS: ReadonlyMap<string, string> = new Map(
     "531126d6-e717-415c-9320-3d9aa6981239": "Dashlane",
     "b84e4048-15dc-4dd0-8640-f4f60813c8af": "NordPass",
     "0ea242b4-43c4-4a1b-8b17-dd6d0b6baec6": "Keeper",
+    // Ours (apps/web/lib/mobile/authenticator.ts).
+    "7dc48d37-cf8a-48b5-9b10-ef2f38ac7ab7": "Consent Layer app",
   }),
 );
 

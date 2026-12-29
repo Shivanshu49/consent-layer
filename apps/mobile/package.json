@@ -1,0 +1,62 @@
+{
+  "name": "@consent-layer/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@9.15.9",
+  "main": "index.ts",
+  "scripts": {
+    "start": "EXPO_NO_TELEMETRY=1 expo start",
+    "build:android": "sh build-android.sh",
+    "bundle": "EXPO_NO_TELEMETRY=1 expo export --platform all --output-dir dist",
+    "typecheck": "tsc --noEmit",
+    "test": "jest"
+  },
+  "dependencies": {
+    "@consent-layer/core": "link:../../packages/core",
+    "@consent-layer/web": "link:../web",
+    "expo": "58.1.5",
+    "expo-camera": "58.0.15",
+    "expo-crypto": "58.0.9",
+    "expo-notifications": "58.1.12",
+    "expo-secure-store": "58.0.4",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "5.11.1"
+  },
+  "devDependencies": {
+    "@react-native/jest-preset": "0.88.2",
+    "@testing-library/react-native": "14.2.0",
+    "@types/jest": "30.0.0",
+    "@types/react": "19.3.3",
+    "babel-preset-expo": "58.0.32",
+    "jest": "30.5.2",
+    "jest-expo": "58.0.18",
+    "test-renderer": "1.3.4",
+    "typescript": "6.0.3"
+  },
+  "jest": {
+    "projects": [
+      {
+        "preset": "jest-expo/ios",
+        "transformIgnorePatterns": [
+          "/node_modules/(?!(\\.pnpm|.*(react-native|expo|@noble)))"
+        ],
+        "testMatch": [
+          "<rootDir>/src/**/*.test.tsx"
+        ],
+        "restoreMocks": true
+      },
+      {
+        "preset": "jest-expo/android",
+        "transformIgnorePatterns": [
+          "/node_modules/(?!(\\.pnpm|.*(react-native|expo|@noble)))"
+        ],
+        "testMatch": [
+          "<rootDir>/src/**/*.test.tsx"
+        ],
+        "restoreMocks": true
+      }
+    ]
+  }
+}

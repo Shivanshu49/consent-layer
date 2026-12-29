@@ -3,7 +3,7 @@
 import { command } from "../../lib/command";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import * as z from "zod/mini";
+import type * as z from "zod/mini";
 import { Button } from "../../components/Button";
 import { ApiError, api } from "../../lib/api";
 import {
@@ -12,6 +12,7 @@ import {
   iosOutsideHomeScreen,
   phoneCode,
 } from "../../lib/device";
+import { Redeemed, grouped, spelled } from "../../lib/pairing";
 import {
   type Prepared,
   errorDetail,
@@ -36,11 +37,6 @@ type State =
   | "done";
 
 const CODE = /^[A-Za-z0-9_-]{43}$/;
-const Redeemed = z.object({
-  handle: z.string(),
-  expires_at: z.string(),
-  pairing_token: z.string(),
-});
 
 const NOT_A_LINK =
   "This isn't a pairing link. Copy the whole link again, then paste it here.";
@@ -77,17 +73,6 @@ function takeCode() {
 const standalone = () =>
   (navigator as { standalone?: unknown }).standalone === true ||
   matchMedia("(display-mode: standalone)").matches;
-
-/** The code in groups of 4, "7K3M 9QPD": the terminal reads it with or without the spaces. */
-const grouped = (code: string) =>
-  code.replace(/-/g, "").replace(/(.{4})(?=.)/g, "$1 ");
-
-/** "7K3M 9QPD" read out one character at a time. */
-const spelled = (code: string) =>
-  code
-    .split(" ")
-    .map((group) => group.split("").join(" "))
-    .join(", ");
 
 function Steps({ children }: { children: ReactNode }) {
   return <ol className={styles.steps}>{children}</ol>;

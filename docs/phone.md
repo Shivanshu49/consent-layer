@@ -4,6 +4,9 @@ Your phone is the trusted display: you approve an action on the phone, which sho
 parameter, after a passkey and a key that only that phone holds. The computer's browser can view
 and deny, but never approve (see [THREAT_MODEL.md](THREAT_MODEL.md)).
 
+This page is about the web app on the phone. There is also [a native app](./mobile.md), which you
+build yourself. It is paired in the same way.
+
 The phone reaches the approvals app over your own Tailscale network (your tailnet), through
 Tailscale Serve. Nothing is on the public internet.
 

@@ -69,6 +69,12 @@ function generic(status: number): string {
   return `Consent Layer refused this request (HTTP ${status}). Reload the page and try again.`;
 }
 
+/**
+ * Where the approvals app is. A browser's page is on it already. The mobile app sets it to the
+ * address that it is paired with, and sends that as the `Origin`, as a browser does by itself.
+ */
+export const server: { origin: () => string } = { origin: () => "" };
+
 const lost = (err: unknown, timeoutMs: number) =>
   new ApiError(
     0,
@@ -94,19 +100,19 @@ export async function api<T>(
 ): Promise<T> {
   let text: string;
   let res: Response;
+  const origin = server.origin();
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(`${origin}/api${path}`, {
       method,
       cache: "no-store",
-      headers:
-        method === "GET"
-          ? { accept: "application/json", ...headers }
-          : {
-              accept: "application/json",
-              "content-type": "application/json",
-              "x-consent-csrf": "1",
-              ...headers,
-            },
+      headers: {
+        accept: "application/json",
+        ...(origin ? { origin } : {}),
+        ...(method === "GET"
+          ? {}
+          : { "content-type": "application/json", "x-consent-csrf": "1" }),
+        ...headers,
+      },
       body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(timeoutMs),
     });

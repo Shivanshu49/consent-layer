@@ -77,7 +77,7 @@ The code is `packages/core/src/lifecycle.ts`. [How a decision is made](./docs/po
 | Containers | Two images (API, app) on distroless Node.js 24, started by `consent-layer up` with Docker or Podman | Built, not published |
 | Trust ML | Python 3.12, FastAPI and NumPy (`apps/trust-ml`), optional | Built |
 | SDKs | TypeScript + Python (most agent developers use Python) | Built, not published |
-| Mobile app | React Native (Expo) | Phase 4 |
+| Mobile app | React Native (Expo), in `apps/mobile` with a lockfile of its own | Phase 4 |
 | Local daemon | Rust: one small binary, low memory | Phase 5 |
 | Tooling | pnpm + Turborepo, Vitest, Playwright + axe, Testcontainers, GitHub Actions. Python: uv, Ruff, mypy, Pytest | Built |
 
@@ -100,6 +100,7 @@ consent-layer/
 ├── apps/
 │   ├── api/         # NestJS API, its migrations and the terminal commands (AGPL)
 │   ├── web/         # Next.js approvals app (PWA) and the browser tests
+│   ├── mobile/      # Expo app for Android and iOS, with packages of its own
 │   └── trust-ml/    # Python FastAPI: the optional trust model
 ├── daemon/          # Rust: empty until Phase 5
 ├── examples/        # injection-demo
@@ -160,7 +161,7 @@ consent-layer/
 - **Done when:** ~70% fewer prompts after 2 weeks of use, zero unsafe auto-approvals in the test suite
 
 ### Phase 4: Consumer app (Months 4–8)
-- [ ] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics.
+- [x] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics. You build it yourself, it is in no store. ([guide](./docs/mobile.md), `apps/mobile`, `apps/web/lib/mobile`, `apps/web/e2e/mobile.spec.ts`, and `android.spec.ts` on an emulator in `.github/workflows/mobile.yml`)
 - [ ] Hosted cloud (zero setup)
 - [x] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone. ([guide](./docs/chat.md), `apps/api/src/chat.int.test.ts` with fake servers)
 - [ ] One-click connectors for ChatGPT, Claude, OpenClaw users
@@ -296,7 +297,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M8. The SDKs, and adapters for LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK and AutoGen
 - [x] M9. AIOS and Tilo adapters. The AIOS fix is a local patch
 - [x] M10. Slack, Telegram and Discord bots
-- [ ] M11. The Expo mobile app
+- [x] M11. The Expo mobile app
 - [ ] M12. The Rust daemon and the token vault
 - [ ] M13. The verified registry
 - [ ] M14. Teams

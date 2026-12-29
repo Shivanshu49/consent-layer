@@ -1,0 +1,127 @@
+name: Mobile app
+
+# The app has packages of its own, so ci.yml does not know it. Nothing here signs or uploads an app.
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/**"
+      - "apps/web/lib/**"
+      - "apps/web/e2e/android.spec.ts"
+      - "packages/core/src/**"
+      - "infra/test-mobile.sh"
+      - ".github/workflows/mobile.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DO_NOT_TRACK: "1"
+  EXPO_NO_TELEMETRY: "1"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  android:
+    name: Android app on an emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      # The runner has the SDK, and GitHub accepted its licences.
+      IMAGE: system-images;android-34;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:mobile
+      # It differs from your build in one thing: it takes the test server on http://localhost.
+      - name: Build the app
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_TEST_BUILD: "1"
+        run: pnpm build:android -PreactNativeArchitectures=x86_64
+      - name: Check what the app may do
+        run: |
+          apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt2" dump permissions "$apk" | tee permissions.txt
+          ! grep -E 'RECORD_AUDIO|SYSTEM_ALERT_WINDOW|EXTERNAL_STORAGE|LOCATION|CONTACTS' permissions.txt
+      - run: pnpm build
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          bin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$bin/sdkmanager" --install emulator platform-tools "$IMAGE" < /dev/null > /dev/null
+          echo no | "$bin/avdmanager" create avd --name test --package "$IMAGE" --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          timeout 300 adb wait-for-device
+          timeout 300 adb shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+          for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global $setting 0
+          done
+          adb install apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+      - run: pnpm --filter @consent-layer/web exec playwright test e2e/android.spec.ts
+        env:
+          E2E_ANDROID: "1"
+      - name: What the phone showed last
+        if: failure()
+        run: |
+          adb exec-out screencap -p > screen.png
+          adb logcat -d -t 400 ReactNativeJS:V AndroidRuntime:E '*:S'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android-screen
+          path: screen.png
+          retention-days: 3
+
+  ios:
+    name: iOS app starts in a simulator
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @consent-layer/core build
+      - name: Build the app
+        working-directory: apps/mobile
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec expo prebuild --platform ios --no-install --template expo-template-bare-minimum@58.0.41
+          cd ios
+          pod install
+          xcodebuild -workspace ConsentLayer.xcworkspace -scheme ConsentLayer -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ONLY_ACTIVE_ARCH=YES ARCHS=arm64 \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Start it
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" apps/mobile/ios/build/Build/Products/Release-iphonesimulator/ConsentLayer.app
+          xcrun simctl launch "$device" dev.consentlayer.app | tee launched.txt
+          sleep 20
+          xcrun simctl io "$device" screenshot screen.png
+          # Still the same process: it did not crash.
+          kill -0 "$(sed 's/.*: //' launched.txt)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-screen
+          path: screen.png
+          if-no-files-found: ignore
+          retention-days: 3

@@ -56,6 +56,10 @@ export async function signInWithPasskey(): Promise<void> {
   );
 }
 
+/** Ends the session. */
+export const signOut = () =>
+  api("POST", "/auth/sign-out", z.looseObject({}));
+
 /**
  * A passkey ceremony whose requests are done: `run()` asks for the passkey before its first
  * await, so a tap that calls it still counts as the user's (Safari on iOS 16.4–17.3 refuses

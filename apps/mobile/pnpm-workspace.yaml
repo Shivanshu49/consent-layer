@@ -1,0 +1,3 @@
+# Not part of the workspace above it (../../pnpm-workspace.yaml says why).
+packages:
+  - "."

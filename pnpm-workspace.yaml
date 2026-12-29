@@ -2,3 +2,5 @@ packages:
   - packages/*
   - apps/*
   - examples/*
+  # Its 1,100 packages have a lockfile of their own: the servers and the npm package get none of them.
+  - "!apps/mobile"

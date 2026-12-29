@@ -9,6 +9,6 @@ export const commandPrefix = (env: NodeJS.ProcessEnv = process.env): string =>
  * app's environment, so the page carries the prefix (`<html data-command-prefix>`, layout.tsx).
  */
 export const command = (name: string): string =>
-  (typeof window === "undefined"
+  (typeof document === "undefined"
     ? commandPrefix()
     : (document.documentElement.dataset.commandPrefix ?? "")) + name;

@@ -51,6 +51,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [A mobile app](./docs/mobile.md) for Android and iOS that you build yourself. You approve with a fingerprint or a face, never with the PIN. It also has the inbox, the kill switch and a daily digest. The API has a new route for the digest, `GET /digest`.
 - [Chat bots](./docs/chat.md) for Telegram, Slack and Discord. Your own bot tells you when an action waits. You can deny it there, or stop everything. To approve, you open it on your phone. No parameter goes into the chat, and nothing on your computer is open to the internet.
 - [Adapter for AIOS](./docs/adapters.md#aios): its kernel asks before it downloads and runs a tool for an agent. The agent gets `PENDING_APPROVAL` and does not block the other agents.
 - [Manifests and a guide for Tilo](./docs/tilo.md). Its reads run, and each action asks.
