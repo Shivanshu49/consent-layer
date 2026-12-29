@@ -57,6 +57,13 @@ const lastEvent = async (type: string) =>
     )
   ).rows[0];
 const held = async () => (await t.propose()).id;
+/** A stop takes longer than the answer to "hello", so it gets time to be wrong. */
+const nothingStopped = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect((await t.user("GET", "/kill-switch")).body).toMatchObject({
+    kill_switch: false,
+  });
+};
 
 /** Each service: how its message looks, and how you press a button or write in it. */
 const SERVICES = {
@@ -74,7 +81,9 @@ const SERVICES = {
         },
       }),
     write: (text: string, id: string) =>
-      chat.update({ message: { from: { id: Number(id) }, text } }),
+      chat.update({
+        message: { chat: { type: "private" }, from: { id: Number(id) }, text },
+      }),
     edited: { chat_id: "42", message_id: 7 },
   },
   slack: {
@@ -260,7 +269,7 @@ describe.each(Object.keys(SERVICES) as Service[])("the %s bot", (service) => {
     const from = chat.sent.length;
     await write("Stop!", you);
     await chat.until(() =>
-      JSON.stringify(chat.sent.slice(from)).includes("Everything is stopped."),
+      JSON.stringify(chat.sent.slice(from)).includes("The kill switch is on."),
     );
     expect(await status(id)).toBe("cancelled");
     expect(await lastEvent("kill_switch.on")).toMatchObject({
@@ -272,7 +281,7 @@ describe.each(Object.keys(SERVICES) as Service[])("the %s bot", (service) => {
       await write(text, you);
       expect(
         JSON.stringify((await chat.request(message, next)).body),
-      ).toContain("the kill switch is on");
+      ).toContain("The kill switch is on.");
     }
     await t.user("POST", "/kill-switch", { on: false });
     const pressed = chat.sent.length;
@@ -327,6 +336,14 @@ describe.each(Object.keys(SERVICES) as Service[])("the %s bot", (service) => {
   });
 });
 
+it("the rule itself refuses a chat, whatever a bot asks for", async () => {
+  const id = await held();
+  const via = { via: "chat", chat: "telegram" } as const;
+  await expect(t.service.setKillSwitch(false, "user", via)).rejects.toThrow();
+  await expect(t.service.approve(id, via)).rejects.toThrow();
+  expect(await status(id)).toBe("pending_approval");
+});
+
 describe("the connections", () => {
   it("Slack gets its answer to each message at once", async () => {
     await only("slack");
@@ -349,6 +366,7 @@ describe("the connections", () => {
     await SERVICES.slack.write("hello", CONFIG.slack.user);
     const { body } = await chat.request(SERVICES.slack.message);
     expect(body.text).toContain("Waiting for your approval: 0.");
+    await nothingStopped();
   });
 
   it("ignores a Discord server", async () => {
@@ -364,9 +382,99 @@ describe("the connections", () => {
         member: { user: { id: "777" } },
       },
     });
+    await chat.push({
+      ...{ op: 0, t: "MESSAGE_CREATE", s: 6 },
+      d: { author: { id: "777", bot: true }, content: "stop" },
+    });
     await SERVICES.discord.write("hello", "777");
     const { body } = await chat.request(SERVICES.discord.message);
     expect(body.content).toContain("Waiting for your approval: 0.");
+    await nothingStopped();
+  });
+
+  it("ignores a Telegram group, and what it cannot read", async () => {
+    await only("telegram");
+    const from = { id: 42 };
+    for (const message of [
+      { chat: { type: "supergroup" }, from, text: "/stop" },
+      { from, text: "stop" },
+      { chat: { type: "private" }, from, text: 5 },
+      "stop",
+    ])
+      chat.update({ message });
+    chat.update({ channel_post: { from, text: "stop" } });
+    SERVICES.telegram.write("hello", "42");
+    const { body } = await chat.request(SERVICES.telegram.message);
+    expect(body.text).toContain("Waiting for your approval: 0.");
+    expect(
+      chat.sent.filter((s) => SERVICES.telegram.message.test(s.path)),
+    ).toHaveLength(1);
+    await nothingStopped();
+  });
+
+  it("Telegram stops at once, while an answer to an earlier order hangs", async () => {
+    await only("telegram");
+    const id = await held();
+    chat.hang(/answerCallbackQuery$/);
+    SERVICES.telegram.press(`deny:${id.slice(0, -1)}Z`, "42");
+    SERVICES.telegram.write("stop", "42");
+    // The message that the action waits can come first.
+    await chat.until(() =>
+      JSON.stringify(chat.sent).includes("The kill switch is on. Stopped: 1."),
+    );
+    expect(await status(id)).toBe("cancelled");
+  });
+
+  it("wait longer each time, and follow no redirect with a token", async () => {
+    await only("telegram");
+    for (let i = 0; i < 40; i++) chat.next(/getUpdates$/, 307, {});
+    // The poll that waits already ends with this one.
+    SERVICES.telegram.write("hello", "42");
+    const before = chat.polls();
+    await chat.until(() => chat.polls() > before);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // 20, 40, 80, 160, 320 ms.
+    expect(chat.polls() - before).toBeLessThan(8);
+    expect(chat.sent.map((s) => s.path)).not.toContain("/elsewhere");
+    chat.forget();
+    const from = chat.sent.length;
+    SERVICES.telegram.write("hello", "42");
+    await chat.request(SERVICES.telegram.message, from);
+  });
+
+  it("Telegram is not asked without a pause if it does not wait", async () => {
+    await only("telegram");
+    for (let i = 0; i < 40; i++)
+      chat.next(/getUpdates$/, 200, { ok: true, result: [] });
+    // The poll that waits already ends with this one.
+    SERVICES.telegram.write("hello", "42");
+    const before = chat.polls();
+    await chat.until(() => chat.polls() > before);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(chat.polls() - before).toBeLessThan(3);
+    chat.forget();
+  });
+
+  it("a socket that says nothing ends, and Slack's must be Slack's", async () => {
+    await only("discord");
+    chat.silence(true);
+    const before = chat.connections();
+    chat.drop(1001);
+    await chat.until(() => chat.connections() >= before + 2);
+    chat.silence(false);
+
+    await only("slack");
+    const slack = chat.connections();
+    const from = chat.sent.length;
+    const open = /apps\.connections\.open$/;
+    const { port } = new URL(chat.hosts.slack);
+    chat.next(open, 200, { ok: true, url: `ws://localhost:${port}/socket/x` });
+    chat.drop(1001);
+    await chat.until(
+      () => chat.sent.slice(from).filter((s) => open.test(s.path)).length === 2,
+    );
+    await chat.until(() => chat.connections() > slack);
+    expect(chat.connections()).toBe(slack + 1);
   });
 
   it("come back after they end, and when Discord does not answer", async () => {
@@ -429,6 +537,8 @@ describe("the connections", () => {
     const all = logged.join("");
     expect(all).toContain("chat_down");
     expect(all).toContain('"service":"telegram"');
+    // The name of an error, never its text.
+    expect(all).toMatch(/"reason":"(ZodError|TypeError)"/);
     for (const secret of SECRETS) expect(all).not.toContain(secret);
   });
 });
