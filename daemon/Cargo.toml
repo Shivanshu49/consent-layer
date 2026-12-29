@@ -2,7 +2,7 @@
 name = "consent-layer-daemon"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 publish = false
 description = "Consent Layer's MCP gateway as one small program"

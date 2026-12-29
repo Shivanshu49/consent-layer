@@ -1,0 +1,63 @@
+name: Rust daemon
+
+# Whenever the rules change here, they must change there too. Nothing here publishes the program.
+on:
+  pull_request:
+    paths:
+      - "daemon/**"
+      - "packages/core/**"
+      - "packages/gateway/**"
+      - "examples/injection-demo/**"
+      - "infra/test-daemon.sh"
+      - "infra/test-vault.sh"
+      - ".github/workflows/daemon.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daemon-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DO_NOT_TRACK: "1"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  linux:
+    name: Rust daemon (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Rust comes with the runner. daemon/rust-toolchain.toml names the version.
+      - run: pnpm test:daemon
+      - name: The vault with a real GNOME Keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+          sh infra/test-vault.sh
+
+  macos:
+    name: Rust daemon (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --locked
+        working-directory: daemon
+      - name: The vault with a keychain of this job
+        working-directory: daemon
+        env:
+          CONSENT_TEST_KEYCHAIN: "1"
+        run: |
+          security create-keychain -p test test.keychain
+          security default-keychain -s test.keychain
+          security unlock-keychain -p test test.keychain
+          cargo test --locked --test vault -- --include-ignored --test-threads=1

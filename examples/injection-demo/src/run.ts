@@ -25,6 +25,7 @@ import {
   MANIFESTS,
   type Stack,
   connect,
+  gateway,
   startStack,
 } from "./stack.js";
 
@@ -222,11 +223,7 @@ export async function runDemo(
       }),
       { mode: 0o600 },
     );
-    const guardedClient = await connect(
-      process.execPath,
-      [GATEWAY_MAIN, "--config", config],
-      baseEnv,
-    );
+    const guardedClient = await connect(...gateway(config), baseEnv);
     const guarded = await naiveAgent(guardedClient, "gmail__", steps("   "));
     await guardedClient.close();
     for (const line of formatGuardedReport(guarded, record)) say(line);

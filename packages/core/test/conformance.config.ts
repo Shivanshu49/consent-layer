@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 /**
  * Our own tests of what the Rust daemon has too, and the daemon answers each question beside them
- * (test/second-opinion.ts). CONFORMANCE_BIN is the built daemon.
+ * (test/second-opinion.ts). DAEMON_BIN is the built daemon.
  */
 export default defineConfig({
   test: {

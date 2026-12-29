@@ -290,6 +290,33 @@ it("never runs an action that the API gives up on before it can end", async () =
   expect(mail.state.calls).toEqual([]);
 });
 
+it("never runs an action that comes with a key that is not its id", async () => {
+  const mail = toolServer();
+  const fake = fakeApi();
+  const api: typeof fake.api = {
+    ...fake.api,
+    claim: async (...it) => {
+      const reply = await fake.api.claim(...it);
+      const actions = reply.actions.map((action) => ({
+        ...action,
+        idempotency_key: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+      }));
+      return { ...reply, actions };
+    },
+  };
+  const { held } = await connect(mail, {}, { ...fake, api });
+  fake.approve(await held("send_mail"));
+  await until(() =>
+    expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+      {
+        status: "failed",
+        error: "forged or unknown action: its idempotency key is not its id",
+      },
+    ]),
+  );
+  expect(mail.state.calls).toEqual([]);
+});
+
 it("waits ten seconds at its end for a call that runs, and then cuts it off", async () => {
   const mail = toolServer();
   mail.upstream.timeoutMs = 60_000;
@@ -392,6 +419,25 @@ it("never runs a call that it cannot read, and takes the next one", async () => 
   expect(mail.state.calls).toEqual(["read_mail"]);
 });
 
+it.runIf(process.platform === "linux")(
+  "uses less than 20 MB when it waits, with two tool servers and after calls",
+  async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `read_mail_${i}`);
+    const [mail, other] = [toolServer(names), toolServer(names)];
+    const { call, gateway } = await connect(mail, {
+      upstreams: [mail.upstream, { ...other.upstream, name: "other" }],
+    });
+    for (let id = 0; id < 100; id += 1)
+      expect(await call(names[id % 20]!, { id, path: "notes.txt" })).toBe("ok");
+    await sleep(1000);
+    const { pid } = gateway as unknown as { pid: number };
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const kb = Number(/VmRSS:\s+(\d+) kB/.exec(status)![1]);
+    console.log(`idle: ${(kb / 1024).toFixed(1)} MB`);
+    expect(kb).toBeLessThan(20 * 1024);
+  },
+);
+
 describe("it does not start", () => {
   const KEY = SECRET.toString("base64");
   /** With a config and a key directory of its own. Says why it stopped. */
@@ -407,7 +453,7 @@ describe("it does not start", () => {
     writeFileSync(join(home, "consent.config.json"), JSON.stringify(config));
     prepare(keys);
     const { status, stderr, stdout } = spawnSync(
-      process.env.CONFORMANCE_BIN!,
+      process.env.DAEMON_BIN!,
       ["--config", join(home, "consent.config.json")],
       {
         env: { PATH: process.env.PATH, HOME: home, ...env },

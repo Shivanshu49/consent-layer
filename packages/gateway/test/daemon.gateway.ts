@@ -29,7 +29,7 @@ import { ApiRejectedError, type ConsentApi } from "../src/api-client.js";
 import type { GatewayOptions, LogEvent, Upstream } from "../src/gateway.js";
 import { proves } from "./proves.js";
 
-const BIN = process.env.CONFORMANCE_BIN!;
+const BIN = process.env.DAEMON_BIN!;
 /** Passes a tool server that the test has in memory on: its command is this. */
 const RELAY = `
 const it = require("node:net").connect(process.argv[1]);
@@ -207,6 +207,7 @@ async function startDaemon(options: GatewayOptions) {
     void exited.then(() => reject(new Error("the daemon did not start")));
   });
   return {
+    pid: child.pid!,
     server: {
       connect: (it: Transport) => join2(it, child.stdout, child.stdin),
     },

@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:daemon": "vitest run --config vitest.integration.config.ts src/demo.int.test.ts src/gateway.int.test.ts src/load.int.test.ts",
     "demo": "node dist/run.js",
     "load-test": "node dist/load.js"
   },

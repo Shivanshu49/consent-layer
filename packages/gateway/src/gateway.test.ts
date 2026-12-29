@@ -2289,7 +2289,7 @@ describe("gateway: stays responsive while hostile calls are checked", () => {
     );
     await sleep(10);
     const start = performance.now();
-    const normal = await decide({
+    const asked = decide({
       manifest: {
         action: "files.read_file",
         risk: 0,
@@ -2301,8 +2301,10 @@ describe("gateway: stays responsive while hostile calls are checked", () => {
       params: { path: "notes.txt" },
       provenance: "agent",
     });
-    const ms = performance.now() - start;
+    // Now, not after the check: that can take nearly as long as the flood.
     killSwitchOn();
+    const normal = await asked;
+    const ms = performance.now() - start;
     const results = await Promise.all(flood);
 
     expect(ms).toBeLessThan(CHECK_BUDGET_MS + 100);

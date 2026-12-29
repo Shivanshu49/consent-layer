@@ -20,7 +20,7 @@ import { afterAll, afterEach, expect, vi } from "vitest";
 
 const { bin, out, here } = vi.hoisted(() => ({
   bin:
-    process.env.CONFORMANCE_BIN ??
+    process.env.DAEMON_BIN ??
     `${import.meta.dirname}/../../../daemon/target/release/consent-layer-daemon`,
   /** Where to write the cases that every computer answers in the same way. */
   out: process.env.CONFORMANCE_OUT,
