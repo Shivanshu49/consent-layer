@@ -73,6 +73,8 @@ export const ProposeRequestSchema = z.strictObject({
     .optional(),
   /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
   my_domains: MyDomains.optional(),
+  /** What the gateway's registry says about the server. Only words for the approval, no rule. */
+  registry_warning: z.enum(["unlisted", "other_version"]).optional(),
   /** The user pressed Revert for this action, and this is its stored reverse call. */
   reverts: Ulid.optional(),
 });

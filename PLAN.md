@@ -103,7 +103,7 @@ consent-layer/
 │   ├── mobile/      # Expo app for Android and iOS, with packages of its own
 │   └── trust-ml/    # Python FastAPI: the optional trust model
 ├── daemon/          # Rust: the gateway as one small program, with a token vault
-├── examples/        # injection-demo
+├── examples/        # injection-demo, registry
 ├── infra/           # docker-compose.yml for a checkout, and its checks
 ├── docs/            # guides, threat model, design plans, and the live guide (docs/site)
 └── .github/         # CI, the live guide and the release workflow
@@ -171,8 +171,9 @@ consent-layer/
 - [x] Rust single-binary gateway + policy engine. The TypeScript gateway stays the default ([guide](./docs/daemon.md), `pnpm test:daemon` compares the two)
 - [x] Encrypted local token vault, with its key in the keychain of the system (`daemon/tests/vault.rs`, `infra/test-vault.sh`)
 - [ ] The daemon as its own OS user, which owns the secrets ([threat model](./docs/THREAT_MODEL.md#planned-fixes))
-- [ ] Verified tool registry (signed MCP servers, community risk ratings)
-- [ ] Propose Action Manifest as an MCP extension
+- [x] Verified tool registry: a signed list with reviews, risk ratings and revocations, and a tool to run one ([guide](./docs/registry.md), `packages/gateway/src/registry.test.ts`, `examples/registry`, `registry.int.test.ts`). We run no public one
+- [x] Write the proposal for the Action Manifest as an MCP extension ([draft](./spec/mcp-extension-proposal.md))
+- [ ] Submit it. Only the owner can do that
 - **Done when:** daemon under 20 MB RAM (9 MB, measured), 3+ external MCP servers ship the manifest
 
 ### Phase 6: Teams + revenue (Months 10–14)
@@ -302,7 +303,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M10. Slack, Telegram and Discord bots
 - [x] M11. The Expo mobile app
 - [x] M12. The Rust daemon and the token vault
-- [ ] M13. The verified registry
+- [x] M13. The verified registry, and the MCP extension proposal as a document
 - [ ] M14. Teams
 - [ ] M15. Design document for the hosted cloud and pricing
 

@@ -605,6 +605,15 @@ describe("proposals", () => {
     ).toBe(400);
   });
 
+  it("says in the reason what the registry says about the server, and decides as without it", async () => {
+    const held = await t.propose({ registry_warning: "unlisted" });
+    expect(held).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+    expect(held.reason).toContain("Nobody reviewed this tool server");
+    expect(
+      await t.propose({ ...READ_CALL, registry_warning: "other_version" }),
+    ).toMatchObject({ decision: "ALLOW" });
+  });
+
   it("stages a delay-policy call behind its undo window and schedules the timer", async () => {
     const res = await t.propose({ policies: [DELAY_SENDS] });
     expect(res).toMatchObject({ decision: "DELAY", status: "staged" });

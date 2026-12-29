@@ -201,6 +201,15 @@ importers:
         specifier: workspace:^
         version: link:../../packages/sdk-ts
 
+  examples/registry:
+    dependencies:
+      '@consent-layer/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      zod:
+        specifier: ^4
+        version: 4.6.7
+
   packages/cli:
     devDependencies:
       '@consent-layer/api':

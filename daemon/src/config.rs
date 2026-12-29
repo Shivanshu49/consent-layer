@@ -29,8 +29,17 @@ pub struct Config {
     pub limits: Vec<Limit>,
     #[serde(default)]
     pub my_domains: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub registry: Option<Registry>,
     #[serde(default)]
     pub provenance: Taint,
+}
+/// Only the TypeScript gateway has one: this program refuses to start with it (main.rs).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub url: String,
+    pub public_key: String,
 }
 fn default_api() -> String {
     "http://127.0.0.1:3001".into()
@@ -98,8 +107,25 @@ pattern!(OWN_HEADER, r"(?i-u)^(?:host|connection|content-.*|transfer-encoding|ac
 pattern!(PREFIX, r"^[A-Za-z][A-Za-z0-9-]{0,19} $");
 pattern!(DOMAIN, r"^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+$");
 pattern!(HTTP, r"(?i-u)^https?://");
+pattern!(REGISTRY_KEY, r"^[A-Za-z0-9+/]{43}=$");
 fn is_http(text: &str) -> bool {
     HTTP.is_match(trim(text)) && url::Url::parse(trim(text)).is_ok()
+}
+
+impl Registry {
+    fn validate(&self) -> Checked {
+        let known = url::Url::parse(&self.url).is_ok_and(|it| {
+            it.username().is_empty()
+                && it.password().is_none()
+                && match it.scheme() {
+                    "https" => true,
+                    "http" => matches!(it.host_str(), Some("localhost" | "127.0.0.1")),
+                    _ => self.url.starts_with("file:///"),
+                }
+        });
+        check(known, "registry: an https address, a file:/// path, or a server on this computer")?;
+        check(REGISTRY_KEY.is_match(&self.public_key), "registry: public_key is 32 bytes as base64")
+    }
 }
 
 impl Server {
@@ -185,6 +211,7 @@ impl Config {
                 && self.my_domains.iter().all(|it| it.len() <= 253 && DOMAIN.is_match(it)),
             "my_domains: use a lowercase domain such as \"mycompany.com\"",
         )?;
+        self.registry.as_ref().map_or(Ok(()), Registry::validate)?;
         check(self.provenance.taint_calls.is_none_or(|n| n <= 10_000), "taint_calls: 0 to 10,000")?;
         check(
             self.provenance.taint_minutes.is_none_or(|n| (1..=10_000).contains(&n)),

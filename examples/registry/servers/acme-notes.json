@@ -1,0 +1,10 @@
+{
+  "id": "pypi:acme-notes",
+  "versions": ["0.4.0"],
+  "tools": {},
+  "submitted_by": "ada",
+  "reviews": [
+    { "by": "ada", "at": "2026-12-20" },
+    { "by": "grace", "at": "2026-12-22" }
+  ]
+}

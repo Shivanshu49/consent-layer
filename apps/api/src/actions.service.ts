@@ -20,6 +20,7 @@ import {
   type ProposeResponse,
   type ReportRequest,
   type WithdrawReason,
+  REGISTRY_WARNINGS,
   WINDOW_MS,
   assertTransition,
   canTransition,
@@ -745,6 +746,8 @@ export class ActionsService {
         const decided = reversed ? asRevert(ruled, reversed) : ruled;
         if (unconfirmed && decided.decision === "ASK")
           decided.reason += ` You have a manifest for this tool that you did not confirm. You can do that under Rules on your paired phone, or with ${consentCommand("revisions")}.`;
+        if (req.registry_warning && decided.decision !== "ALLOW")
+          decided.reason += ` ${REGISTRY_WARNINGS[req.registry_warning]}`;
         const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
         const decision = reviewed
           ? decided

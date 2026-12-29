@@ -52,6 +52,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [A registry of tool servers](./docs/registry.md): a signed list of reviewed and revoked servers. The gateway refuses a revoked server, says in each approval if nobody reviewed the server or its version, and asks as strictly as the reviewers say. It is off until you name one in `consent.config.json`. `examples/registry` has a program to run your own.
+- A [draft of an MCP extension](./spec/mcp-extension-proposal.md) for the Action Manifest. Nobody submitted it.
 - [The gateway in Rust](./docs/daemon.md), `consent-layer-daemon`: one program of 9 MB that needs 9 MB of memory and no Node.js. It decides as the TypeScript gateway does, and tests compare the two. It has an encrypted vault for the tokens of your tool servers, with the key in the keychain of your system. The TypeScript gateway stays the default. You build the daemon yourself.
 - [A mobile app](./docs/mobile.md) for Android and iOS that you build yourself. You approve with a fingerprint or a face, never with the PIN. It also has the inbox, the kill switch and a daily digest. The API has a new route for the digest, `GET /digest`.
 - [Chat bots](./docs/chat.md) for Telegram, Slack and Discord. Your own bot tells you when an action waits. You can deny it there, or stop everything. To approve, you open it on your phone. No parameter goes into the chat, and nothing on your computer is open to the internet.

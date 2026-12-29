@@ -28,6 +28,7 @@ The text of files and emails is never kept in the database in clear: only its si
 - **Anthropic** gets the sentence that you type into [`consent:compile`](./policies.md#draft-a-policy-from-a-sentence), if you set an API key for it. Nothing else in Consent Layer uses a language model.
 - **The push service of your phone's browser** (Google, Mozilla or Apple) sees that a message goes to your phone, and when. The message is empty.
 - **Telegram, Slack or Discord**, if you [make a bot there](./chat.md), get the name of each waiting action, its risk, its ID, who asked, and the address of your approvals app. They get no parameter and no recipient.
+- **The web server of a [registry](./registry.md)**, if you set one, sees your IP address and when your gateway downloads the list. Everybody downloads the same file, so it does not see which tool servers you use.
 - **Tailscale**, if you [use a phone](./phone.md), sees which of your devices connect. It cannot read the content.
 
 ## Export

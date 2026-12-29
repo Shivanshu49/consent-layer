@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LimitSchema, PolicySchema } from "./policy.js";
+import { RegistryKey } from "./registry.js";
 import { CredentialFileName } from "./secrets.js";
 import { MyDomains } from "./summary.js";
 
@@ -86,6 +87,21 @@ const Servers = z
     (servers) => new Set(servers.map((s) => s.name)).size === servers.length,
     "server names must be unique",
   );
+export type ServerConfig = z.infer<typeof Servers>[number];
+
+/** Where a registry's signed file is. It is all public: the signature says who wrote it. */
+const RegistryUrl = z.string().refine((text) => {
+  if (!URL.canParse(text)) return false;
+  const { protocol, hostname, username, password } = new URL(text);
+  return (
+    !username &&
+    !password &&
+    (protocol === "https:" ||
+      /^file:\/\/\//.test(text) ||
+      (protocol === "http:" && /^(?:127\.0\.0\.1|localhost)$/.test(hostname)))
+  );
+}, "must be an https address, a file:/// path, or a server on this computer");
+
 export const GatewayConfigSchema = z.strictObject({
   servers: Servers.min(1),
   /** Directory of user-local manifests, relative to this file. */
@@ -110,6 +126,10 @@ export const GatewayConfigSchema = z.strictObject({
     .refine(uniqueIds, "limit ids must be unique"),
   /** Your own email domains: the summary line counts the addresses outside them. */
   my_domains: MyDomains.default([]),
+  /** A registry of reviewed and revoked tool servers (docs/registry.md). */
+  registry: z
+    .strictObject({ url: RegistryUrl, public_key: RegistryKey })
+    .optional(),
   /** Provenance tracking (docs/provenance.md). */
   provenance: z
     .strictObject({

@@ -476,6 +476,19 @@ describe("it does not start", () => {
       [{ servers: [{ name: "mail", url: "https://mcp.example.com/mcp" }] }],
     ],
     [
+      "with a registry, which it cannot use",
+      /would start a revoked server/,
+      [
+        {
+          servers: [server],
+          registry: {
+            url: "https://registry.example.com/index.json",
+            public_key: `${"A".repeat(43)}=`,
+          },
+        },
+      ],
+    ],
+    [
       "with an API elsewhere",
       /127\.0\.0\.1/,
       [{ servers: [server], api_url: "http://192.0.2.1:3001" }],
