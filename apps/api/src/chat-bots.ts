@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { ChatConfig } from "./chat-config.js";
 
@@ -33,6 +34,8 @@ export interface ChatHosts {
   slackSocket: RegExp;
   discord: string;
   discordSocket: string;
+  /** Slack and Discord both speak first. A socket that stays silent would never end by itself. */
+  helloMs: number;
 }
 /** Only tests use others: a setting for these would tell a program where to get your tokens. */
 export const CHAT_HOSTS: ChatHosts = {
@@ -41,6 +44,7 @@ export const CHAT_HOSTS: ChatHosts = {
   slackSocket: /^wss:\/\/[a-z0-9.-]+\.slack\.com\//,
   discord: "https://discord.com/api/v10",
   discordSocket: "wss://gateway.discord.gg/?v=10&encoding=json",
+  helloMs: 30_000,
 };
 
 /** Its message is safe to log: never a URL (Telegram's has the token) or a text of a service. */
@@ -110,20 +114,26 @@ const socket = (
     send: (value: object) => void,
     end: (reason: string, expected?: boolean) => void,
   ) => void,
+  helloMs: number,
 ) =>
   new Promise<never>((_, reject) => {
+    // ponytail: Node's client waits without a limit for the other side to close. Only a service
+    // that neither speaks nor closes keeps such a socket.
     const ws = new WebSocket(url);
     const end = (reason: string, expected = false) => {
+      clearTimeout(hello);
       signal.removeEventListener("abort", stopped);
       reject(new ChatError(reason, 0, expected));
       ws.close();
     };
+    const hello = setTimeout(() => end("no answer"), helloMs);
     const stopped = () => end("stopped", true);
     signal.addEventListener("abort", stopped);
     if (signal.aborted) stopped();
     ws.onclose = ({ code }) => end(`the connection closed (${code})`);
     ws.onerror = () => end("the connection failed");
     ws.onmessage = ({ data }) => {
+      clearTimeout(hello);
       try {
         onMessage(
           JSON.parse(String(data)),
@@ -137,26 +147,27 @@ const socket = (
   });
 
 const Telegram = z.object({
-  result: z.array(
-    z.object({
-      update_id: z.int(),
-      message: z
-        .object({
-          from: z.object({ id: z.int() }).optional(),
-          text: z.string().optional(),
-        })
-        .optional(),
-      callback_query: z
-        .object({
-          id: z.string(),
-          from: z.object({ id: z.int() }),
-          data: z.string().optional(),
-          message: z.object({ message_id: z.int() }).optional(),
-        })
-        .optional(),
-    }),
-  ),
+  result: z.array(z.looseObject({ update_id: z.int() })),
 });
+// In a group, others can read along.
+const TelegramChat = z.object({ type: z.literal("private") });
+const TelegramText = z.object({
+  message: z.object({
+    chat: TelegramChat,
+    from: z.object({ id: z.int() }),
+    text: z.string().optional(),
+  }),
+});
+const TelegramPress = z.object({
+  callback_query: z.object({
+    id: z.string(),
+    from: z.object({ id: z.int() }),
+    data: z.string().optional(),
+    message: z.object({ chat: TelegramChat, message_id: z.int() }),
+  }),
+});
+/** Telegram waits 25 s before it says that there is nothing. Something that does not is broken. */
+const EMPTY_WAIT_MS = 1000;
 
 export class TelegramBot implements Bot {
   readonly name = "telegram";
@@ -208,6 +219,7 @@ export class TelegramBot implements Bot {
     signal: AbortSignal,
   ): Promise<never> {
     for (;;) {
+      const asked = Date.now();
       const { result } = Telegram.parse(
         await post(
           `${this.url}/getUpdates`,
@@ -221,13 +233,22 @@ export class TelegramBot implements Bot {
         ),
       );
       up();
-      for (const { update_id, message, callback_query: press } of result) {
-        this.offset = update_id + 1;
-        const user = message?.from ?? press?.from;
-        const order = press ? decode(press.data) : orderIn(message?.text ?? "");
+      if (!result.length && Date.now() - asked < EMPTY_WAIT_MS)
+        await sleep(EMPTY_WAIT_MS, undefined, { signal, ref: false });
+      for (const update of result) {
+        // First: an update that we cannot read must not come back.
+        this.offset = update.update_id + 1;
+        const press = TelegramPress.safeParse(update).data?.callback_query;
+        const message = TelegramText.safeParse(update).data?.message;
+        const user = press?.from ?? message?.from;
+        const order = press
+          ? decode(press.data)
+          : message && orderIn(message.text ?? "");
         const reply = user && order && (await answer(`${user.id}`, order));
+        // Not awaited: the next update can be your "stop".
+        // ponytail: two presses on one message can leave the older text there. Both orders count.
         if (reply)
-          await (press ? this.replace(press, reply) : this.send(reply)).catch(
+          void (press ? this.replace(press, reply) : this.send(reply)).catch(
             () => undefined,
           );
       }
@@ -235,7 +256,7 @@ export class TelegramBot implements Bot {
   }
 
   private async replace(
-    press: { id: string; message?: { message_id: number } },
+    press: { id: string; message: { message_id: number } },
     reply: ChatMessage,
   ) {
     // This ends the button's progress bar. The text itself follows.
@@ -243,7 +264,6 @@ export class TelegramBot implements Bot {
       callback_query_id: press.id,
     }).catch(() => undefined);
     try {
-      if (!press.message) throw new ChatError("no message");
       await post(`${this.url}/editMessageText`, {
         chat_id: this.user,
         message_id: press.message.message_id,
@@ -266,7 +286,8 @@ const SlackPress = z.object({
   user: z.object({ id: z.string() }),
   actions: z.array(z.object({ value: z.string().optional() })),
   container: z.object({
-    channel_id: z.string().optional(),
+    // A direct message, as our own always are.
+    channel_id: z.string().startsWith("D"),
     message_ts: z.string().optional(),
   }),
 });
@@ -378,6 +399,7 @@ export class SlackBot implements Bot {
             .then((reply) => reply && this.reply(reply, press?.container))
             .catch(() => undefined);
       },
+      this.hosts.helloMs,
     );
   }
 
@@ -527,6 +549,7 @@ export class DiscordBot implements Bot {
                 .catch(() => undefined);
           }
         },
+        this.hosts.helloMs,
       );
     } finally {
       clearTimeout(timer);
