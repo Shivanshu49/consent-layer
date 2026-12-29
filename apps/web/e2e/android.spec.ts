@@ -56,7 +56,8 @@ async function see(what: RegExp, ms = 60_000): Promise<Node> {
   const end = Date.now() + ms;
   for (;;) {
     const nodes = screen();
-    const found = nodes.find(({ text }) => what.test(text));
+    // The last one: a button can have the words of the title above it.
+    const found = nodes.findLast(({ text }) => what.test(text));
     if (found) return found;
     if (Date.now() > end)
       throw new Error(
