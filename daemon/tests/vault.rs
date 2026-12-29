@@ -110,7 +110,7 @@ fn without_a_keychain_or_a_terminal_nothing_is_saved() {
 #[test]
 #[ignore = "needs the keychain of infra/test-vault.sh"]
 fn a_token_goes_in_and_to_its_server_only() {
-    assert!(std::env::var("CONSENT_TEST_KEYCHAIN").is_ok(), "this is not for your own keychain");
+    assert!(std::env::var("TEST_KEYCHAIN").is_ok(), "this is not for your own keychain");
     let home = Home::new("real");
     let paste = "It is not shown: ";
     let token = format!("{TOKEN}\r");

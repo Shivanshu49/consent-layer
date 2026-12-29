@@ -55,7 +55,7 @@ jobs:
       - name: The vault with a keychain of this job
         working-directory: daemon
         env:
-          CONSENT_TEST_KEYCHAIN: "1"
+          TEST_KEYCHAIN: "1"
         run: |
           security create-keychain -p test test.keychain
           security default-keychain -s test.keychain

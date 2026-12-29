@@ -1,6 +1,6 @@
 //! The gateway (packages/gateway/src/gateway.ts): an MCP server with the tools of all your tool
 //! servers. It asks the API about each call, and runs one only as the API and its own rules say.
-//! It does less than the TypeScript one, and every difference is stricter: docs/daemon.md.
+//! It does less than the TypeScript one, and never runs more: docs/daemon.md.
 use crate::api::{self, Api, ApiError, Claimed, Effective, Proposed};
 use crate::checks::{Checks, checks_for};
 use crate::config::{self, Loaded};

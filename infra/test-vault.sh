@@ -12,7 +12,7 @@ fi
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 mkdir -m 700 "$home/run"
-export HOME="$home" XDG_RUNTIME_DIR="$home/run" CONSENT_TEST_KEYCHAIN=1
+export HOME="$home" XDG_RUNTIME_DIR="$home/run" TEST_KEYCHAIN=1
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS
 dbus-run-session -- sh -c '
   printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
