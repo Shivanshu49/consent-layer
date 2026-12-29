@@ -29,11 +29,12 @@ fi
 password="$(cat "$keys/signing.password")"
 (
   cd android
+  # bash: on Debian and Ubuntu, sh drops each variable with a dot in its name.
   env "ORG_GRADLE_PROJECT_android.injected.signing.store.file=$keys/signing.p12" \
     "ORG_GRADLE_PROJECT_android.injected.signing.store.password=$password" \
     "ORG_GRADLE_PROJECT_android.injected.signing.key.alias=app" \
     "ORG_GRADLE_PROJECT_android.injected.signing.key.password=$password" \
-    ./gradlew --no-daemon :app:assembleRelease "$@"
+    bash ./gradlew --no-daemon :app:assembleRelease "$@"
 )
 
 digest() { tr -d ': ' | tr 'A-F' 'a-f'; }

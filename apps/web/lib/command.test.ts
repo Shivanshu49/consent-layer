@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { command, commandPrefix } from "./command";
+import { command, commandPrefix, page } from "./command";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -23,4 +23,15 @@ it("in the browser says what the page was sent with", () => {
   expect(command("enroll --phone")).toBe(
     "~/.config/consent-layer/bin/consent-layer enroll --phone",
   );
+});
+
+it("in the mobile app says what the app set", () => {
+  const { prefix } = page;
+  vi.stubGlobal("window", {});
+  page.prefix = () => "pnpm consent:";
+  try {
+    expect(command("enroll --phone")).toBe("pnpm consent:enroll --phone");
+  } finally {
+    page.prefix = prefix;
+  }
 });
