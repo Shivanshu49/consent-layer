@@ -169,6 +169,17 @@ void step("v0.1.0, with names of its own and a paired phone", async () => {
   browser = await chromium.launch();
   const context = await browser.newContext({ baseURL: origin() });
   phone = await context.newPage();
+  // Docker changes the network when it starts a container. Chromium then stops what it loads.
+  const goto = phone.goto.bind(phone);
+  phone.goto = async (...args) => {
+    for (let tries = 1; ; tries++)
+      try {
+        return await goto(...args);
+      } catch (err) {
+        if (tries > 5 || !String(err).includes("ERR_NETWORK_CHANGED"))
+          throw err;
+      }
+  };
   const seen: string[] = [];
   phone.on("console", (it) => seen.push(`${it.type()}: ${it.text()}`));
   phone.on("pageerror", (it) => seen.push(`error: ${it.message}`));

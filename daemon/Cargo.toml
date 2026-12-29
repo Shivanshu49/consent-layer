@@ -1,0 +1,32 @@
+[package]
+name = "consent-layer-daemon"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "AGPL-3.0-only"
+publish = false
+description = "Consent Layer's MCP gateway as one small program"
+
+[dependencies]
+aes-gcm = "=0.11.1"
+hmac = "=0.13.0"
+indexmap = "=2.15.0"
+keyring = "=4.2.0"
+nix = { version = "=0.32.0", features = ["fs", "process", "signal", "term", "user"] }
+regex = "=1.13.2"
+rmcp = { version = "=3.17.1", default-features = false, features = ["client", "server", "transport-child-process", "transport-io"] }
+ryu-js = "=1.0.4"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
+sha2 = "=0.11.3"
+tokio = { version = "=1.55.1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+unicode-normalization = "=0.1.26"
+url = "=2.5.9"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

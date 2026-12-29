@@ -57,6 +57,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --exclude \"src/decide.test.ts\" --exclude \"src/protected-*.test.ts\" && pnpm test:timed",
+    "test:conformance": "vitest run --config vitest.conformance.config.ts",
+    "export:decisions": "rm -f /tmp/decisions.jsonl; CONFORMANCE_OUT=/tmp/decisions.jsonl pnpm test:conformance && node test/decisions.ts /tmp/decisions.jsonl ../../daemon/tests/decisions.jsonl",
     "test:timed": "vitest run src/decide.test.ts src/protected- --no-file-parallelism",
     "lint": "eslint ."
   },
