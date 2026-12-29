@@ -181,7 +181,6 @@ test("on a phone, nothing is approved without the finger", async () => {
   shot("4-action");
   await tap(/^Approve$/);
   await see(/^Approve mail\.send$/);
-  shot("5-prompt");
   // Another person's finger.
   finger(2);
   await sleep(2000);
@@ -196,6 +195,10 @@ test("on a phone, nothing is approved without the finger", async () => {
   await sleep(1000);
   shell(`input text ${PIN} && input keyevent 66`);
   open();
+  // The refusal is above the buttons now, so they are further down.
+  await see(/^Not approved\./);
+  shot("5-refused");
+  shell("input swipe 540 1600 540 800 500");
   await tap(/^Approve$/);
   await see(/^Approve mail\.send$/);
   expect(await status(id)).toBe("pending_approval");
