@@ -17,7 +17,7 @@ import {
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
 import { type GatewayOptions, type LogEvent, startGateway } from "./gateway.js";
 
 /** Tool servers that hang, stop and come back. */
@@ -77,7 +77,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
-    secret: Buffer.alloc(32, 7),
+    secret: SECRET,
     upstreams,
     api: fake.api,
     claimWaitMs: 20,

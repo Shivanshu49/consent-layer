@@ -27,7 +27,7 @@ pub enum Kind {
     Ask,
     Deny,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Decision {
     pub decision: Kind,
     pub rule_id: String,

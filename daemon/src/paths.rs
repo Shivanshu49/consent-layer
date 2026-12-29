@@ -3,7 +3,7 @@
 use crate::checks::tick;
 use crate::js::{self, pattern, trim};
 use crate::name::tokenize;
-use crate::policy::{Checked, check, present, sized};
+use crate::policy::present;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -27,20 +27,6 @@ pub struct ProtectedPaths {
     pub paths: Vec<ProtectedPath>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub cli_files: Option<Vec<String>>,
-}
-impl ProtectedPaths {
-    pub fn validate(&self) -> Checked {
-        let path = |it: &str| sized(it, 1, 4096);
-        check(
-            path(&self.base_dir)
-                && path(&self.home_dir)
-                && self.paths.len() <= 50
-                && self.paths.iter().all(|it| path(&it.path) && sized(&it.label, 1, 100))
-                && self.cli_files.iter().flatten().count() <= 20
-                && self.cli_files.iter().flatten().all(|it| path(it)),
-            "protected paths: a path is too long, or there are too many",
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

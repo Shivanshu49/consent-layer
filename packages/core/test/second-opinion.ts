@@ -61,7 +61,7 @@ function start(): (question: string) => string {
     execFileSync("mkfifo", [path]);
     return openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
   }) as [number, number];
-  const child = spawn(bin!, ["conformance"], {
+  const child = spawn(bin, ["conformance"], {
     stdio: [openSync(join(dir, "to"), "r"), from, "inherit"],
   });
   child.unref();

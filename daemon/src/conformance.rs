@@ -6,6 +6,7 @@ use crate::js;
 use crate::manifest::{self, Manifest, OwnManifests, Resolved, Source, Tool};
 use crate::paths::{Lookups, ProtectedPaths, find_protected};
 use crate::policy::{self, Match, Policy};
+use crate::provenance::Tracker;
 use crate::{commands, keys, name, tools, trust};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -110,6 +111,25 @@ pub fn answer(function: &str, args: Vec<Value>) -> Result<Value, String> {
             };
             let domains: Vec<String> = args.or(2)?;
             to(trust::trust_keys(&js::from_base64(args.text(0)?), &call, &domains))
+        }
+        // What a session read and asked, in this order. The answer is the one to the last question.
+        "provenance" => {
+            let mut tracker = Tracker::new(args.get(0)?);
+            let mut said = Value::Null;
+            for event in args.raw(1).as_array().into_iter().flatten() {
+                let now = event["now"].as_u64().unwrap_or(0);
+                let turn = event["turn"].as_str();
+                if let Some(source) = event["source"].as_str() {
+                    tracker.record(source, &event["result"], turn, now);
+                } else if let Some(params) = event["params"].as_object() {
+                    let (provenance, detail) = tracker.check(params, turn, now);
+                    said = json!({ "provenance": provenance });
+                    if let Some(detail) = detail {
+                        said["detail"] = detail.into();
+                    }
+                }
+            }
+            said
         }
         "looksLikeCredential" => keys::looks_like_credential(args.text(0)?).into(),
         "secretsInConfig" => to(keys::secrets_in_config(args.raw(0))),

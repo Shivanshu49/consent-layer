@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 pub const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -98,4 +98,26 @@ impl Packages {
         }
         if unread || !named { None } else { Some(false) }
     }
+}
+
+/// Replaces a file as a whole. Only you can read it.
+pub fn replace(path: &str, text: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = js::dirname(path);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let next = format!(
+        "{dir}/.{}.{}.{}.tmp",
+        js::basename(path),
+        std::process::id(),
+        js::hex(crate::api::random::<6>())
+    );
+    let write = || {
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&next, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&next);
+    })
 }

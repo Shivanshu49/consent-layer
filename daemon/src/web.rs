@@ -34,11 +34,22 @@ pub fn visible(text: &str) -> String {
     IGNORABLE.replace_all(&js::nfkc(text), "").replace('。', ".")
 }
 
+pattern!(PUNYCODE, r"(?i-u)(?:x|%[57]8)(?:n|%[46]e)(?:-|%2d){2}");
 /// The host's name as a program connects to it. `authority` can have a user and a port.
 pub fn host_of(authority: &str) -> Option<String> {
-    let url = url::Url::parse(&format!("http://{authority}")).ok()?;
+    let parsed = |it: &str| url::Url::parse(&format!("http://{it}")).ok();
+    let url = parsed(authority).or_else(|| {
+        // Other programs take `xn--9.example`, whatever follows the `xn--`. This library does not.
+        let start = authority.find(|c| !matches!(c, '/' | '\\' | '\t' | '\r' | '\n'))?;
+        let rest = &authority[start..];
+        let rest = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
+        let (user, host) = rest.split_at(rest.rfind('@').map_or(0, |at| at + 1));
+        // Such a name with other letters in it is no name for them either.
+        parsed(&format!("{user}{}/", PUNYCODE.replace_all(host, "xn-_")))
+            .filter(|it| it.host_str().is_some_and(|host| !host.contains("xn--")))
+    })?;
     let host = url.host_str()?;
-    Some(host.strip_suffix('.').unwrap_or(host).to_owned())
+    Some(host.strip_suffix('.').unwrap_or(host).replace("xn-_", "xn--"))
 }
 
 /// The end of `user@host` that starts at `from`: the last part between two `@` that is not empty.
@@ -74,7 +85,7 @@ pub fn hosts_in(text: &str) -> Vec<String> {
         let alone = text[..found.start()]
             .chars()
             .next_back()
-            .is_none_or(|c| !c.is_alphanumeric_js() && !(slashes && [':', '/', '\\'].contains(&c)));
+            .is_none_or(|c| !letter_or_number(c) && !(slashes && [':', '/', '\\'].contains(&c)));
         match authority_end(&text, found.end()).filter(|_| alone) {
             Some(end) => {
                 out.extend(host_of(&text[found.end()..end]).filter(|host| !host.is_empty()));
@@ -88,17 +99,12 @@ pub fn hosts_in(text: &str) -> Vec<String> {
     out
 }
 pattern!(LETTER_OR_NUMBER, r"^[\p{L}\p{N}]$");
-trait Letters {
-    fn is_alphanumeric_js(self) -> bool;
-}
-impl Letters for char {
-    /// `[\p{L}\p{N}]`
-    fn is_alphanumeric_js(self) -> bool {
-        if self.is_ascii() {
-            self.is_ascii_alphanumeric()
-        } else {
-            LETTER_OR_NUMBER.is_match(self.encode_utf8(&mut [0; 4]))
-        }
+/// `[\p{L}\p{N}]`
+fn letter_or_number(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric()
+    } else {
+        LETTER_OR_NUMBER.is_match(c.encode_utf8(&mut [0; 4]))
     }
 }
 

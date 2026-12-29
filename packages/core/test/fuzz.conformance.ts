@@ -217,7 +217,7 @@ it(`paths ${says}`, () => {
       value(
         { [pick(["path", "cwd", "text", "url"])]: pick(near), n: [pick(near)] },
         9,
-      ) as Params,
+      ),
       spec,
       pick([0, 1, 2, 3]),
     ),
@@ -244,16 +244,17 @@ it(`names, policies, manifests, trust and text ${says}`, () => {
     if (known.length)
       one.push(() =>
         call(
-          ...(reworded(pick(known).args) as (never | null)[]).map(
-            (it) => it ?? (undefined as never),
+          ...(reworded(pick(known).args) as unknown[]).map(
+            (it) => (it ?? undefined) as never,
           ),
         ),
       );
   };
-  withArgs(policies, evaluatePolicy as never);
-  withArgs(resolved, manifestForCall as never);
-  withArgs(tools, resolveManifest as never);
-  withArgs(calls, ((secret: string, call: never, domains: never) =>
-    trustKeys(Buffer.from(secret, "base64"), call, domains)) as never);
+  withArgs(policies, evaluatePolicy);
+  withArgs(resolved, manifestForCall);
+  withArgs(tools, resolveManifest);
+  withArgs(calls, (secret: string, call: never, domains: never) =>
+    trustKeys(Buffer.from(secret, "base64"), call, domains),
+  );
   return fuzz(() => pick(one)());
 });

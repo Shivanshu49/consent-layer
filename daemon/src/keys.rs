@@ -1,6 +1,6 @@
 //! Keys, tokens and the files that hold them (packages/core/src/secrets.ts and redact.ts).
 use crate::files;
-use crate::js::{self, SPACE, is_space, pattern, trim};
+use crate::js::{self, SPACE, pattern, trim};
 use crate::name::tokenize;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
@@ -15,6 +15,12 @@ pub fn hmac(key: &[u8], bytes: &[u8]) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(bytes);
     mac.finalize().into_bytes().to_vec()
+}
+/// Whether `proof` is that, in a time that says nothing about the difference.
+pub fn is_hmac(key: &[u8], bytes: &[u8], proof: &[u8]) -> bool {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(bytes);
+    mac.verify_slice(proof).is_ok()
 }
 /// A key for one purpose. Whoever has it cannot get back to the first one.
 pub fn derived(secret: &[u8], purpose: &str) -> Vec<u8> {
@@ -260,9 +266,4 @@ pub fn secrets_in_config(config: &Value) -> Vec<String> {
         }
     }
     found
-}
-
-/// For a value that goes into a command line which somebody copies.
-pub fn is_one_line(text: &str) -> bool {
-    !text.contains(|c: char| c.is_control() || (is_space(c) && c != ' '))
 }

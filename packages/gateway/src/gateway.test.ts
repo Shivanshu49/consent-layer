@@ -27,7 +27,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeApi, fakeApi } from "../test/fake-api.js";
+import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
 import { loadConfig, watchKillSwitch } from "./config.js";
 import { memoryBuffer, openOfflineBuffer } from "./offline-buffer.js";
 import {
@@ -137,7 +137,7 @@ async function connect(
 ) {
   const events: LogEvent[] = [];
   const gateway = await startGateway({
-    secret: Buffer.alloc(32, 7),
+    secret: SECRET,
     upstreams,
     api: fake.api,
     claimWaitMs: 50,
