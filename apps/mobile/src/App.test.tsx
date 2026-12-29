@@ -11,6 +11,7 @@ import { sha256hex } from "@consent-layer/web/lib/device";
 import { App } from "./App";
 import { sentences } from "./Today";
 import { setReminder } from "./reminder";
+import { timeLeft } from "./ui";
 import {
   ID,
   LOST,
@@ -427,6 +428,10 @@ describe("an action", () => {
     await tap("Deny");
     await screen.findByText("mail.send denied. Nothing was sent.");
     expect(phone.asked).toEqual([]);
+  });
+
+  it("counts seconds only in the last minute", () => {
+    expect([3_600_000, 3_599_999, 60_000, 59_000, 7_200_000, -1].map(timeLeft)).toEqual(["60 min", "59 min", "1 min", "0:59", "2 h", "0:00"]); // prettier-ignore
   });
 
   it("cannot be decided after its time", async () => {

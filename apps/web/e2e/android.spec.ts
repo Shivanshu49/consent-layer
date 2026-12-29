@@ -38,7 +38,8 @@ interface Node {
 function screen(): Node[] {
   let xml: string;
   try {
-    xml = shell("uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml"); // prettier-ignore
+    // It says that it worked, also when it wrote nothing. The file before must not count again.
+    xml = shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null; cat /sdcard/ui.xml"); // prettier-ignore
   } catch {
     return [];
   }

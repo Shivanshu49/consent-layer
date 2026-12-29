@@ -14,7 +14,6 @@ import {
   ActionSchema,
   CAP,
   type Params,
-  countdown,
   denyFirst,
   outcome,
   plain,
@@ -39,6 +38,7 @@ import {
   announce,
   useColors,
   useEvery,
+  timeLeft,
   useNow,
 } from "./ui";
 
@@ -198,7 +198,7 @@ export function Approval({
   }
 
   const { action, params } = read ?? {};
-  // The countdown draws this screen again each second: an action can have thousands of lines.
+  // The clock draws this screen again each second: an action can have thousands of lines.
   const lines = useMemo(() => {
     if (!action) return null;
     const texts = params?.held
@@ -300,7 +300,7 @@ export function Approval({
               </Button>
             )}
             {left !== null && (
-              <Text tone="muted">Expires in {countdown(left)}</Text>
+              <Text tone="muted">Expires in {timeLeft(left)}</Text>
             )}
             {/* Deny is always on the left, Approve always on the right. */}
             <View style={{ flexDirection: "row", gap: 12 }}>
