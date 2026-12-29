@@ -77,7 +77,7 @@ const SERVICES = {
           id: "9",
           from: { id: Number(id) },
           data,
-          message: { message_id: 7 },
+          message: { chat: { type: "private" }, message_id: 7 },
         },
       }),
     write: (text: string, id: string) =>
@@ -292,6 +292,14 @@ describe.each(Object.keys(SERVICES) as Service[])("the %s bot", (service) => {
     });
   });
 
+  it("counts what a stop ended: what waited, and what was due", async () => {
+    const { write, you } = SERVICES[service];
+    await t.approve(await held());
+    await held();
+    await write("stop", you);
+    await chat.until(() => JSON.stringify(chat.sent).includes("Stopped: 2."));
+  });
+
   it("does not know any order that approves", async () => {
     const { press, write, you, message } = SERVICES[service];
     const id = await held();
@@ -363,6 +371,16 @@ describe("the connections", () => {
       { ...base, channel_type: "channel" },
     ])
       await chat.push({ type: "events_api", envelope_id: "e", payload: { event } }); // prettier-ignore
+    // A copy of our button in a channel.
+    await chat.push({
+      ...{ type: "interactive", envelope_id: "b" },
+      payload: {
+        type: "block_actions",
+        user: { id: CONFIG.slack.user },
+        actions: [{ value: "stop" }],
+        container: { channel_id: "C0PUBLIC", message_ts: "1.2" },
+      },
+    });
     await SERVICES.slack.write("hello", CONFIG.slack.user);
     const { body } = await chat.request(SERVICES.slack.message);
     expect(body.text).toContain("Waiting for your approval: 0.");
@@ -403,6 +421,12 @@ describe("the connections", () => {
     ])
       chat.update({ message });
     chat.update({ channel_post: { from, text: "stop" } });
+    chat.update({
+      callback_query: {
+        ...{ id: "9", from, data: "stop" },
+        message: { chat: { type: "supergroup" }, message_id: 7 },
+      },
+    });
     SERVICES.telegram.write("hello", "42");
     const { body } = await chat.request(SERVICES.telegram.message);
     expect(body.text).toContain("Waiting for your approval: 0.");

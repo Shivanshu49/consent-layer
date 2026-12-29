@@ -117,6 +117,8 @@ const socket = (
   helloMs: number,
 ) =>
   new Promise<never>((_, reject) => {
+    // ponytail: Node's client waits without a limit for the other side to close. Only a service
+    // that neither speaks nor closes keeps such a socket.
     const ws = new WebSocket(url);
     const end = (reason: string, expected = false) => {
       clearTimeout(hello);
@@ -147,10 +149,11 @@ const socket = (
 const Telegram = z.object({
   result: z.array(z.looseObject({ update_id: z.int() })),
 });
+// In a group, others can read along.
+const TelegramChat = z.object({ type: z.literal("private") });
 const TelegramText = z.object({
   message: z.object({
-    // In a group, others can read along.
-    chat: z.object({ type: z.literal("private") }),
+    chat: TelegramChat,
     from: z.object({ id: z.int() }),
     text: z.string().optional(),
   }),
@@ -160,7 +163,7 @@ const TelegramPress = z.object({
     id: z.string(),
     from: z.object({ id: z.int() }),
     data: z.string().optional(),
-    message: z.object({ message_id: z.int() }).optional(),
+    message: z.object({ chat: TelegramChat, message_id: z.int() }),
   }),
 });
 /** Telegram waits 25 s before it says that there is nothing. Something that does not is broken. */
@@ -243,6 +246,7 @@ export class TelegramBot implements Bot {
           : message && orderIn(message.text ?? "");
         const reply = user && order && (await answer(`${user.id}`, order));
         // Not awaited: the next update can be your "stop".
+        // ponytail: two presses on one message can leave the older text there. Both orders count.
         if (reply)
           void (press ? this.replace(press, reply) : this.send(reply)).catch(
             () => undefined,
@@ -252,7 +256,7 @@ export class TelegramBot implements Bot {
   }
 
   private async replace(
-    press: { id: string; message?: { message_id: number } },
+    press: { id: string; message: { message_id: number } },
     reply: ChatMessage,
   ) {
     // This ends the button's progress bar. The text itself follows.
@@ -260,7 +264,6 @@ export class TelegramBot implements Bot {
       callback_query_id: press.id,
     }).catch(() => undefined);
     try {
-      if (!press.message) throw new ChatError("no message");
       await post(`${this.url}/editMessageText`, {
         chat_id: this.user,
         message_id: press.message.message_id,
@@ -283,7 +286,8 @@ const SlackPress = z.object({
   user: z.object({ id: z.string() }),
   actions: z.array(z.object({ value: z.string().optional() })),
   container: z.object({
-    channel_id: z.string().optional(),
+    // A direct message, as our own always are.
+    channel_id: z.string().startsWith("D"),
     message_ts: z.string().optional(),
   }),
 });
