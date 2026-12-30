@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -124,6 +124,64 @@ it("knows every test that it leaves out by its name", () => {
       ),
   );
   expect(gone).toEqual([]);
+});
+
+/** How many files the daemon may have open from now on. */
+const mayOpen = (gateway: object, files: number) =>
+  execFileSync("prlimit", [
+    `--pid=${(gateway as { pid: number }).pid}`,
+    `--nofile=${files}:`,
+  ]);
+
+it("answers many calls at once, also if it may open only a few files", async () => {
+  const { agent, fake, events, gateway, held } = await connect(toolServer());
+  mayOpen(gateway, 128);
+  const id = await held("send_mail");
+  const real = fake.api.actionStatus.bind(fake.api);
+  fake.api.actionStatus = async (...args) => {
+    await sleep(50);
+    return real(...args);
+  };
+  const said = await Promise.all(
+    Array.from({ length: 500 }, async () => {
+      const res = await agent.callTool({
+        name: "action_status",
+        arguments: { id },
+      });
+      return JSON.stringify(res.content);
+    }),
+  );
+  expect([...new Set(said)]).toEqual([
+    JSON.stringify([{ type: "text", text: `Action ${id}: waiting` }]),
+  ]);
+  await sleep(1200);
+  expect(events.filter((e) => e.level === "error")).toEqual([]);
+  fake.approve(id);
+  await until(() => expect(fake.rows.get(id)?.status).toBe("done"));
+});
+
+it("gets over a time without free files by itself", async () => {
+  const { call, events, gateway } = await connect(toolServer());
+  const names = () => events.map((e) => e.event);
+  mayOpen(gateway, 3);
+  gateway.setPolicies({ policies: [], limits: [] });
+  await until(() => expect(names()).toContain("config_invalid"));
+  expect(await call("read_mail")).not.toBe("ok");
+  mayOpen(gateway, 1024);
+  await until(() => expect(names()).toContain("config_valid_again"));
+  expect(names().filter((it) => it === "config_invalid")).toHaveLength(1);
+  await until(async () => expect(await call("read_mail")).toBe("ok"));
+});
+
+it("does not pass a word on that is no status", async () => {
+  const { agent, fake, held } = await connect(toolServer());
+  const id = await held("send_mail");
+  fake.api.actionStatus = () => Promise.resolve("approved" as never);
+  const res = await agent.callTool({
+    name: "action_status",
+    arguments: { id },
+  });
+  expect(JSON.stringify(res)).toContain("Consent Layer cannot tell now");
 });
 
 describe("its log", () => {

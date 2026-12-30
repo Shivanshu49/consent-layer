@@ -978,15 +978,19 @@ impl Gateway {
         };
         match self.api.action_status(id, &self.id).await {
             Ok(status) => {
-                log("info", "action_status", json!({ "agent": agent, "id": id, "status": status }));
+                log("info", "status_asked", json!({ "agent": agent, "id": id, "status": status }));
                 text(format!("Action {id}: {status}"), false)
             }
             Err(err) => {
                 let error = self.message(&err.to_string());
-                log("info", "action_status", json!({ "agent": agent, "id": id, "error": error }));
-                let none = matches!(err, ApiError::No(404, _));
+                log("info", "status_asked", json!({ "agent": agent, "id": id, "error": error }));
+                // A 404 with other words can be an API without this route.
+                let none =
+                    matches!(&err, ApiError::No(404, why) if why.ends_with("No such action of this gateway"));
                 let said = if none {
-                    format!("No status: this gateway has no action {id}.")
+                    format!(
+                        "No status: this gateway has no action {id}. Actions of the Claude Code hook or of an SDK are not here."
+                    )
                 } else {
                     "No status: Consent Layer cannot tell now. The action can still wait, run or be done."
                         .into()
@@ -1219,7 +1223,8 @@ impl Gateway {
         let mut invalid = false;
         while self.sleep(Duration::from_secs(1)).await {
             let now = stat();
-            if seen == Some(now) {
+            // After an error it tries again each time: the file itself can be fine.
+            if seen == Some(now) && !invalid {
                 continue;
             }
             seen = Some(now);

@@ -22,6 +22,7 @@ import {
   type ReportRequest,
   type WithdrawReason,
   WINDOW_MS,
+  NO_SUCH_ACTION,
   actionOutcome,
   assertTransition,
   canTransition,
@@ -1606,7 +1607,7 @@ export class ActionsService {
       .select({ status: actions.status })
       .from(actions)
       .where(and(eq(actions.id, id), eq(actions.proposedBy, gatewayId)));
-    if (!row) throw new NotFoundError("No such action of this gateway");
+    if (!row) throw new NotFoundError(NO_SUCH_ACTION);
     return { status: actionOutcome(row.status) };
   }
 

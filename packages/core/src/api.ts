@@ -212,6 +212,9 @@ export const ActionOutcomeSchema = z.object({
   status: z.enum(ACTION_OUTCOMES),
 });
 
+/** What it says of any other id. A 404 with other words can be an API without this route. */
+export const NO_SUCH_ACTION = "No such action of this gateway";
+
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";
 

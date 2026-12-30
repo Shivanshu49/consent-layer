@@ -28,6 +28,7 @@ import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
+import { ApiRejectedError, ApiUnreachableError } from "./api-client.js";
 import { loadConfig, watchKillSwitch } from "./config.js";
 import { memoryBuffer, openOfflineBuffer } from "./offline-buffer.js";
 import {
@@ -231,7 +232,7 @@ describe("gateway: action_status", () => {
     const none = ulid();
     for (const it of [id, none])
       expect(await ask(agent, { id: it })).toEqual({
-        text: `No status: this gateway has no action ${it}.`,
+        text: `No status: this gateway has no action ${it}. Actions of the Claude Code hook or of an SDK are not here.`,
         error: true,
       });
   });
@@ -269,6 +270,47 @@ describe("gateway: action_status", () => {
     expect(fake.calls.reports).toEqual([]);
     expect(fake.calls.withdrawals).toEqual([]);
     expect(ran).toMatchObject({ list: 0, send: 0 });
+  });
+
+  it("says that an action does not exist only if the API said exactly that", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, events, fake } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    const real = fake.api.actionStatus;
+    for (const error of [
+      // What an API without this route says.
+      new ApiRejectedError(404, `Cannot GET /actions/${id}/status`),
+      new ApiRejectedError(400, "secretword"),
+      new ApiRejectedError(403, "secretword"),
+      new ApiRejectedError(429, "secretword"),
+      new ApiUnreachableError("secretword"),
+    ]) {
+      fake.api.actionStatus = () => {
+        throw error;
+      };
+      expect(await ask(agent, { id })).toEqual({
+        text: "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
+        error: true,
+      });
+    }
+    fake.api.actionStatus = real;
+    expect((await ask(agent, { id })).text).toBe(`Action ${id}: waiting`);
+    // The next call is one like any other: asked about, and caused by no result of a tool.
+    await hold(agent, "y");
+    expect(fake.calls.propose.at(-1)).toMatchObject({ provenance: "agent" });
+    const names = events.map((e) => e.event);
+    expect(names).not.toContain("api_unreachable");
+    expect(events.filter((e) => e.event === "status_asked").at(-1)).toEqual(
+      expect.objectContaining({ agent: "test-agent", id, status: "waiting" }),
+    );
+  });
+
+  it("answers also while the kill switch of the file is on", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, gateway } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    gateway.setKillSwitch(true);
+    expect((await ask(agent, { id })).error).toBe(false);
   });
 
   it("never guesses while the API does not answer", async () => {

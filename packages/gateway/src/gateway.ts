@@ -29,6 +29,7 @@ import {
   DEFAULT_UNDO_WINDOW_SEC,
   MAX_TOOLS,
   MAX_TOOLS_BYTES,
+  NO_SUCH_ACTION,
   ToolDefinitionSchema,
   Ulid,
   checksFor,
@@ -1405,13 +1406,15 @@ export async function startGateway({
     const { id } = asked.data;
     try {
       const status = await api.actionStatus(id, gatewayId);
-      log({ event: "action_status", agent, id, status });
+      log({ event: "status_asked", agent, id, status });
       return textResult(`Action ${id}: ${status}`);
     } catch (err) {
-      log({ event: "action_status", agent, id, error: errorMessage(err) });
+      log({ event: "status_asked", agent, id, error: errorMessage(err) });
       return textResult(
-        err instanceof ApiRejectedError && err.status === 404
-          ? `No status: this gateway has no action ${id}.`
+        err instanceof ApiRejectedError &&
+          err.status === 404 &&
+          err.message.endsWith(NO_SUCH_ACTION)
+          ? `No status: this gateway has no action ${id}. Actions of the Claude Code hook or of an SDK are not here.`
           : "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
         true,
       );

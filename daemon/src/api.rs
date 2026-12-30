@@ -8,14 +8,15 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
-    std::fs::File::open("/dev/urandom").and_then(|mut it| it.read_exact(&mut bytes)).expect("/dev/urandom");
+    // It asks the system, and needs no file for that.
+    getrandom::fill(&mut bytes).expect("the system has no random numbers");
     bytes
 }
 /// Milliseconds since 1970.
@@ -102,6 +103,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// It scans every definition.
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REPLY: u64 = 64 << 20;
+/// So many requests at once. Each one is an open file, and a system can allow few of them.
+const AT_ONCE: usize = 64;
 
 pub struct Api {
     host: String,
@@ -110,6 +113,7 @@ pub struct Api {
     base: String,
     secret: Vec<u8>,
     reply_key: Vec<u8>,
+    free: Semaphore,
 }
 impl Api {
     pub fn new(url: &str, secret: Vec<u8>) -> Result<Self, String> {
@@ -127,6 +131,7 @@ impl Api {
             base: url.path().trim_end_matches('/').into(),
             reply_key: keys::derived(&secret, "reply/v1"),
             secret,
+            free: Semaphore::new(AT_ONCE),
         })
     }
 
@@ -140,8 +145,19 @@ impl Api {
         Ok(reply)
     }
 
-    /// Takes only an answer with the proof that our API gave it to this very request.
+    /// One of a few requests at once. The time of a request does not count while it waits here.
     async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, ApiError> {
+        let _one = self.free.acquire().await;
+        self.send(method, path, body, timeout).await
+    }
+    /// Takes only an answer with the proof that our API gave it to this very request.
+    async fn send(
         &self,
         method: &str,
         path: &str,
@@ -197,9 +213,7 @@ impl Api {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<T, ApiError> {
-        let said = self.call(method, path, body, timeout).await?;
-        serde_json::from_value(said)
-            .map_err(|_| ApiError::Down(format!("{method} {path}: unexpected response")))
+        read(method, path, self.call(method, path, body, timeout).await?)
     }
     pub async fn post(&self, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
         self.call("POST", path, body, TIMEOUT).await
@@ -209,7 +223,9 @@ impl Api {
         self.ask("POST", "/actions", Some(proposal), TIMEOUT).await
     }
     pub async fn claim(&self, request: &Value, wait: Duration) -> Result<Due, ApiError> {
-        self.ask("POST", "/executions/claim", Some(request), wait + TIMEOUT).await
+        // It waits long, and must never wait for others: approved actions come this way.
+        let (method, path) = ("POST", "/executions/claim");
+        read(method, path, self.send(method, path, Some(request), wait + TIMEOUT).await?)
     }
     pub async fn kill_switch(&self) -> Result<bool, ApiError> {
         let said = self.call("GET", "/kill-switch", None, TIMEOUT).await?;
@@ -232,6 +248,10 @@ impl Api {
     pub async fn upload_tools(&self, upload: &Value) -> Result<Reviewed, ApiError> {
         self.ask("POST", "/tools/definitions", Some(upload), LONG_TIMEOUT).await
     }
+}
+
+fn read<T: DeserializeOwned>(method: &str, path: &str, said: Value) -> Result<T, ApiError> {
+    serde_json::from_value(said).map_err(|_| ApiError::Down(format!("{method} {path}: unexpected response")))
 }
 
 /// The status, the proof and the body.

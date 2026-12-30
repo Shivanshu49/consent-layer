@@ -14,6 +14,7 @@ import {
   type ToolUpload,
   ToolUploadSchema,
   type WithdrawReason,
+  NO_SUCH_ACTION,
   actionOutcome,
   canonicalJson,
   decide,
@@ -258,7 +259,7 @@ export function fakeApi() {
       calls.status.push(id);
       const row = rows.get(id);
       if (row?.req.gateway_id !== gatewayId)
-        throw new ApiRejectedError(404, "not found");
+        throw new ApiRejectedError(404, NO_SUCH_ACTION);
       return Promise.resolve(actionOutcome(row.status));
     },
     killSwitch() {
