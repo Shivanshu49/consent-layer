@@ -43,7 +43,8 @@ const save = (entry: object) =>
   writeFileSync(join(dir, "servers/acme-mail.json"), JSON.stringify(entry));
 const options = { name: "Test", days: 30, now: Date.UTC(2026, 11, 29) };
 
-describe("a registry from a folder", () => {
+// The first test starts the program nine times.
+describe("a registry from a folder", { timeout: 30_000 }, () => {
   it("signs, and shows what a gateway will read", () => {
     const [, key] = /public_key: (\S{44})\n/.exec(
       run("keys", "--key", "signing.pem").out,
@@ -157,9 +158,10 @@ describe("a registry from a folder", () => {
   it("prints no text of a file as it is", () => {
     writeFileSync(join(dir, "servers/evil.json"), "\x1b]0;evil\x07");
     const { status, out } = run("build", ".", "--name", "Acme", "--key", "none.pem", "--out", "index.json"); // prettier-ignore
+    const text = out.replaceAll("\n", " ");
     expect(status).toBe(1);
-    expect(out).toContain("evil");
-    expect(out).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
+    expect(text).toContain("evil");
+    expect(text).not.toMatch(/\p{Cc}/u);
   });
 
   it("refuses a rating without a manifest, and a package without a version", () => {

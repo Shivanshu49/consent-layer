@@ -1,4 +1,4 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -134,18 +134,18 @@ export async function loadRegistry({
   };
   /** True if there is a newer index now. Never throws. */
   const read = async (): Promise<boolean> => {
-    let text = "";
-    let error: unknown;
-    try {
-      text = await download(url, timeoutMs);
-    } catch (err) {
-      error = err;
-    }
+    // Its error, if there is one, is for below.
+    const answer = await download(url, timeoutMs).then(
+      (text) => () => text,
+      (err: Error) => () => {
+        throw err;
+      },
+    );
     // Before ours: it can be newer.
     let newer = await takeSaved();
     if (newer) unsaved = undefined;
     try {
-      if (error) throw error;
+      const text = answer();
       if (take(text)) {
         newer = true;
         unsaved = text;
@@ -158,14 +158,15 @@ export async function loadRegistry({
         error: problem.slice(0, 200),
       });
     }
-    if (unsaved !== undefined)
+    if (unsaved !== undefined) {
+      const temporary = `${file}.${process.pid}.${ulid()}.tmp`;
       try {
-        const temporary = `${file}.${process.pid}.${ulid()}.tmp`;
         await mkdir(dirname(file), { recursive: true, mode: 0o700 });
         await writeFile(temporary, unsaved, { mode: 0o600 });
         await rename(temporary, file);
         unsaved = undefined;
       } catch (err) {
+        await rm(temporary, { force: true }).catch(() => undefined);
         // It counts, but not after a restart. The next read tries again.
         log({
           event: "registry_not_saved",
@@ -173,6 +174,7 @@ export async function loadRegistry({
           error: String(err).slice(0, 200),
         });
       }
+    }
     return newer;
   };
 
