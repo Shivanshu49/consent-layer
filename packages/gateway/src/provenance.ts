@@ -339,10 +339,11 @@ export function createProvenanceTracker(
 
       if (!read.all) session.forgot = true;
       const seen = readings(read.text).join("\n");
-      for (const email of emailsIn(seen))
+      // Each one once: an answer can repeat one address a hundred thousand times.
+      for (const email of new Set(emailsIn(seen)))
         if (!remember(session.emails, email, source)) session.forgot = true;
       const named = Array.from(seen.matchAll(HOST), ([it]) => hostOf(it));
-      for (const host of [...hostsIn(seen), ...named])
+      for (const host of new Set([...hostsIn(seen), ...named]))
         if (host && !remember(session.hosts, host, source))
           session.forgot = true;
       const start = text.slice(0, max_result_chars);

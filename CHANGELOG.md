@@ -39,7 +39,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Fixed
 
 - The gateway tries a config that it could not load again each second. Before, one failed read, for example while the computer had no free files, kept the kill switch on until you changed the file.
-- The Rust daemon sends at most 64 requests of an agent to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart. Its own requests (the kill switch, approved actions, reports) never wait for those.
+- The Rust daemon sends at most 64 requests of an agent to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart. Its own requests (the kill switch, approved actions, reports) never wait for those. The undo window of a call begins when its turn comes, not when it begins to wait.
+- The log of both gateways no longer has the words of a tool server that cannot list its tools. They can be a parameter of an earlier call.
+- The TypeScript gateway stood still for 14 seconds after an answer that repeats one web or email address 100,000 times. It takes 0.1 seconds now.
 - Both gateways check the API's time limit for an approved action again just before they run it. Before, an action could still run if the API answered the last checks slowly and already counted it as failed.
 - The Rust daemon:
   - A header for a tool server in `consent.config.json` no longer stops it from reading the file. Before, the kill switch and new rules in the file did not count until a restart. If a part of the program fails now, the whole program ends, so nothing runs.

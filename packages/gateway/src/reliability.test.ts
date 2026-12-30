@@ -42,6 +42,9 @@ function toolServer(name: string) {
     /** Does it start? */
     there: true,
     tools: ["get_page", "send_email"],
+    /** Its answer when somebody asks for its tools, instead of them. */
+    noTools: undefined as string | undefined,
+    listChanged: () => Promise.resolve(),
     stop: () => Promise.resolve(),
   };
   const transport = () => {
@@ -49,20 +52,24 @@ function toolServer(name: string) {
     if (!state.there) throw new Error("spawn failed");
     const server = new Server(
       { name, version: "1.0.0" },
-      { capabilities: { tools: {} } },
+      { capabilities: { tools: { listChanged: true } } },
     );
-    server.setRequestHandler("tools/list", () => ({
-      tools: state.tools.map((it) => ({
-        name: it,
-        inputSchema: { type: "object" as const },
-      })),
-    }));
+    server.setRequestHandler("tools/list", () => {
+      if (state.noTools) throw new Error(state.noTools);
+      return {
+        tools: state.tools.map((it) => ({
+          name: it,
+          inputSchema: { type: "object" as const },
+        })),
+      };
+    });
     server.setRequestHandler("tools/call", ({ params }, ctx) => {
       state.calls.push(params.name);
       return state.answer(ctx);
     });
     const [client, upstream] = InMemoryTransport.createLinkedPair();
     void server.connect(upstream);
+    state.listChanged = () => server.sendToolListChanged();
     state.stop = () => server.close();
     return client;
   };
@@ -587,6 +594,20 @@ it("does not log what a tool server says when it refuses a call: that can be a p
       error: "The tool server refused the call",
     }),
   );
+});
+
+it("does not log what a tool server says when it has no list of its tools", async () => {
+  const mail = toolServer("mail");
+  const { events } = await connect([mail.upstream]);
+  const errors = () => named(events, "upstream_error").map((e) => e.error);
+  mail.state.noTools = "cannot list after secretword";
+  await mail.state.listChanged();
+  await until(() => expect(errors()).toHaveLength(1));
+  // The same when it starts again.
+  await mail.state.stop();
+  await until(() => expect(errors().length).toBeGreaterThan(1));
+  for (const it of errors())
+    expect(it).toBe("The tool server answered with error -32603");
 });
 
 describe("when the gateway stops", () => {

@@ -373,6 +373,21 @@ describe("more than it can compare", () => {
     // About 25 ms. In quadratic time it is several seconds.
     expect(worst).toBeLessThan(1000);
   }, 60_000);
+
+  it("is not held up by an answer that repeats one address", () => {
+    const tracker = createProvenanceTracker();
+    for (const address of [
+      (i: number) => `https://a${i}.ev.il/`,
+      (i: number) => `a${i}@ev.il`,
+    ]) {
+      const all = Array.from({ length: 60_000 }, (_, i) => address(i));
+      tracker.record("s", "web.get", read(all.join(" ")));
+      const start = performance.now();
+      tracker.record("s", "web.get", read(`${address(0)} `.repeat(100_000)));
+      // About 0.1 seconds. If it remembers each of them, 14 seconds.
+      expect(performance.now() - start).toBeLessThan(3000);
+    }
+  }, 60_000);
 });
 
 describe("provenance_detail never quotes a value (fifth review, M2)", () => {

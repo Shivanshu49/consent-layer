@@ -996,6 +996,7 @@ impl Gateway {
         let Some(id) = id else {
             return text("No status: give `id`, the 26 characters of an action id, and nothing else.", true);
         };
+        let _turn = self.api.turn().await;
         match self.api.action_status(id, &self.id).await {
             Ok(status) => {
                 log("info", "status_asked", json!({ "agent": agent, "id": id, "status": status }));
@@ -1084,10 +1085,17 @@ impl Gateway {
         if holds_for_review(&own) {
             proposal["hold_for_review"] = js::head(&own.reason, 1000).into();
         }
+        let place = self.api.turn().await;
+        if self.is_closing() {
+            return Ok(text("Not run: the gateway stops.", true));
+        }
+        // From here: the time in the queue is no part of the undo window.
         let proposed_at = api::now();
         self.state().in_flight.insert(id.clone());
         let settling = InFlight(self, id.clone());
-        let res = match self.api.propose(&proposal).await {
+        let answer = self.api.propose(&proposal).await;
+        drop(place);
+        let res = match answer {
             Ok(res) => res,
             Err(ApiError::No(status, why)) => {
                 log("error", "proposal_refused", json!({ "id": id, "error": self.message(&why) }));

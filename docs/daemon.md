@@ -126,7 +126,8 @@ If you change a rule in `packages/core`, change it in `daemon/src` too. CI fails
 ## Limits
 
 - We tested it on Linux (x86-64), and CI also runs its tests on macOS. There is no Windows version.
-- An agent that can run commands can start the daemon itself. This gives it nothing: it asks the same API. A gateway call that names the program [asks you](./policies.md#protected-commands).
+- An agent that can run commands can start the daemon itself. This gives it nothing: it asks the same API. A gateway call that names the program [asks you](./policies.md#protected-commands), and one with its full path is denied.
 - Give each running daemon a `state_dir` of its own. Two at once with the same folder overwrite each other's file, and then an action that you approved can be refused.
+- A host with right-to-left letters has two spellings, one with these letters and one with `xn--`. If an email has one and the call has the other, the daemon does not see that it is the same host.
 - The two programs can know different versions of Unicode. A letter that is new in one of them can then count as a letter in one and not in the other.
 - It runs as you, like the TypeScript gateway. So it does not change [what we do not defend against](./THREAT_MODEL.md).

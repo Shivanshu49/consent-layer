@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Manifest } from "@consent-layer/core";
+import { type Manifest, PolicySchema } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   type CallToolResult,
@@ -187,6 +187,74 @@ it("does not let the agent's own calls hold up what is for your safety", async (
   gateway.setKillSwitch(true);
   await until(() => expect(fake.calls.cancelHeld).toBe(1));
   answer!("waiting");
+});
+
+describe("a call that waits behind many others", () => {
+  /** 64 questions that the API does not answer: no other question of the agent gets there. */
+  async function crowded() {
+    const mail = toolServer();
+    const later = PolicySchema.parse({
+      id: "later",
+      effect: "delay",
+      action: "mail.send_mail",
+      when: [],
+    });
+    const send: Manifest = {
+      action: "mail.send_mail",
+      risk: 2,
+      reversible: false,
+      external: true,
+      affects: ["people"],
+      undo_window_sec: 4,
+      description: "Send an email.",
+    };
+    const fake = fakeApi();
+    let answer: (word: "waiting") => void;
+    const hangs = new Promise<"waiting">((resolve) => (answer = resolve));
+    const api = { ...fake.api, actionStatus: () => hangs };
+    const it = await connect(
+      mail,
+      { policies: [later], manifests: [send] },
+      { ...fake, api },
+    );
+    const id = await it.held("send_mail", { n: 1 });
+    const ask = { name: "action_status", arguments: { id } };
+    for (let i = 0; i < 64; i++)
+      void it.agent.callTool(ask).catch(() => undefined);
+    await sleep(300);
+    const call = it.held("send_mail", { n: 2 }).catch(() => undefined);
+    await sleep(2500);
+    expect(fake.calls.propose).toHaveLength(1);
+    return { ...it, mail, call, free: () => answer("waiting") };
+  }
+
+  it("has its whole undo window, from when the API gets it", async () => {
+    const { call, events, fake, free, mail } = await crowded();
+    free();
+    const id = (await call)!;
+    // Too early: 2.5 of the 4 seconds were in the queue, and 2 are for clocks that differ.
+    fake.handOut(id, "undo_window");
+    await until(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          detail: expect.stringContaining(
+            "undo window has not ended",
+          ) as unknown,
+        }),
+      ),
+    );
+    expect(mail.state.calls).toEqual([]);
+  });
+
+  it("does not reach the API if the agent went away", async () => {
+    const { agent, fake, free } = await crowded();
+    await agent.close();
+    await sleep(200);
+    free();
+    await sleep(1000);
+    expect(fake.calls.propose).toHaveLength(1);
+  });
 });
 
 it("gets over a time without free files by itself", async () => {

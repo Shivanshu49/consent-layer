@@ -402,6 +402,13 @@ export async function startGateway({
         ? `HTTP ${err.status}: ${errorText(err)}`
         : errorText(err),
     ).slice(0, 300);
+  /** For the log, without what a tool server said: that can be a parameter of a call. */
+  const serverError = (err: unknown) =>
+    err instanceof UpstreamAnswer
+      ? `The tool server answered with error ${err.code}`
+      : err instanceof SdkHttpError && err.status !== undefined
+        ? `HTTP ${err.status}`
+        : errorMessage(err);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   const own: OwnManifests = {
     ...(manifests ? { manifests } : {}),
@@ -588,7 +595,7 @@ export async function startGateway({
           event: "upstream_error",
           level: "error",
           server: name,
-          error: errorMessage(err),
+          error: serverError(err),
         });
         return false;
       }
@@ -1527,7 +1534,7 @@ export async function startGateway({
             event: "upstream_error",
             level: "error",
             server: name,
-            error: errorMessage(err),
+            error: serverError(err),
           });
       }
       const again = reading.get(name) === "again";

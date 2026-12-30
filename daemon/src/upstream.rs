@@ -50,7 +50,12 @@ type Connection = RunningService<RoleClient, Client>;
 
 async fn list(peer: &Peer<RoleClient>) -> Result<Vec<Tool>, String> {
     match tokio::time::timeout(START, peer.list_all_tools_with_max_pages(PAGES)).await {
-        Ok(tools) => tools.map(|it| it.items).map_err(|err| err.to_string()),
+        Ok(tools) => tools.map(|it| it.items).map_err(|err| match err {
+            // Without its text, which goes to the log: that can be a parameter of a call.
+            ServiceError::McpError(err) => format!("The tool server answered with error {}", err.code.0),
+            ServiceError::ResponseDecode { .. } => "The tool server gave no answer that we can read".into(),
+            err => err.to_string(),
+        }),
         Err(_) => Err("no list of its tools in time".into()),
     }
 }

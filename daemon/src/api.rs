@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
@@ -145,17 +145,10 @@ impl Api {
         Ok(reply)
     }
 
-    /// For what an agent asks: one of a few at once. Its time does not count while it waits here.
+    /// For what an agent asks: one of a few at once. Take it before `propose` and `action_status`.
     /// Nothing else waits: an approved action, the kill switch or a report must never wait for an agent.
-    async fn queued(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-        timeout: Duration,
-    ) -> Result<Value, ApiError> {
-        let _one = self.free.acquire().await;
-        self.send(method, path, body, timeout).await
+    pub async fn turn(&self) -> Option<SemaphorePermit<'_>> {
+        self.free.acquire().await.ok()
     }
     /// Takes only an answer with the proof that our API gave it to this very request.
     async fn send(
@@ -222,7 +215,7 @@ impl Api {
 
     pub async fn propose(&self, proposal: &Value) -> Result<Proposed, ApiError> {
         let (method, path) = ("POST", "/actions");
-        read(method, path, self.queued(method, path, Some(proposal), TIMEOUT).await?)
+        read(method, path, self.send(method, path, Some(proposal), TIMEOUT).await?)
     }
     pub async fn claim(&self, request: &Value, wait: Duration) -> Result<Due, ApiError> {
         self.ask("POST", "/executions/claim", Some(request), wait + TIMEOUT).await
@@ -236,7 +229,7 @@ impl Api {
     /// How an action that this gateway proposed stands, in one word.
     pub async fn action_status(&self, id: &str, gateway: &str) -> Result<&'static str, ApiError> {
         let path = format!("/actions/{id}/status?gateway_id={gateway}");
-        let said = self.queued("GET", &path, None, TIMEOUT).await?;
+        let said = self.send("GET", &path, None, TIMEOUT).await?;
         ["waiting", "done", "failed", "denied", "cancelled", "expired"]
             .into_iter()
             .find(|it| said["status"] == **it)
