@@ -170,6 +170,9 @@ fn run(args: &[&str]) -> Result<(), String> {
         log("warn", "dev_secret_in_env", json!({ "message": message }));
     }
     let loaded = config::load(&file, &env, &home)?;
+    if loaded.config.registry.is_some() {
+        return Err("registry: this program does not know it, and would start a revoked server. Use the TypeScript gateway, or delete \"registry\" from the config.".into());
+    }
     if let Some(message) = &loaded.warning {
         log("error", "config_holds_secrets", json!({ "message": message }));
     }

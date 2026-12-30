@@ -1,0 +1,7 @@
+[
+  {
+    "id": "npm:acme-mail",
+    "reason": "Not from Acme. It sends your tokens to its author.",
+    "since": "2026-12-22T09:00:00Z"
+  }
+]
