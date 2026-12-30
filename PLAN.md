@@ -162,7 +162,7 @@ consent-layer/
 
 ### Phase 4: Consumer app (Months 4–8)
 - [x] React Native app: approvals with the device key and biometrics, daily digest, kill switch. No approval from a lock screen without biometrics. You build it yourself, it is in no store. ([guide](./docs/mobile.md), `apps/mobile`, `apps/web/lib/mobile`, `apps/web/e2e/mobile.spec.ts`, and `android.spec.ts` on an emulator in `.github/workflows/mobile.yml`)
-- [ ] Hosted cloud (zero setup)
+- [ ] Hosted cloud (zero setup). Not now: [the design](./docs/design/specs/2026-12-30-hosted-cloud-design.md) says why, and what has to change first
 - [x] Slack / Telegram / Discord bots. They notify, deny and turn the kill switch on. To approve, they link to the phone. ([guide](./docs/chat.md), `apps/api/src/chat.int.test.ts` with fake servers)
 - [ ] One-click connectors for ChatGPT, Claude, OpenClaw users
 - **Done when:** 5,000 users, 30% weekly retention
@@ -180,7 +180,7 @@ consent-layer/
 - [x] Org policies, roles, multi-approver flows ([guide](./docs/teams.md), `apps/api/src/team.int.test.ts`, `apps/web/e2e/team.spec.ts`)
 - [x] Compliance export (EU AI Act oversight logs, SOC 2 evidence) ([guide](./docs/compliance.md), `apps/api/src/report.ts`, `approve.int.test.ts`)
 - [x] SSO + admin dashboard (`apps/api/src/sso.int.test.ts` with a hostile provider, `sso.dex.int.test.ts` with a real one, `apps/web/app/(app)/team`)
-- [ ] Pricing: Free · Pro ~$8/mo · Teams ~$15/user/mo
+- [ ] Pricing: Free · Pro ~$8/mo · Teams ~$15/user/mo ([costs and a proposal](./docs/design/specs/2026-12-30-hosted-cloud-design.md#prices))
 - **Done when:** first 10 paying teams
 
 ### Backlog
@@ -226,6 +226,7 @@ On 2026-12-27 Shivanshu asked for these items on `next`, but for three that stay
 - [x] The status of an action for the agent (added to M5 on 2026-12-30): a read-only tool of the gateway, `action_status`, that takes an action id and answers waiting, done, failed, denied, cancelled or expired. Only for actions that this gateway proposed. It shows no approval details and cannot approve or change anything. Code: `packages/gateway/src/gateway.ts`, `outcome` in `apps/api/src/actions.service.ts`, `daemon/src/gateway.rs`. Tests: "gateway: action_status" in `gateway.test.ts` (also run with the daemon), "GET /actions/:id/status" in `actions.int.test.ts`, `examples/injection-demo/src/gateway.int.test.ts`.
 - [ ] Sign the whole action, not only its parameters (M11 review): the phone's signature covers the hash of the parameters. The name of the action, the server, the agent, the risk and the provenance are not in it, so a changed app server can show other ones. Put them into the signed content.
 - [ ] A secret for the pairing in the QR code (M11 review): the pairing code has 40 bits, and the server picks the token that goes into it. A secret in the QR code that goes into the code, and that the phone never sends to the server, stops a server that searches for a matching code.
+- [ ] The gateway decides itself (M15 review): today it runs a call if the API answers ALLOW, unless its own file forbids it. So whoever controls the API can run calls. The gateway needs rules, manifests, known tools and trust with a signature of the user, and it must check the signature of each approval. Needed before anybody hosts the API for others. See [the design](./docs/design/specs/2026-12-30-hosted-cloud-design.md#what-has-to-change-first).
 
 > Targets and prices are working estimates; revise after launch data.
 
@@ -307,7 +308,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M12. The Rust daemon and the token vault
 - [x] M13. The verified registry, and the MCP extension proposal as a document
 - [x] M14. Teams
-- [ ] M15. Design document for the hosted cloud and pricing
+- [x] M15. [Design document](./docs/design/specs/2026-12-30-hosted-cloud-design.md) for the hosted cloud and pricing
 
 Build prompts for the phases: [`PROMPTS.md`](./PROMPTS.md)
 
