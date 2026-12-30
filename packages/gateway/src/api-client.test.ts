@@ -113,6 +113,21 @@ describe("httpConsentApi", () => {
     });
   });
 
+  it("asks for the status of an action as its own gateway, and takes only a word that it knows", async () => {
+    let status = "done";
+    const { url, seen } = await stub(() => ({ status: 200, body: { status } }));
+    const api = httpConsentApi({ url, secret });
+    const gateway = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    expect(await api.actionStatus(ID, gateway)).toBe("done");
+    expect(seen).toMatchObject([
+      { path: `/actions/${ID}/status?gateway_id=${gateway}`, body: "" },
+    ]);
+    status = "approved";
+    await expect(api.actionStatus(ID, gateway)).rejects.toBeInstanceOf(
+      ApiUnreachableError,
+    );
+  });
+
   it("treats 5xx, timeouts, refused connections and unreadable replies as unreachable", async () => {
     // Prefix match: the client appends its own paths to the base URL.
     const { url } = await stub((path) =>

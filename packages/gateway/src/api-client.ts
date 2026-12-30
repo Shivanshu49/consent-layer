@@ -1,4 +1,6 @@
 import {
+  type ActionOutcome,
+  ActionOutcomeSchema,
   type ApiReply,
   type ClaimRequest,
   type ClaimResponse,
@@ -48,6 +50,8 @@ export interface ConsentApi {
   report(id: string, req: ReportRequest): Promise<void>;
   /** Cancels a held proposal this gateway will not run (gateway scope); default: reply lost. */
   withdraw(id: string, reason?: WithdrawReason): Promise<void>;
+  /** How an action that this gateway proposed stands, in one word. */
+  actionStatus(id: string, gatewayId: string): Promise<ActionOutcome>;
   cancelHeld(): Promise<KillSwitchResponse>;
   /** The API's own switch, now. */
   killSwitch(): Promise<boolean>;
@@ -150,6 +154,12 @@ export function httpConsentApi({
       call("POST", `/actions/${id}/withdraw`, {
         ...(reason ? { body: { reason } } : {}),
       }),
+    actionStatus: async (id, gatewayId) =>
+      (
+        await call("GET", `/actions/${id}/status?gateway_id=${gatewayId}`, {
+          schema: ActionOutcomeSchema,
+        })
+      ).status,
     killSwitch: async () =>
       (await call("GET", "/kill-switch", { schema: KillSwitchStateSchema }))
         .kill_switch,

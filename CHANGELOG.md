@@ -38,6 +38,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- The gateway tries a config that it could not load again each second. Before, one failed read, for example while the computer had no free files, kept the kill switch on until you changed the file.
+- The Rust daemon sends at most 64 requests of an agent to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart. Its own requests (the kill switch, approved actions, reports) never wait for those.
+- Both gateways check the API's time limit for an approved action again just before they run it. Before, an action could still run if the API answered the last checks slowly and already counted it as failed.
 - On the phone, a passkey that you gave for one action can no longer approve another one. This needed a slow answer: you opened an action, pressed Approve, went to a second action, and then the question for the first one came.
 - A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.
@@ -54,6 +57,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 - [A registry of tool servers](./docs/registry.md): a signed list of reviewed and revoked servers. The gateway refuses a revoked server, says in each approval if nobody reviewed the server or its version, and asks as strictly as the reviewers say. It is off until you name one in `consent.config.json`. `examples/registry` has a program to run your own.
 - A [draft of an MCP extension](./spec/mcp-extension-proposal.md) for the Action Manifest. Nobody submitted it.
+- The gateway has a tool of its own, `action_status`. With the id of a held action, [the agent can ask how it stands](./docs/policies.md#how-a-decision-is-made): waiting, done, failed, denied, cancelled or expired. It only reads. The agent can tell from the word that you decided, and when. The API has a new route for it, `GET /actions/:id/status`.
 - [The gateway in Rust](./docs/daemon.md), `consent-layer-daemon`: one program of 9 MB that needs 9 MB of memory and no Node.js. It decides as the TypeScript gateway does, and tests compare the two. It has an encrypted vault for the tokens of your tool servers, with the key in the keychain of your system. The TypeScript gateway stays the default. You build the daemon yourself.
 - [A mobile app](./docs/mobile.md) for Android and iOS that you build yourself. You approve with a fingerprint or a face, never with the PIN. It also has the inbox, the kill switch and a daily digest. The API has a new route for the digest, `GET /digest`.
 - [Chat bots](./docs/chat.md) for Telegram, Slack and Discord. Your own bot tells you when an action waits. You can deny it there, or stop everything. To approve, you open it on your phone. No parameter goes into the chat, and nothing on your computer is open to the internet.

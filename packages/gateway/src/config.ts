@@ -161,6 +161,8 @@ export function watchKillSwitch(
   let rules = canonicalJson(rulesOf(initial));
   let invalid = false;
   let queue = Promise.resolve();
+  let again: NodeJS.Timeout | undefined;
+  let stopped = false;
 
   const apply = (on: boolean, extra: Record<string, unknown>) => {
     if (on === applied) return;
@@ -208,12 +210,19 @@ export function watchKillSwitch(
           });
         }
         apply(true, { source: "invalid_config" });
+        // The file itself can be fine, for example after a time without free files.
+        clearTimeout(again);
+        if (!stopped) again = setTimeout(check, intervalMs).unref();
       }
     });
   };
 
   watchFile(file, { interval: intervalMs, persistent: false }, check);
-  return () => unwatchFile(file, check);
+  return () => {
+    stopped = true;
+    clearTimeout(again);
+    unwatchFile(file, check);
+  };
 }
 
 /**

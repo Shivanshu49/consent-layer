@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -101,8 +101,11 @@ async function connect(
     });
     return res.content.map((c) => ("text" in c ? c.text : "")).join("");
   };
+  /** Without our own tool. */
   const list = async () =>
-    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools;
+    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.filter(
+      (t) => t.name !== "action_status",
+    );
   const held = async (name: string, args = {}) =>
     /action ([0-9A-Z]{26})/.exec(await call(name, args))![1]!;
   return { agent, gateway, events, fake, call, list, held };
@@ -121,6 +124,92 @@ it("knows every test that it leaves out by its name", () => {
       ),
   );
   expect(gone).toEqual([]);
+});
+
+/** How many files the daemon may have open from now on. */
+const mayOpen = (gateway: object, files: number) =>
+  execFileSync("prlimit", [
+    `--pid=${(gateway as { pid: number }).pid}`,
+    `--nofile=${files}:`,
+  ]);
+
+it("answers many calls at once, also if it may open only a few files", async () => {
+  const { agent, fake, events, gateway, held } = await connect(toolServer());
+  mayOpen(gateway, 128);
+  const id = await held("send_mail");
+  const real = fake.api.actionStatus.bind(fake.api);
+  fake.api.actionStatus = async (...args) => {
+    await sleep(50);
+    return real(...args);
+  };
+  const said = await Promise.all(
+    Array.from({ length: 500 }, async () => {
+      const res = await agent.callTool({
+        name: "action_status",
+        arguments: { id },
+      });
+      return JSON.stringify(res.content);
+    }),
+  );
+  expect([...new Set(said)]).toEqual([
+    JSON.stringify([{ type: "text", text: `Action ${id}: waiting` }]),
+  ]);
+  await sleep(1200);
+  expect(events.filter((e) => e.level === "error")).toEqual([]);
+  fake.approve(id);
+  await until(() => expect(fake.rows.get(id)?.status).toBe("done"));
+});
+
+it("does not let the agent's own calls hold up what is for your safety", async () => {
+  const mail = toolServer();
+  const fake = fakeApi();
+  let answer: (word: "waiting") => void;
+  const hangs = new Promise<"waiting">((resolve) => (answer = resolve));
+  // The API gives up on an action after two seconds.
+  const lease_ms = 2000;
+  const api: typeof fake.api = {
+    ...fake.api,
+    claim: async (...it) => ({ ...(await fake.api.claim(...it)), lease_ms }),
+    // It hangs, so what waits behind a question waits for long.
+    actionStatus: () => hangs,
+  };
+  const { agent, gateway, held } = await connect(mail, {}, { ...fake, api });
+  const id = await held("send_mail");
+  const ask = { name: "action_status", arguments: { id } };
+  for (let i = 0; i < 300; i++) void agent.callTool(ask).catch(() => undefined);
+  await sleep(200);
+  fake.approve(id);
+  await until(() =>
+    expect(fake.calls.reports.map((r) => r.req.status)).toEqual(["done"]),
+  );
+  expect(mail.state.calls).toEqual(["send_mail"]);
+  gateway.setKillSwitch(true);
+  await until(() => expect(fake.calls.cancelHeld).toBe(1));
+  answer!("waiting");
+});
+
+it("gets over a time without free files by itself", async () => {
+  const { call, events, gateway } = await connect(toolServer());
+  const names = () => events.map((e) => e.event);
+  mayOpen(gateway, 3);
+  gateway.setPolicies({ policies: [], limits: [] });
+  await until(() => expect(names()).toContain("config_invalid"));
+  expect(await call("read_mail")).not.toBe("ok");
+  mayOpen(gateway, 1024);
+  await until(() => expect(names()).toContain("config_valid_again"));
+  expect(names().filter((it) => it === "config_invalid")).toHaveLength(1);
+  await until(async () => expect(await call("read_mail")).toBe("ok"));
+});
+
+it("does not pass a word on that is no status", async () => {
+  const { agent, fake, held } = await connect(toolServer());
+  const id = await held("send_mail");
+  fake.api.actionStatus = () => Promise.resolve("approved" as never);
+  const res = await agent.callTool({
+    name: "action_status",
+    arguments: { id },
+  });
+  expect(JSON.stringify(res)).toContain("Consent Layer cannot tell now");
 });
 
 describe("its log", () => {

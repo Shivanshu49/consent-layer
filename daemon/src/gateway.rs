@@ -779,9 +779,10 @@ impl Gateway {
                     "EXECUTION_LEASE_SEC of the API must be longer than timeout_sec of the server",
                 );
             }
-            if api::now() + timeout > claimed_at + lease {
-                return refuse("it waited too long for its turn");
-            }
+        }
+        let late = || api::now() + timeout > claimed_at + self.state().lease_ms;
+        if late() {
+            return refuse("it waited too long for its turn");
         }
         // The answer to its proposal may still be on its way.
         while self.state().in_flight.contains(id) {
@@ -838,6 +839,10 @@ impl Gateway {
         };
         if context.kill_switch {
             return refuse("kill switch is on");
+        }
+        // The API can have taken long for the last answers.
+        if late() {
+            return refuse("it waited too long for its turn");
         }
         let local = judge(&proposed, &context);
         if local.decision == Kind::Deny {
@@ -970,6 +975,36 @@ impl Gateway {
         log("info", "action", line);
     }
 
+    /// Our own tool. It asks the API for one word. Nothing is proposed or recorded.
+    async fn action_status(&self, agent: &str, args: &Object) -> CallToolResult {
+        let id = args.get("id").and_then(Value::as_str).filter(|it| args.len() == 1 && api::is_ulid(it));
+        let Some(id) = id else {
+            return text("No status: give `id`, the 26 characters of an action id, and nothing else.", true);
+        };
+        match self.api.action_status(id, &self.id).await {
+            Ok(status) => {
+                log("info", "status_asked", json!({ "agent": agent, "id": id, "status": status }));
+                text(format!("Action {id}: {status}"), false)
+            }
+            Err(err) => {
+                let error = self.message(&err.to_string());
+                log("info", "status_asked", json!({ "agent": agent, "id": id, "error": error }));
+                // A 404 with other words can be an API without this route.
+                let none =
+                    matches!(&err, ApiError::No(404, why) if why.ends_with("No such action of this gateway"));
+                let said = if none {
+                    format!(
+                        "No status: this gateway has no action {id}. Actions of the Claude Code hook or of an SDK are not here."
+                    )
+                } else {
+                    "No status: Consent Layer cannot tell now. The action can still wait, run or be done."
+                        .into()
+                };
+                text(said, true)
+            }
+        }
+    }
+
     async fn call(
         &self,
         request: CallToolRequestParams,
@@ -978,6 +1013,9 @@ impl Gateway {
         stopped: impl Future<Output = ()>,
     ) -> Result<CallToolResult, ErrorData> {
         let Some(_running) = self.begin() else { return Ok(text(STOPPING, true)) };
+        if request.name == tools::ACTION_STATUS {
+            return Ok(self.action_status(agent, &request.arguments.unwrap_or_default()).await);
+        }
         let name = js::head(&request.name, 200);
         let Some(it) = self.state().tools.get(request.name.as_ref()).cloned() else {
             // Nothing can run, but it is worth seeing: an agent that looks for tools.
@@ -1190,7 +1228,8 @@ impl Gateway {
         let mut invalid = false;
         while self.sleep(Duration::from_secs(1)).await {
             let now = stat();
-            if seen == Some(now) {
+            // After an error it tries again each time: the file itself can be fine.
+            if seen == Some(now) && !invalid {
                 continue;
             }
             seen = Some(now);
@@ -1330,7 +1369,9 @@ impl rmcp::ServerHandler for Front {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.0.state().exposed()))
+        let mut tools = self.0.state().exposed();
+        tools.extend(serde_json::from_value::<Tool>(tools::action_status()));
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
         &self,

@@ -14,6 +14,8 @@ import {
   type ToolUpload,
   ToolUploadSchema,
   type WithdrawReason,
+  NO_SUCH_ACTION,
+  actionOutcome,
   canonicalJson,
   decide,
   scanTool,
@@ -68,6 +70,7 @@ export function fakeApi() {
     cancelHeld: 0,
     effective: 0,
     replayed: [] as OfflineAction[],
+    status: [] as string[],
     uploads: [] as RevisionUpload[],
     toolUploads: [] as ToolUpload[],
   };
@@ -250,6 +253,14 @@ export function fakeApi() {
         throw new ApiRejectedError(409, row.status);
       row.status = "cancelled";
       return Promise.resolve();
+    },
+    actionStatus(id, gatewayId) {
+      check();
+      calls.status.push(id);
+      const row = rows.get(id);
+      if (row?.req.gateway_id !== gatewayId)
+        throw new ApiRejectedError(404, NO_SUCH_ACTION);
+      return Promise.resolve(actionOutcome(row.status));
     },
     killSwitch() {
       check();

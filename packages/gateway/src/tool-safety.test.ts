@@ -89,8 +89,11 @@ async function connect(
     fake,
     gateway,
     changes: () => changes,
+    /** Without our own tool. */
     list: async () =>
-      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools,
+      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.filter(
+        (t) => t.name !== "action_status",
+      ),
     call: async (name: string, args = {}) => {
       const result = await agent.callTool({ name, arguments: args });
       return (result.content as { text: string }[]).map((c) => c.text).join("");
@@ -116,10 +119,13 @@ describe("tool definitions", () => {
     expect(read?.description).toContain("has not reviewed");
     expect(read?.inputSchema).toEqual({ type: "object" });
     expect(other?.description).toBe("Reads.");
-    expect(events.find((e) => e.event === "tools_held")).toMatchObject({
-      server: "mail",
-      tools: 1,
-    });
+    // The daemon is another process: its log can arrive after its answers.
+    await until(() =>
+      expect(events.find((e) => e.event === "tools_held")).toMatchObject({
+        server: "mail",
+        tools: 1,
+      }),
+    );
 
     expect(await call("mail__read_mail", { id: "1" })).toContain("Not run");
     expect(await call("mail__list_mail", { id: "1" })).toBe("ok");

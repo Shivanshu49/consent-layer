@@ -238,9 +238,9 @@ describe("a tool server that stops", () => {
       expect(named(events, "upstream_connected")).toHaveLength(1),
     );
     const names = async () =>
-      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.map(
-        (t) => t.name,
-      );
+      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools
+        .map((t) => t.name)
+        .filter((name) => name !== "action_status");
     // The new one needs your review first.
     expect(await names()).toEqual(["web__get_page"]);
     fake.confirmTools("web");
@@ -257,7 +257,8 @@ describe("a tool server that stops", () => {
     const mail = toolServer("mail");
     web.state.there = false;
     const { call, agent, fake } = await connect([web.upstream, mail.upstream]);
-    expect((await agent.listTools()).tools).toHaveLength(2);
+    // Two of "mail", and our own.
+    expect((await agent.listTools()).tools).toHaveLength(3);
     web.state.there = true;
     await until(() =>
       expect(fake.calls.toolUploads.map((u) => u.server)).toContain("web"),
@@ -505,6 +506,37 @@ describe("approved actions that wait for their turn", () => {
       ]),
     );
     expect(mail.state.calls).toHaveLength(1);
+  });
+
+  it("do not run if the API gave up on them during the last checks", async () => {
+    const mail = toolServer("mail");
+    const fake = fakeApi();
+    let approved = false;
+    const api: typeof fake.api = {
+      ...fake.api,
+      claim: async (...it) => ({
+        ...(await fake.api.claim(...it)),
+        lease_ms: 2000,
+      }),
+      effectivePolicies: async () => {
+        if (approved) await sleep(1500);
+        return fake.api.effectivePolicies();
+      },
+    };
+    const { held } = await connect(
+      [{ ...mail.upstream, timeoutMs: 1000 }],
+      { api },
+      fake,
+    );
+    const id = await held("mail__send_email");
+    approved = true;
+    fake.approve(id);
+    await until(() =>
+      expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+        { status: "failed", error: "it waited too long for its turn" },
+      ]),
+    );
+    expect(mail.state.calls).toEqual([]);
   });
 
   it("do not start when the gateway stops", async () => {
