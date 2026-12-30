@@ -4,7 +4,7 @@
  * that N times, alternating the queue order, and checks every action ends in exactly one
  * consistent state, with the first in the queue winning.
  */
-import { heldParamsHash } from "@consent-layer/core";
+import { type Policy, heldParamsHash } from "@consent-layer/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConflictError } from "./actions.service.js";
 import {
@@ -31,8 +31,8 @@ const params = (i: number) => ({
 const approve = (id: string, i: number) =>
   t.service.approve(id, { via: "token" }, heldParamsHash(params(i))!);
 
-const many = (extra = {}) =>
-  Promise.all(
+const many = async (extra: { policies?: Policy[] } = {}) => {
+  const list = await Promise.all(
     Array.from({ length: N }, (_, i) =>
       t.propose({
         params: params(i),
@@ -40,6 +40,11 @@ const many = (extra = {}) =>
       }),
     ),
   );
+  // A race about a delayed action says nothing if the API asked instead.
+  const decision = extra.policies ? "DELAY" : "ASK";
+  expect(list.filter((a) => a.decision !== decision)).toEqual([]);
+  return list;
+};
 const ids = (list: { id: string }[]) => list.map((a) => a.id).sort();
 
 /** "ok", or "conflict" when the lifecycle refused the move. */
@@ -103,6 +108,65 @@ describe("race: cancel at the same moment the undo timer fires", () => {
     expect(await t.claimAll()).toEqual(ids(fired));
     console.info(
       `cancel vs fire: ${N - fired.length} cancelled, ${fired.length} fired, 0 both`,
+    );
+  });
+
+  it("with the sweep beside it, in any order: a cancelled action never runs, every other one runs once", async () => {
+    const handedOut: string[] = [];
+    const outcomes = await sequentially(
+      Array.from({ length: N }),
+      async (_, i) => {
+        const { id, decision } = await t.propose({
+          params: params(i),
+          policies: [DELAY_SENDS],
+        });
+        expect(decision).toBe("DELAY");
+        t.clock.advance(120_000);
+        let cancel = "";
+        const ops = [
+          async () => {
+            cancel = await settle(t.service.cancel(id));
+            // At once: the sweep would clean up behind a cancel that forgot it.
+            if (cancel === "ok")
+              expect((await t.row(id)).params_ciphertext).toBeNull();
+          },
+          () => t.service.fire(id),
+          () => t.sweep(),
+        ];
+        const running: Promise<unknown>[] = [];
+        // Each of the three starts first in turn. In the first three rounds it also ends first, so
+        // that both answers to a cancel occur in every run. After that, anyone can win.
+        for (const op of [...ops.slice(i % 3), ...ops.slice(0, i % 3)]) {
+          running.push(op());
+          if (i < 3) await running.at(-1);
+        }
+        // Two processes of the gateway ask for work meanwhile, and again when all is over.
+        const claims = await Promise.all([t.claimAll(), t.claimAll()]);
+        await Promise.all(running);
+        handedOut.push(...claims.flat(), ...(await t.claimAll()));
+        return { id, cancel, row: await t.row(id) };
+      },
+    );
+    expect(outcomes.slice(0, 3).map((o) => o.cancel)).toEqual([
+      "ok",
+      "conflict",
+      "conflict",
+    ]);
+    for (const { id, cancel, row } of outcomes) {
+      const times = handedOut.filter((x) => x === id).length;
+      if (cancel === "ok") {
+        expect(times).toBe(0);
+        expect(row.status).toBe("cancelled");
+        expect(row.params_ciphertext).toBeNull();
+      } else {
+        expect(times).toBe(1);
+        expect(row.status).toBe("executing");
+      }
+    }
+    expect(new Set(handedOut).size).toBe(handedOut.length);
+    expect(await t.claimAll()).toEqual([]);
+    console.info(
+      `cancel vs fire vs sweep: ${N - handedOut.length} cancelled, ${handedOut.length} handed out, 0 twice`,
     );
   });
 });
