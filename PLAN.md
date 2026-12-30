@@ -144,7 +144,7 @@ consent-layer/
 - [x] P2.3. [Install and remove the gateway](docs/installer.md) for Claude Desktop and Cursor. The local package uses the existing PostgreSQL and Redis API. [Plan](docs/design/plans/2026-12-13-p2.3-installer.md).
 - [x] One-command install ([`consent-layer up`](docs/up.md)): Postgres, Redis, the API and the app in containers, with backups, the upgrade from v0.1.0, new passwords and `delete-data`. [Plan](docs/design/plans/2026-12-22-one-command-install.md), PRs 1 to 6.
 - [ ] Publish the `consent-layer` package to npm and the images to GitHub. The [release workflow](docs/releasing.md) is ready. v0.2.0-rc.1 goes first.
-- [x] [Local docs site](./docs/site/index.html), [README GIF](./docs/launch/injection-demo.gif) and [prompt-injection demo video](./docs/site/injection-demo.mp4). Open `docs/site/index.html` in a browser to read it offline.
+- [x] [Local docs site](./docs/site/index.html), [README GIF](./docs/images/demo.gif) and [prompt-injection demo video](./docs/site/injection-demo.mp4). Open `docs/site/index.html` in a browser to read it offline.
 - [x] [Publish the docs site](https://consent.shivanshudev.me/) with GitHub Pages.
 - [ ] Launch on Show HN, X, Reddit and Product Hunt.
 - **Done when:** ~500 GitHub stars, 50 real installs

@@ -15,6 +15,8 @@ While the API is stopped, the gateway can still allow reads (when no limit or ki
 
 1. Start Consent Layer. Run this from your home directory: in a project, `npx` can take another package with this name.
 
+> **Version 0.2.0 is not on npm yet.** Do not run this command until it is. To try Consent Layer now, [run it from a checkout](https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#run-it-from-a-checkout).
+
 ```sh
 cd ~
 npx consent-layer up
@@ -58,11 +60,15 @@ Before a new version changes the database, and before it takes over the data of 
 
 If you used v0.1.0, stop it first (`pnpm infra:down` in its checkout, and its API and app). `up` then names the two volumes and asks you to type their names.
 
+> **Version 0.2.0 is not on npm yet.** There is no update to install until it is.
+
 An update with `npx consent-layer@latest up` does not change the gateway of a client that you connected before. [Update the clients](https://github.com/Shivanshu49/consent-layer/blob/main/docs/up.md#update) too.
 
 ## Restore your original configs
 
 To remove the Consent Layer wrapper and restore your backed-up MCP client settings:
+
+> **Version 0.2.0 is not on npm yet.** Do not run this command until it is.
 
 ```sh
 npx consent-layer uninstall

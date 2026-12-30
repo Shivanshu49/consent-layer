@@ -17,6 +17,8 @@ It needs v0.2.0 or newer: `npm view consent-layer version` shows the newest one.
 
 Run it **from your home directory**. In a project, `npx` takes a package named `consent-layer` from that project's `node_modules` first, and `up` makes and reads your keys.
 
+> **Version 0.2.0 is not on npm yet.** Do not run this command until it is. To try Consent Layer now, [run it from a checkout](../CONTRIBUTING.md#run-it-from-a-checkout).
+
 ```sh
 cd ~
 npx consent-layer up
@@ -44,6 +46,8 @@ With only a phone's address, the app always uses port 3000. If you change the AP
 With both Docker and Podman, `up` takes Docker. Choose with `up --engine podman`; it saves this too.
 
 ## Update
+
+> **Version 0.2.0 is not on npm yet.** Do not run this command until it is.
 
 ```sh
 cd ~
@@ -81,6 +85,8 @@ If both engines are on this machine and one of them does not let your user in, `
 ## Upgrade from v0.1.0
 
 Your passkeys, paired phone, rules, waiting actions and audit log stay.
+
+> **Version 0.2.0 is not on npm yet.** Do not start with step 1 until it is.
 
 1. Stop the API and the approvals app of v0.1.0.
 2. In that checkout, run `pnpm infra:down`. It removes the containers, not your data.

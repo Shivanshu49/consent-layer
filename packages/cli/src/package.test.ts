@@ -30,5 +30,9 @@ it("ships one executable without requiring private workspace packages", () => {
 
   const readme = join(import.meta.dirname, "../README.md");
   expect(existsSync(readme)).toBe(true);
-  expect(readFileSync(readme, "utf8")).toContain("Consent Layer API");
+  const page = readFileSync(readme, "utf8");
+  expect(page).toContain("Consent Layer API");
+  // npm shows this page with the version: a released one must not say that it is not there.
+  if (distTag(version) === "latest")
+    expect(page).not.toContain("not on npm yet");
 });

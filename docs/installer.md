@@ -152,4 +152,4 @@ npx --offline --yes --package="$package" -- consent-layer uninstall
 ```
 
 The npm flag `--yes` accepts the local package. Both file operations still need your typed confirmation.
-The released ones are `npx consent-layer init` and `npx consent-layer uninstall`.
+**Version 0.2.0 is not on npm yet.** When it is, the released ones are `npx consent-layer init` and `npx consent-layer uninstall`.

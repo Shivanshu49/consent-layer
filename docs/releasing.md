@@ -161,6 +161,7 @@ npm made the empty version `0.0.0-stage` public when the first file was staged. 
 | Where                              | For v0.2.0-rc.1                              | For v0.2.0                                                         |
 | ---------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ |
 | `packages/cli/package.json`        | version `0.2.0-rc.1`                         | version `0.2.0`                                                    |
+| `packages/cli/README.md`           | the note that it is not on npm yet           | no note: npm shows this file as the page of the package            |
 | `CHANGELOG.md`                     | the heading `[Unreleased]` stays             | it becomes `[0.2.0]` with the date                                 |
 | GitHub, environment `release-npm`  | the secret `NPM_TOKEN`                       | **no secret**                                                      |
 | npmjs.com, access tokens           | one token: stage only, all packages, one day | **no token**                                                       |
@@ -197,7 +198,20 @@ For every later version, do only this block.
 
 ### Remove the note about npm
 
-Do this once, after v0.2.0 is public. Remove this note from `README.md` and `docs/site/index.html`: "Version 0.2.0 is not on npm yet."
+Do this once. The note starts with "Version 0.2.0 is not on npm yet."
+
+**Before v0.2.0,** in the pull request that changes the version: remove it from `packages/cli/README.md` (three places: "Quick start", "Updates and backups", "Restore your original configs"). A test fails if you forget it.
+
+**After v0.2.0 is public,** remove it from each of these places:
+
+- `README.md`: "Quick start". Say there that `npx consent-layer up` starts everything.
+- `docs/getting-started.md`: "Install" and "Update".
+- `docs/up.md`: "Start", "Update" and "Upgrade from v0.1.0".
+- `docs/installer.md`: "Test the local npm package".
+- `docs/site/index.html`: "1. Start Consent Layer" and "Stop and update".
+- `packages/sdk-python/README.md` and `packages/sdk-ts/README.md`.
+
+Then run `git grep -n "not on npm yet"`. It must find only this page and the test.
 
 ### Disallow tokens
 
