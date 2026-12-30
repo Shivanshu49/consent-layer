@@ -970,6 +970,32 @@ impl Gateway {
         log("info", "action", line);
     }
 
+    /// Our own tool. It asks the API for one word. Nothing is proposed or recorded.
+    async fn action_status(&self, agent: &str, args: &Object) -> CallToolResult {
+        let id = args.get("id").and_then(Value::as_str).filter(|it| args.len() == 1 && api::is_ulid(it));
+        let Some(id) = id else {
+            return text("No status: give `id`, the 26 characters of an action id, and nothing else.", true);
+        };
+        match self.api.action_status(id, &self.id).await {
+            Ok(status) => {
+                log("info", "action_status", json!({ "agent": agent, "id": id, "status": status }));
+                text(format!("Action {id}: {status}"), false)
+            }
+            Err(err) => {
+                let error = self.message(&err.to_string());
+                log("info", "action_status", json!({ "agent": agent, "id": id, "error": error }));
+                let none = matches!(err, ApiError::No(404, _));
+                let said = if none {
+                    format!("No status: this gateway has no action {id}.")
+                } else {
+                    "No status: Consent Layer cannot tell now. The action can still wait, run or be done."
+                        .into()
+                };
+                text(said, true)
+            }
+        }
+    }
+
     async fn call(
         &self,
         request: CallToolRequestParams,
@@ -978,6 +1004,9 @@ impl Gateway {
         stopped: impl Future<Output = ()>,
     ) -> Result<CallToolResult, ErrorData> {
         let Some(_running) = self.begin() else { return Ok(text(STOPPING, true)) };
+        if request.name == tools::ACTION_STATUS {
+            return Ok(self.action_status(agent, &request.arguments.unwrap_or_default()).await);
+        }
         let name = js::head(&request.name, 200);
         let Some(it) = self.state().tools.get(request.name.as_ref()).cloned() else {
             // Nothing can run, but it is worth seeing: an agent that looks for tools.
@@ -1330,7 +1359,9 @@ impl rmcp::ServerHandler for Front {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.0.state().exposed()))
+        let mut tools = self.0.state().exposed();
+        tools.extend(serde_json::from_value::<Tool>(tools::action_status()));
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
         &self,

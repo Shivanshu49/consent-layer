@@ -86,7 +86,7 @@ claude mcp add consent-layer -- node <path>/packages/gateway/dist/main.js --conf
 
 Use absolute paths. This adds it for the folder you run it in; to have it in every folder, put `--scope user` before the name (`claude mcp add --scope user consent-layer -- …`). If `node` in the shell that starts Claude Code is not Node 24, use the path `which node` prints for the right one.
 
-`claude mcp list` should show `consent-layer` as connected; in a session, `/mcp` shows its tools, named `<server>__<tool>` (for example `filesystem__write_file`).
+`claude mcp list` should show `consent-layer` as connected; in a session, `/mcp` shows its tools, named `<server>__<tool>` (for example `filesystem__write_file`), and the gateway's own tool `action_status`.
 
 ## 5. Test the gateway separately
 

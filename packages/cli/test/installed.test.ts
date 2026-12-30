@@ -234,6 +234,7 @@ it("starts the installed stdio gateway outside the checkout and protects Claude 
         "fixture__read_file",
         "fixture__send_email",
         "fixture__run_command",
+        "action_status",
       ]);
       const call = (name: string, path: string) =>
         client.callTool({ name: "fixture__" + name, arguments: { path } });

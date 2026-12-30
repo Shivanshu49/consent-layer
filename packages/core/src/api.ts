@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { gatewayMessage } from "./policy-review.js";
 import { heldParamsMessage } from "./phone.js";
-import { ACTION_STATUSES } from "./lifecycle.js";
+import { ACTION_OUTCOMES, ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, PolicySchema } from "./policy.js";
 import { OwnManifestsShape, PolicySetSchema } from "./policy-set.js";
@@ -206,6 +206,11 @@ export type KillSwitchResponse = z.infer<typeof KillSwitchResponseSchema>;
 
 /** What a gateway needs of `GET /kill-switch`. */
 export const KillSwitchStateSchema = z.object({ kill_switch: z.boolean() });
+
+/** `GET /actions/:id/status`: all that a gateway may read of its action, and so all that an agent sees. */
+export const ActionOutcomeSchema = z.object({
+  status: z.enum(ACTION_OUTCOMES),
+});
 
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";

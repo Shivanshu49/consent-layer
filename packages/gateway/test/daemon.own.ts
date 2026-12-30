@@ -101,8 +101,11 @@ async function connect(
     });
     return res.content.map((c) => ("text" in c ? c.text : "")).join("");
   };
+  /** Without our own tool. */
   const list = async () =>
-    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools;
+    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.filter(
+      (t) => t.name !== "action_status",
+    );
   const held = async (name: string, args = {}) =>
     /action ([0-9A-Z]{26})/.exec(await call(name, args))![1]!;
   return { agent, gateway, events, fake, call, list, held };

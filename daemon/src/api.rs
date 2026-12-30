@@ -217,6 +217,15 @@ impl Api {
             .as_bool()
             .ok_or_else(|| ApiError::Down("GET /kill-switch: unexpected response".into()))
     }
+    /// How an action that this gateway proposed stands, in one word.
+    pub async fn action_status(&self, id: &str, gateway: &str) -> Result<&'static str, ApiError> {
+        let path = format!("/actions/{id}/status?gateway_id={gateway}");
+        let said = self.call("GET", &path, None, TIMEOUT).await?;
+        ["waiting", "done", "failed", "denied", "cancelled", "expired"]
+            .into_iter()
+            .find(|it| said["status"] == **it)
+            .ok_or_else(|| ApiError::Down(format!("GET {path}: unexpected response")))
+    }
     pub async fn effective(&self) -> Result<Effective, ApiError> {
         self.ask("GET", "/policies/effective", None, TIMEOUT).await
     }

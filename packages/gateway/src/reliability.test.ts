@@ -238,9 +238,9 @@ describe("a tool server that stops", () => {
       expect(named(events, "upstream_connected")).toHaveLength(1),
     );
     const names = async () =>
-      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.map(
-        (t) => t.name,
-      );
+      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools
+        .map((t) => t.name)
+        .filter((name) => name !== "action_status");
     // The new one needs your review first.
     expect(await names()).toEqual(["web__get_page"]);
     fake.confirmTools("web");
@@ -257,7 +257,8 @@ describe("a tool server that stops", () => {
     const mail = toolServer("mail");
     web.state.there = false;
     const { call, agent, fake } = await connect([web.upstream, mail.upstream]);
-    expect((await agent.listTools()).tools).toHaveLength(2);
+    // Two of "mail", and our own.
+    expect((await agent.listTools()).tools).toHaveLength(3);
     web.state.there = true;
     await until(() =>
       expect(fake.calls.toolUploads.map((u) => u.server)).toContain("web"),

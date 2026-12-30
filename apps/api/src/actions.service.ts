@@ -2,6 +2,7 @@ import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   ACTION_STATUSES,
+  type ActionOutcome,
   type ActionStatus,
   type AskedRevert,
   type ClaimRequest,
@@ -21,6 +22,7 @@ import {
   type ReportRequest,
   type WithdrawReason,
   WINDOW_MS,
+  actionOutcome,
   assertTransition,
   canTransition,
   canonicalJson,
@@ -1593,6 +1595,19 @@ export class ActionsService {
     const [row] = await this.withUndo().where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
     return view(row.actions, this.revertOf(row));
+  }
+
+  /** Another gateway's action is the same as none: nobody learns that it is there. */
+  async outcome(
+    id: string,
+    gatewayId: string,
+  ): Promise<{ status: ActionOutcome }> {
+    const [row] = await this.db
+      .select({ status: actions.status })
+      .from(actions)
+      .where(and(eq(actions.id, id), eq(actions.proposedBy, gatewayId)));
+    if (!row) throw new NotFoundError("No such action of this gateway");
+    return { status: actionOutcome(row.status) };
   }
 
   private withUndo() {

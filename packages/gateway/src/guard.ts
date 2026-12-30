@@ -105,7 +105,7 @@ export interface ToolCall {
   risk?: 1 | 2 | 3;
 }
 
-export type Api = Omit<ConsentApi, "health" | "killSwitch">;
+export type Api = Omit<ConsentApi, "health" | "killSwitch" | "actionStatus">;
 export interface Guard {
   api: Api;
   state: HookState;

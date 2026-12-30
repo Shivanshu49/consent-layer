@@ -30,6 +30,7 @@ import {
   MAX_TOOLS,
   MAX_TOOLS_BYTES,
   ToolDefinitionSchema,
+  Ulid,
   checksFor,
   decide,
   heldDefinition,
@@ -99,6 +100,26 @@ export const STOPPING = "Not run: Consent Layer is stopping.";
 /** Offline reads stop rather than run unrecorded. */
 export const OFFLINE_LOG_FULL =
   "Not run: Consent Layer API unreachable, and the offline log is full. Nothing runs until the API is back.";
+
+/**
+ * Our own tool, for the agent. Without "__" in its name, so no tool server can have one of that
+ * name. The Rust daemon has the same one (daemon/src/tools.rs).
+ */
+const ACTION_STATUS_TOOL: Tool = {
+  name: "action_status",
+  description:
+    "Shows the status of an action that Consent Layer holds, by the action id that you got. It only reads: it cannot approve or change anything. The answer is one word: waiting (for the user, for its time or for its result), done, failed (it may have run in part: ask the user before you repeat it), denied, cancelled or expired. The user can take an hour or longer, so do not ask in a loop.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "The action id, 26 characters." },
+    },
+    required: ["id"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true },
+};
+const ActionStatusArgs = z.strictObject({ id: Ulid });
 
 /** Syscall-style record of one tools/call. `params` are raw; only redacted copies are logged. */
 export interface ActionRecord {
@@ -1366,7 +1387,36 @@ export async function startGateway({
       delete exposed.outputSchema;
       return exposed;
     });
-  server.setRequestHandler("tools/list", () => ({ tools: exposedTools() }));
+  server.setRequestHandler("tools/list", () => ({
+    tools: [...exposedTools(), ACTION_STATUS_TOOL],
+  }));
+
+  /** It asks the API for one word. Nothing is proposed or recorded, so it is no action itself. */
+  const actionStatus = async (
+    agent: string,
+    args: unknown,
+  ): Promise<CallToolResult> => {
+    const asked = ActionStatusArgs.safeParse(args);
+    if (!asked.success)
+      return textResult(
+        "No status: give `id`, the 26 characters of an action id, and nothing else.",
+        true,
+      );
+    const { id } = asked.data;
+    try {
+      const status = await api.actionStatus(id, gatewayId);
+      log({ event: "action_status", agent, id, status });
+      return textResult(`Action ${id}: ${status}`);
+    } catch (err) {
+      log({ event: "action_status", agent, id, error: errorMessage(err) });
+      return textResult(
+        err instanceof ApiRejectedError && err.status === 404
+          ? `No status: this gateway has no action ${id}.`
+          : "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
+        true,
+      );
+    }
+  };
 
   /** Tells the client that its list of tools is old, if it is. */
   let announced = JSON.stringify(exposedTools());
@@ -1443,6 +1493,7 @@ export async function startGateway({
     const { name, arguments: args } = request.params;
     const agent = agentName(ctx.mcpReq.envelope, server.getClientVersion());
     if (closing.signal.aborted) return textResult(STOPPING, true);
+    if (name === ACTION_STATUS_TOOL.name) return actionStatus(agent, args);
     const proxied = tools.get(name);
     if (!proxied) {
       // Not an action (nothing can run), but worth seeing: agents probing for tools.

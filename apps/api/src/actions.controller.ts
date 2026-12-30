@@ -44,6 +44,8 @@ const ListQuery = z.strictObject({
   after: Ulid.optional(),
 });
 
+const StatusQuery = z.strictObject({ gateway_id: Ulid });
+
 const EraseSchema = z.strictObject({
   /** "now": by the API's own clock. */
   before: z.union([z.literal("now"), z.iso.datetime({ offset: true })]),
@@ -54,9 +56,10 @@ interface ClosableResponse {
 }
 
 /**
- * Scopes: the gateway proposes, claims, reports, withdraws its own lost proposals and can only
- * stop things (kill switch on). Approving, denying, cancelling, reading and turning the kill
- * switch off need the approver's token, whose secret the gateway never holds.
+ * Scopes: the gateway proposes, claims, reports, withdraws its own lost proposals, reads one word
+ * about its own action and can only stop things (kill switch on). Approving, denying, cancelling,
+ * reading and turning the kill switch off need the approver's token, whose secret the gateway
+ * never holds.
  */
 @Controller()
 export class ActionsController {
@@ -112,6 +115,16 @@ export class ActionsController {
     return this.actions.report(
       parse(Ulid, id),
       parse(ReportRequestSchema, body),
+    );
+  }
+
+  /** For the agent: did the action that this gateway proposed end, and how? Nothing else of it. */
+  @Get("actions/:id/status")
+  @Scopes("gateway")
+  status(@Param("id") id: string, @Query() query: unknown) {
+    return this.actions.outcome(
+      parse(Ulid, id),
+      parse(StatusQuery, query).gateway_id,
     );
   }
 

@@ -172,7 +172,9 @@ describe("Tilo behind the gateway", () => {
   it("with a wrong key: no tools, and the key is in no log", async () => {
     const { url } = await tilo();
     const { agent, events } = await connect(url, "wrong-key");
-    expect((await agent.listTools()).tools).toEqual([]);
+    expect((await agent.listTools()).tools.map((t) => t.name)).toEqual([
+      "action_status",
+    ]);
     expect(JSON.stringify(events)).toContain("HTTP 401");
     expect(JSON.stringify(events)).not.toContain("wrong-key");
   });
