@@ -83,7 +83,7 @@ jobs:
           tail -40 emulator.log
           mkdir -p apps/web/test-results/android
           adb exec-out screencap -p > apps/web/test-results/android/last.png
-          adb logcat -d -t 400 ReactNativeJS:V AndroidRuntime:E '*:S'
+          adb logcat -d -t 400 InputDispatcher:I ReactNativeJS:V AndroidRuntime:E '*:S'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
