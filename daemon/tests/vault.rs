@@ -125,6 +125,9 @@ fn a_signal_at_the_question_gives_the_terminal_back() {
     let pty = openpty(None, None).unwrap();
     let echo = || termios::tcgetattr(&pty.slave).unwrap().local_flags.contains(termios::LocalFlags::ECHO);
     let end = || Stdio::from(pty.slave.try_clone().unwrap());
+    // A terminal reads what it shows. macOS waits for that before it changes the terminal.
+    let mut screen = File::from(pty.master);
+    std::thread::spawn(move || std::io::copy(&mut screen, &mut std::io::sink()));
     for name in [signal::SIGTERM, signal::SIGHUP] {
         let mut child = home.command(&["vault", "set", "github"]).stdin(end()).stdout(end()).spawn().unwrap();
         let start = std::time::Instant::now();
