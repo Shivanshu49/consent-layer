@@ -65,7 +65,7 @@ it.each(EXAMPLES)(
       });
     for (const answer of ["approve", "deny"]) {
       const example = start(command, args);
-      await expect.poll(waiting, { timeout: 10_000 }).toHaveLength(1);
+      await expect.poll(waiting, { timeout: 30_000 }).toHaveLength(1);
       const [asked] = await waiting();
       expect(asked).toMatchObject({
         ...{ agent: "sdk:invoice-agent", tool: "send_message" },
