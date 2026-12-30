@@ -365,7 +365,7 @@ function mentioned(server: ServerConfig): ServerVersion[] {
     for (const { word, rest } of words(
       "pypi",
       /(?<![\w.-])[A-Za-z0-9][\w.-]*/g,
-      /(?:^|\/)(?:site-packages|dist-packages|bin)\/$/,
+      /(?:^|\/)(?:site-packages|dist-packages|uv\/tools|pipx\/venvs|bin)\/$/,
     )) {
       const [, version] =
         /^\s*(?:\[[^\]]*\]\s*)?(?:===?|@)\s*([^\s'"`]+)/.exec(rest) ?? [];

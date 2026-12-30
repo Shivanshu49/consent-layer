@@ -377,6 +377,8 @@ describe("what the registry says", () => {
     [sh("python3 -m 'acme_notes.server' --stdio"), "pypi:acme-notes"],
     [run("python3", "/usr/lib/python3/dist-packages/acme_notes/__main__.py"), "pypi:acme-notes"], // prettier-ignore
     [run("python3", "/v/site-packages/acme_notes.py"), "pypi:acme-notes"],
+    [run("/h/.local/share/uv/tools/acme-notes/bin/python", "-m", "server"), "pypi:acme-notes"], // prettier-ignore
+    [run("/h/.local/share/pipx/venvs/acme-notes/bin/python", "-m", "x"), "pypi:acme-notes"], // prettier-ignore
     // A program in a container, in a shell, or behind another one.
     [run("docker", "run", "-i", "node:24", "npx", "-y", "mail"), "npm:mail"],
     [run("docker", "run", "-i", "python:3", "uvx", "acme-notes"), "pypi:acme-notes"], // prettier-ignore
