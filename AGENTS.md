@@ -714,6 +714,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `report` follows the chain by itself (`eventHash()` in `audit-hash.ts`). It never says "complete" about a log with an acknowledged problem. It never writes `details` or an address. The table in docs/compliance.md is the one in `compliance.ts` (`docs.test.ts`). Never write there that Consent Layer makes anybody compliant.
 - The page "Team" only shows. Numbers of a person come from the audit log, those of the calls from `digest()`.
 - `export:decisions` leaves out the random cases of `fuzz.conformance.ts`.
+- The upgrade test compares every row before and after. If a migration adds a column whose default is not `null`, say so in `STAYS` (`packages/cli/test/up/old.ts`).
 
 | Package (M14)                     | Pinned             | Licence    | Maintenance (checked 2026-12-30)                                                                                                                                                 |
 | --------------------------------- | ------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
