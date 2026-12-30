@@ -39,7 +39,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Fixed
 
 - The gateway tries a config that it could not load again each second. Before, one failed read, for example while the computer had no free files, kept the kill switch on until you changed the file.
-- The Rust daemon sends at most 64 requests to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart.
+- The Rust daemon sends at most 64 requests of an agent to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart. Its own requests (the kill switch, approved actions, reports) never wait for those.
+- Both gateways check the API's time limit for an approved action again just before they run it. Before, an action could still run if the API answered the last checks slowly and already counted it as failed.
 - On the phone, a passkey that you gave for one action can no longer approve another one. This needed a slow answer: you opened an action, pressed Approve, went to a second action, and then the question for the first one came.
 - A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.

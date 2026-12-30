@@ -276,7 +276,7 @@ describe("gateway: action_status", () => {
     const { upstream } = await fakeMail();
     const { agent, events, fake } = await connect([upstream]);
     const id = await hold(agent, "x");
-    const real = fake.api.actionStatus;
+    const real = fake.api.actionStatus.bind(fake.api);
     for (const error of [
       // What an API without this route says.
       new ApiRejectedError(404, `Cannot GET /actions/${id}/status`),

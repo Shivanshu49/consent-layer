@@ -779,9 +779,10 @@ impl Gateway {
                     "EXECUTION_LEASE_SEC of the API must be longer than timeout_sec of the server",
                 );
             }
-            if api::now() + timeout > claimed_at + lease {
-                return refuse("it waited too long for its turn");
-            }
+        }
+        let late = || api::now() + timeout > claimed_at + self.state().lease_ms;
+        if late() {
+            return refuse("it waited too long for its turn");
         }
         // The answer to its proposal may still be on its way.
         while self.state().in_flight.contains(id) {
@@ -838,6 +839,10 @@ impl Gateway {
         };
         if context.kill_switch {
             return refuse("kill switch is on");
+        }
+        // The API can have taken long for the last answers.
+        if late() {
+            return refuse("it waited too long for its turn");
         }
         let local = judge(&proposed, &context);
         if local.decision == Kind::Deny {
