@@ -1,0 +1,16 @@
+{
+  "name": "@consent-layer/registry-example",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@consent-layer/core": "workspace:^",
+    "zod": "^4"
+  }
+}

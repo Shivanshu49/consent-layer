@@ -58,7 +58,7 @@ export function manifestOf(
 }
 
 /** Each field as the stricter of the two has it. The name and the text are those of `floor`. */
-function stricter(claimed: Manifest, floor: Manifest): Manifest {
+export function stricter(claimed: Manifest, floor: Manifest): Manifest {
   const undo = Math.max(
     claimed.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC,
     floor.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC,

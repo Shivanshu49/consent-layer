@@ -439,8 +439,10 @@ describe("the connections", () => {
   it("Telegram stops at once, while an answer to an earlier order hangs", async () => {
     await only("telegram");
     const id = await held();
+    // An id that no action has.
+    const other = `${id.slice(0, -1)}${id.endsWith("Z") ? "Y" : "Z"}`;
     chat.hang(/answerCallbackQuery$/);
-    SERVICES.telegram.press(`deny:${id.slice(0, -1)}Z`, "42");
+    SERVICES.telegram.press(`deny:${other}`, "42");
     SERVICES.telegram.write("stop", "42");
     // The message that the action waits can come first.
     await chat.until(() =>

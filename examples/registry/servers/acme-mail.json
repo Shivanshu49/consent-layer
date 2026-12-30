@@ -1,0 +1,42 @@
+{
+  "id": "npm:@acme/mail",
+  "versions": ["1.2.3"],
+  "tools": {
+    "read_mail": {
+      "action": "mail.read",
+      "risk": 0,
+      "reversible": true,
+      "external": false,
+      "affects": ["data"],
+      "description": "Reads emails."
+    },
+    "send_mail": {
+      "action": "mail.send",
+      "risk": 2,
+      "reversible": false,
+      "external": true,
+      "affects": ["people", "data"],
+      "description": "Sends an email."
+    }
+  },
+  "submitted_by": "ada",
+  "reviews": [
+    {
+      "by": "grace",
+      "at": "2026-12-20",
+      "versions": ["1.2.3"],
+      "note": "Reading marks the mail as read, and tells its sender.",
+      "risks": {
+        "read_mail": 1
+      }
+    },
+    {
+      "by": "linus",
+      "at": "2026-12-21",
+      "versions": ["1.2.3"],
+      "risks": {
+        "send_mail": 3
+      }
+    }
+  ]
+}

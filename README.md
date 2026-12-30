@@ -111,7 +111,7 @@ Agent → MCP gateway → Consent Layer API → decision and audit log
 The gateway runs permitted calls. For a delayed call, it waits until the undo window ends.
 Install the [Claude Code hook](./docs/claude-code.md) to cover built-in tools and direct MCP calls outside the gateway.
 Claude Code runs those tools. A delayed call needs one identical retry after the undo window.
-If your agent is a program of your own, wrap its functions with the [Python or TypeScript SDK](./docs/sdks.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen or AIOS, use an [adapter](./docs/adapters.md). For Tilo, use the [gateway](./docs/tilo.md). To run the gateway without Node.js, build the [Rust daemon](./docs/daemon.md). It needs 9 MB of memory in place of 97 MB and keeps the tokens of your tool servers encrypted, but it does less than the default gateway.
+If your agent is a program of your own, wrap its functions with the [Python or TypeScript SDK](./docs/sdks.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen or AIOS, use an [adapter](./docs/adapters.md). For Tilo, use the [gateway](./docs/tilo.md). To refuse tool servers that somebody revoked, add a [registry](./docs/registry.md). To run the gateway without Node.js, build the [Rust daemon](./docs/daemon.md). It needs 9 MB of memory in place of 97 MB and keeps the tokens of your tool servers encrypted, but it does less than the default gateway.
 
 ## Run the demo
 
@@ -168,7 +168,7 @@ TypeScript: the gateway (MCP SDK), the API (NestJS, PostgreSQL, Redis and BullMQ
 spec/        Action Manifest spec
 packages/    cli (the npm package), core, gateway
 apps/        api, web
-examples/    injection-demo
+examples/    injection-demo, registry
 docs/        guides, threat model, and the live guide (docs/site)
 infra/       Docker Compose for a checkout
 ```
