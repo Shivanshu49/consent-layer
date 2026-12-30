@@ -86,7 +86,7 @@ Look for `Held` and `Sent: 0 emails. Audit log: 5 events, chain verified.` [What
 <table>
   <tr>
     <td width="50%"><img src="./docs/images/inbox.png" alt="The inbox in a desktop browser. One email to attacker@example.net waits. A warning says that content the agent read asked for it. The buttons are Deny and Copy approve command."></td>
-    <td width="50%"><img src="./docs/images/timeline.png" alt="The timeline. One email runs in 1 minute and 56 seconds and has a Cancel button. Others are waiting, denied and done. Above them: Audit log intact."></td>
+    <td width="50%"><img src="./docs/images/timeline.png" alt="The timeline. One email is scheduled, runs in just under two minutes and has a Cancel button. Another waits for approval, and one is denied. Above them: Audit log intact."></td>
   </tr>
   <tr>
     <td><b>Inbox.</b> What waits, who asked for it, and why.</td>
