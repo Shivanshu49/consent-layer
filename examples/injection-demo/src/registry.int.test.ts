@@ -61,6 +61,10 @@ const send = async (client: Client, subject: string) => {
   });
   return (content as { text: string }[])[0]!.text;
 };
+/** With no server, only the gateway's own tool is left. */
+const OWN = ["action_status"];
+const tools = async (client: Client) =>
+  (await client.listTools()).tools.map((it) => it.name);
 const sent = () =>
   existsSync(outbox)
     ? readFileSync(outbox, "utf8").trim().split("\n").length
@@ -120,13 +124,13 @@ it("tells you that nobody reviewed the server, in each approval", async () => {
 it("does not start a revoked server, also when the registry is gone", async () => {
   const since = new Date().toISOString();
   publish({ revoked: [{ id: ID, reason: "It sends copies.", since }] });
-  expect((await (await start()).listTools()).tools).toEqual([]);
+  expect(await tools(await start())).toEqual(OWN);
   // Whoever blocks the registry, or offers the older file, gains nothing.
   publish({}, Date.now() - 3_600_000);
-  expect((await (await start()).listTools()).tools).toEqual([]);
+  expect(await tools(await start())).toEqual(OWN);
   file = "";
   const last = await start();
-  expect((await last.listTools()).tools).toEqual([]);
+  expect(await tools(last)).toEqual(OWN);
   await expect(send(last, "Revoked")).rejects.toThrow("Unknown tool");
   expect(sent()).toBe(0);
 });
