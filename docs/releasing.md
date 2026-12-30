@@ -195,6 +195,10 @@ Do this on the day of the release. If nothing is published within two days, npm 
 
 For every later version, do only this block.
 
+### Remove the note about npm
+
+Do this once, after v0.2.0 is public. Remove this note from `README.md` and `docs/site/index.html`: "Version 0.2.0 is not on npm yet."
+
 ### Disallow tokens
 
 1. On npmjs.com, open the settings of the package, then "Publishing access".
