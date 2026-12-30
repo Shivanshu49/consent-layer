@@ -103,7 +103,10 @@ pub struct HeaderToken {
 
 pattern!(SERVER, r"^[a-z][a-z0-9-]*$");
 pattern!(HEADER, r"^[A-Za-z0-9-]{1,64}$");
-pattern!(OWN_HEADER, r"(?i-u)^(?:host|connection|content-.*|transfer-encoding|accept|mcp-.*|last-event-id)$");
+pattern!(
+    OWN_HEADER,
+    r"(?i-u)^(?:host|connection|content-[ -~]*|transfer-encoding|accept|mcp-[ -~]*|last-event-id)$"
+);
 pattern!(PREFIX, r"^[A-Za-z][A-Za-z0-9-]{0,19} $");
 pattern!(DOMAIN, r"^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+$");
 pattern!(HTTP, r"(?i-u)^https?://");
@@ -188,6 +191,7 @@ const TOKEN_NAME: &str =
 
 impl Config {
     pub fn read(raw: &Value) -> Result<Self, String> {
+        no_lists(raw)?;
         let it = Self::deserialize(raw).map_err(|err| without_values(&err.to_string()))?;
         it.validate()?;
         Ok(it)
@@ -219,7 +223,27 @@ impl Config {
         )
     }
 }
-pattern!(VALUE_IN_ERROR, r#"(invalid (?:type|value): [a-z ]+) (?:"(?:[^"\\]|\\.)*"|`[^`]*`)"#);
+/// The library also reads an object from a list of its values. We do not, as the TypeScript gateway.
+fn no_lists(raw: &Value) -> Checked {
+    let all = |list: &Value| list.as_array().cloned().unwrap_or_default();
+    let values = |it: &Value| it.as_object().into_iter().flatten().map(|it| it.1.clone()).collect::<Vec<_>>();
+    let mut objects = vec![raw.clone(), raw["provenance"].clone()];
+    for server in all(&raw["servers"]) {
+        objects.extend(values(&server["env"]));
+        objects.extend(values(&server["headers"]));
+        objects.push(server);
+    }
+    for policy in all(&raw["policies"]) {
+        objects.extend(all(&policy["when"]));
+        objects.push(policy);
+    }
+    objects.extend(all(&raw["limits"]));
+    check(!objects.iter().any(Value::is_array), "a list ([...]) where an object ({...}) belongs")
+}
+pattern!(
+    VALUE_IN_ERROR,
+    r#"(invalid (?:type|value): [a-z ]+|unknown variant) (?:"(?:[^"\\]|\\.)*"|`[^`]*`)"#
+);
 /// An error of serde without the value in the file: that can be a token.
 fn without_values(err: &str) -> String {
     VALUE_IN_ERROR.replace_all(err, "$1").into_owned()
@@ -272,6 +296,8 @@ pub fn own_manifests(config: &Config) -> Result<OwnManifests, String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map_err(|err| format!("Cannot read {dir}: {err}"))?
         .flatten()
+        // Not a link, which can lead anywhere.
+        .filter(|it| it.file_type().is_ok_and(|it| it.is_file()))
         .map(|it| it.file_name().to_string_lossy().into_owned())
         .filter(|name| name.ends_with(".json"))
         .collect();
@@ -282,12 +308,16 @@ pub fn own_manifests(config: &Config) -> Result<OwnManifests, String> {
         let invalid = |why: String| format!("Invalid manifest {file}: {why}");
         let text = files::read(&file).map_err(|err| invalid(err.to_string()))?;
         let raw = serde_json::from_str(&text).map_err(|_| invalid("not valid JSON".into()))?;
-        let it = Manifest::read(&js::parsed(raw)).map_err(invalid)?;
-        check(
-            !manifests.iter().any(|known| known.action == it.action),
-            &format!("Duplicate manifest for action \"{}\" in {file}", it.action),
-        )?;
-        manifests.push(it);
+        let raw = js::parsed(raw);
+        for raw in raw.as_array().map_or(std::slice::from_ref(&raw), Vec::as_slice) {
+            check(raw.is_object(), &format!("Invalid manifest {file}: not an object"))?;
+            let it = Manifest::read(raw).map_err(invalid)?;
+            check(
+                !manifests.iter().any(|known| known.action == it.action),
+                &format!("Duplicate manifest for action \"{}\" in {file}", it.action),
+            )?;
+            manifests.push(it);
+        }
     }
     for (from, to) in &config.aliases {
         check(
@@ -298,13 +328,13 @@ pub fn own_manifests(config: &Config) -> Result<OwnManifests, String> {
     Ok(OwnManifests { manifests: Some(manifests), aliases: Some(config.aliases.clone()) })
 }
 
-/// What no tool call can touch. `exe` is this program.
+/// What no tool call can touch. `own` is this program, by each path that starts it.
 pub fn protected_paths(
     loaded: &Loaded,
     env: Env,
     home: &str,
     cwd: &str,
-    exe: &str,
+    own: &[String],
 ) -> Result<ProtectedPaths, String> {
     let mut paths = Vec::new();
     let mut add = |path: String, label: &str, secret: bool| {
@@ -339,15 +369,28 @@ pub fn protected_paths(
     const DESKTOP: &str = "the Claude Desktop MCP settings";
     const DESKTOP_FILE: &str = "Claude/claude_desktop_config.json";
     add(format!("{home}/Library/Application Support/{DESKTOP_FILE}"), DESKTOP, false);
-    add(js::resolve(&[&config, DESKTOP_FILE]), DESKTOP, false);
     add(format!("{home}/.cursor/mcp.json"), "the Cursor MCP settings", false);
     if cwd != home {
         add(format!("{cwd}/.cursor/mcp.json"), "the Cursor project MCP settings", false);
     }
-    Ok(ProtectedPaths {
-        base_dir: cwd.into(),
-        home_dir: home.into(),
-        paths,
-        cli_files: Some(vec![exe.into()]),
-    })
+    add(js::resolve(&[&config, DESKTOP_FILE]), DESKTOP, false);
+    for path in own {
+        add(path.clone(), "the Consent Layer daemon", false);
+    }
+    Ok(ProtectedPaths { base_dir: cwd.into(), home_dir: home.into(), paths, cli_files: Some(own.to_vec()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_does_not_quote_a_value() {
+        let config = serde_json::json!({
+            "servers": [{ "name": "a", "command": "x" }],
+            "policies": [{ "id": "p", "effect": "ghp_pasted", "action": "*" }],
+        });
+        let said = Config::read(&config).unwrap_err();
+        assert!(said.contains("unknown variant") && !said.contains("ghp_pasted"), "{said}");
+    }
 }

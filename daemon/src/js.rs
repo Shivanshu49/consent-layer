@@ -140,6 +140,15 @@ macro_rules! pattern {
     ($name:ident, $pattern:expr) => {
         static $name: std::sync::LazyLock<regex::Regex> =
             std::sync::LazyLock::new(|| $crate::js::regex(&$pattern));
+        // Each pattern has a test: one that the library refuses would end what uses it.
+        #[cfg(test)]
+        #[allow(non_snake_case)]
+        mod $name {
+            #[test]
+            fn is_a_pattern() {
+                std::sync::LazyLock::force(&super::$name);
+            }
+        }
     };
 }
 pub(crate) use pattern;

@@ -244,6 +244,8 @@ interface UpstreamRun {
   err?: unknown;
   status: "done" | "failed";
   error?: string;
+  /** The error for the log, without what the tool server said: that can be a parameter. */
+  logged?: string;
   /** Nobody knows whether it ran: what the agent is told. */
   lost?: string;
   duration_ms: number;
@@ -400,6 +402,13 @@ export async function startGateway({
         ? `HTTP ${err.status}: ${errorText(err)}`
         : errorText(err),
     ).slice(0, 300);
+  /** For the log, without what a tool server said: that can be a parameter of a call. */
+  const serverError = (err: unknown) =>
+    err instanceof UpstreamAnswer
+      ? `The tool server answered with error ${err.code}`
+      : err instanceof SdkHttpError && err.status !== undefined
+        ? `HTTP ${err.status}`
+        : errorMessage(err);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   const own: OwnManifests = {
     ...(manifests ? { manifests } : {}),
@@ -586,7 +595,7 @@ export async function startGateway({
           event: "upstream_error",
           level: "error",
           server: name,
-          error: errorMessage(err),
+          error: serverError(err),
         });
         return false;
       }
@@ -955,6 +964,11 @@ export async function startGateway({
         ...(lost ? { lost } : {}),
         status: "failed" as const,
         error: lost ?? errorMessage(err),
+        logged: unknown
+          ? `${unknown.split(" (")[0]}. It may have run.`
+          : err instanceof UpstreamAnswer
+            ? "The tool server refused the call"
+            : "The call did not reach the tool server",
         duration_ms: duration(),
       };
     }
@@ -1164,7 +1178,7 @@ export async function startGateway({
       tool: claimed.tool,
       action: proxied.manifest.action,
       status: run.status,
-      ...(run.error ? { error: run.error } : {}),
+      ...(run.logged ? { error: run.logged } : {}),
       duration_ms: run.duration_ms,
     });
     await report(claimed.id, {
@@ -1520,7 +1534,7 @@ export async function startGateway({
             event: "upstream_error",
             level: "error",
             server: name,
-            error: errorMessage(err),
+            error: serverError(err),
           });
       }
       const again = reading.get(name) === "again";
@@ -1696,7 +1710,7 @@ export async function startGateway({
       );
       outcome(run.status, {
         duration_ms: run.duration_ms,
-        ...(run.error ? { error: run.error } : {}),
+        ...(run.logged ? { error: run.logged } : {}),
       });
       await after(run);
       if (run.result) return run.result;

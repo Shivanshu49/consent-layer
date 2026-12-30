@@ -6,6 +6,7 @@ export default defineConfig({
     include: [
       "src/provenance.test.ts",
       "src/red-team.test.ts",
+      "test/config.conformance.ts",
       "test/provenance.conformance.ts",
     ],
     setupFiles: ["test/second-opinion.gateway.ts"],

@@ -1,6 +1,6 @@
 //! `consent-layer-daemon conformance`: answers the questions that the tests of packages/core ask,
 //! one JSON line each. It reads files where a rule does, and changes nothing.
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::decide::{Action, Context, decide, failed, kill_switch};
 use crate::js;
 use crate::manifest::{self, Manifest, OwnManifests, Resolved, Source, Tool};
@@ -134,6 +134,33 @@ pub fn answer(function: &str, args: Vec<Value>) -> Result<Value, String> {
         "looksLikeCredential" => keys::looks_like_credential(args.text(0)?).into(),
         "secretsInConfig" => to(keys::secrets_in_config(args.raw(0))),
         "toolHash" => tools::hash(args.raw(0)).map_or_else(|| json!({ "throws": true }), Value::from),
+        "protectedPaths" => {
+            let raw = args.raw(0);
+            let mut read = raw.clone();
+            // Only its folders count here.
+            read["servers"] = json!([{ "name": "a", "command": "x" }]);
+            let dir = read.as_object_mut().and_then(|it| it.shift_remove("dir"));
+            let loaded = config::Loaded {
+                config: Config::read(&read)?,
+                file: args.text(1)?.into(),
+                dir: dir.as_ref().and_then(Value::as_str).unwrap_or_default().into(),
+                warning: None,
+            };
+            let env = |name: &str| args.raw(2)[name].as_str().map(str::to_owned);
+            let own = args.0.iter().skip(5).filter_map(|it| it.as_str().map(str::to_owned));
+            let own: Vec<String> = own.collect();
+            to(config::protected_paths(&loaded, &env, args.text(3)?, args.text(4)?, &own)?.paths)
+        }
+        "ownManifests" => {
+            let raw = json!({
+                "servers": [{ "name": "a", "command": "x" }],
+                "manifests_dir": args.raw(0), "aliases": args.raw(1),
+            });
+            match config::own_manifests(&Config::read(&raw)?) {
+                Ok(it) => it.manifests.iter().flatten().map(|it| it.action.clone()).collect(),
+                Err(_) => json!({ "throws": true }),
+            }
+        }
         "validConfig" => Config::read(args.raw(0)).is_ok().into(),
         other => return Err(format!("{other}: not a function of the daemon")),
     })
