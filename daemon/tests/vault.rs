@@ -27,7 +27,10 @@ impl Home {
     }
     fn command(&self, args: &[&str]) -> Command {
         let mut it = Command::new(BIN);
-        it.args(args).env("HOME", &self.0).env_remove("XDG_CONFIG_HOME");
+        it.args(args).env("XDG_CONFIG_HOME", self.0.join(".config"));
+        // macOS looks for the keychains in the home of the user.
+        #[cfg(not(target_os = "macos"))]
+        it.env("HOME", &self.0);
         it
     }
     /// In a terminal: waits for each question, then types the answer. The exit code, and all that
