@@ -508,6 +508,37 @@ describe("approved actions that wait for their turn", () => {
     expect(mail.state.calls).toHaveLength(1);
   });
 
+  it("do not run if the API gave up on them during the last checks", async () => {
+    const mail = toolServer("mail");
+    const fake = fakeApi();
+    let approved = false;
+    const api: typeof fake.api = {
+      ...fake.api,
+      claim: async (...it) => ({
+        ...(await fake.api.claim(...it)),
+        lease_ms: 2000,
+      }),
+      effectivePolicies: async () => {
+        if (approved) await sleep(1500);
+        return fake.api.effectivePolicies();
+      },
+    };
+    const { held } = await connect(
+      [{ ...mail.upstream, timeoutMs: 1000 }],
+      { api },
+      fake,
+    );
+    const id = await held("mail__send_email");
+    approved = true;
+    fake.approve(id);
+    await until(() =>
+      expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+        { status: "failed", error: "it waited too long for its turn" },
+      ]),
+    );
+    expect(mail.state.calls).toEqual([]);
+  });
+
   it("do not start when the gateway stops", async () => {
     const { gateway, mail, errors, finish, events } = await queue();
     const closed = gateway.close();

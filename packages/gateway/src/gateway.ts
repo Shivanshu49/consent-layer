@@ -1026,8 +1026,8 @@ export async function startGateway({
       return refuse(
         "EXECUTION_LEASE_SEC of the API must be longer than timeout_sec of the server",
       );
-    if (Date.now() + timeout > claimedAt + leaseMs)
-      return refuse("it waited too long for its turn");
+    const late = () => Date.now() + timeout > claimedAt + leaseMs;
+    if (late()) return refuse("it waited too long for its turn");
     await inflight.get(claimed.id);
     const record = proposals.get(claimed.id);
     if (!record) return forged("this gateway did not propose it");
@@ -1087,6 +1087,8 @@ export async function startGateway({
       );
     apiKillSwitch = stopped;
     if (killSwitch || stopped) return refuse("kill switch is on");
+    // The API can have taken long for the last answers.
+    if (late()) return refuse("it waited too long for its turn");
     const local = await decide(proposed, {
       kill_switch: killSwitch,
       protected_paths: protectedPaths,

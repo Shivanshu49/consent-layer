@@ -161,6 +161,34 @@ it("answers many calls at once, also if it may open only a few files", async () 
   await until(() => expect(fake.rows.get(id)?.status).toBe("done"));
 });
 
+it("does not let the agent's own calls hold up what is for your safety", async () => {
+  const mail = toolServer();
+  const fake = fakeApi();
+  let answer: (word: "waiting") => void;
+  const hangs = new Promise<"waiting">((resolve) => (answer = resolve));
+  // The API gives up on an action after two seconds.
+  const lease_ms = 2000;
+  const api: typeof fake.api = {
+    ...fake.api,
+    claim: async (...it) => ({ ...(await fake.api.claim(...it)), lease_ms }),
+    // It hangs, so what waits behind a question waits for long.
+    actionStatus: () => hangs,
+  };
+  const { agent, gateway, held } = await connect(mail, {}, { ...fake, api });
+  const id = await held("send_mail");
+  const ask = { name: "action_status", arguments: { id } };
+  for (let i = 0; i < 300; i++) void agent.callTool(ask).catch(() => undefined);
+  await sleep(200);
+  fake.approve(id);
+  await until(() =>
+    expect(fake.calls.reports.map((r) => r.req.status)).toEqual(["done"]),
+  );
+  expect(mail.state.calls).toEqual(["send_mail"]);
+  gateway.setKillSwitch(true);
+  await until(() => expect(fake.calls.cancelHeld).toBe(1));
+  answer!("waiting");
+});
+
 it("gets over a time without free files by itself", async () => {
   const { call, events, gateway } = await connect(toolServer());
   const names = () => events.map((e) => e.event);
