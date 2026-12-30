@@ -21,12 +21,13 @@ import {
   heldParamsHash,
   requestBinding,
   approverPublicKey,
+  protectedChecks,
   signServiceToken,
   toolHash,
 } from "@consent-layer/core";
 import pg from "pg";
 import { ulid } from "ulid";
-import { inject } from "vitest";
+import { inject, vi } from "vitest";
 import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import { migrateDb } from "../src/db.js";
@@ -114,6 +115,34 @@ export class StubTimers implements Timers {
 export interface Reply {
   status: number;
   body: unknown;
+}
+
+/**
+ * Starts the API without its own sweep. That runs once a minute of real time, so on a slow machine
+ * it falls into a test and runs or expires what the test has just moved the clock past. A test that
+ * wants a sweep calls `t.sweep()`.
+ */
+async function listen(app: Awaited<ReturnType<typeof createApi>>["app"]) {
+  const spy = vi.spyOn(globalThis, "setInterval");
+  await app.listen(0, "127.0.0.1");
+  const sweeps = spy.mock.results.filter(
+    (_, i) => spy.mock.calls[i]?.[1] === 60_000,
+  );
+  spy.mockRestore();
+  if (sweeps.length !== 1) throw new Error("Did not find the API's own sweep");
+  clearInterval(sweeps[0]!.value as NodeJS.Timeout);
+}
+
+/**
+ * Until all three workers that check a call are ready (as core's test/warm-checks.ts). Before that,
+ * a burst of calls on a busy machine gets ASK ("checks are busy"), whatever the policies say.
+ */
+async function warmChecks() {
+  const read = () =>
+    protectedChecks({ action: "fs.read", params: { path: "a" }, risk: 0 });
+  while (
+    (await Promise.all([read(), read(), read()])).some((c) => c.unfinished)
+  );
 }
 
 /** A real API on a random port, against the shared test containers, with a settable clock. */
@@ -211,8 +240,9 @@ export async function startTestApi({
     ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });
-  await api.app.listen(0, "127.0.0.1");
+  await listen(api.app);
   await api.sweep();
+  await warmChecks();
   const base = await api.app.getUrl();
   // The owner: tests inspect (and tamper with) the database through it.
   const sql = new pg.Pool({ connectionString: urlFor(database) });
@@ -222,11 +252,13 @@ export async function startTestApi({
     gateway: () => signServiceToken(env.serviceSecret, "gateway"),
     /** As the gateway of v0.1.0 signs its requests. */
     old: () => {
+      // One reading: a token that lives 1 ms too long is refused.
+      const iat = Date.now();
       const payload = Buffer.from(
         JSON.stringify({
           sub: "gateway",
-          iat: Date.now(),
-          exp: Date.now() + SERVICE_TOKEN_TTL_MS,
+          iat,
+          exp: iat + SERVICE_TOKEN_TTL_MS,
         }),
       ).toString("base64url");
       const mac = createHmac("sha256", env.serviceSecret)
