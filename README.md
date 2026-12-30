@@ -18,6 +18,8 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 
 1. Start Consent Layer from your home directory. In a project, `npx` can take another package with this name.
 
+   > **Version 0.2.0 is not on npm yet.** Do not run this command until it is. To try Consent Layer now, [run it from a checkout](./CONTRIBUTING.md#run-it-from-a-checkout).
+
    ```sh
    cd ~
    npx consent-layer up
