@@ -217,7 +217,10 @@ async function startDaemon(options: GatewayOptions) {
   return {
     pid: child.pid!,
     server: {
-      connect: (it: Transport) => join2(it, child.stdout, child.stdin),
+      connect: (it: Transport) => {
+        it.onclose = () => child.stdin.end();
+        return join2(it, child.stdout, child.stdin);
+      },
     },
     setKillSwitch: (kill_switch: boolean) => change({ kill_switch }),
     setPolicies: (set: Pick<typeof config, "policies" | "limits">) =>

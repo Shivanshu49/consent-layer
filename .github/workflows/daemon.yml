@@ -10,6 +10,8 @@ on:
       - "examples/injection-demo/**"
       - "infra/test-daemon.sh"
       - "infra/test-vault.sh"
+      - ".node-version"
+      - "pnpm-lock.yaml"
       - ".github/workflows/daemon.yml"
 
 permissions:

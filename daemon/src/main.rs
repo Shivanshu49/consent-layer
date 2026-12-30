@@ -25,7 +25,12 @@ mod web;
 use crate::config::{Server, Setting, Token};
 use crate::log::log;
 use serde_json::json;
+use std::pin::Pin;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, ReadBuf};
+use tokio::sync::Notify;
 
 /// Yours, also if the environment does not say it.
 pub fn home() -> String {
@@ -108,6 +113,45 @@ fn launch(server: &Server, cwd: &str, home: &str) -> Result<upstream::Launch, St
     })
 }
 
+/// Our stdin. The library goes on with the calls that run after its end, but then the client is gone.
+struct Input {
+    stdin: tokio::io::Stdin,
+    ended: Arc<Notify>,
+}
+impl AsyncRead for Input {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let free = buf.remaining();
+        let read = Pin::new(&mut self.stdin).poll_read(cx, buf);
+        if read.is_ready() && free > 0 && buf.remaining() == free {
+            self.ended.notify_one();
+        }
+        read
+    }
+}
+
+/// This program's file, and the link that started it if there is one.
+fn own_program() -> Result<Vec<String>, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("cannot find this program: {err}"))?;
+    let here = std::env::current_dir().unwrap_or_default();
+    let typed = std::env::args_os().next().unwrap_or_default();
+    // Without a slash, it was looked for in PATH.
+    let typed = match typed.to_string_lossy().contains('/') {
+        true => Some(here.join(typed)),
+        false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| here.join(dir).join(&typed))
+            .find(|it| it.is_file()),
+    };
+    let mut own = vec![js::resolve(&[&exe.to_string_lossy()])];
+    if let Some(it) = typed.map(|it| js::resolve(&[&it.to_string_lossy()])).filter(|it| *it != own[0]) {
+        own.push(it);
+    }
+    Ok(own)
+}
+
 fn run(args: &[&str]) -> Result<(), String> {
     let (mut file, mut cwd) = (env("CONSENT_CONFIG").unwrap_or_else(|| "consent.config.json".into()), None);
     for pair in args.chunks(2) {
@@ -133,7 +177,7 @@ fn run(args: &[&str]) -> Result<(), String> {
     if !cwd.starts_with('/') {
         return Err("--cwd: use an absolute path".into());
     }
-    let exe = std::env::current_exe().map_err(|err| format!("cannot find this program: {err}"))?;
+    let own = own_program()?;
     let config = &loaded.config;
     let names: Vec<_> = config.servers.iter().map(|it| it.name.clone()).collect();
     let (api_url, kill_switch) = (config.api_url.clone(), config.kill_switch);
@@ -141,7 +185,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         id: stores::gateway_id(&config.state_dir)?,
         api: api::Api::new(&config.api_url, secret.clone())?,
         own: config::own_manifests(config)?,
-        paths: config::protected_paths(&loaded, &env, &home, &cwd, &exe.to_string_lossy())?,
+        paths: config::protected_paths(&loaded, &env, &home, &cwd, &own)?,
         proposals: stores::Proposals::open(&config.state_dir)?,
         pins: stores::Pins::open(&config.state_dir),
         servers: config.servers.iter().map(|it| launch(it, &cwd, &home)).collect::<Result<_, _>>()?,
@@ -164,8 +208,11 @@ fn run(args: &[&str]) -> Result<(), String> {
         );
         let front = gateway::Front(gateway.clone());
         // On its own: while the gateway stops, the calls that run still answer the client.
+        let ended = Arc::new(Notify::new());
+        let over = ended.clone();
         let client = tokio::spawn(async move {
-            match rmcp::serve_server(front, rmcp::transport::stdio()).await {
+            let (stdin, stdout) = rmcp::transport::stdio();
+            match rmcp::serve_server(front, (Input { stdin, ended: over }, stdout)).await {
                 Ok(served) => drop(served.waiting().await),
                 Err(err) => {
                     log("error", "client_failed", json!({ "error": js::head(&err.to_string(), 300) }))
@@ -174,6 +221,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         });
         tokio::select! {
             _ = client => {}
+            () = ended.notified() => {}
             _ = end.recv() => {}
             _ = stop.recv() => {}
         }

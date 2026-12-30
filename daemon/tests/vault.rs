@@ -36,6 +36,11 @@ impl Home {
     /// In a terminal: waits for each question, then types the answer. The exit code, and all that
     /// the terminal showed.
     fn typed(&self, args: &[&str], answers: &[(&str, &str)]) -> (i32, String) {
+        self.typed_after(args, answers, || ())
+    }
+    /// `between` runs while the terminal waits for the first answer.
+    fn typed_after(&self, args: &[&str], answers: &[(&str, &str)], between: impl FnOnce()) -> (i32, String) {
+        let mut between = Some(between);
         let pty = openpty(None, None).unwrap();
         let end = || Stdio::from(pty.slave.try_clone().unwrap());
         let mut child = self.command(args).stdin(end()).stdout(end()).stderr(end()).spawn().unwrap();
@@ -51,6 +56,9 @@ impl Home {
             if let Some((question, answer)) = next
                 && shown.contains(question)
             {
+                if let Some(work) = between.take() {
+                    work();
+                }
                 terminal.write_all(answer.as_bytes()).unwrap();
                 next = answers.next();
             }
@@ -111,6 +119,28 @@ fn without_a_keychain_or_a_terminal_nothing_is_saved() {
 }
 
 #[test]
+fn a_signal_at_the_question_gives_the_terminal_back() {
+    use nix::sys::{signal, termios};
+    let home = Home::new("signal");
+    let pty = openpty(None, None).unwrap();
+    let echo = || termios::tcgetattr(&pty.slave).unwrap().local_flags.contains(termios::LocalFlags::ECHO);
+    let end = || Stdio::from(pty.slave.try_clone().unwrap());
+    for name in [signal::SIGTERM, signal::SIGHUP] {
+        let mut child = home.command(&["vault", "set", "github"]).stdin(end()).stdout(end()).spawn().unwrap();
+        let start = std::time::Instant::now();
+        while echo() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        signal::kill(nix::unistd::Pid::from_raw(child.id().cast_signed()), name).unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(echo());
+    }
+    assert!(!home.vault().exists());
+}
+
+#[test]
 #[ignore = "needs the keychain of infra/test-vault.sh"]
 fn a_token_goes_in_and_to_its_server_only() {
     assert!(std::env::var("TEST_KEYCHAIN").is_ok(), "this is not for your own keychain");
@@ -135,6 +165,27 @@ fn a_token_goes_in_and_to_its_server_only() {
     let (given, log) = home.given("github");
     assert_eq!(given, TOKEN, "{log}");
     assert!(!log.contains(TOKEN), "{log}");
+
+    // Two terminals at the same time: neither loses what the other one did.
+    let last = |name: &str, between: &dyn Fn()| {
+        home.typed_after(&["vault", "set", name], &[(paste, "x\r")], between)
+    };
+    let (code, _) = last("a", &|| {
+        home.typed(&["vault", "set", "b"], &[(paste, "x\r")]);
+    });
+    assert_eq!((code, home.run(&["vault", "list"]).1), (0, "a\nb\ngithub\n".into()));
+    let (code, _) = last("c", &|| {
+        home.typed(&["vault", "remove", "a"], &[("Type remove", "remove\r")]);
+    });
+    assert_eq!((code, home.run(&["vault", "list"]).1), (0, "b\nc\ngithub\n".into()));
+    let (code, said) = last("d", &|| {
+        home.typed(&["vault", "set", "d"], &[(paste, "x\r")]);
+    });
+    assert!(code == 1 && said.contains("another command just saved"), "{said}");
+    for name in ["b", "c", "d"] {
+        home.typed(&["vault", "remove", name], &[("Type remove", "remove\r")]);
+    }
+    let file = fs::read_to_string(home.vault()).unwrap();
 
     // Another word changes nothing.
     let (code, _) = home.typed(&["vault", "set", "github"], &[("Type replace", "yes\r")]);

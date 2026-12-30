@@ -24,6 +24,7 @@ use rmcp::service::{Peer, RequestContext, RoleClient, RoleServer};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -262,7 +263,7 @@ impl Gateway {
             phase: watch::Sender::new(Phase::Open),
         });
         for due in waiting {
-            tokio::spawn(it.clone().run_in_order(due));
+            must_go_on("actions", it.clone().run_in_order(due));
         }
         // Each keeps a sender until its first try is over.
         let (first, mut tried) = mpsc::channel(1);
@@ -274,9 +275,9 @@ impl Gateway {
         if let Err(err) = it.sync().await {
             it.mark_down(&err);
         }
-        tokio::spawn(it.clone().sync_loop());
-        tokio::spawn(it.clone().claim_loop());
-        tokio::spawn(it.clone().watch_config(loaded));
+        must_go_on("sync", it.clone().sync_loop());
+        must_go_on("claims", it.clone().claim_loop());
+        must_go_on("config", it.clone().watch_config(loaded));
         it
     }
 
@@ -394,10 +395,11 @@ impl Gateway {
         if *bytes > MAX_TOOLS_BYTES {
             return no("the server's definitions are too long together");
         }
-        let Ok(tool) = serde_json::from_value(definition.clone()) else {
+        let Ok(tool) = serde_json::from_value::<Tool>(definition.clone()) else {
             return no("not a tool");
         };
-        let it = manifest::Tool { server, name: &name, definition: &definition };
+        // Its name too can hold a token that we gave to the server.
+        let it = manifest::Tool { server, name: &tool.name, definition: &definition };
         let resolved = manifest::manifest_of(it, &self.own);
         Ok(Proxied { server: server.into(), tool, definition, resolved, hash })
     }
@@ -539,7 +541,14 @@ impl Gateway {
             upload["limits"] = json!(state.limits);
         }
         let work = async {
-            let revision = self.api.post("/policies/revisions", Some(&upload)).await?;
+            let revision = match self.api.post("/policies/revisions", Some(&upload)).await {
+                // The rules that we have stay. Denies of our own file count here anyway.
+                Err(ApiError::No(_, why)) if self.state().effective.is_some() => {
+                    log("error", "policies_refused", json!({ "error": self.message(&why) }));
+                    Value::Null
+                }
+                said => said?,
+            };
             Ok((revision, self.api.effective().await?))
         };
         let (revision, rules) = work.await.inspect_err(|_: &ApiError| self.state().todo.rules = true)?;
@@ -549,10 +558,16 @@ impl Gateway {
             "confirmed_revision": rules.confirmed_revision,
             "pending_revisions": rules.pending_revisions,
         });
+        if revision.is_null() {
+            return self.keep(rules);
+        }
         if revision["status"] == "pending" {
             more["message"] = "Stricter rules apply now; looser ones (removed denies, raised limits, new delays) wait for the approver to confirm this revision.".into();
         }
         log("info", "policies_synced", more);
+        self.keep(rules)
+    }
+    fn keep(&self, rules: Effective) -> Result<(), ApiError> {
         let state = &mut *self.state();
         state.effective = Some(Arc::new(rules));
         state.todo.effective = false;
@@ -882,7 +897,7 @@ impl Gateway {
             None,
             if answer.error.is_some() { "failed" } else { "done" },
             json!({
-                "error": answer.error, "duration_ms": answer.ms,
+                "error": answer.logged(), "duration_ms": answer.ms,
             }),
         );
         self.report(id, answer.error.as_deref());
@@ -1007,6 +1022,7 @@ impl Gateway {
         turn: Option<&str>,
         stopped: impl Future<Output = ()>,
     ) -> Result<CallToolResult, ErrorData> {
+        let mut stopped = std::pin::pin!(stopped);
         let Some(_running) = self.begin() else { return Ok(text(STOPPING, true)) };
         if request.name == tools::ACTION_STATUS {
             return Ok(self.action_status(agent, &request.arguments.unwrap_or_default()).await);
@@ -1165,13 +1181,21 @@ impl Gateway {
                     logged("failed", json!({ "error": "the tool server is not connected" }));
                     return Ok(text("Not run: the tool server is not connected.", true));
                 };
+                // While the API decided, you can have pressed Stop, or closed the client.
+                let gone = std::future::poll_fn(|cx| Poll::Ready(stopped.as_mut().poll(cx).is_ready()));
+                if gone.await || self.is_closing() {
+                    const GONE: &str = "the agent stopped waiting";
+                    self.report(&id, Some(GONE));
+                    logged("failed", json!({ "error": GONE }));
+                    return Ok(text("Not run: the agent stopped waiting.", true));
+                }
                 let answer = self.run(&peer, &it, params.clone(), &id, stopped).await;
                 // Whatever the tool said is untrusted from now on, an error message too.
                 self.state().tracker.record(&manifest.action, &answer.read(), turn, api::now());
                 self.report(&id, answer.error.as_deref());
                 logged(
                     if answer.error.is_some() { "failed" } else { "done" },
-                    json!({ "error": answer.error, "duration_ms": answer.ms }),
+                    json!({ "error": answer.logged(), "duration_ms": answer.ms }),
                 );
                 answer.said
             }
@@ -1329,6 +1353,20 @@ impl Gateway {
     }
 }
 
+/// Without one of these parts, the gateway no longer knows your kill switch or your rules. If one
+/// ends by an error of ours, the whole program ends: then nothing runs.
+fn must_go_on(part: &'static str, work: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(async move {
+        if crashed(work).await {
+            log("error", "gateway_crashed", json!({ "part": part }));
+            std::process::exit(70);
+        }
+    });
+}
+async fn crashed(work: impl Future<Output = ()> + Send + 'static) -> bool {
+    tokio::spawn(work).await.is_err_and(|err| err.is_panic())
+}
+
 impl State {
     /// The user has to look at its definition: the agent does not see it, and calls wait.
     fn waits(&self, it: &Proxied) -> bool {
@@ -1379,5 +1417,14 @@ impl rmcp::ServerHandler for Front {
         let agent = agent.as_deref().unwrap_or("unknown");
         let said = self.0.call(request, agent, turn.as_deref(), context.ct.cancelled()).await?;
         Ok(said.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn knows_a_crash_from_an_end() {
+        assert!(!super::crashed(async {}).await);
+        assert!(super::crashed(async { panic!("a test") }).await);
     }
 }

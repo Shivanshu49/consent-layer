@@ -18,6 +18,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiRejectedError } from "../src/api-client.js";
 import {
   API_UNREACHABLE,
   type GatewayOptions,
@@ -173,6 +174,105 @@ it("gets over a time without free files by itself", async () => {
   await until(async () => expect(await call("read_mail")).toBe("ok"));
 });
 
+it("lets no call touch its own program", async () => {
+  const { call, held } = await connect(toolServer());
+  const program = process.env.DAEMON_BIN!;
+  for (const args of [
+    { path: "/tmp/new", destination: program },
+    { path: join(program, ".."), content: "x" },
+  ])
+    expect(await call("send_mail", args)).toContain("the Consent Layer daemon");
+  await held("send_mail", { path: "/tmp/new" });
+});
+
+describe("a call that the agent gave up", () => {
+  /** The API has the call and answers when the test says so. */
+  async function decides() {
+    const mail = toolServer();
+    const fake = fakeApi();
+    let answer = () => undefined as void;
+    const may = new Promise<void>((resolve) => (answer = resolve));
+    const propose = fake.api.propose.bind(fake.api);
+    fake.api.propose = async (req) => {
+      const res = await propose(req);
+      await may;
+      return res;
+    };
+    const it = await connect(mail, {}, fake);
+    const giveUp = new AbortController();
+    const call = it.agent
+      .callTool(
+        { name: "mail__read_mail", arguments: {} },
+        { signal: giveUp.signal },
+      )
+      .catch(() => undefined);
+    await until(() => expect(fake.calls.propose).toHaveLength(1));
+    const ends = async () => {
+      await sleep(200);
+      answer();
+      await call;
+      await until(() =>
+        expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+          { status: "failed", error: "the agent stopped waiting" },
+        ]),
+      );
+      expect(mail.state.calls).toEqual([]);
+    };
+    return { ...it, ends, giveUp };
+  }
+
+  it("before the API answered does not run", async () => {
+    const { ends, giveUp } = await decides();
+    giveUp.abort();
+    await ends();
+  });
+
+  it("does not run if the agent went away", async () => {
+    const { agent, ends } = await decides();
+    await agent.close();
+    await ends();
+  });
+});
+
+it("never runs an approved action whose checks do not finish, and does not call it failed", async () => {
+  const mail = toolServer();
+  const { events, fake, held } = await connect(mail);
+  // So much to check that the time always ends first.
+  const command = Array.from({ length: 6 }, () => "cd a && ".repeat(7000));
+  const id = await held("send_mail", { command });
+  fake.approve(id);
+  const waits = () => events.filter((e) => e.event === "recheck_unfinished");
+  await until(() => expect(waits()).toHaveLength(2));
+  expect(waits()).toMatchObject([{ id }, { id }]);
+  expect(mail.state.calls).toEqual([]);
+  expect(fake.calls.reports).toEqual([]);
+});
+
+it("goes on with the rules that it had if the API refuses new ones", async () => {
+  const { call, events, fake, gateway } = await connect(toolServer());
+  const upload = fake.api.uploadRevision.bind(fake.api);
+  let refused = 0;
+  fake.api.uploadRevision = () => {
+    refused += 1;
+    throw new ApiRejectedError(400, "no");
+  };
+  gateway.setPolicies({
+    policies: [
+      { id: "no", effect: "deny", action: "mail.send_mail", when: [] },
+    ],
+    limits: [],
+  });
+  await until(() =>
+    expect(events.map((e) => e.event)).toContain("policies_refused"),
+  );
+  expect(await call("read_mail")).toBe("ok");
+  // Its own file counts at once, whatever the API says.
+  expect(await call("send_mail")).toContain('your policy "no"');
+  await sleep(1200);
+  expect(refused).toBe(1);
+  fake.api.uploadRevision = upload;
+});
+
 it("does not pass a word on that is no status", async () => {
   const { agent, fake, held } = await connect(toolServer());
   const id = await held("send_mail");
@@ -224,6 +324,20 @@ describe("its log", () => {
     ]);
     for (const it of [...Object.values(SECRETS), "params"])
       expect(JSON.stringify(events)).not.toContain(it);
+  });
+
+  it("never has the token of a tool server, also not if that is the name of a tool", async () => {
+    const token = "secrettokenabcdef123456";
+    const mail = toolServer(["read_mail", token]);
+    const upstream = { ...mail.upstream, secrets: [token] };
+    const { agent, events, fake, call } = await connect({ ...mail, upstream });
+    await agent
+      .callTool({ name: "mail__[redacted]", arguments: {} })
+      .catch(() => undefined);
+    await call("read_mail");
+    await until(() => expect(events.at(-1)?.status).toBe("done"));
+    expect(JSON.stringify(events)).not.toContain(token);
+    expect(JSON.stringify(fake.calls)).not.toContain(token);
   });
 });
 

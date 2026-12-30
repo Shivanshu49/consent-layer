@@ -240,6 +240,8 @@ interface UpstreamRun {
   err?: unknown;
   status: "done" | "failed";
   error?: string;
+  /** The error for the log, without what the tool server said: that can be a parameter. */
+  logged?: string;
   /** Nobody knows whether it ran: what the agent is told. */
   lost?: string;
   duration_ms: number;
@@ -916,6 +918,11 @@ export async function startGateway({
         ...(lost ? { lost } : {}),
         status: "failed" as const,
         error: lost ?? errorMessage(err),
+        logged: unknown
+          ? `${unknown.split(" (")[0]}. It may have run.`
+          : err instanceof UpstreamAnswer
+            ? "The tool server refused the call"
+            : "The call did not reach the tool server",
         duration_ms: duration(),
       };
     }
@@ -1121,7 +1128,7 @@ export async function startGateway({
       tool: claimed.tool,
       action: proxied.manifest.action,
       status: run.status,
-      ...(run.error ? { error: run.error } : {}),
+      ...(run.logged ? { error: run.logged } : {}),
       duration_ms: run.duration_ms,
     });
     await report(claimed.id, {
@@ -1639,7 +1646,7 @@ export async function startGateway({
       );
       outcome(run.status, {
         duration_ms: run.duration_ms,
-        ...(run.error ? { error: run.error } : {}),
+        ...(run.logged ? { error: run.logged } : {}),
       });
       await after(run);
       if (run.result) return run.result;

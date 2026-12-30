@@ -40,6 +40,15 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 - The gateway tries a config that it could not load again each second. Before, one failed read, for example while the computer had no free files, kept the kill switch on until you changed the file.
 - The Rust daemon sends at most 64 requests to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart.
+- The Rust daemon:
+  - A header for a tool server in `consent.config.json` no longer stops it from reading the file. Before, the kill switch and new rules in the file did not count until a restart. If a part of the program fails now, the whole program ends, so nothing runs.
+  - No tool call can replace its program file, as for the TypeScript gateway.
+  - A call that the agent cancelled, or whose client went away, while the API decided does not run.
+  - A token that a tool server puts into the name of a tool does not get into the log or to the API.
+  - It refuses a list where an object belongs, takes a manifest file with more than one manifest, ignores a link in the folder of your manifests, and goes on with the old rules if the API refuses new ones.
+  - Two `vault` commands at the same time no longer lose a token, and a stopped one gives your terminal back.
+- Copy detection also finds a web address that no library can read, for example with letters of two directions. Before, a call with a copy of such an address did not count as untrusted.
+- The log of the gateway no longer has the error text of a tool server, because that can quote a parameter. You still see it in the details of the action.
 - On the phone, a passkey that you gave for one action can no longer approve another one. This needed a slow answer: you opened an action, pressed Approve, went to a second action, and then the question for the first one came.
 - A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.

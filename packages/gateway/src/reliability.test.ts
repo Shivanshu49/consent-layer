@@ -511,6 +511,8 @@ describe("approved actions that wait for their turn", () => {
   it("do not start when the gateway stops", async () => {
     const { gateway, mail, errors, finish, events } = await queue();
     const closed = gateway.close();
+    // The daemon is another program: the word to stop has to arrive first.
+    await sleep(100);
     finish();
     await closed;
     expect(errors()).toEqual([
@@ -521,6 +523,39 @@ describe("approved actions that wait for their turn", () => {
     expect(mail.state.calls).toHaveLength(1);
     expect(named(events, "calls_cut_off")).toEqual([]);
   });
+});
+
+it("does not log what a tool server says when it refuses a call: that can be a parameter", async () => {
+  const mail = toolServer("mail");
+  mail.state.answer = () => {
+    throw new Error("bad value: secretword");
+  };
+  const { agent, call, events, fake, held } = await connect([
+    { ...mail.upstream, timeoutMs: 1000 },
+  ]);
+  const read = { name: "mail__get_page", arguments: { q: "secretword" } };
+  await expect(agent.callTool(read)).rejects.toThrow(/secretword/);
+  fake.approve(await held("mail__send_email", { q: "secretword" }));
+  await until(() => expect(fake.calls.reports).toHaveLength(2));
+  // You see it in the action's details.
+  for (const { req } of fake.calls.reports)
+    expect(req.error).toContain("secretword");
+  mail.state.answer = () => ({ content: "secretword" }) as never;
+  await call("mail__get_page", { n: 2 }).catch(() => undefined);
+  await until(() =>
+    expect(named(events, "action").map((e) => e.status)).toEqual([
+      ...["proposed", "failed"],
+      ...["proposed", "pending_approval", "failed"],
+      ...["proposed", "failed"],
+    ]),
+  );
+  expect(JSON.stringify(events)).not.toContain("secretword");
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      status: "failed",
+      error: "The tool server refused the call",
+    }),
+  );
 });
 
 describe("when the gateway stops", () => {
@@ -537,6 +572,7 @@ describe("when the gateway stops", () => {
     const waiting = call("web__get_page");
     await until(() => expect(web.state.calls).toHaveLength(1));
     const closed = gateway.close();
+    await sleep(100);
     expect((await call("web__get_page")).text).toContain("is stopping");
     finish();
     expect(await waiting).toEqual({ error: false, text: "ok" });

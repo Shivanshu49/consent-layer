@@ -7,9 +7,11 @@ use crate::js;
 use crate::keys::{self, Env};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use nix::fcntl::{Flock, FlockArg};
 use nix::sys::termios::{LocalFlags, SetArg, Termios, tcgetattr, tcsetattr};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
@@ -86,6 +88,15 @@ impl Vault {
         }
         Ok(Self { path, stored })
     }
+    /// The vault as it is now, for a change. While the lock lives, no other command changes it.
+    fn locked(env: Env, home: &str) -> Result<(Self, Flock<File>), String> {
+        let dir = keys::key_directory(env, home);
+        let lock = File::open(&dir)
+            .map_err(|err| err.to_string())
+            .and_then(|it| Flock::lock(it, FlockArg::LockExclusive).map_err(|(_, err)| err.to_string()))
+            .map_err(|err| format!("the vault: cannot lock {dir}: {err}"))?;
+        Ok((Self::load(env, home)?, lock))
+    }
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.stored.tokens.keys().map(String::as_str)
     }
@@ -135,7 +146,8 @@ impl Vault {
 pub fn main(args: &[&str]) -> ExitCode {
     let env = |name: &str| std::env::var(name).ok();
     let work = || {
-        let mut vault = Vault::load(&env, &crate::home())?;
+        let home = crate::home();
+        let vault = Vault::load(&env, &home)?;
         match *args {
             ["list"] => {
                 vault.names().for_each(|it| println!("{it}"));
@@ -156,12 +168,18 @@ pub fn main(args: &[&str]) -> ExitCode {
                 }
                 let token =
                     hidden(&format!("Paste the token \"{name}\", then press Enter. It is not shown: "))?;
+                // Another terminal can have changed it while this one asked.
+                let (mut vault, _lock) = Vault::locked(&env, &home)?;
+                if !known && vault.stored.tokens.contains_key(name) {
+                    return Err(format!("another command just saved a token \"{name}\""));
+                }
                 vault.set(name, &token)?;
                 println!("Saved. Name it in the config: {{ \"vault\": \"{name}\" }}");
                 Ok(())
             }
             ["remove", name] if vault.stored.tokens.contains_key(name) => {
                 if typed("remove", &format!("This deletes the token \"{name}\" from the vault."))? {
+                    let (mut vault, _lock) = Vault::locked(&env, &home)?;
                     vault.remove(name)?;
                     println!("Removed.");
                 }
@@ -195,6 +213,7 @@ fn hidden(question: &str) -> Result<String, String> {
     let mut quiet = before.clone();
     quiet.local_flags &= !(LocalFlags::ECHO | LocalFlags::ICANON | LocalFlags::ISIG);
     tcsetattr(std::io::stdin(), SetArg::TCSAFLUSH, &quiet).map_err(|err| err.to_string())?;
+    ends_with(before.clone());
     let _before = Terminal(before);
     let line = read_line(question)?;
     match js::trim(&line) {
@@ -204,6 +223,24 @@ fn hidden(question: &str) -> Result<String, String> {
         }
         token => Ok(token.into()),
     }
+}
+/// A signal that ends this program gives the terminal back first.
+fn ends_with(before: Termios) {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        let Ok(runtime) = runtime else { return };
+        runtime.block_on(async {
+            let kinds = (signal(SignalKind::terminate()), signal(SignalKind::hangup()));
+            let (Ok(mut end), Ok(mut gone)) = kinds else { return };
+            tokio::select! {
+                _ = end.recv() => {}
+                _ = gone.recv() => {}
+            }
+            drop(Terminal(before));
+            std::process::exit(143);
+        });
+    });
 }
 fn typed(word: &str, about: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {

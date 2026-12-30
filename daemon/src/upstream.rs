@@ -172,6 +172,13 @@ pub struct Answer {
     pub ms: u64,
 }
 impl Answer {
+    /// The error without what the tool server said: that can be a parameter of the call.
+    pub fn logged(&self) -> Option<String> {
+        match &self.said {
+            Err(_) => Some("The tool server refused the call".into()),
+            Ok(_) => self.error.as_ref().map(|it| it.split(" (").next().unwrap_or_default().to_owned()),
+        }
+    }
     /// What the agent reads of it, as an MCP result.
     pub fn read(&self) -> Value {
         match &self.said {

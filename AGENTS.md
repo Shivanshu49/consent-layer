@@ -664,6 +664,10 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `packages/core/test/second-opinion.ts` asks the daemon each question that a test asks our own code. A new exported rule that the daemon has too needs a line in `second-opinion.core.ts` or `second-opinion.gateway.ts`, or nobody compares it.
 - After a change of a rule, run `pnpm --filter @consent-layer/core export:decisions`. It writes `daemon/tests/decisions.jsonl` again.
 - `js.rs` does what JavaScript does with texts, numbers and paths (UTF-16 lengths, `Number()`, `toLowerCase()`, `path.resolve()`). Never use Rust's own function for one of these in a rule.
+- What must never stop (rules, kill switch, due actions) runs in `must_go_on()`: a panic there ends the program. The `pattern!` macro makes a test for each regular expression, because the library compiles it only at its first use.
+- `packages/gateway/test/config.conformance.ts` compares what both take as a configuration, the user's manifests, and the protected paths. A new field of the configuration needs a line there.
+- An error text of a tool server goes to the agent and the API, never into a log, in both gateways (`logged`).
+- Only the requests of an agent wait for each other (`Api::queued()`). Never put a request of the daemon itself there.
 - Rules 1b and 1c have the same time limit as ours, by `tick()` in each loop. No time left means "not checked", never "found nothing".
 - No parameter goes into its log, and no token goes anywhere but to its tool server. No command shows a token of the vault. Without a keychain there is no vault: never write its key into a file.
 - `infra/test-vault.sh` uses a home and a keyring of its own. Never run the ignored test of `daemon/tests/vault.rs` with your own keychain.
