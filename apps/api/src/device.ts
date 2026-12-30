@@ -93,10 +93,11 @@ export class DeviceKeys {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** The phone behind a request's proof; else 403 `DEVICE_KEY` (or `DEVICE_CLOCK`). */
+  /** This person's phone behind a request's proof; else 403 `DEVICE_KEY` (or `DEVICE_CLOCK`). */
   async verifyRequest(
     header: string | undefined,
     req: DeviceRequest,
+    userId: string,
   ): Promise<{ passkeyId: string; fingerprint: string }> {
     const proof = parseDeviceProof(header);
     if (!proof) throw deviceKeyRefused();
@@ -106,6 +107,7 @@ export class DeviceKeys {
       .where(
         and(
           eq(authPasskey.deviceKeyFingerprint, proof.key),
+          eq(authPasskey.userId, userId),
           eq(authPasskey.channel, "phone"),
           isNotNull(authPasskey.activatedAt),
         ),

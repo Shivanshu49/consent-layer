@@ -34,6 +34,8 @@ import {
   Ulid,
   checksFor,
   decide,
+  isStrict,
+  ownRules,
   heldDefinition,
   matchesAction,
   redactParams,
@@ -178,8 +180,8 @@ export interface GatewayOptions {
   registry?: Registry;
   /**
    * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
-   * API decides with its own effective rules (P1.4b). Used directly only offline (deny policies)
-   * and, for deny policies, in the re-check before running.
+   * API decides with its own effective rules (P1.4b). Used directly only where they are stricter
+   * (deny and ask policies): beside the API's answer, offline, and before a held action runs.
    */
   policies?: readonly Policy[];
   limits?: readonly Limit[];
@@ -641,8 +643,6 @@ export async function startGateway({
   let limits: readonly Limit[] = initialLimits;
   /** The API's effective rules, as last read: the re-check falls back to these. */
   let effective: EffectivePolicies | undefined;
-  const denyOnly = (list: readonly Policy[]) =>
-    list.filter((p) => p.effect === "deny");
 
   /** Uploads the config's rules as a revision (a no-op if unchanged) and reads the effective ones. */
   const syncPolicies = async () => {
@@ -1138,7 +1138,7 @@ export async function startGateway({
     const local = await decide(proposed, {
       kill_switch: killSwitch,
       protected_paths: protectedPaths,
-      policies: [...rules.policies, ...denyOnly(policies)],
+      policies: [...rules.policies, ...policies.filter(isStrict)],
       limits: [],
       checks,
       ...(record.trust_keys?.some((key) => rules.trusted.includes(key))
@@ -1265,7 +1265,7 @@ export async function startGateway({
         {
           kill_switch: killSwitch,
           protected_paths: protectedPaths,
-          policies: denyOnly(policies),
+          policies: ownRules(policies),
           limits: [],
         },
       );
@@ -1802,7 +1802,7 @@ export async function startGateway({
         {
           kill_switch: killSwitch,
           protected_paths: protectedPaths,
-          policies: denyOnly(policies),
+          policies: ownRules(policies),
           limits: [],
         },
       );
@@ -1816,11 +1816,14 @@ export async function startGateway({
     };
     /**
      * Its rules could not decide (a value a deny policy cannot read, or an error): the proposal
-     * asks the API to hold it for the user (`hold_for_review`). A risk-tier ASK is the API's own.
+     * asks the API to hold it for the user (`hold_for_review`). An `ask` policy of the file does
+     * the same, in case the API does not have it yet. A risk-tier ASK is the API's own.
      */
     const holdsForReview = (d: Decision) =>
       d.decision === "ASK" &&
-      (d.rule_id === "needs_review" || d.rule_id === "fail_closed");
+      (d.rule_id === "needs_review" ||
+        d.rule_id === "fail_closed" ||
+        d.rule_id.startsWith("policy:"));
     /**
      * What this gateway refuses whatever the API answered: anything its rules deny, and (fail
      * closed) a call they hold for review that the API let run anyway.
@@ -1875,8 +1878,10 @@ export async function startGateway({
         {
           kill_switch: killSwitch || apiKillSwitch,
           protected_paths: protectedPaths,
-          // Offline only reads run, so only deny policies matter: the file's and the API's.
-          policies: denyOnly([...policies, ...(effective?.policies ?? [])]),
+          // Offline only reads run, and none that a policy asks about: the file's and the API's.
+          policies: [...policies, ...(effective?.policies ?? [])].filter(
+            isStrict,
+          ),
           limits: [],
         },
       );

@@ -233,7 +233,7 @@ export class ToolsService {
   /** Approver scope: you know these definitions from now on, if they are the ones you were shown. */
   async confirm(id: string, shown: string, via?: Via) {
     return this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "confirm_tools");
       await tx.execute(sql`select pg_advisory_xact_lock(${TOOLS_LOCK})`);
       const [row] = await tx
         .select()

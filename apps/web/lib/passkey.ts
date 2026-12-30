@@ -1,5 +1,6 @@
 import { command } from "./command";
 import * as z from "zod/mini";
+import type { Approvals } from "./actions";
 import { ApiError, api, plain } from "./api";
 
 export class Unsupported extends Error {
@@ -66,7 +67,8 @@ export const signOut = () => api("POST", "/auth/sign-out", z.looseObject({}));
  * for a retry while the challenge is fresh.
  */
 export interface Prepared {
-  run(): Promise<void>;
+  /** If it gives something, nothing is decided yet: more people must approve. */
+  run(): Promise<Approvals | void>;
   madeAt: number;
 }
 
@@ -84,12 +86,13 @@ const PREPARED_FOR_MS = 60_000;
 export async function runPrepared(
   ref: { current: Prepared | null },
   prepare: () => Promise<Prepared>,
-): Promise<void> {
+): Promise<Approvals | void> {
   if (!ref.current || Date.now() - ref.current.madeAt > PREPARED_FOR_MS)
     ref.current = await prepare();
   try {
-    await ref.current.run();
+    const more = await ref.current.run();
     ref.current = null;
+    return more;
   } catch (err) {
     if (!(err instanceof DOMException && err.name === "NotAllowedError"))
       ref.current = null;

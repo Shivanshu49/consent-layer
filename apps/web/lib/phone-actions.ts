@@ -3,6 +3,7 @@ import * as z from "zod/mini";
 import {
   type Action,
   ActionSchema,
+  ApprovalsSchema,
   type Params,
   ParamsSchema,
   ULID,
@@ -117,6 +118,8 @@ export type PhoneChange =
         | "confirm_trust";
       target: string;
       content_hash: string;
+      /** A change of the rules: the confirmed revision that the page compared it with. */
+      against?: string | null;
     };
 
 /** The newest tap that asks for the passkey, on any part of the page. */
@@ -134,8 +137,14 @@ export async function prepareChange(
   requireSupport();
   const { op, target } = body;
   const hash = body.op === "kill_switch_off" ? null : body.content_hash;
-  const challenge = await api("POST", "/step-up", Challenge, body, {
-    headers: await proofHeaders("POST", "/step-up", body, store),
+  const against = body.op === "kill_switch_off" ? undefined : body.against;
+  const asked = {
+    op,
+    target,
+    ...(hash === null ? {} : { content_hash: hash }),
+  };
+  const challenge = await api("POST", "/step-up", Challenge, asked, {
+    headers: await proofHeaders("POST", "/step-up", asked, store),
   });
   return {
     madeAt: Date.now(),
@@ -180,6 +189,7 @@ export async function prepareChange(
         );
         if (reply.trust_offer) offer?.(reply.trust_offer);
         void checkWaitingNotifications();
+        return reply.approvals;
       } else if (op === "kill_switch_off") {
         await api(
           "POST",
@@ -189,16 +199,24 @@ export async function prepareChange(
         );
       } else if (op === "confirm_revision" || op === "reject_revision") {
         const confirm = op === "confirm_revision";
-        await api(
+        const same = { id: z.literal(target), content_hash: z.literal(hash) };
+        const reply = await api(
           "POST",
           `/policies/revisions/${target}/${confirm ? "confirm" : "reject"}`,
-          z.object({
-            id: z.literal(target),
-            status: z.literal(confirm ? "confirmed" : "superseded"),
-            content_hash: z.literal(hash),
-          }),
-          { content_hash: hash, step_up },
+          z.union([
+            z.object({
+              ...same,
+              status: z.literal(confirm ? "confirmed" : "superseded"),
+            }),
+            z.object({
+              ...same,
+              status: z.literal("pending"),
+              approvals: ApprovalsSchema,
+            }),
+          ]),
+          { content_hash: hash, against, step_up },
         );
+        if ("approvals" in reply) return reply.approvals;
       } else if (op === "confirm_trust") {
         await api(
           "POST",

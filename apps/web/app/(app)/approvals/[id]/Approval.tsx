@@ -8,6 +8,7 @@ import {
   PHONE_SHOW_ALL,
   TOO_LARGE,
   describeParams,
+  stillNeeded,
   tooLargeToReview,
 } from "@consent-layer/core/describe";
 import Link from "next/link";
@@ -217,9 +218,14 @@ function Review({ id }: { id: string }) {
     setError("");
     setDetail("");
     try {
-      await runPrepared(prepared, () =>
+      const more = await runPrepared(prepared, () =>
         whileShown(prepareApproval(id, shown, undefined, setOffer)),
       );
+      if (more) {
+        // It waits for other people, and you can still deny it.
+        if (action) setAction({ ...action, approvals: more });
+        return settle("idle", stillNeeded(more));
+      }
       // The decision succeeded even if the next status poll cannot reach the API.
       if (action) setAction({ ...action, status: "executing" });
       settle("approved", action?.hook ? HOOK_APPROVED : "Approved. Running…");
@@ -275,6 +281,8 @@ function Review({ id }: { id: string }) {
   const first = action ? denyFirst(action) : false;
   // Approve only over every param, read and hashed: never over the preview alone.
   const complete = params?.held === true && shown !== null;
+  // Each person approves once. The words that the tap left stay instead of these.
+  const voted = action?.approvals?.you ? action.approvals : undefined;
 
   const alert = (
     <>
@@ -339,7 +347,10 @@ function Review({ id }: { id: string }) {
             {deciding && hasKey && tooLarge && (
               <p className={styles.status}>{TOO_LARGE}</p>
             )}
-            {deciding && hasKey && !complete && !tooLarge && (
+            {deciding && voted && !status && (
+              <p className={styles.status}>{stillNeeded(voted)}</p>
+            )}
+            {deciding && hasKey && !complete && !tooLarge && !voted && (
               <div className={styles.incomplete}>
                 <p className={styles.status}>{INCOMPLETE}</p>
                 <Button
@@ -387,7 +398,7 @@ function Review({ id }: { id: string }) {
                     >
                       Deny
                     </Button>
-                    {hasKey && complete && (
+                    {hasKey && complete && !voted && (
                       <Button
                         variant={first ? "secondary" : "primary"}
                         block

@@ -94,6 +94,8 @@ export const actions = pgTable(
     trustWideKey: text(),
     /** The tool's definition as the agent saw it. Not sent by v0.2 or by the hook. */
     toolHash: text(),
+    /** How many different people must approve it (an `ask` policy). */
+    people: smallint().notNull().default(1),
   },
   (t) => [
     index("actions_status_idx").on(t.status),
@@ -259,6 +261,17 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
 /** The only user is the owner, created at startup; nobody can sign up. */
 export const OWNER_ID = "owner";
 
+/** One row, from `consent-layer team start` on. Without it there is only the owner. */
+export const organisation = pgTable(
+  "organisation",
+  {
+    id: smallint().primaryKey(),
+    name: text().notNull(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [check("organisation_one_row", sql`${t.id} = 1`)],
+);
+
 export const authUser = pgTable("auth_user", {
   id: text().primaryKey(),
   name: text().notNull(),
@@ -273,6 +286,53 @@ const owner = () =>
   text()
     .notNull()
     .references(() => authUser.id, { onDelete: "cascade" });
+
+export const memberRole = pgEnum("member_role", [
+  "admin",
+  "approver",
+  "auditor",
+]);
+
+/** The other people. Nobody is deleted, because the audit log names them by their id. */
+export const members = pgTable(
+  "members",
+  {
+    id: owner().primaryKey(),
+    name: text().notNull(),
+    /** Lower case. */
+    email: text().notNull(),
+    role: memberRole().notNull(),
+    /** Whose account at which provider it is, since the first sign-in with it (sso.ts). */
+    ssoIssuer: text(),
+    ssoSubject: text(),
+    createdAt: instant().notNull(),
+    removedAt: instant(),
+  },
+  (t) => [
+    uniqueIndex("members_email_idx")
+      .on(t.email)
+      .where(sql`${t.removedAt} is null`),
+    uniqueIndex("members_sso_idx")
+      .on(t.ssoIssuer, t.ssoSubject)
+      .where(sql`${t.removedAt} is null`),
+  ],
+);
+
+/** Who said yes to an action, or to a change of the rules, that needs several people. */
+export const approvals = pgTable(
+  "approvals",
+  {
+    /** `approve`, `confirm_revision` or `reject_revision`. */
+    op: text().notNull(),
+    target: text().notNull(),
+    userId: owner(),
+    createdAt: instant().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.op, t.target, t.userId] }),
+    index("approvals_user_idx").on(t.userId),
+  ],
+);
 
 export const authSession = pgTable(
   "auth_session",
@@ -453,6 +513,11 @@ export const enrollmentCodes = pgTable(
     codeHash: text().primaryKey(),
     /** What `pnpm consent:enroll` asks about while it waits. */
     id: text().unique(),
+    /** Whose passkey it adds. */
+    userId: text()
+      .notNull()
+      .default(OWNER_ID)
+      .references(() => authUser.id, { onDelete: "cascade" }),
     createdAt: instant().notNull(),
     expiresAt: instant().notNull(),
     redeemedAt: instant(),
@@ -581,13 +646,13 @@ async function grantRuntime(db: Db, role: string): Promise<void> {
   const r = sql.identifier(role);
   await db.execute(sql`grant usage on schema public to ${r}`);
   await db.execute(
-    sql`grant select, insert, update on actions, settings, policy_revisions, gateways to ${r}`,
+    sql`grant select, insert, update on actions, settings, policy_revisions, gateways, organisation, members to ${r}`,
   );
   await db.execute(
     sql`grant select, insert, update, delete on auth_user, auth_session, auth_account, auth_verification, auth_passkey, auth_password, auth_rate_limit, auth_enrollment_codes, auth_step_ups to ${r}`,
   );
   await db.execute(
-    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews, audit_details to ${r}`,
+    sql`grant select, insert, delete on device_requests_seen, approver_tokens_seen, tool_reviews, audit_details, approvals to ${r}`,
   );
   // Nothing deletes these: without them, a server's next list would count as its first.
   await db.execute(

@@ -40,8 +40,12 @@ const upload = async (set: PolicySet, gateway_id = GATEWAY) =>
   RevisionViewSchema.parse(
     (await t.call("POST", "/policies/revisions", { gateway_id, ...set })).body,
   );
-const confirm = (id: string, content_hash: string) =>
-  t.user("POST", `/policies/revisions/${id}/confirm`, { content_hash });
+const confirm = async (id: string, content_hash: string) =>
+  t.user(
+    "POST",
+    `/policies/revisions/${id}/confirm`,
+    await t.reviewed({ content_hash }),
+  );
 const effective = async () =>
   (await t.call("GET", "/policies/effective")).body as PolicySet & {
     confirmed_revision: string | null;
@@ -85,16 +89,14 @@ describe("revisions: only the approver confirms", () => {
 
   it("requires the terminal to name the revision or gateway it reviewed", async () => {
     const rev = await upload({ policies: [NO_EVIL], limits: [] });
-    for (const path of [
-      `/policies/revisions/${rev.id}/reject`,
-      `/gateways/${GATEWAY}/confirm`,
-      `/gateways/${GATEWAY}/revoke`,
-    ]) {
+    const other = { content_hash: "0".repeat(64) };
+    for (const [path, body] of [
+      [`/policies/revisions/${rev.id}/reject`, await t.reviewed(other)],
+      [`/gateways/${GATEWAY}/confirm`, other],
+      [`/gateways/${GATEWAY}/revoke`, other],
+    ] as const) {
       expect((await t.user("POST", path)).status, path).toBe(400);
-      expect(
-        (await t.user("POST", path, { content_hash: "0".repeat(64) })).status,
-        path,
-      ).toBe(409);
+      expect((await t.user("POST", path, body)).status, path).toBe(409);
     }
     expect((await effective()).pending_revisions).toEqual([rev.id]);
     const gateways = (await t.user("GET", "/gateways")).body as Parameters<
@@ -109,6 +111,31 @@ describe("revisions: only the approver confirms", () => {
         .status,
     ).toBe(409);
     expect((await t.get(held.id)).status).toBe("pending_approval");
+  });
+
+  it("takes no answer to a change that was shown against other rules", async () => {
+    const [first, second] = [
+      await upload({ policies: [NO_EVIL], limits: [] }, OTHER_GATEWAY),
+      await upload({ policies: [DELAY_SENDS], limits: [] }),
+    ];
+    // Shown on a page that stays open, while the other one is confirmed.
+    const shown = await t.reviewed(first);
+    expect((await confirm(second.id, second.content_hash)).status).toBe(200);
+    for (const op of ["confirm", "reject"]) {
+      const path = `/policies/revisions/${first.id}/${op}`;
+      expect(await t.user("POST", path, shown)).toMatchObject({
+        status: 409,
+        body: {
+          message: expect.stringMatching(/^The rules changed/) as string,
+        },
+      });
+      expect(
+        (await t.user("POST", path, { content_hash: first.content_hash }))
+          .status,
+      ).toBe(400);
+    }
+    expect((await effective()).confirmed_revision).toBe(second.id);
+    expect((await confirm(first.id, first.content_hash)).status).toBe(200);
   });
 
   it("refuses confirming a revision or a gateway with a gateway token", async () => {
@@ -206,17 +233,21 @@ describe("no upload can undo another gateway's pending tightening", () => {
     ).toBe(403);
     expect(
       (
-        await t.user("POST", `/policies/revisions/${forged.id}/reject`, {
-          content_hash: forged.content_hash,
-        })
+        await t.user(
+          "POST",
+          `/policies/revisions/${forged.id}/reject`,
+          await t.reviewed(forged),
+        )
       ).status,
     ).toBe(200);
     expect((await t.proposeRaw(to("b@ok.com"))).decision).toBe("ASK");
     expect(
       (
-        await t.user("POST", `/policies/revisions/${forged.id}/reject`, {
-          content_hash: forged.content_hash,
-        })
+        await t.user(
+          "POST",
+          `/policies/revisions/${forged.id}/reject`,
+          await t.reviewed(forged),
+        )
       ).status,
     ).toBe(409);
   });
@@ -304,6 +335,28 @@ describe("your own manifests", () => {
     expect(sent.body).not.toHaveProperty("aliases");
     expect((await t.call("GET", "/policies/effective")).body).toMatchObject({
       manifests: [CALM],
+    });
+  });
+
+  it("a policy that asks is left out for a gateway of before too, and it still counts", async () => {
+    const ask = {
+      id: "ask",
+      effect: "ask" as const,
+      action: "crm.*",
+      when: [],
+    };
+    await t.rules({ ...none, policies: [NO_EVIL, ask] });
+    const old = t.tokens.old();
+    const get = async (token?: string) =>
+      (await t.call("GET", "/policies/effective", undefined, token)).body as {
+        policies: Policy[];
+      };
+    expect((await get(old)).policies).toEqual([NO_EVIL]);
+    expect((await get()).policies).toEqual([NO_EVIL, ask]);
+    const read = { ...CALM, action: "crm.get_page" };
+    expect(await call({ tool: "get_page", manifest: read })).toMatchObject({
+      decision: "ASK",
+      rule_id: "policy:ask",
     });
   });
 

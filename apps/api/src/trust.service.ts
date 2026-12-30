@@ -315,7 +315,7 @@ export class TrustService {
   /** Approver scope: such calls need no question from now on, if it is the kind you were shown. */
   async confirm(id: string, shown: string, via?: Via): Promise<TrustView> {
     return this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "confirm_trust");
       await tx.execute(sql`select pg_advisory_xact_lock(${PROPOSE_LOCK})`);
       const row = await this.row(id, tx);
       if (row.confirmedAt)

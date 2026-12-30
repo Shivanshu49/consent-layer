@@ -34,7 +34,30 @@ export interface ActionShown {
   created_at: string | null;
   execute_at: string | null;
   expires_at: string | null;
+  /** Only if more than one person must approve. */
+  approvals?: ApprovalsShown | undefined;
 }
+/** Who approved an action so far. */
+export interface ApprovalsShown {
+  needed: number;
+  /** Their names. */
+  by: readonly string[];
+  /** Whoever reads this did. */
+  you: boolean;
+}
+/** What to tell somebody whose approval of an action, or of a change of the rules, is not the last. */
+export const stillNeeded = (
+  { needed, by }: ApprovalsShown,
+  what: "action" | "rules" = "action",
+): string => {
+  const more = Math.max(1, needed - by.length);
+  const people = more === 1 ? "person" : "people";
+  return what === "action"
+    ? `You approved it. It runs after ${more} more ${people} ${more === 1 ? "approves" : "approve"} it.`
+    : `Nothing changed yet. It needs the same answer from ${more} more ${people}.`;
+};
+export const approvedSoFar = ({ needed, by }: ApprovalsShown): string =>
+  `${by.length} of ${needed} approved${by.length ? `: ${by.map((name) => safe(name, 80)).join(", ")}` : ""}`;
 
 const MAX_PARAM_LINES = 200;
 /** Without `full`: longest value or line shown, in characters. */
@@ -232,6 +255,7 @@ export function describeHeader(a: ActionShown): string[] {
     row("Why", safe(a.reason, 600)),
     row("Rule", safe(a.rule_id)),
     row("Decision", safe(a.decision)),
+    ...(a.approvals ? [row("People", approvedSoFar(a.approvals))] : []),
   ];
 }
 

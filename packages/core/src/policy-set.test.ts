@@ -58,6 +58,26 @@ describe("effectivePolicySet: tighten now, loosen on confirm", () => {
     });
   });
 
+  it("applies an added ask policy at once, and keeps a removed one until confirmed", () => {
+    const ask = (people?: number): Policy => ({
+      id: "two",
+      effect: "ask",
+      action: "bank.*",
+      when: [],
+      ...(people ? { people } : {}),
+    });
+    const asks = (confirmed: Policy[], pending: Policy[]) =>
+      effectivePolicySet(set(confirmed), [set(pending)]).policies;
+    expect(asks([], [ask(2)])).toEqual([ask(2)]);
+    expect(asks([ask(2)], [])).toEqual([ask(2)]);
+    // Fewer people: both count, and decide() takes the higher number.
+    expect(asks([ask(3)], [ask(2)])).toEqual([ask(3), ask(2)]);
+    expect(diffPolicySets(set([ask(3)]), set([ask(2)]))).toMatchObject({
+      added_policies: [{ applies: "now" }],
+      removed_policies: [{ applies: "on_confirm" }],
+    });
+  });
+
   it("keeps a removed deny and the old version of a raised limit until confirmed", () => {
     const pending = set([delay("undo")], [limit("sends", 100)]);
     expect(ids(effectivePolicySet(confirmed, [pending]))).toEqual({

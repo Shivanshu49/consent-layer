@@ -67,7 +67,7 @@ export function formatPasskeys(passkeys: Passkey[]): string[] {
   if (passkeys.length === 0) return ["No passkeys."];
   return passkeys.map(
     (p) =>
-      `${forTerminal(p.id, 64)}  ${p.activated_at ? "active " : "WAITING"}  ${forTerminal(p.provider)}  ${forTerminal(p.aaguid ?? "no AAGUID")}  ${p.channel}  ${deviceKeyShown(p.device_key)}  added ${p.created_at ? new Date(p.created_at).toLocaleString() : "unknown"}`,
+      `${forTerminal(p.id, 64)}  ${p.person === undefined ? "" : `${forTerminal(p.person, 80)}'s  `}${p.activated_at ? "active " : "WAITING"}  ${forTerminal(p.provider)}  ${forTerminal(p.aaguid ?? "no AAGUID")}  ${p.channel}  ${deviceKeyShown(p.device_key)}  added ${p.created_at ? new Date(p.created_at).toLocaleString() : "unknown"}`,
   );
 }
 

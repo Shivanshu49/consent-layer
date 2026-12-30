@@ -32,9 +32,12 @@ pub struct Decision {
     pub decision: Kind,
     pub rule_id: String,
     pub reason: String,
+    /// ASK: how many different people must approve. Without it, one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<u8>,
 }
 fn decision(decision: Kind, rule_id: impl Into<String>, reason: impl Into<String>) -> Decision {
-    Decision { decision, rule_id: rule_id.into(), reason: reason.into() }
+    Decision { decision, rule_id: rule_id.into(), reason: reason.into(), people: None }
 }
 
 #[derive(Deserialize)]
@@ -95,13 +98,56 @@ pub fn decide(action: &Action, context: &Context) -> Decision {
         return kill_switch();
     }
     match &context.checks {
-        Some(checks) => judge(action, context, checks),
+        Some(checks) => with_ask_policies(judge(action, context, checks), action, context),
         None => {
             let paths = context.protected_paths.as_ref();
             let checks =
                 run_checks(action.check_name(), &action.params, paths, action.manifest.risk, &mut || {});
-            judge(action, context, &checks)
+            with_ask_policies(judge(action, context, &checks), action, context)
         }
+    }
+}
+
+/// The highest number of people that any policy asks for.
+pub fn most_people<'a>(policies: impl IntoIterator<Item = &'a Policy>) -> u8 {
+    policies.into_iter().map(Policy::people).max().unwrap_or(1)
+}
+
+/// An `ask` policy only makes a decision stricter. One that cannot be read counts as a match.
+fn with_ask_policies(decided: Decision, action: &Action, context: &Context) -> Decision {
+    if decided.decision == Kind::Deny {
+        return decided;
+    }
+    let names = || std::iter::once(&action.manifest.action).chain(&action.also_named);
+    let asking: Vec<&Policy> = context
+        .policies
+        .iter()
+        .filter(|it| it.effect == Effect::Ask)
+        .filter(|it| names().any(|name| evaluate(it, name, &action.params).result != Match::No))
+        .collect();
+    let people = most_people(asking.iter().copied());
+    let Some(policy) = asking.iter().find(|it| it.people() == people) else {
+        return decided;
+    };
+    let count = format!("{people} people must approve it.");
+    let many = (people > 1).then_some(people);
+    if decided.decision == Kind::Ask {
+        return match many {
+            None => decided,
+            Some(_) => Decision {
+                reason: format!("{} Your policy \"{}\" says that {count}", decided.reason, policy.id),
+                people: many,
+                ..decided
+            },
+        };
+    }
+    let reason =
+        policy.reason.clone().unwrap_or(format!("Your policy \"{}\" asks about every such call.", policy.id));
+    Decision {
+        decision: Kind::Ask,
+        rule_id: format!("policy:{}", policy.id),
+        reason: if many.is_some() { format!("{reason} {count}") } else { reason },
+        people: many,
     }
 }
 

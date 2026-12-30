@@ -10,6 +10,7 @@ import {
 } from "../lib/phone-actions";
 import { deviceKey } from "../lib/device";
 import { signOut as endSession } from "../lib/passkey";
+import { TeamSchema } from "../lib/team";
 import { acceptAuditLog, auditHeadKept } from "../lib/audit-head";
 import styles from "./AppShell.module.css";
 import { Button } from "./Button";
@@ -25,6 +26,8 @@ const PAGES = [
   ["/timeline", "Timeline"],
   ["/rules", "Rules"],
 ] as const;
+/** Only if you have a team. */
+const TEAM = ["/team", "Team"] as const;
 
 /**
  * Every signed-in page: the name, the kill switch and Sign out on top. Without a session it sends
@@ -48,6 +51,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState("");
   const [otherLog, setOtherLog] = useState(false);
+  const [team, setTeam] = useState(false);
 
   useEffect(() => {
     api("GET", "/auth/get-session", SessionSchema).then(
@@ -62,6 +66,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!signedIn) return;
+    api("GET", "/team", TeamSchema).then(
+      ({ name }) => setTeam(name !== null),
+      () => undefined,
+    );
     // Check on either path into the app, after promoting any newly paired key.
     void confirmPendingKey()
       .catch(() => false)
@@ -120,7 +128,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {signedIn && (
           // After the kill switch in the page order, so Stop everything stays the second Tab stop.
           <nav aria-label="Pages" className={styles.nav}>
-            {PAGES.map(([href, name]) => (
+            {(team ? [...PAGES, TEAM] : PAGES).map(([href, name]) => (
               <Link
                 key={href}
                 href={href}

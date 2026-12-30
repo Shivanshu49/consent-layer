@@ -2,7 +2,7 @@ import {
   type Condition,
   ManifestSchema,
   type Policy,
-  PolicySchema,
+  PolicyFields,
   maskCredentialText,
 } from "@consent-layer/core";
 import { z } from "zod";
@@ -31,8 +31,12 @@ function canMatchAction(action: string): boolean {
 
 // A missing "when" must not silently turn a truncated condition into a global rule.
 // The model cannot supply a misleading explanation for a different rule.
-export const DraftPolicy = PolicySchema.omit({ reason: true })
-  .extend({ when: PolicySchema.shape.when.removeDefault() })
+export const DraftPolicy = PolicyFields.omit({ reason: true, people: true })
+  .extend({
+    // ponytail: the model drafts no `ask` policies. Add them with a readBack() of their own.
+    effect: z.enum(["deny", "delay"]),
+    when: PolicyFields.shape.when.removeDefault(),
+  })
   .refine(
     ({ id, action, when }) =>
       visible(id) &&

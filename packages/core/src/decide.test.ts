@@ -1847,6 +1847,117 @@ describe("decide: a kind of call that you trust", () => {
   });
 });
 
+describe("decide: ask policies", () => {
+  const two = policy({
+    id: "two-people",
+    effect: "ask",
+    action: "gmail.*",
+    people: 2,
+  });
+  const always = policy({
+    id: "always-ask",
+    effect: "ask",
+    action: "gmail.send",
+  });
+  const read = send({ to: "a@company.com" }, { manifest: manifest(0) });
+
+  it("asks about a call that would run", async () => {
+    expect(await decide(read, { policies: [always] })).toEqual({
+      decision: "ASK",
+      rule_id: "policy:always-ask",
+      reason: 'Your policy "always-ask" asks about every such call.',
+    });
+    expect(await decide(read, { policies: [two] })).toEqual({
+      decision: "ASK",
+      rule_id: "policy:two-people",
+      reason:
+        'Your policy "two-people" asks about every such call. 2 people must approve it.',
+      people: 2,
+    });
+  });
+
+  it("wins over a delay policy and over trust", async () => {
+    const team = send({ to: "a@company.com" });
+    const trusted = { rule: "trust" as const, reason: "7 times" };
+    for (const context of [{ policies: [delayTeamEmail] }, { trusted }]) {
+      expect((await decide(team, context)).decision).toBe("DELAY");
+      const { policies = [], ...rest } = context as DecisionContext;
+      expect(
+        await decide(team, { ...rest, policies: [...policies, two] }),
+      ).toMatchObject({ decision: "ASK", people: 2 });
+    }
+  });
+
+  it("keeps the reason of a call that asks anyway, and adds the people", async () => {
+    expect(await decide(send({}), { policies: [two] })).toEqual({
+      decision: "ASK",
+      rule_id: "risk_tier",
+      reason:
+        'This action writes, sends or posts (risk 2). Your policy "two-people" says that 2 people must approve it.',
+      people: 2,
+    });
+    expect(await decide(send({}), { policies: [always] })).toEqual(
+      await decide(send({})),
+    );
+  });
+
+  it("never turns a denial into a question", async () => {
+    const external = send({ to: "x@evil.example" });
+    expect(
+      await decide(external, { policies: [two, noExternalEmail] }),
+    ).toMatchObject({ decision: "DENY" });
+    expect(
+      await decide(read, { policies: [two], kill_switch: true }),
+    ).toMatchObject({ decision: "DENY" });
+  });
+
+  it("takes the strictest of several, each name, and a condition that it cannot read", async () => {
+    const three = policy({ ...two, id: "three", people: 3 });
+    expect(
+      await decide(read, { policies: [two, three, always] }),
+    ).toMatchObject({ people: 3, rule_id: "policy:three" });
+    const other = policy({ ...two, action: "mail.post" });
+    expect((await decide(read, { policies: [other] })).decision).toBe("ALLOW");
+    expect(
+      await decide(
+        { ...read, also_named: ["mail.post"] },
+        { policies: [other] },
+      ),
+    ).toMatchObject({ people: 2 });
+    const large = policy({
+      ...two,
+      when: [{ param: "amount", op: "gt", value: 100 }],
+    });
+    const pay = (amount: unknown) =>
+      send({ amount }, { manifest: manifest(0) });
+    const ask = async (amount: unknown) =>
+      (await decide(pay(amount), { policies: [large] })).people;
+    expect(await ask(101)).toBe(2);
+    expect(await ask(100)).toBeUndefined();
+    expect(await ask("about 5k")).toBe(2);
+    // One value of several is enough.
+    expect(await ask([1, 500])).toBe(2);
+  });
+
+  it("asks for the most people of all policies if it could not check the call", async () => {
+    const broken = { ...read, manifest: null as unknown as Manifest };
+    const never = policy({ ...two, action: "bank.pay", people: 4 });
+    expect(await decide(broken, { policies: [two, never] })).toMatchObject({
+      decision: "ASK",
+      rule_id: "fail_closed",
+      people: 4,
+    });
+    expect(await decide(broken)).not.toHaveProperty("people");
+  });
+
+  it("refuses people on another kind of policy", () => {
+    for (const effect of ["deny", "delay"])
+      expect(PolicySchema.safeParse({ ...two, effect }).success).toBe(false);
+    for (const people of [1, 0, 11, 2.5, "2"])
+      expect(PolicySchema.safeParse({ ...two, people }).success).toBe(false);
+  });
+});
+
 describe("policy address smuggling and action glob performance", () => {
   const denyEvil = PolicySchema.parse({
     id: "no-evil",

@@ -11,6 +11,7 @@
   --accent: #2744c2;
   --accent-hover: #1e379f;
   --on-accent: #ffffff;
+  --chart: #2744c2;
   --danger: #b42318;
   --danger-bg: #fcedeb;
   --code-bg: #e7ebef;
@@ -69,6 +70,7 @@
     --accent: #93a9ff;
     --accent-hover: #b0c0ff;
     --on-accent: #0d1433;
+    --chart: #6f8bff;
     --danger: #ff8f84;
     --danger-bg: #2a1715;
     --code-bg: #222832;

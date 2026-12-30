@@ -13,6 +13,7 @@ import {
 import AxeBuilder from "@axe-core/playwright";
 import {
   type Browser,
+  type BrowserContext,
   type Page,
   test as base,
   expect,
@@ -142,21 +143,25 @@ export function raw(
 type Window = { cspViolations: string[] };
 const phones = new Set<string>();
 
+/** Also for a second browser context, before its first page. */
+export const recordCspViolations = (context: BrowserContext) =>
+  context.addInitScript(() => {
+    const w = window as unknown as Window;
+    w.cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (e) =>
+      w.cspViolations.push(
+        `${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`.trim(),
+      ),
+    );
+  });
+
 /**
  * Playwright's `test`, with every page of the context (a second tab too) recording CSP
  * violations from its first script on: read them with cspViolations(page).
  */
 export const test = base.extend({
   context: async ({ context }, use) => {
-    await context.addInitScript(() => {
-      const w = window as unknown as Window;
-      w.cspViolations = [];
-      document.addEventListener("securitypolicyviolation", (e) =>
-        w.cspViolations.push(
-          `${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`.trim(),
-        ),
-      );
-    });
+    await recordCspViolations(context);
     // From our images: no reply, script or page names what only exists in a container.
     const inside: Promise<string[]>[] = [];
     if (process.env.E2E_IMAGES === "1")
@@ -273,8 +278,13 @@ export async function enrolAndActivate(page: Page): Promise<void> {
 }
 
 /** A new phone pairing link, as `pnpm consent:enroll --phone` gets it. */
-export async function phoneLink(): Promise<{ id: string; url: string }> {
-  const res = await approver("POST", "/enrollments", { channel: "phone" });
+export async function phoneLink(
+  member?: string,
+): Promise<{ id: string; url: string }> {
+  const res = await approver("POST", "/enrollments", {
+    channel: "phone",
+    ...(member ? { member } : {}),
+  });
   expect(res.status).toBe(200);
   return res.body as { id: string; url: string };
 }
@@ -322,9 +332,10 @@ export function storedFingerprint(
  */
 export async function pairPhone(
   page: Page,
+  member?: string,
 ): Promise<{ fingerprint: string; passkeyId: string }> {
   await confirmDelayPolicy();
-  const { id, url } = await phoneLink();
+  const { id, url } = await phoneLink(member);
   await page.goto(url);
   await page.getByRole("button", { name: "Pair this phone" }).click();
   // Typed as the phone shows it, with the space.
@@ -501,7 +512,14 @@ export function confirmDelayPolicy(): Promise<void> {
       const confirm = await approver(
         "POST",
         `/policies/revisions/${revision.id}/confirm`,
-        { content_hash: revision.content_hash },
+        {
+          content_hash: revision.content_hash,
+          against: (
+            (await approver("GET", "/policies/effective")).body as {
+              confirmed_revision: string | null;
+            }
+          ).confirmed_revision,
+        },
       );
       expect(confirm.status).toBe(200);
     }

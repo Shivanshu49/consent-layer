@@ -667,6 +667,7 @@ describe("acknowledging a problem of the anchor file", () => {
       problems: [],
       anchor_problems: [],
       warnings: [expect.stringMatching(/^you acknowledged on .*: line 2 of/)],
+      acknowledged: 1,
     });
     expect((await events(t)).at(-1)).toMatchObject({
       event_type: "audit.acknowledged",

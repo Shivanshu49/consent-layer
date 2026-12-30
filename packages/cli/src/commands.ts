@@ -30,8 +30,10 @@ const INSTALLED_ONLY = new Map<string, Command>([
     "gateways",
     "tools",
     "trust",
+    "team",
     "audit",
     "export",
+    "report",
     "erase",
   ].map((name): [string, Command] => [
     name,

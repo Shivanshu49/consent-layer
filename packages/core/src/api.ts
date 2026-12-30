@@ -277,6 +277,12 @@ export type TrustView = z.infer<typeof TrustViewSchema>;
 export const ReviewedContentSchema = z.strictObject({
   content_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+/** The same for a change of the rules: what it changes depends on the confirmed ones, so name them. */
+export const ReviewedRulesSchema = z.strictObject({
+  ...ReviewedContentSchema.shape,
+  against: Ulid.nullable(),
+});
+export type ReviewedRules = z.infer<typeof ReviewedRulesSchema>;
 
 /** The sha256 of held params as `GET /actions/:id/params` sends them; null if there are none. */
 export function heldParamsHash(params: unknown): string | null {

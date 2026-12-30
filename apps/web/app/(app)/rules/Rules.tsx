@@ -1,5 +1,6 @@
 "use client";
 
+import { stillNeeded } from "@consent-layer/core/describe";
 import { TRUST_APPROVALS } from "@consent-layer/core/trust-review";
 import { use, useEffect, useRef, useState } from "react";
 import { type Display, DisplayContext } from "../../../components/AppShell";
@@ -313,10 +314,13 @@ function Details({
       op,
       target: item.id,
       content_hash: review.hash,
+      ...("against" in review ? { against: review.against } : {}),
     };
     try {
-      await runPrepared(prepared, () => whileShown(prepareChange(change)));
-      close(success[op]);
+      const more = await runPrepared(prepared, () =>
+        whileShown(prepareChange(change)),
+      );
+      close(more ? stillNeeded(more, "rules") : success[op]);
     } catch (err) {
       if (
         err instanceof ApiError &&

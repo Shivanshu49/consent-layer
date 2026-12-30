@@ -177,9 +177,9 @@ consent-layer/
 - **Done when:** daemon under 20 MB RAM (9 MB, measured), 3+ external MCP servers ship the manifest
 
 ### Phase 6: Teams + revenue (Months 10–14)
-- [ ] Org policies, roles, multi-approver flows
-- [ ] Compliance export (EU AI Act oversight logs, SOC 2 evidence)
-- [ ] SSO + admin dashboard
+- [x] Org policies, roles, multi-approver flows ([guide](./docs/teams.md), `apps/api/src/team.int.test.ts`, `apps/web/e2e/team.spec.ts`)
+- [x] Compliance export (EU AI Act oversight logs, SOC 2 evidence) ([guide](./docs/compliance.md), `apps/api/src/report.ts`, `approve.int.test.ts`)
+- [x] SSO + admin dashboard (`apps/api/src/sso.int.test.ts` with a hostile provider, `sso.dex.int.test.ts` with a real one, `apps/web/app/(app)/team`)
 - [ ] Pricing: Free · Pro ~$8/mo · Teams ~$15/user/mo
 - **Done when:** first 10 paying teams
 
@@ -264,7 +264,8 @@ A tick needs the code and its tests. Each ticked line names both. An open line s
 
 **Compliance**
 - [x] Data export, erasure of private details while the audit chain stays whole, deletion of everything, and [a privacy page](./docs/privacy.md). Code: `apps/api/src/export-data.ts`, `erase` in `actions.service.ts` and `audit.ts`, `packages/cli/src/delete-data.ts`. Tests: `audit.int.test.ts`, `approve.int.test.ts`, `packages/cli/test/up/delete-data*.ts`.
-- [ ] Erase the data of one person among several (M14), and a privacy policy and terms for a hosted version (M15).
+- [x] Erase the data of one person among several. Code: `erase` in `team.service.ts`. Tests: `team.int.test.ts`.
+- [ ] A privacy policy and terms for a hosted version (M15).
 
 ---
 
@@ -305,7 +306,7 @@ On 2026-12-27, Shivanshu asked for everything that is still open here, on the br
 - [x] M11. The Expo mobile app
 - [x] M12. The Rust daemon and the token vault
 - [x] M13. The verified registry, and the MCP extension proposal as a document
-- [ ] M14. Teams
+- [x] M14. Teams
 - [ ] M15. Design document for the hosted cloud and pricing
 
 Build prompts for the phases: [`PROMPTS.md`](./PROMPTS.md)

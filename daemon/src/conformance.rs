@@ -1,7 +1,7 @@
 //! `consent-layer-daemon conformance`: answers the questions that the tests of packages/core ask,
 //! one JSON line each. It reads files where a rule does, and changes nothing.
 use crate::config::{self, Config};
-use crate::decide::{Action, Context, decide, failed, kill_switch};
+use crate::decide::{Action, Context, Decision, decide, failed, kill_switch, most_people};
 use crate::js;
 use crate::manifest::{self, Manifest, OwnManifests, Resolved, Source, Tool};
 use crate::paths::{Lookups, ProtectedPaths, find_protected};
@@ -45,11 +45,14 @@ pub fn answer(function: &str, args: Vec<Value>) -> Result<Value, String> {
             if args.raw(1)["kill_switch"] == true {
                 return Ok(to(kill_switch()));
             }
-            let decided = args.get::<Action>(0).and_then(|action| {
-                let context: Context = args.or(1)?;
-                Ok(decide(&action, &context))
-            });
-            to(decided.unwrap_or_else(|err| failed(&err)))
+            let context: Result<Context, String> = args.or(1);
+            // No policy could say how many people it needs, so the strictest one counts.
+            let people = context.as_ref().map_or(1, |it| most_people(&it.policies));
+            let decided = args
+                .get::<Action>(0)
+                .and_then(|action| Ok(decide(&action, context.as_ref().map_err(Clone::clone)?)));
+            to(decided
+                .unwrap_or_else(|err| Decision { people: (people > 1).then_some(people), ..failed(&err) }))
         }
         "checkProtectedCommand" => {
             let spec: Option<ProtectedPaths> = args.or(2)?;

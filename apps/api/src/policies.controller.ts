@@ -2,6 +2,7 @@ import {
   type EffectivePolicies,
   type OwnManifests,
   ReviewedContentSchema,
+  ReviewedRulesSchema,
   RevisionUploadSchema,
   Ulid,
 } from "@consent-layer/core";
@@ -38,15 +39,23 @@ export const Page = z.strictObject({
 const Pending = Page.extend({ status: z.literal("pending") });
 
 /**
- * An older gateway refuses a whole reply that has your manifests, and would have no rules at all.
- * It does not need them: the API decides each call with them.
+ * An older gateway refuses a whole reply that has your manifests or an `ask` policy, and would have
+ * no rules at all. It does not need them: the API decides each call with them.
  */
 const forGateway = (
   req: ScopedRequest,
-  reply: OwnManifests & Partial<Pick<EffectivePolicies, "trusted">>,
+  reply: OwnManifests &
+    Partial<Pick<EffectivePolicies, "trusted">> &
+    Pick<EffectivePolicies, "policies">,
 ): object =>
   req.consentOlder
-    ? { ...reply, manifests: undefined, aliases: undefined, trusted: undefined }
+    ? {
+        ...reply,
+        policies: reply.policies.filter((it) => it.effect !== "ask"),
+        manifests: undefined,
+        aliases: undefined,
+        trusted: undefined,
+      }
     : reply;
 
 /**
@@ -116,7 +125,7 @@ export class PoliciesController {
   confirm(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.confirm(
       parse(Ulid, id),
-      parse(ReviewedContentSchema, req.body).content_hash,
+      parse(ReviewedRulesSchema, req.body),
       req.consentVia,
     );
   }
@@ -132,8 +141,8 @@ export class PoliciesController {
   reject(@Param("id") id: string, @Req() req: ScopedRequest) {
     return this.policies.reject(
       parse(Ulid, id),
+      parse(ReviewedRulesSchema, req.body),
       req.consentVia,
-      parse(ReviewedContentSchema, req.body).content_hash,
     );
   }
 

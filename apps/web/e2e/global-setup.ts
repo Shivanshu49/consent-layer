@@ -90,6 +90,13 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     "data.key": key(),
     "database.url": postgres.getConnectionUri(),
     "redis.password": redisPassword,
+    // A provider that does not answer. The API's tests have a real one.
+    "sso.json": JSON.stringify({
+      issuer: "https://127.0.0.1:1",
+      client_id: "consent",
+      client_secret: randomBytes(24).toString("hex"),
+      name: "Example Login",
+    }),
   };
   if (IMAGES) {
     files["migration-database.url"] = postgres.getConnectionUri();
@@ -151,7 +158,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         "--detach",
         "--network-alias=consent-layer-api",
         `--publish=127.0.0.1:${apiPort}:3001`,
-        ...containerArgs(keys, API_FILES, {
+        ...containerArgs(keys, [...API_FILES, "sso.json"], {
           REDIS_URL: "redis://consent-layer-redis:6379",
           CONSENT_WEB_ORIGINS: `http://localhost:${webPort}`,
         }),

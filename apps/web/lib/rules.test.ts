@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type PolicySet,
   gatewayHash,
   policySetHash,
   toolReviewHash,
@@ -107,6 +108,19 @@ describe("the phone review", () => {
     expect((await readRevision(pending)).changes.join("\n")).toContain(
       'to undo it: untrash (id = the call\'s id, draft = the answer\'s draft.id, folder = "IN\\"BOX", n = 1)',
     );
+  });
+  it("shows a policy that asks, and how many people it needs", async () => {
+    const ask = { id: "two", effect: "ask", action: "bank.*", when: [] };
+    for (const policy of [ask, { ...ask, people: 2 }]) {
+      const set = { policies: [policy], limits: [] } as PolicySet;
+      const row = { ...pending, ...set, content_hash: policySetHash(set) };
+      reply(row, confirmed);
+      const { changes } = await readRevision(pending);
+      expect(changes.join("\n")).toContain('+ ask policy "two"');
+      expect(changes.join("\n").includes("2 different people")).toBe(
+        "people" in policy,
+      );
+    }
   });
   it("compares the first upload with no rules", async () => {
     reply({ ...pending, confirmed_revision: null }, confirmed);

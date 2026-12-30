@@ -371,6 +371,26 @@ describe("consent:doctor", () => {
     expect(found?.text).not.toContain("s3cr3t");
   });
 
+  it("checks sso.json, and does not show what is in it", () => {
+    const input = setup();
+    const file = join(input.home, ".config", "consent-layer", "sso.json");
+    const sso = {
+      client_id: "consent",
+      client_secret: "s3cr3t",
+      name: "Login",
+    };
+    const texts = (issuer: string) => {
+      writeFileSync(file, JSON.stringify({ issuer, ...sso }), { mode: 0o600 });
+      return doctor(input).filter((f) => f.text.includes("sso.json"));
+    };
+    expect(texts("https://login.example.com")).toMatchObject([{ level: "ok" }]);
+    const [found, ...others] = texts("http://s3cr3t.example.com");
+    expect(others).toEqual([]);
+    expect(found).toMatchObject({ level: "warn" });
+    expect(found?.text).toContain("issuer");
+    expect(found?.text).not.toContain("s3cr3t");
+  });
+
   it("checks every credential file the config names", () => {
     const input = setup({
       servers: [

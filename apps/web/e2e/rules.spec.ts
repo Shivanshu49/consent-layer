@@ -272,7 +272,25 @@ test("review, reject or confirm the verified revision and change its gateway", a
   await expect(page.getByText("Gateway confirmed.")).toBeVisible();
 
   const original = await upload(id, false);
+  // A page that was opened before the last confirmation still compares with other rules.
+  const path = `**/api/policies/revisions/${original}`;
+  await page.route(path, async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as object;
+    await route.fulfill({
+      response,
+      json: { ...json, confirmed_revision: null },
+    });
+  });
   await button(page, "Revisions").click();
+  await page.getByRole("button").filter({ hasText: original }).click();
+  await button(page, "Confirm revision").click();
+  await expect(page.locator("main").getByRole("alert")).toContainText(
+    "The rules changed while you looked at this.",
+  );
+  await expect(button(page, "Confirm revision")).toHaveCount(0);
+  await page.unroute(path);
+  await page.reload();
   await page.getByRole("button").filter({ hasText: original }).click();
   await expect(page.locator("main")).toContainText(
     '- deny policy "no-exports"',
