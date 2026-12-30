@@ -126,8 +126,8 @@ Anybody can publish what they found out about servers. The list is one JSON file
 ```
 
 - `tools` maps the exact name of a tool to a manifest.
-- `id` is `npm:`, `pypi:` or `oci:` and the name of the package, or the address of a remote server without its query.
-- The signature covers the canonical JSON (RFC 8785) of `{"purpose": "consent-layer/registry/v1", "index": …}`. The user gives the public key to the client.
+- `id` is `npm:`, `pypi:` or `oci:` and the name of the package, or the address of a remote server without its query. Each has one spelling, such as `oci:docker.io/library/redis`. A client MUST refuse a list with another one, because a revocation in it would never count.
+- The signature covers the canonical JSON (RFC 8785) of `{"purpose": "consent-layer/registry/v1", "index": …}`. The user gives the public key to the client. A client MUST check the signature before it reads anything else, and MUST NOT show the text of a list that fails.
 - A client MUST find out the `id` from its own configuration, never from the server. If the configuration does not name an exact version, the client MUST NOT treat the server as reviewed.
 - A client MUST NOT start a revoked server, and MUST stop one that runs.
 - A client MUST refuse a list with an older `issued_at` than the last one that it accepted. After `expires_at` it MUST NOT let a call run without a question because of this list.
@@ -168,6 +168,9 @@ Consent Layer has both parts, under the older key `consent-layer/manifest`:
 
 | Missing                                                                                                                                         | Who can do it                              |
 | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| The license. SEP-2133 asks for Apache 2.0 for an extension, and this draft is MIT                                                               | The owner of this project                  |
+| A working group and maintainers for the extension. SEP-2133 asks for both                                                                       | The owner, in the MCP community            |
+| A new identifier for each change that breaks older sides. SEP-2133 asks for it, and `versions` in section 2 does it in another way              | This repository, before it is submitted    |
 | A domain for the identifier                                                                                                                     | The owner of this project                  |
 | Negotiation (section 2). Our gateway reads the key, and does not declare the extension                                                          | This repository, after the domain is final |
 | A sponsor from a working group or the core maintainers. Without one, a SEP stays a draft                                                        | The owner, in the MCP community            |

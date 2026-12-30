@@ -398,12 +398,14 @@ export async function startGateway({
       ? reviewed[proxied.tool.name]
       : undefined;
     if (!theirs) return manifest;
-    // Only your own manifest can say less than they do, and only once you confirmed it.
+    // Only your own manifest can say less than they do: one that is in your folder now, and that
+    // you confirmed.
     const now = manifestOf(
       { ...proxied.tool, server: proxied.server },
       effective,
     );
     const yours =
+      proxied.source === "local" &&
       now.source === "local" &&
       effective?.manifests?.some((m) => m.action === now.manifest.action);
     return yours ? manifest : stricter(theirs, manifest);
@@ -1444,6 +1446,8 @@ export async function startGateway({
       reading.set(name, "once");
       try {
         await loadTools(name, client);
+        // Until the registry's own turn (watch), which also stops the server.
+        refuseRevoked(name);
         log({
           event: "tools_changed",
           server: name,
@@ -1853,7 +1857,10 @@ export async function startGateway({
             kind: "action",
           });
         return decision.rule_id === "api_unreachable"
-          ? textResult(read ? TOOL_NOT_REVIEWED : API_UNREACHABLE, true)
+          ? textResult(
+              read && proxied.held ? TOOL_NOT_REVIEWED : API_UNREACHABLE,
+              true,
+            )
           : blocked(decision.reason);
       }
       // Room for its record first (sized for the longest error): no record, no run.

@@ -683,6 +683,10 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `serverVersion()` says which package a command starts, and only if it is plain. If you teach it a new launcher or option, test that no other program can run under a reviewed name. For a revocation, any word counts (`mentioned()`).
 - No list that counts means that every call asks (`unclear`), also a read, and that no delayed action runs. A revocation of the last accepted list counts also after its last day.
 - The gateway accepts no list with an older `issued_at`. The text of a list goes to displays only as printable ASCII.
+- A name and a version in a list have one spelling, the one that `serverVersion()` and `mentioned()` give a config. The schema refuses any other one. Else somebody signs a revocation that never counts.
+- `openRegistry()` checks the signature before anything reads the index, and its errors never quote a file that nobody signed. Why a list does not count goes to the log only. An approval and the agent get fixed words.
+- A new list counts before it is saved. If that fails, the gateway tries again with the next read.
+- `mentioned()` reads a whole command, also a script, so it must take linear time.
 - The API knows no registry: `registry_warning` is only words. The hook and the SDKs do not read one. The Rust gateway refuses to start with one, and must until it can refuse a revoked server.
 - `examples/registry` signs with a key that the user makes. Never commit a key, and never host a registry from here.
 - Never submit the extension proposal. Only the owner does.

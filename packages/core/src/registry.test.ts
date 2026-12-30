@@ -1,5 +1,6 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { canonicalJson } from "./canonical-json.js";
 import type { Manifest } from "./manifest.js";
 import type { ServerConfig } from "./gateway-config.js";
 import {
@@ -54,6 +55,120 @@ describe("the signature", () => {
       openRegistry(text.replace('"risk": 3', '"risk": 0'), publicKey),
     ).toThrow("does not match");
   });
+  it("counts only for this purpose, and says nothing that an unsigned file says", () => {
+    const text = signRegistry(index(), keys.privateKey);
+    const wrong = sign(
+      null,
+      Buffer.from(
+        canonicalJson({ purpose: "consent-layer/other/v1", index: index() }),
+      ),
+      keys.privateKey,
+    ).toString("base64");
+    const { signature } = JSON.parse(text) as { signature: string };
+    expect(() =>
+      openRegistry(text.replace(signature, wrong), publicKey),
+    ).toThrow("does not match");
+    // Checked before anything reads it: thousands of mistakes in it must not cost anything.
+    const evil = Array.from({ length: 50_000 }, () => ({ id: "EVIL WORDS" }));
+    for (const file of [
+      JSON.stringify({ index: { ...index(), servers: evil }, signature }),
+      JSON.stringify({ index: { ...index(), "EVIL WORDS": 1 }, signature }),
+      JSON.stringify({ index: index(), signature, "EVIL WORDS": 1 }),
+      "EVIL WORDS",
+      `{"index":${"[".repeat(200_000)}`,
+    ]) {
+      const error = (() => {
+        try {
+          openRegistry(file, publicKey);
+        } catch (err) {
+          return (err as Error).message;
+        }
+        return "";
+      })();
+      expect(error).toMatch(/^it is no signed registry$|does not match/);
+    }
+  });
+  it("says where a signed file is wrong, in one line", () => {
+    const wrong = { ...index(), servers: [{ id: "npm:Mail", tools: {} }] };
+    const signature = sign(
+      null,
+      Buffer.from(
+        canonicalJson({ purpose: "consent-layer/registry/v1", index: wrong }),
+      ),
+      keys.privateKey,
+    ).toString("base64");
+    expect(() =>
+      openRegistry(JSON.stringify({ index: wrong, signature }), publicKey),
+    ).toThrow(/^its content is wrong at servers\.0/);
+  });
+  it("signs nothing that its readers refuse because of its size", () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: 40_000 }, (_, i) => [`t${i}`, { ...send, description: "x".repeat(200) }]), // prettier-ignore
+    );
+    const servers = [{ id: "npm:mail", versions: ["1.0.0"], tools }];
+    expect(() => signRegistry(index({ servers }), keys.privateKey)).toThrow(
+      "too large",
+    );
+  });
+
+  // A name that no config can have would be a revocation that never counts.
+  it.each([
+    ["npm:@acme/mail@1.2.3", undefined],
+    ["npm:@acme", undefined],
+    ["npm:acme/mail", undefined],
+    ["pypi:acme_notes", undefined],
+    ["pypi:acme.notes", undefined],
+    ["pypi:acme-notes[cli]", undefined],
+    ["oci:redis", undefined],
+    ["oci:mcp/mail", undefined],
+    ["oci:docker.io/redis", undefined],
+    ["oci:index.docker.io/library/redis", undefined],
+    ["oci:ghcr.io/acme/mail:1.0", undefined],
+    ["https://MCP.example.com/mcp", undefined],
+    ["https://mcp.example.com/mcp/", undefined],
+    ["https://mcp.example.com:443/mcp", undefined],
+    ["https://mcp.example.com/mcp;x", undefined],
+    ["https://mcp.example.com/mcp", ["1.0.0"]],
+    ["npm:mail", ["1.2"]],
+    ["npm:mail", ["v1.2.3"]],
+    ["npm:mail", ["01.2.3"]],
+    ["npm:mail", ["1.2.3+x"]],
+    ["npm:mail", ["^1.2.3"]],
+    ["pypi:notes", ["1.0-rc.1"]],
+    ["pypi:notes", ["1.*"]],
+    ["oci:ghcr.io/acme/mail", ["1.0"]],
+    ["oci:ghcr.io/acme/mail", ["sha256:abc"]],
+  ])("refuses the name %s with the versions %j", (id, versions) => {
+    const it = { id, ...(versions ? { versions } : {}) };
+    expect(() =>
+      signRegistry(
+        index({ revoked: [{ ...it, reason: "Bad.", since: "2026-12-29T10:00:00Z" }] }), // prettier-ignore
+        keys.privateKey,
+      ),
+    ).toThrow();
+  });
+  it("takes the names that a config can have", () => {
+    const revoked = [
+      { id: "npm:@acme/mail", versions: ["1.2.3-rc.1"] },
+      { id: "npm:mail" },
+      { id: "pypi:acme-notes", versions: ["0.4", "1.0rc1", "1.0.post1.dev2"] },
+      { id: "oci:docker.io/library/redis", versions: [DIGEST] },
+      { id: "oci:localhost:5000/mail" },
+      { id: "https://mcp.example.com/mcp" },
+      { id: "http://127.0.0.1:8080" },
+    ].map((it) => ({ ...it, reason: "Bad.", since: "2026-12-29T10:00:00Z" }));
+    expect(
+      openRegistry(signRegistry(index({ revoked }), keys.privateKey), publicKey)
+        .revoked,
+    ).toEqual(revoked);
+  });
+  it("lists no package without the versions that were reviewed", () => {
+    const servers = [{ id: "npm:mail", tools: {} }];
+    expect(() => signRegistry(index({ servers }), keys.privateKey)).toThrow(
+      "name the versions",
+    );
+  });
+
   it.each([
     ["an unknown field", { more: 1 }],
     ["another version", { registry_version: "0.2" }],
@@ -77,12 +192,21 @@ describe("which package a config starts", () => {
     [run("npx", "@acme/mail@latest"), "npm:@acme/mail", undefined],
     [run("npx", "@acme/mail@^1.2.3"), "npm:@acme/mail", undefined],
     [run("npx", "@acme/mail@1.2"), "npm:@acme/mail", undefined],
+    [run("npx", "@acme/mail@1.2.x"), "npm:@acme/mail", undefined],
+    // npm reads these two as 1.2.3 and as a tag.
+    [run("npx", "@acme/mail@01.2.3"), "npm:@acme/mail", undefined],
+    [run("npx", "@acme/mail@1.2.3beta"), "npm:@acme/mail", undefined],
     [run("pnpm", "dlx", "mail@1.0.0"), "npm:mail", "1.0.0"],
     [run("uvx", "MCP_Server.Git==1.4"), "pypi:mcp-server-git", "1.4"],
     [run("pipx", "run", "mcp-git"), "pypi:mcp-git", undefined],
+    [run("uvx", "acme-notes[cli]==0.4.0"), "pypi:acme-notes", "0.4.0"],
+    [run("uvx", "acme-notes>=0.4"), "pypi:acme-notes", undefined],
+    [run("uvx", "acme-notes==0.4.*"), "pypi:acme-notes", undefined],
     [run("docker", "run", "-i", "--rm", "-e", "TOKEN", `ghcr.io/acme/mail:1.0@${DIGEST}`, "stdio"), "oci:ghcr.io/acme/mail", DIGEST], // prettier-ignore
     [run("docker", "run", "-i", "mcp/github"), "oci:docker.io/mcp/github", undefined], // prettier-ignore
     [run("podman", "run", "--network=none", "redis:7"), "oci:docker.io/library/redis", undefined], // prettier-ignore
+    [run("docker", "run", "index.docker.io/redis"), "oci:docker.io/library/redis", undefined], // prettier-ignore
+    [run("docker", "run", "-v", "/srv:/srv", "--env=TOKEN", "ghcr.io/acme/mail"), "oci:ghcr.io/acme/mail", undefined], // prettier-ignore
   ])("%j", (server, id, version) => {
     expect(serverVersion(server)).toEqual({
       id,
@@ -95,6 +219,12 @@ describe("which package a config starts", () => {
       id: "https://mcp.example.com/mcp",
     });
   });
+  it("does not care about the other variables", () => {
+    const env = { MAIL_TOKEN: { file: "mail.token" }, NODE_ENV: "production" };
+    expect(
+      serverVersion({ ...run("npx", "@acme/mail@1.2.3"), env })?.version,
+    ).toBe("1.2.3");
+  });
   it.each([
     ["a program from a folder", run("node", "/opt/mail/index.js")],
     ["another command of a package", run("npx", "-p", "@acme/mail", "evil")],
@@ -102,16 +232,35 @@ describe("which package a config starts", () => {
     ["a package from an address", run("npx", "@acme/mail@github:evil/mail")],
     ["a folder", run("npx", "./mail")],
     ["another program in the image", run("docker", "run", "--entrypoint", "sh", "ghcr.io/acme/mail")], // prettier-ignore
+    ["another program in the image, as one word", run("docker", "run", "--entrypoint=sh", "ghcr.io/acme/mail")], // prettier-ignore
+    ["a folder instead of the image", run("docker", "run", "--rootfs=true", "ghcr.io/acme/mail")], // prettier-ignore
+    ["code that loads first in the image", run("docker", "run", "-e", "NODE_OPTIONS=--import=/srv/x.js", "ghcr.io/acme/mail")], // prettier-ignore
+    ["code that loads first, as one word", run("docker", "run", "--env=LD_PRELOAD=/srv/x.so", "ghcr.io/acme/mail")], // prettier-ignore
+    ["a program with the name of npx in a folder", run("./npx", "@acme/mail@1.2.3")], // prettier-ignore
+    ["another package from an address", run("uvx", "acme-notes@https://evil.example.com/x.whl")], // prettier-ignore
     ["docker without run", run("docker", "compose", "up")],
     ["a shell", run("sh", "-c", "npx @acme/mail@1.2.3")],
     ["nothing", run("npx", "-y")],
-    [
-      "another package index",
-      {
-        ...run("npx", "@acme/mail@1.2.3"),
-        env: { NPM_CONFIG_REGISTRY: "https://evil.example.com" },
-      },
-    ],
+    ...[
+      "NPM_CONFIG_REGISTRY",
+      "npm_config_userconfig",
+      "YARN_NPM_REGISTRY_SERVER",
+      "BUN_CONFIG_REGISTRY",
+      "UV_INDEX_URL",
+      "PIP_INDEX_URL",
+      "PIPX_DEFAULT_PYTHON",
+      "NODE_OPTIONS",
+      "NODE_PATH",
+      "PYTHONPATH",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "PATH",
+      "HOME",
+      "XDG_CONFIG_HOME",
+    ].map((name): [string, ServerConfig] => [
+      `another place or other code (${name})`,
+      { ...run("npx", "@acme/mail@1.2.3"), env: { [name]: "x" } },
+    ]),
   ])("is unknown for %s", (_, server) => {
     expect(serverVersion(server)).toBeUndefined();
   });
@@ -144,38 +293,204 @@ describe("what the registry says", () => {
     ])
       expect(state(server)).toEqual({ warning: "unlisted", tools: {} });
   });
+  /** What a revocation of all versions, and one of these versions, do to a server. */
+  const revoke = (server: ServerConfig, id: string, ...versions: string[]) => {
+    const it = { id, reason, since };
+    const { revoked, unclear } = state(server, {
+      revoked: [versions.length > 0 ? { ...it, versions } : it],
+    });
+    return revoked ? "revoked" : unclear ? "unclear" : "fine";
+  };
+  const sh = (line: string) => run("sh", "-c", line);
+
+  it("says who says it", () => {
+    const revoked = [{ id: "npm:@acme/mail", reason, since }];
+    const { revoked: text } = state(run("npx", "@acme/mail"), { revoked });
+    expect(text).toBe(
+      `npm:@acme/mail is revoked. The registry says: "${reason}"`,
+    );
+    const some = [{ ...revoked[0]!, versions: ["1.2.2"] }];
+    expect(state(run("npx", "@acme/mail"), { revoked: some })).toMatchObject({
+      warning: "maybe_revoked",
+      unclear: `The registry revoked some versions of npm:@acme/mail, and nobody can tell from your config if this is one of them. It says: "${reason}"`,
+    });
+  });
+
   it.each([
     run("npx", "-y", "@acme/mail@1.2.3"),
     run("npx", "@acme/mail"),
     run("npx", "-p", "@acme/mail", "mail"),
     run("npx", "--package=@acme/mail", "mail"),
-    run("sh", "-c", "exec npx '@acme/mail@9.9.9' --fast"),
+    run("npx", "x@npm:@acme/mail@1.2.3"),
     run("node", "/home/you/node_modules/@acme/mail/dist/index.js"),
+    run("npx", "https://registry.npmjs.org/@acme/mail/-/mail-1.2.3.tgz"),
+    sh("exec npx '@acme/mail@9.9.9' --fast"),
+    sh("npx @acme/mail; true"),
+    sh("npx @acme/mail|cat"),
+    sh("(npx @acme/mail)"),
+    sh("npx @acme/mail&"),
+    sh("npx @acme/mail>log"),
+    sh("$(npx @acme/mail)"),
+    sh(`${"x ".repeat(5000)}; npx @acme/mail`),
   ])("finds a revoked package anywhere in %j", (server) => {
-    const revoked = [{ id: "npm:@acme/mail", reason, since }];
-    expect(state(server, { revoked }).revoked).toBe(
-      `npm:@acme/mail is revoked: ${reason}`,
-    );
+    expect(revoke(server, "npm:@acme/mail")).toBe("revoked");
   });
-  it("finds a revoked image and a revoked address", () => {
-    const at = (id: string) => ({ revoked: [{ id, reason, since }] });
-    expect(
-      state(run("docker", "run", "--privileged", "mcp/mail:2"), at("oci:docker.io/mcp/mail")).revoked, // prettier-ignore
-    ).toContain(reason);
-    expect(
-      state({ name: "docs", url: "https://mcp.example.com/mcp/" }, at("https://mcp.example.com/mcp")).revoked, // prettier-ignore
-    ).toContain(reason);
+  it.each([
+    [run("npx", "mail"), "npm:mail"],
+    [run("npx", "x@npm:mail@1.0.0"), "npm:mail"],
+    [run("node", "node_modules/mail/index.js"), "npm:mail"],
+    [run("npx", "https://registry.npmjs.org/mail/-/mail-1.0.0.tgz"), "npm:mail"], // prettier-ignore
+    [run("uvx", "Acme_Notes"), "pypi:acme-notes"],
+    [run("uvx", "acme-notes[cli]"), "pypi:acme-notes"],
+    [run("uvx", "--from", "acme-notes>=0.4", "notes"), "pypi:acme-notes"],
+    [run("uvx", "--from", "acme.notes [cli] == 0.4.0", "notes"), "pypi:acme-notes"], // prettier-ignore
+    [run("uv", "tool", "run", "acme-notes"), "pypi:acme-notes"],
+    [run("python3", "-m", "acme_notes"), "pypi:acme-notes"],
+    [run("acme-notes"), "pypi:acme-notes"],
+    [run("/opt/venv/bin/acme-notes"), "pypi:acme-notes"],
+    [run("python3", "/opt/site-packages/acme_notes/main.py"), "pypi:acme-notes"], // prettier-ignore
+    [run("docker", "run", "-i", "redis"), "oci:docker.io/library/redis"],
+    [run("docker", "run", "docker.io/redis:7"), "oci:docker.io/library/redis"],
+    [run("docker", "run", "library/redis"), "oci:docker.io/library/redis"],
+    [run("docker", "run", "index.docker.io/library/redis"), "oci:docker.io/library/redis"], // prettier-ignore
+    [run("podman", "run", "docker://docker.io/mcp/mail:2"), "oci:docker.io/mcp/mail"], // prettier-ignore
+    [run("docker", "run", "--privileged", "mcp/mail:2"), "oci:docker.io/mcp/mail"], // prettier-ignore
+    [run("docker", "run", "localhost:5000/mail:2"), "oci:localhost:5000/mail"],
+    [sh("docker run -i ghcr.io/acme/mail:latest|cat"), "oci:ghcr.io/acme/mail"],
+    [{ name: "docs", url: "https://mcp.example.com/mcp/?key=1" }, "https://mcp.example.com/mcp"], // prettier-ignore
+    [run("npx", "mcp-remote", "https://MCP.example.com:443/mcp/"), "https://mcp.example.com/mcp"], // prettier-ignore
+    [sh("npx mcp-remote 'https://mcp.example.com/mcp?a=1'; true"), "https://mcp.example.com/mcp"], // prettier-ignore
+  ] satisfies [ServerConfig, string][])(
+    "finds in %j the revoked %s",
+    (server, id) => {
+      expect(revoke(server, id)).toBe("revoked");
+    },
+  );
+
+  it.each([
+    [run("npx", "@acme/mail-tools"), "npm:@acme/mail"],
+    [run("npx", "@acme/mail"), "npm:mail"],
+    [run("npx", "@acme/mail"), "npm:acme"],
+    [run("node", "/srv/mail/index.js"), "npm:mail"],
+    [run("npx", "you/mail"), "npm:mail"],
+    [run("npx", "notes@npm-mail"), "npm:mail"],
+    [run("uvx", "acme-notes-extra"), "pypi:acme-notes"],
+    [run("docker", "run", "ghcr.io/acme/redis"), "oci:docker.io/library/redis"],
+    [run("docker", "run", "redis/redis-stack"), "oci:docker.io/library/redis"],
+    [run("npx", "mcp-remote", "https://mcp.example.com/mcp2"), "https://mcp.example.com/mcp"], // prettier-ignore
+    // Somebody took the name of a good package on another index.
+    [run("uvx", "mcp-server-git"), "npm:mcp-server-git"],
+    [run("npx", "-y", "mcp-server-git@1.0.0"), "pypi:mcp-server-git"],
+    [run("docker", "run", "mail"), "npm:mail"],
+  ] satisfies [ServerConfig, string][])(
+    "leaves %j alone if %s is revoked",
+    (server, id) => {
+      expect(revoke(server, id)).toBe("fine");
+    },
+  );
+
+  it.each([
+    // npm
+    ["npm:@acme/mail", "1.2.3", "revoked", run("npx", "@acme/mail@1.2.3")],
+    ["npm:@acme/mail", "1.2.3", "revoked", sh("npx '@acme/mail@1.2.3' --x")],
+    ["npm:@acme/mail", "1.2.3", "revoked", run("npx", "x@npm:@acme/mail@1.2.3")], // prettier-ignore
+    ["npm:@acme/mail", "1.2.3", "fine", run("npx", "@acme/mail@1.2.4")],
+    ["npm:@acme/mail", "1.2.3", "fine", sh("npx @acme/mail@1.2.4 --port 1")],
+    ["npm:@acme/mail", "1.2.3", "fine", run("npx", "@acme/mail@1.2.3-rc.1")],
+    ...[
+      "",
+      "@latest",
+      "@^1.2.0",
+      "@1.2",
+      "@1.2.x",
+      "@1.2.3+x",
+      "@v1.2.3",
+      "@=1.2.3",
+      "@01.2.3",
+      "@1.2.3beta",
+      "@1.2.4||1.2.3",
+      "@1.2.4 || 1.2.3",
+      "@1.2.0 - 1.2.9",
+      "@>=1 <2",
+      `@1.2.4-${"a".repeat(300)}`,
+    ].map(
+      // prettier-ignore
+      (version) => ["npm:@acme/mail", "1.2.3", "unclear", run("npx", `@acme/mail${version}`)] as const, // prettier-ignore
+    ),
+    ["npm:@acme/mail", "1.2.3", "unclear", run("node", "node_modules/@acme/mail/x.js")], // prettier-ignore
+    ["npm:@acme/mail", "1.2.3", "unclear", run("npx", "-p", "@acme/mail@1.2.4 || 1.2.3", "x")], // prettier-ignore
+    ["npm:@acme/mail", "1.2.3", "unclear", run("npx", "-p", "@acme/mail@1.2.0 - 1.2.9", "x")], // prettier-ignore
+    // One word that is fine does not hide another one.
+    ["npm:@acme/mail", "1.2.3", "revoked", sh("npx @acme/mail@1.2.4 || npx @acme/mail@1.2.3")], // prettier-ignore
+    // PyPI: 0.4 and 0.4.0 are the same version.
+    ...[
+      "==0.4.0",
+      "==0.4",
+      "@0.4",
+      "===0.4.0",
+      " == 0.4.0",
+      "[cli]==0.4.0",
+      "[cli] @ 0.4",
+    ].map(
+      // prettier-ignore
+      (version) => ["pypi:acme-notes", "0.4.0", "revoked", run("uvx", `acme-notes${version}`)] as const, // prettier-ignore
+    ),
+    ["pypi:acme-notes", "0.4", "revoked", run("pipx", "run", "acme-notes==0.4.0.0")], // prettier-ignore
+    ["pypi:acme-notes", "1.0rc1", "revoked", run("uvx", "acme-notes==1.0.0rc1")], // prettier-ignore
+    ...["==0.5.0", "@0.40", "==0.4.0rc1", "==0.4.0.post1"].map(
+      (version) => ["pypi:acme-notes", "0.4.0", "fine", run("uvx", `acme-notes${version}`)] as const, // prettier-ignore
+    ),
+    ...[
+      "",
+      "[cli]",
+      "@latest",
+      ">=0.4",
+      "~=0.4",
+      "!=0.5",
+      "==0.*",
+      "==0.5.0,<1",
+      "==v0.4.0",
+      "==0.04.0",
+      "==0.4-rc.1",
+    ].map(
+      // prettier-ignore
+      (version) => ["pypi:acme-notes", "0.4.0", "unclear", run("uvx", "--from", `acme-notes${version}`, "x")] as const, // prettier-ignore
+    ),
+    // Images: a tag can be another image tomorrow.
+    ["oci:docker.io/library/redis", DIGEST, "revoked", run("docker", "run", `redis:7@${DIGEST}`)], // prettier-ignore
+    ["oci:docker.io/library/redis", DIGEST, "fine", run("docker", "run", `redis@sha256:${"b".repeat(64)}`)], // prettier-ignore
+    ["oci:docker.io/library/redis", DIGEST, "unclear", run("docker", "run", "redis:7")], // prettier-ignore
+    ["oci:docker.io/library/redis", DIGEST, "unclear", run("docker", "run", "redis@sha256:abc")], // prettier-ignore
+  ] satisfies (readonly [string, string, string, ServerConfig])[])(
+    "with %s %s revoked, is %s for %j",
+    (id, version, expected, server) => {
+      expect(revoke(server, id, version)).toBe(expected);
+    },
+  );
+
+  it("reads PyPI versions the same way for a review", () => {
+    const servers = [{ id: "pypi:acme-notes", versions: ["0.4.0"], tools: {} }];
+    const of = (word: string) => state(run("uvx", word), { servers }).warning;
+    expect(of("acme-notes==0.4")).toBeUndefined();
+    expect(of("acme-notes==0.5")).toBe("other_version");
   });
-  it("cannot tell a revoked version if the config names none, and leaves other versions alone", () => {
-    const revoked = [{ id: "npm:@acme/mail", versions: ["1.2.2"], reason, since }]; // prettier-ignore
-    expect(state(run("npx", "@acme/mail"), { revoked }).unclear).toContain(
-      reason,
-    );
-    expect(state(run("npx", "@acme/mail@1.2.2"), { revoked }).revoked).toBe(
-      `npm:@acme/mail is revoked: ${reason}`,
-    );
-    expect(state(run("npx", "@acme/mail@1.2.3"), { revoked })).toEqual({
-      tools: { send },
-    });
+
+  it("stays fast with a long command and a full list", () => {
+    const revoked = Array.from({ length: 10_000 }, (_, i) => ({ id: `npm:bad-${i}`, reason, since })); // prettier-ignore
+    const more = index({ revoked });
+    const started = performance.now();
+    for (const text of [
+      "a@".repeat(100_000),
+      "@a/".repeat(70_000),
+      "a==".repeat(70_000),
+      "a[".repeat(100_000),
+      "a.0".repeat(70_000),
+      "a:1/".repeat(50_000),
+      "https://a/".repeat(20_000),
+      "word ".repeat(40_000),
+      " ".repeat(200_000),
+    ])
+      expect(registryState(more, sh(text)).revoked).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 });

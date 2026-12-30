@@ -14,8 +14,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
+  MAX_REGISTRY_BYTES,
   type RegistryIndex,
   RegistryIndexSchema,
+  fileId,
   forTerminal,
   openRegistry,
   readBounded,
@@ -33,6 +35,8 @@ const SubmissionSchema = servers.unwrap().extend({
     z.strictObject({
       by: Person,
       at: z.iso.date(),
+      /** Which of the submitted versions this person looked at. Absent for an address. */
+      versions: z.array(z.string()).optional(),
       note: z.string().max(1000).optional(),
       /** The risk of a tool as this reviewer sees it. "*": of each tool. */
       risks: z.record(z.string(), z.literal([0, 1, 2, 3])).default({}),
@@ -42,7 +46,7 @@ const SubmissionSchema = servers.unwrap().extend({
 
 const read = (file: string) => {
   try {
-    return JSON.parse(readBounded(file, 10_000_000)) as unknown;
+    return JSON.parse(readBounded(file, MAX_REGISTRY_BYTES)) as unknown;
   } catch (err) {
     throw new Error(`${file}: ${(err as Error).message}`, { cause: err });
   }
@@ -54,7 +58,12 @@ const parse = <T>(schema: z.ZodType<T>, file: string): T => {
   return result.data;
 };
 
-/** The index of a folder, and the servers that wait for a review. */
+export interface Waiting {
+  id: string;
+  version?: string;
+  reviews: number;
+}
+/** The index of a folder, and what waits for a review. */
 export function collect(
   folder: string,
   {
@@ -62,18 +71,26 @@ export function collect(
     days,
     now = Date.now(),
   }: { name: string; days: number; now?: number },
-): { index: RegistryIndex; waiting: { id: string; reviews: number }[] } {
+): { index: RegistryIndex; waiting: Waiting[] } {
   const listed: RegistryIndex["servers"] = [];
-  const waiting: { id: string; reviews: number }[] = [];
+  const waiting: Waiting[] = [];
   const dir = join(folder, "servers");
   for (const file of readdirSync(dir)
     .filter((it) => it.endsWith(".json"))
     .sort()) {
     const path = join(dir, file);
     const { submitted_by, reviews, ...entry } = parse(SubmissionSchema, path);
-    if (!entry.versions && !entry.id.startsWith("http"))
-      throw new Error(`${path}: name the versions that were reviewed`);
-    for (const { by, risks } of reviews)
+    const isAddress = entry.id.startsWith("http");
+    if ([entry, ...reviews].some((it) => !it.versions !== isAddress))
+      throw new Error(
+        `${path}: name the versions that were submitted, and in each review the ones that were reviewed. An address has none`,
+      );
+    for (const { by, risks, versions = [] } of reviews) {
+      const other = versions.find((it) => !entry.versions?.includes(it));
+      if (other !== undefined)
+        throw new Error(
+          `${path}: ${by} reviews "${other}", which is not there`,
+        );
       for (const [tool, risk] of Object.entries(risks)) {
         if (tool !== "*" && !Object.hasOwn(entry.tools, tool))
           throw new Error(
@@ -84,10 +101,24 @@ export function collect(
           if ((tool === "*" || tool === it) && risk > manifest.risk)
             manifest.risk = risk;
       }
-    const people = new Set(reviews.map(({ by }) => by.toLowerCase()));
-    people.delete(submitted_by.toLowerCase());
-    if (people.size >= REVIEWS) listed.push(entry);
-    else waiting.push({ id: entry.id, reviews: people.size });
+    }
+    /** If enough people looked at it who did not submit it. */
+    const reviewed = (version?: string) => {
+      const people = new Set(
+        reviews
+          .filter((it) => !version || it.versions?.includes(version))
+          .map(({ by }) => by.toLowerCase()),
+      );
+      people.delete(submitted_by.toLowerCase());
+      if (people.size >= REVIEWS) return true;
+      const which = version ? { version } : {};
+      waiting.push({ id: entry.id, ...which, reviews: people.size });
+      return false;
+    };
+    const { versions: submitted, ...rest } = entry;
+    const versions = submitted?.filter(reviewed);
+    if (versions ? versions.length > 0 : reviewed())
+      listed.push({ ...rest, ...(versions ? { versions } : {}) });
   }
   const index = RegistryIndexSchema.parse({
     registry_version: "0.1",
@@ -145,6 +176,8 @@ export function main(argv: string[]): void {
     const key = createPrivateKey(
       readSecretFile("the registry's key", values.key),
     );
+    if (fileId(values.out) === fileId(values.key))
+      throw new Error("--out is your signing key. Name another file");
     const text = signRegistry(index, key);
     // As its users will read it.
     openRegistry(text, raw(createPublicKey(key)));
@@ -152,11 +185,13 @@ export function main(argv: string[]): void {
     say(
       `${index.servers.length} servers and ${index.revoked.length} revocations, until ${index.expires_at}.`,
     );
-    for (const { id, reviews } of waiting)
-      say(`Waits for a review: ${id} (${reviews} of ${REVIEWS})`);
+    for (const { id, version, reviews } of waiting)
+      say(
+        `Waits for a review: ${id}${version ? ` ${version}` : ""} (${reviews} of ${REVIEWS})`,
+      );
   } else if (command === "check" && path && values["public-key"]) {
     const index = openRegistry(
-      readBounded(path, 10_000_000),
+      readBounded(path, MAX_REGISTRY_BYTES),
       values["public-key"],
     );
     say(`${index.name}, from ${index.issued_at} until ${index.expires_at}`);
@@ -174,6 +209,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   try {
     main(process.argv.slice(2));
   } catch (err) {
-    console.error(err instanceof Error ? err.message : err);
+    for (const line of (err as Error).message.split("\n"))
+      console.error(forTerminal(line, 1000));
     process.exitCode = 1;
   }

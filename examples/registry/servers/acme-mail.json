@@ -24,9 +24,19 @@
     {
       "by": "grace",
       "at": "2026-12-20",
+      "versions": ["1.2.3"],
       "note": "Reading marks the mail as read, and tells its sender.",
-      "risks": { "read_mail": 1 }
+      "risks": {
+        "read_mail": 1
+      }
     },
-    { "by": "linus", "at": "2026-12-21", "risks": { "send_mail": 3 } }
+    {
+      "by": "linus",
+      "at": "2026-12-21",
+      "versions": ["1.2.3"],
+      "risks": {
+        "send_mail": 3
+      }
+    }
   ]
 }

@@ -612,6 +612,30 @@ describe("proposals", () => {
     expect(
       await t.propose({ ...READ_CALL, registry_warning: "other_version" }),
     ).toMatchObject({ decision: "ALLOW" });
+    // Of all, a call that asks anyway must say that its server can be a revoked one.
+    for (const [registry_warning, words] of [
+      ["maybe_revoked", "nobody can tell if you use one of them"],
+      ["no_list", "can be a revoked one"],
+    ] as const) {
+      const hold_for_review = "The gateway says why.";
+      const risky = await t.propose({
+        // Another call each time: an identical one that waits is answered as before.
+        params: { to: "ana@example.com", subject: registry_warning },
+        registry_warning,
+        hold_for_review,
+      });
+      expect(risky).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+      expect(risky.reason).toContain(words);
+      // The gateway's own hold has said it already.
+      expect(
+        await t.propose({
+          ...READ_CALL,
+          params: { folder: registry_warning },
+          registry_warning,
+          hold_for_review,
+        }),
+      ).toMatchObject({ rule_id: "gateway_review", reason: hold_for_review });
+    }
   });
 
   it("stages a delay-policy call behind its undo window and schedules the timer", async () => {

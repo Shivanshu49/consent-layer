@@ -125,12 +125,13 @@ Anything else is refused and logged at level `error` as `forged or unknown actio
 - Whoever holds the gateway's secret can upload a definition before the first real one, and so make it known. Then the real one waits for your review.
 - The Claude Code hook sees no definitions. Servers that Claude Code connects by itself are not covered.
 
-**Tool servers that are known to be bad.** With a [registry](./registry.md), the gateway does not start a revoked server and stops one that runs. A registry can only tighten: its manifests count where they are stricter, and neither its words nor its action names replace yours. Without a list that counts (none, a wrong signature, out of date), every call asks. These gaps stay:
+**Tool servers that are known to be bad.** With a [registry](./registry.md), the gateway does not start a revoked server and stops one that runs. A registry can only tighten: its manifests count where they are stricter, and neither its words nor its action names replace yours. Without a list that counts (none yet, or out of date), every call asks. A list with a wrong signature or an older one changes nothing, and none of its words reach an approval or the agent. These gaps stay:
 
 - The gateway knows a server by the command in your configuration. It does not look at the program that this command starts. A package can also load other packages when it runs.
 - A review is the opinion of people that you do not know. The gateway checks who signed the list, not how good the reviews are.
 - Whoever has the registry's key can stop your tool servers and make every call ask. They cannot let a call run.
-- A revocation reaches a running gateway within an hour. A call that runs in that moment can finish.
+- A revocation reaches a running gateway within an hour. A call that runs in that moment can finish. The gateway closes the connection and stops the program that it started. A server behind a launcher such as `npx` that ignores this can go on running, without a connection to the gateway.
+- A server of which some versions are revoked starts if the configuration does not name an exact version. Its calls ask, but its program runs as you.
 - A program that runs as you can delete `registry` from `consent.config.json`, start the gateway again, and use a server that is revoked. It can add a server of its own in the same way. Tools cannot write this file (protected paths).
 - Whoever blocks the download can keep a new revocation from you until the last day of your list.
 

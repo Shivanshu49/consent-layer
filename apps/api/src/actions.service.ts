@@ -746,7 +746,11 @@ export class ActionsService {
         const decided = reversed ? asRevert(ruled, reversed) : ruled;
         if (unconfirmed && decided.decision === "ASK")
           decided.reason += ` You have a manifest for this tool that you did not confirm. You can do that under Rules on your paired phone, or with ${consentCommand("revisions")}.`;
-        if (req.registry_warning && decided.decision !== "ALLOW")
+        // Its hold for a server that can be a revoked one says so already.
+        const said =
+          decided.rule_id === "gateway_review" &&
+          /^(?:maybe_revoked|no_list)$/.test(req.registry_warning ?? "");
+        if (req.registry_warning && decided.decision !== "ALLOW" && !said)
           decided.reason += ` ${REGISTRY_WARNINGS[req.registry_warning]}`;
         const note = `The tool "${req.tool}" is new, or its description changed, and you have not reviewed it. You can do that under Rules on your paired phone, or with ${consentCommand("tools")}.`;
         const decision = reviewed
