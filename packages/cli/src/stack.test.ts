@@ -149,8 +149,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     home = mkdtempSync(join(tmpdir(), "cl-stack-"));
     keys = join(home, ".config", "consent-layer");
     said = [];
-    // Ports that nothing else on a developer's machine uses.
-    env = { API_PORT: "47101", CONSENT_WEB_ORIGINS: "http://localhost:47100" };
+    // Below the range (from 32768) in which containers and programs get random ports.
+    env = { API_PORT: "27101", CONSENT_WEB_ORIGINS: "http://localhost:27100" };
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -306,8 +306,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     await makeKeys();
     const other: Found = { state: "refused", why: "Docker does not answer you." }; // prettier-ignore
     const saved = {
-      ...{ version: 1, api_port: 47101, files: {} },
-      web_origins: ["http://localhost:47100"],
+      ...{ version: 1, api_port: 27101, files: {} },
+      web_origins: ["http://localhost:27100"],
     };
     for (const [engine, code] of [
       ["podman", 0],
@@ -350,7 +350,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         expect(await up([], typing(word), program(ready(docker), absent))).toBe(1); // prettier-ignore
         const text = said.join("\n");
         expect(text).toContain(`${pgdata} and ${redisdata} in Docker`);
-        expect(text).toContain("port 47101");
+        expect(text).toContain("port 27101");
         expect(text).toContain("You did not confirm it");
         expect(text).toContain("Nothing was started or changed");
         expect(touched(docker)).toEqual([]);
@@ -615,7 +615,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         }
         return like.reply(args);
       };
-      writeFileSync(join(keys, "settings.json"), JSON.stringify({ version: 1, engine: "docker", api_port: 47101, web_origins: ["http://localhost:47100"], files: {} }), { mode: 0o600 }); // prettier-ignore
+      writeFileSync(join(keys, "settings.json"), JSON.stringify({ version: 1, engine: "docker", api_port: 27101, web_origins: ["http://localhost:27100"], files: {} }), { mode: 0o600 }); // prettier-ignore
       await go(docker);
       const done = calls(docker);
       const ended = done.lastIndexOf(`rm --force ${NAME}-migrate`);
@@ -669,18 +669,18 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
         absent,
       ),
     ).toContain("already has the name");
-    const server = createServer().listen(47101, "127.0.0.1");
+    const server = createServer().listen(27101, "127.0.0.1");
     await new Promise((done) => server.once("listening", done));
     try {
       expect(await refused(ready(new Fake("docker")), absent)).toContain(
-        "Port 47101, for the API, is in use",
+        "Port 27101, for the API, is in use",
       );
     } finally {
       server.close();
     }
-    env.API_PORT = "47100";
+    env.API_PORT = "27100";
     expect(await refused(ready(new Fake("docker")), absent)).toContain(
-      "cannot both use port 47100",
+      "cannot both use port 27100",
     );
   });
 
@@ -844,8 +844,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     await makeKeys();
     const api = createHttpServer((_, reply) => reply.end('{"status":"ok"}'));
     const web = createHttpServer((_, reply) => reply.end('{"status":"ok"}'));
-    api.listen(47101, "127.0.0.1");
-    web.listen(47100, "127.0.0.1");
+    api.listen(27101, "127.0.0.1");
+    web.listen(27100, "127.0.0.1");
     await Promise.all(
       [api, web].map((it) => new Promise((done) => it.once("listening", done))),
     );
@@ -858,8 +858,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       const now = plan("docker", {
         uid: process.getuid!(),
         gid: process.getgid!(),
-        apiPort: 47101,
-        webOrigins: ["http://localhost:47100"],
+        apiPort: 27101,
+        webOrigins: ["http://localhost:27100"],
         files: Object.fromEntries(
           FILES.map((name) => [name, join(keys, name)]),
         ),
@@ -874,8 +874,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
             labels: {
               ...OURS,
               "consent-layer.config": configuration(name, now),
-              ...(name === "api" ? { "consent-layer.port": "47101" } : {}),
-              ...(name === "web" ? { "consent-layer.port": "47100" } : {}),
+              ...(name === "api" ? { "consent-layer.port": "27101" } : {}),
+              ...(name === "web" ? { "consent-layer.port": "27100" } : {}),
             },
           })),
           { name: `${NAME}_redis_1`, labels: OURS, status: "created" },
@@ -898,8 +898,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
       ).toEqual({
         version: 1,
         engine: "docker",
-        api_port: 47101,
-        web_origins: ["http://localhost:47100"],
+        api_port: 27101,
+        web_origins: ["http://localhost:27100"],
         files: { CONSENT_APPROVER_SECRET_FILE: moved },
       });
     } finally {
@@ -948,8 +948,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const saved = {
       version: 1,
       engine: "docker",
-      api_port: 47105,
-      web_origins: ["http://localhost:47104"],
+      api_port: 27105,
+      web_origins: ["http://localhost:27104"],
       files: {},
     };
     const file = join(keys, "settings.json");
@@ -961,11 +961,11 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const stuck = (args: string[]) =>
       ["stop", "kill"].includes(args[0]!) ? null : passes(args);
     // CONSENT_API_URL is for the other commands: it does not change the port here.
-    env = { CONSENT_API_URL: "http://127.0.0.1:47199" };
-    for (const port of [undefined, "47101"]) {
+    env = { CONSENT_API_URL: "http://127.0.0.1:27199" };
+    for (const port of [undefined, "27101"]) {
       said = [];
       if (port) env.API_PORT = port;
-      env.CONSENT_WEB_ORIGINS = "http://localhost:47104";
+      env.CONSENT_WEB_ORIGINS = "http://localhost:27104";
       expect(await up([], io(), program(ready(docker), absent))).toBe(1);
       expect(said.join("\n")).toContain("Cannot download");
       expect(said.join("\n")).toContain("give them again");
@@ -1015,11 +1015,11 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
   });
 
   it("do not wait for an API that takes a call and never answers", async () => {
-    const server = createServer().listen(47101, "127.0.0.1");
+    const server = createServer().listen(27101, "127.0.0.1");
     await new Promise((done) => server.once("listening", done));
     try {
       const start = Date.now();
-      const settings = { api_port: 47101, web_origins: [] };
+      const settings = { api_port: 27101, web_origins: [] };
       expect(await answers("api", settings)).toBe(false);
       expect(Date.now() - start).toBeLessThan(8000);
     } finally {
@@ -1127,8 +1127,8 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
     const saved = {
       version: 1,
       engine: "docker",
-      api_port: 47101,
-      web_origins: ["http://localhost:47100"],
+      api_port: 27101,
+      web_origins: ["http://localhost:27100"],
       files: {},
     };
     writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
@@ -1145,7 +1145,7 @@ describe.skipIf(process.platform === "win32")("up, down and status", () => {
 
     const server = createHttpServer((_, reply) =>
       reply.end('{"status":"ok"}'),
-    ).listen(47101, "127.0.0.1");
+    ).listen(27101, "127.0.0.1");
     await new Promise((done) => server.once("listening", done));
     said = [];
     try {
