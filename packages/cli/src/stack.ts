@@ -82,8 +82,8 @@ export const DATA = [PG_DATA, REDIS_DATA] as const;
 export const DELETION = "delete-data.json";
 export const deletionBegan = (keys: string) => existsSync(join(keys, DELETION));
 
-/** The tokens of your chat bots, if you have any. The API gets it like a key file. */
-export const CHAT_FILE = "chat.json";
+/** Your chat bots and the login of your organisation, if you have any. The API gets them like key files. */
+export const YOURS = ["chat.json", "sso.json"] as const;
 
 /** The key files each container gets, one mount each. Never approver.key. */
 const MOUNTS: Record<Service | "migrate", readonly string[]> = {
@@ -110,8 +110,8 @@ export const mountsOf = (
   name: Service | "migrate",
   { files }: Pick<Plan, "files">,
 ): readonly string[] =>
-  name === "api" && files[CHAT_FILE]
-    ? [...MOUNTS.api, CHAT_FILE]
+  name === "api"
+    ? [...MOUNTS.api, ...YOURS.filter((file) => files[file])]
     : MOUNTS[name];
 /** Every file that some container gets. */
 export const mountedFiles = (plan: Pick<Plan, "files">) => [
@@ -125,7 +125,7 @@ export interface Plan {
   gid: number;
   apiPort: number;
   webOrigins: string[];
-  /** Where each key file is, by its name, the audit checkpoint log, and chat.json if there is one. */
+  /** Where each key file is, by its name, the audit checkpoint log, and those of YOURS that are there. */
   files: Record<string, string>;
   database: { owner: string; name: string };
   /** The installed command, if it is not at its usual place. */

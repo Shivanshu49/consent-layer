@@ -27,6 +27,8 @@ export interface Decision {
   /** Plain English, for the "why am I asked?" UI and the agent. */
   reason: string;
   rule_id: string;
+  /** ASK: how many different people must approve (an `ask` policy). Without it, one. */
+  people?: number;
 }
 
 /**
@@ -149,6 +151,8 @@ export const checksFor = (
  * 4b. delay policy (risk <= 2, nothing unreadable) -> DELAY.
  * 4c. a value a rule could not read, or params too large for the trusted displays to show in
  *     full (REVIEW_LIMITS) -> ASK (needs_review): never ALLOW, never a silent DENY.
+ * 4d. an `ask` policy that matches, or that cannot be read: whatever would run or wait only for its
+ *     undo window (4b, 5, 5b) is ASK, and the policy says how many people must approve.
  * 5. risk tier: 0/1 ALLOW, 2/3 ASK. 5b. risk 2, not untrusted, and you confirmed this kind of
  *     call (`trusted`): DELAY. 6. any error -> ASK (fail closed). Never rejects.
  * Rules 1b and 1c run in a worker under CHECK_BUDGET_MS: past it, a read still in rule 1b is
@@ -168,18 +172,60 @@ export async function decide(
   try {
     const checks =
       context.checks ?? (await checksFor(action, context.protected_paths));
-    return evaluate(action, context, checks);
+    return withAskPolicies(evaluate(action, context, checks), action, context);
   } catch (err) {
     const detail = (err instanceof Error ? err.message : String(err)).slice(
       0,
       200,
     );
+    // No policy could say how many people it needs, so the strictest one counts.
+    const people = mostPeople(context.policies);
     return {
       decision: "ASK",
       rule_id: "fail_closed",
       reason: `Consent Layer could not check this action safely (${detail}), so it needs your approval.`,
+      ...(people > 1 ? { people } : {}),
     };
   }
+}
+
+/** The highest number of people that any policy asks for. */
+export const mostPeople = (policies: readonly Policy[] = []): number =>
+  Math.max(1, ...policies.map((p) => p.people ?? 1));
+
+/** An `ask` policy only makes a decision stricter. One that cannot be read counts as a match. */
+function withAskPolicies(
+  decided: Decision,
+  { manifest, also_named = [], params }: ProposedAction,
+  { policies = [] }: DecisionContext,
+): Decision {
+  if (decided.decision === "DENY") return decided;
+  const asking = policies.filter(
+    (policy) =>
+      policy.effect === "ask" &&
+      [manifest.action, ...also_named].some(
+        (name) => evaluatePolicy(policy, name, params).result !== "no",
+      ),
+  );
+  const people = mostPeople(asking);
+  const policy = asking.find((p) => (p.people ?? 1) === people);
+  if (!policy) return decided;
+  const count = `${people} people must approve it.`;
+  if (decided.decision === "ASK")
+    return people > 1
+      ? {
+          ...decided,
+          reason: `${decided.reason} Your policy "${policy.id}" says that ${count}`,
+          people,
+        }
+      : decided;
+  const reason =
+    policy.reason ?? `Your policy "${policy.id}" asks about every such call.`;
+  return {
+    decision: "ASK",
+    rule_id: `policy:${policy.id}`,
+    ...(people > 1 ? { reason: `${reason} ${count}`, people } : { reason }),
+  };
 }
 
 function evaluate(

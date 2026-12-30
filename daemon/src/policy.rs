@@ -42,6 +42,7 @@ pub struct Condition {
 pub enum Effect {
     Deny,
     Delay,
+    Ask,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +54,18 @@ pub struct Policy {
     pub when: Vec<Condition>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// How many different people must approve. Without it, one.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub people: Option<Number>,
+}
+impl Policy {
+    /// Deny and ask policies only stop a call or ask about it.
+    pub fn is_strict(&self) -> bool {
+        self.effect != Effect::Delay
+    }
+    pub fn people(&self) -> u8 {
+        self.people.as_ref().map_or(1, |it| js::as_f64(it) as u8)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +127,13 @@ impl Policy {
         check(ID.is_match(&self.id), "id: use lowercase letters, digits, _ and -")?;
         check(GLOB.is_match(&self.action), "action: use an action id or glob like gmail.*")?;
         check(self.when.len() <= 10, "when: at most 10 conditions")?;
+        if let Some(people) = &self.people {
+            check(self.effect == Effect::Ask, "people: only a policy with \"effect\": \"ask\" can have it")?;
+            check(
+                is_whole(people, 2.0) && js::as_f64(people) <= 10.0,
+                "people: a whole number from 2 to 10",
+            )?;
+        }
         for it in &self.when {
             check(sized(&it.param, 1, 64), "when.param: 1 to 64 characters")?;
             let numeric = matches!(it.op, Op::Gt | Op::Gte | Op::Lt | Op::Lte);
@@ -392,7 +412,7 @@ pub fn evaluate(policy: &Policy, action: &str, params: &Object) -> Matched {
     }
     let mut notes = vec![];
     for it in &policy.when {
-        match check_condition(it, params, policy.effect == Effect::Deny) {
+        match check_condition(it, params, policy.is_strict()) {
             Match::No => return no,
             Match::Unknown => notes.push(needs_review(&it.param)),
             Match::Yes => {}

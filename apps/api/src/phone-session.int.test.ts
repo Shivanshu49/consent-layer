@@ -489,7 +489,7 @@ describe("the phone approves", () => {
         await phone.browser.fetch(
           "POST",
           `/policies/revisions/${revision.id}/confirm`,
-          { content_hash: revision.content_hash, step_up: confirm },
+          { ...(await t.reviewed(revision)), step_up: confirm },
         )
       ).status,
     ).toBe(200);

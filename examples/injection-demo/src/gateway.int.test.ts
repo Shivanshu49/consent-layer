@@ -124,7 +124,11 @@ it("follows a delay policy only once you confirmed it, and you can cancel in tha
   )) as unknown as { id: string }[];
   const path = `/policies/revisions/${pending!.id}`;
   const { content_hash } = await user("GET", path);
-  await user("POST", `${path}/confirm`, { content_hash });
+  const { confirmed_revision: against } = await user(
+    "GET",
+    "/policies/effective",
+  );
+  await user("POST", `${path}/confirm`, { content_hash, against });
   const { id, text } = await send("ada@company.com", "after");
   expect(text).toMatch(/^Scheduled/);
   await user("POST", `/actions/${id}/cancel`, {});

@@ -110,6 +110,9 @@ describe("the terminal's text", () => {
     ]);
     expect(first).toMatch(/^pk1 {2}active {3}iCloud Keychain {2}fbfc3007-/);
     expect(second).toMatch(/^pk2 {2}WAITING {2}not reported {2}no AAGUID/);
+    expect(first).not.toContain("'s  ");
+    const [theirs] = formatPasskeys([passkey({ person: "Asha\x1b[2K" })]);
+    expect(theirs).toContain("Asha's  ");
     expect(formatPasskeys([])).toEqual(["No passkeys."]);
   });
 
@@ -379,6 +382,12 @@ describe("consent:enroll --reset asks for the word first (fifth review, L6)", ()
     ["", false],
   ])("answer %j: %s", async (answer, expected) => {
     expect(await ask(answer).run()).toBe(expected);
+  });
+
+  it("says that it is about everybody in a team", async () => {
+    const t = ask("");
+    await t.run();
+    expect(t.lines[0]).toContain("of everybody in your team");
   });
 
   it("sends nothing without a terminal", async () => {

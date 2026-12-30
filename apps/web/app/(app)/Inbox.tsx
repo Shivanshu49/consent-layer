@@ -1,6 +1,7 @@
 "use client";
 
 import { command } from "../../lib/command";
+import { approvedSoFar } from "@consent-layer/core/describe";
 import Link from "next/link";
 import { type Ref, use, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -374,6 +375,9 @@ function Card({
           {plain(action.server, CAP.name)}, tool {plain(action.tool, CAP.name)}
           ).
         </p>
+        {action.approvals && !left && (
+          <p className={styles.who}>{approvedSoFar(action.approvals)}</p>
+        )}
         {action.expires_at && !left && (
           <p className={styles.expiry}>
             <Countdown
@@ -444,7 +448,7 @@ function Card({
                 href={`/approvals/${action.id}`}
                 className={buttonClass(first ? "secondary" : "primary", true)}
               >
-                Review and approve
+                {action.approvals?.you ? "Review" : "Review and approve"}
               </Link>
             ) : display === "other-device" ? (
               <CopyCommand

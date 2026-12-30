@@ -52,19 +52,22 @@ fn unknown_host(authority: &str) -> Option<String> {
 }
 pattern!(PORT, r":[0-9]*$");
 fn known_host(authority: &str) -> Option<String> {
-    let parsed = |it: &str| url::Url::parse(&format!("http://{it}")).ok();
-    let url = parsed(authority).or_else(|| {
+    let parsed = |it: &str| {
+        let host = url::Url::parse(&format!("http://{it}")).ok()?.host_str()?.to_owned();
+        Some(host.strip_suffix('.').map(str::to_owned).unwrap_or(host))
+    };
+    parsed(authority).or_else(|| {
         // Other programs take `xn--9.example`, whatever follows the `xn--`. This library does not.
         let start = authority.find(|c| !matches!(c, '/' | '\\' | '\t' | '\r' | '\n'))?;
         let rest = &authority[start..];
         let rest = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
         let (user, host) = rest.split_at(rest.rfind('@').map_or(0, |at| at + 1));
         // Such a name with other letters in it is no name for them either.
-        parsed(&format!("{user}{}/", PUNYCODE.replace_all(host, "xn-_")))
-            .filter(|it| it.host_str().is_some_and(|host| !host.contains("xn--")))
-    })?;
-    let host = url.host_str()?;
-    Some(host.strip_suffix('.').unwrap_or(host).replace("xn-_", "xn--"))
+        let host = parsed(&format!("{user}{}/", PUNYCODE.replace_all(host, "xn-_")))?;
+        // ponytail: a name with both `xn--` and its own `xn-_` counts as one with `xn--` twice. That
+        // only finds more. It would need a mark that is not in the name.
+        (!host.contains("xn--")).then(|| host.replace("xn-_", "xn--"))
+    })
 }
 
 /// The end of `user@host` that starts at `from`: the last part between two `@` that is not empty.

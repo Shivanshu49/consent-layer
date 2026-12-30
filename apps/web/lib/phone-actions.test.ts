@@ -27,9 +27,12 @@ import {
   readParams,
   subscribeToPush,
 } from "./phone-actions";
+import { runPrepared } from "./passkey";
 
 const ID = "01KC0000000000000000000000";
 const SHOWN = "ab".repeat(32);
+/** The confirmed revision that the page compared with. */
+const OTHER = "01KC0000000000000000000001";
 
 /** IndexedDB's part, in memory (as in device.test.ts). */
 function memoryStore(): KeyStore {
@@ -300,7 +303,10 @@ describe("user activation: run() asks for the passkey before anything it awaits"
       "confirm_gateway",
       "revoke_gateway",
     ] as const) {
-      await prepareChange({ op, target: ID, content_hash: SHOWN }, key);
+      await prepareChange(
+        { op, target: ID, content_hash: SHOWN, against: null },
+        key,
+      );
       const req = sent.at(-1)!;
       expect(req.url).toBe("/api/step-up");
       expect(JSON.parse(req.init.body as string)).toEqual({
@@ -368,7 +374,12 @@ describe("user activation: run() asks for the passkey before anything it awaits"
       prepareChange({ op: "kill_switch_off", target: "kill-switch" }, key);
     const reject = () =>
       prepareChange(
-        { op: "reject_revision", target: ID, content_hash: SHOWN },
+        {
+          op: "reject_revision",
+          target: ID,
+          content_hash: SHOWN,
+          against: null,
+        },
         key,
       );
     const [first, second] = await Promise.all([resume(), reject()]);
@@ -381,6 +392,78 @@ describe("user activation: run() asks for the passkey before anything it awaits"
     await expect(second.run()).rejects.toBe(cancelled);
     await expect(third.run()).rejects.toThrow("You pressed another button.");
     expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("when more people must approve", () => {
+  const approvals = { needed: 3, by: ["Owner"], you: true };
+  /** Answers the challenge, then `reply`, with a passkey that says yes. */
+  async function change(
+    reply: object,
+    op: "approve" | "confirm_revision" | "reject_revision",
+  ) {
+    const challenge = {
+      id: "challenge-1",
+      options: { challenge: "abc" },
+      expires_at: new Date(Date.now() + 120_000).toISOString(),
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(challenge))
+        .mockResolvedValue(Response.json(reply)),
+    );
+    class Passkey {
+      static parseRequestOptionsFromJSON = (o: unknown) => o;
+      static parseCreationOptionsFromJSON = (o: unknown) => o;
+      toJSON = () => ({});
+    }
+    vi.stubGlobal("PublicKeyCredential", Passkey);
+    vi.stubGlobal("navigator", {
+      credentials: { get: () => Promise.resolve(new Passkey()) },
+    });
+    const prepared = await prepareChange(
+      { op, target: ID, content_hash: SHOWN, against: OTHER },
+      await paired(),
+    );
+    return runPrepared({ current: null }, () => Promise.resolve(prepared));
+  }
+
+  it("names the rules that a change of them was compared with", async () => {
+    for (const [op, status] of [
+      ["confirm_revision", "confirmed"],
+      ["reject_revision", "superseded"],
+    ] as const) {
+      await change({ id: ID, content_hash: SHOWN, status }, op);
+      const [, init] = vi.mocked(fetch).mock.calls.at(-1)!;
+      expect(JSON.parse(init!.body as string)).toMatchObject({
+        content_hash: SHOWN,
+        against: OTHER,
+      });
+    }
+  });
+
+  it("says how many are missing, and nothing once it is decided", async () => {
+    const waits = { ...ACTION, status: "pending_approval", approvals };
+    expect(await change(waits, "approve")).toEqual(approvals);
+    expect(
+      await change({ ...ACTION, status: "executing" }, "approve"),
+    ).toBeUndefined();
+    for (const [op, status] of [
+      ["confirm_revision", "confirmed"],
+      ["reject_revision", "superseded"],
+    ] as const) {
+      const revision = { id: ID, content_hash: SHOWN };
+      expect(
+        await change({ ...revision, status: "pending", approvals }, op),
+      ).toEqual(approvals);
+      expect(await change({ ...revision, status }, op)).toBeUndefined();
+      // Never a success that did not happen.
+      await expect(
+        change({ ...revision, status: "pending" }, op),
+      ).rejects.toThrow();
+    }
   });
 });
 

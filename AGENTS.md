@@ -63,7 +63,7 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 
 - **Policies and limits live in the API**, versioned as revisions. Gateway scope may upload a revision (from `consent.config.json`, at startup and on change) and read the effective rules; only the approver may confirm a revision or a gateway. Proposals carry no policies or limits (rejected if they do).
 - **Tighten now, loosen on confirm:** the effective rules are the confirmed revision plus whatever any pending revision makes stricter. Each gateway has at most one pending revision and an upload replaces only its own, so no upload can undo another's tightening. Deny policies and limits from all of them apply at once (union); a delay applies only if the confirmed revision and every pending one have it. The approver can reject a pending revision. Removing a deny or a limit, raising a limit, or adding a delay waits for the approver. Before any confirmation, the uploaded file counts as stricter-only.
-- **Confirming:** `POST /policies/revisions/:id/confirm` with an approver token and the revision's `content_hash` (sha256 of its canonical JSON), so you confirm exactly the content you reviewed.
+- **Confirming:** `POST /policies/revisions/:id/confirm` with an approver token and the revision's `content_hash` (sha256 of its canonical JSON), so you confirm exactly the content you reviewed. Since M14 also with `against`, the confirmed revision that you compared it with.
 - **Limit accounting:** limits are shared across confirmed gateways. A gateway is confirmed when the approver confirms a revision it uploaded, or confirms it directly. Any other gateway id is counted on its own, separately, and is rate-limited tightly, so forged ids cannot use up the user's limits. Proposals over a rate limit get 429, are not recorded, and are logged.
 - **Gateway re-check before execution** uses the API's effective rules (fetched fresh, cached as fallback, refused if neither) plus the gateway's own file deny policies; delay policies come only from the effective rules.
 
@@ -697,3 +697,26 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - The API knows no registry: `registry_warning` is only words. The hook and the SDKs do not read one. The Rust gateway refuses to start with one, and must until it can refuse a revoked server.
 - `examples/registry` signs with a key that the user makes. Never commit a key, and never host a registry from here.
 - Never submit the extension proposal. Only the owner does.
+
+**M14, teams:** [plan](docs/design/plans/2026-12-29-m14-teams.md), [docs](docs/teams.md).
+
+- One installation is one organisation. Never add a second one to a database: no query filters by one.
+- `roleAllows()` is the only place that says what a role may do, and `TokenGuard` calls it for every request of a session. A new route needs nothing, if its `@StepUp`, `@DeviceProof` and method are right. A `GET` that an auditor must not read needs `@DeviceProof` or `@BearerOnly`.
+- A decision reads the role again in its transaction (`requireTrustedDisplay()`, `agree()`), with the members locked. `agree()` never counts a person who may not decide any more. The `target` of a vote names all that the person agreed to. For a change of the rules, that is the revision and the confirmed one that it replaces. The display sends the one that it showed (`against`), and the API refuses another one (`agreed()`).
+- `ask` policies only tighten: they come after deny, limits, provenance, delay and `needs_review`, and they never turn an ASK or a DENY into something else. `people` is stored with the action, and a later change of the rules does not lower it. A gateway never says how many people must approve (`ownRules()`).
+- A gateway from before `ask` does not get these policies (`forGateway()`), because its schema refuses them. The API decides with them.
+- A change of the rules needs as many people as the strictest confirmed policy, never more than there are owners and admins. Only confirmed policies count there, or an upload could block you.
+- Only the terminal changes who is in the team. People are found by their id. An address is a label, never a way to sign in without the owner.
+- Without a team, no reply has a new field and no decision reads a new table, but for one lookup of the role that is `owner` without a query.
+- **SSO** (`apps/api/src/sso.ts`): the session is a desktop one. Never let it approve, never let the owner use it, and never create a person at a sign-in. `enableNonRepudiationChecks` stays: without it, `openid-client` does not check the signature of an ID token. The state is in a sealed cookie, so there is no table to fill.
+- The address of a person counts for the first SSO sign-in only. After that it is `sso_issuer` and `sso_subject`. `erasePeople()` clears both.
+- `sso.json` and `chat.json` are read with `loadKeyFile()`: an error names a field, never its value. A new file of this kind goes into `YOURS` in `packages/cli/src/stack.ts` and into `RESERVED_FILE_NAMES`.
+- `report` follows the chain by itself (`eventHash()` in `audit-hash.ts`). It never says "complete" about a log with an acknowledged problem. It never writes `details` or an address. The table in docs/compliance.md is the one in `compliance.ts` (`docs.test.ts`). Never write there that Consent Layer makes anybody compliant.
+- The page "Team" only shows. Numbers of a person come from the audit log, those of the calls from `digest()`.
+- `export:decisions` leaves out the random cases of `fuzz.conformance.ts`.
+- The upgrade test compares every row before and after. If a migration adds a column whose default is not `null`, say so in `STAYS` (`packages/cli/test/up/old.ts`).
+
+| Package (M14)                     | Pinned             | Licence    | Maintenance (checked 2026-12-30)                                                                                                                                                 |
+| --------------------------------- | ------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openid-client`                   | 6.9.1              | MIT        | Active (2026-11-20), one maintainer, certified by the OpenID Foundation. It brings `oauth4webapi`, and `jose`, which Better Auth has too. Run `sso.int.test.ts` on each upgrade. |
+| `ghcr.io/dexidp/dex` (tests only) | v2.46.1, by digest | Apache-2.0 | A CNCF project, active (2026-10-21).                                                                                                                                             |

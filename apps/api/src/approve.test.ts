@@ -594,7 +594,11 @@ describe("confirming means typing the operation's word", () => {
     expect(await run(["revisions", REV, "confirm"], t.io)).toBe(0);
     expect(t.lines.some((l) => l.includes(HASH))).toBe(true);
     expect(t.posts()).toEqual([
-      ["POST", `/policies/revisions/${REV}/confirm`, { content_hash: HASH }],
+      [
+        "POST",
+        `/policies/revisions/${REV}/confirm`,
+        { content_hash: HASH, against: null },
+      ],
     ]);
   });
 
@@ -625,7 +629,7 @@ describe("confirming means typing the operation's word", () => {
     );
     expect(await run(["revisions", REV, "reject"], t.io)).toBe(0);
     expect(t.posts()).toEqual([
-      ["POST", `${path}/reject`, { content_hash: HASH }],
+      ["POST", `${path}/reject`, { content_hash: HASH, against: null }],
     ]);
   });
 
@@ -1061,6 +1065,24 @@ describe("consent:revisions works out what confirming changes itself (fifth revi
     );
   });
 
+  it("sends which confirmed revision it compared with", async () => {
+    for (const op of ["confirm", "reject"] as const) {
+      const shown = rev(REV, "pending", [delay], []);
+      const t = fake(
+        {
+          ...routes(shown, rev(CONFIRMED, "confirmed", [deny], [])),
+          [`POST /policies/revisions/${REV}/${op}`]: shown,
+        },
+        [op],
+      );
+      expect(await run(["revisions", REV, op], t.io)).toBe(0);
+      expect(t.posts()[0]?.[2]).toEqual({
+        content_hash: shown.content_hash,
+        against: CONFIRMED,
+      });
+    }
+  });
+
   it("shows and sends nothing when the confirmed revision does not match its hash", async () => {
     const t = fake(
       {
@@ -1298,6 +1320,207 @@ describe("consent:trust: kinds of calls that need no question", () => {
       "Reset: you are asked again. 2 waiting call(s) stopped.",
     );
     expect(t.posts()).toEqual([["POST", `${path}/reset`, undefined]]);
+  });
+});
+
+const ASHA = "01JMEMBER00000000000000AAA";
+const team = (over: Record<string, unknown> = {}) => ({
+  name: "Example",
+  people: [
+    {
+      id: "owner",
+      name: "Owner",
+      email: null,
+      role: "owner",
+      phone: true,
+      added_at: null,
+      removed_at: null,
+    },
+    {
+      id: ASHA,
+      name: "Asha",
+      email: "asha@example.com",
+      role: "approver",
+      phone: false,
+      added_at: "2026-11-28T10:00:00.000Z",
+      removed_at: null,
+    },
+    {
+      id: "01JMEMBER00000000000000BBB",
+      name: "Ben",
+      email: "ben@example.com",
+      role: "admin",
+      phone: false,
+      added_at: "2026-11-28T10:00:00.000Z",
+      removed_at: "2026-11-28T12:00:00.000Z",
+    },
+  ],
+  ...over,
+});
+
+describe("consent:team", () => {
+  const got = { "GET /team": team() };
+
+  it("shows who is in it, and who has a phone", async () => {
+    const { io, lines } = fake(got);
+    expect(await run(["team"], io)).toBe(0);
+    const all = lines.join("\n");
+    expect(all).toContain('Team "Example"');
+    expect(all).toMatch(/Asha +asha@example\.com +approver +no phone/);
+    expect(all).toMatch(/Owner +owner +phone/);
+    expect(all).not.toContain("Ben");
+    const none = fake({ "GET /team": team({ name: null }) });
+    expect(await run(["team"], none.io)).toBe(0);
+    expect(none.lines.join("\n")).toContain("There is no team");
+  });
+
+  it("starts one, adds a person, changes a role and removes a person, each after the typed word", async () => {
+    for (const [argv, word, path, body] of [
+      [["start", "Example", "Ltd"], "start", "/team", { name: "Example Ltd" }],
+      [
+        ["add", "Dee@example.com", "admin", "Dee", "Doe"],
+        "add",
+        "/team/members",
+        { email: "Dee@example.com", role: "admin", name: "Dee Doe" },
+      ],
+      [
+        ["role", "ASHA@example.com", "auditor"],
+        "change",
+        `/team/members/${ASHA}/role`,
+        { role: "auditor" },
+      ],
+      [
+        ["remove", "asha@example.com"],
+        "remove",
+        `/team/members/${ASHA}/remove`,
+        undefined,
+      ],
+      // Ben left.
+      [
+        ["erase", "BEN@example.com"],
+        "erase",
+        "/team/members/01JMEMBER00000000000000BBB/erase",
+        undefined,
+      ],
+    ] as const) {
+      const routes = {
+        ...got,
+        [`POST ${path}`]: { ok: true, id: ASHA, passkeys: 1, sessions: 2 },
+      };
+      for (const [answer, interactive] of [
+        ["yes", true],
+        [word, false],
+      ] as const) {
+        const no = fake(routes, [answer], interactive);
+        expect(await run(["team", ...argv], no.io)).toBe(1);
+        expect(no.posts()).toEqual([]);
+      }
+      const yes = fake(routes, [word]);
+      expect(await run(["team", ...argv], yes.io)).toBe(0);
+      expect(yes.posts()).toEqual([["POST", path, body]]);
+    }
+  });
+
+  it("finds a person by the exact address only, and never one who left", async () => {
+    for (const email of ["ben@example.com", "asha@example.co", "owner"]) {
+      const { io, lines, posts } = fake(got, ["remove"]);
+      expect(await run(["team", "remove", email], io)).toBe(1);
+      expect(posts()).toEqual([]);
+      expect(lines.join("\n")).toContain("Nobody in the team has the address");
+    }
+    // And only one who left can be erased.
+    const { io, lines, posts } = fake(got, ["erase"]);
+    expect(await run(["team", "erase", "asha@example.com"], io)).toBe(1);
+    expect(posts()).toEqual([]);
+    expect(lines.join("\n")).toContain("Nobody who left has the address");
+  });
+
+  it("refuses a command that it does not know", async () => {
+    for (const argv of [
+      ["start"],
+      ["add", "dee@example.com", "owner", "Dee"],
+      ["add", "dee@example.com", "admin"],
+      ["role", "asha@example.com", "boss"],
+      ["role", "asha@example.com"],
+      ["erase"],
+      ["remove"],
+      ["remove", "asha@example.com", "ben@example.com"],
+      ["list", "x"],
+    ])
+      expect(await run(["team", ...argv], fake(got).io)).toBe(2);
+  });
+
+  it.each(HOSTILE.map((h, i) => [i, h]))(
+    "prints hostile string %i of a name safely",
+    async (_, hostile) => {
+      const people = team().people.map((p) => ({ ...p, name: hostile }));
+      const { io, lines } = fake({
+        "GET /team": team({ name: hostile, people }),
+      });
+      await run(["team"], io);
+      assertSafe(lines);
+    },
+  );
+});
+
+describe("approvals by several people", () => {
+  const approvals = { needed: 3, by: ["Asha"], you: false };
+  const held = {
+    [`GET /actions/${ID}`]: action({ approvals }),
+    [`GET /actions/${ID}/params`]: heldReply,
+  };
+
+  it("says who approved so far, and that yours is not the last one", async () => {
+    const { io, lines } = fake(
+      {
+        ...held,
+        [`POST /actions/${ID}/approve`]: action({
+          approvals: { needed: 3, by: ["Asha", "Owner"], you: true },
+        }),
+      },
+      ["approve"],
+    );
+    expect(await run(["approve", ID], io)).toBe(0);
+    expect(lines.join("\n")).toMatch(/People +1 of 3 approved: Asha/);
+    expect(lines.at(-1)).toBe(
+      "You approved it. It runs after 1 more person approves it.",
+    );
+    expect(lines.join("\n")).not.toContain("it runs now");
+  });
+
+  it("does not ask you again", async () => {
+    const { io, lines, posts } = fake(
+      {
+        ...held,
+        [`GET /actions/${ID}`]: action({
+          approvals: { needed: 3, by: ["Owner"], you: true },
+        }),
+      },
+      ["approve"],
+    );
+    expect(await run(["approve", ID], io)).toBe(1);
+    expect(posts()).toEqual([]);
+    expect(lines.at(-1)).toBe(
+      "You approved it. It runs after 2 more people approve it.",
+    );
+  });
+
+  it("says that a change of the rules needs more people", async () => {
+    for (const op of ["confirm", "reject"] as const) {
+      const { io, lines } = fake(
+        {
+          [`GET /policies/revisions/${REV}`]: revision(),
+          [`POST /policies/revisions/${REV}/${op}`]: revision({
+            approvals: { needed: 2, by: ["Owner"], you: true },
+          }),
+        },
+        [op],
+      );
+      expect(await run(["revisions", REV, op], io)).toBe(0);
+      expect(lines.at(-1)).toBe(
+        "Nothing changed yet. It needs the same answer from 1 more person.",
+      );
+    }
   });
 });
 

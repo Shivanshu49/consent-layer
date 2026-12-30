@@ -151,9 +151,10 @@ export class ActionsController {
   @Get("actions")
   @Scopes("approver")
   @Effect("none")
-  list(@Query() query: unknown) {
+  list(@Query() query: unknown, @Req() req: ScopedRequest) {
     const { status, limit, after, agent } = parse(ListQuery, query);
-    return this.actions.list(status, limit, after, agent);
+    const person = req.consentSession?.userId;
+    return this.actions.list(status, limit, after, agent, person);
   }
 
   /** Every agent that has an action, for the app's filter. */
@@ -175,8 +176,8 @@ export class ActionsController {
   @Get("actions/:id")
   @Scopes("approver")
   @Effect("none")
-  get(@Param("id") id: string) {
-    return this.actions.get(parse(Ulid, id));
+  get(@Param("id") id: string, @Req() req: ScopedRequest) {
+    return this.actions.get(parse(Ulid, id), req.consentSession?.userId);
   }
 
   /**
@@ -263,7 +264,7 @@ export class ActionsController {
   @Scopes("gateway", "approver")
   @Effect("none")
   getKillSwitch(@Req() req: ScopedRequest) {
-    return this.actions.getKillSwitch(Boolean(req.consentSession));
+    return this.actions.getKillSwitch(req.consentSession);
   }
 
   @Post("kill-switch")

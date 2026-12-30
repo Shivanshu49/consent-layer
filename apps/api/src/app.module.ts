@@ -53,8 +53,11 @@ import { PushController } from "./push.controller.js";
 import { Push, type PushTransport } from "./push.js";
 import { PoliciesService, ProposalRateLimiter } from "./policies.service.js";
 import { BullTimers, closeSoon, startTimerWorker } from "./timers.js";
+import { Team } from "./team.service.js";
+import { TeamController } from "./team.controller.js";
 import { ToolsController } from "./tools.controller.js";
 import { ToolsService } from "./tools.service.js";
+import { Sso, type SsoOptions } from "./sso.js";
 import { TrustController } from "./trust.controller.js";
 import { TrustService } from "./trust.service.js";
 
@@ -70,6 +73,7 @@ export const CONTROLLERS = [
   AuditController,
   AuthController,
   PushController,
+  TeamController,
 ];
 
 @Module({})
@@ -92,6 +96,7 @@ export class AppModule {
     compiler = new PolicyCompiler(),
     tools?: ToolsService,
     trust?: TrustService,
+    team?: Team,
   ): DynamicModule {
     return {
       module: AppModule,
@@ -101,6 +106,7 @@ export class AppModule {
         { provide: PoliciesService, useValue: policies },
         { provide: ToolsService, useValue: tools },
         { provide: TrustService, useValue: trust },
+        { provide: Team, useValue: team },
         { provide: PolicyCompiler, useValue: compiler },
         { provide: AuditLog, useValue: audit },
         { provide: Enrollments, useValue: browser?.enrollments },
@@ -152,6 +158,7 @@ export async function createApi(
     logLevels = ["error", "warn", "log"],
     pushTransport,
     chatOptions,
+    ssoOptions,
     llm,
   }: {
     timers?: Timers;
@@ -161,6 +168,7 @@ export async function createApi(
     pushTransport?: PushTransport;
     /** Fake chat services and short waits, in tests only. */
     chatOptions?: ChatOptions;
+    ssoOptions?: SsoOptions;
     llm?: LLMProvider;
   } = {},
 ): Promise<Api> {
@@ -207,6 +215,17 @@ export async function createApi(
   const enrollments = new Enrollments(db, audit, now);
   const signInFailures = new SignInFailures(now);
   const passwords = new Passwords(db, audit, env.dataKey, now);
+  const sso =
+    env.sso &&
+    new Sso(
+      db,
+      audit,
+      env.sso,
+      env.dataKey,
+      env.webOrigins[0]!,
+      now,
+      ssoOptions,
+    );
   const auth = createAuth(
     db,
     env,
@@ -214,6 +233,7 @@ export async function createApi(
     audit,
     passwords,
     signInFailures,
+    sso,
   );
   const stepUps = new StepUps(db, audit, env, now);
   const devices = new DeviceKeys(db, now);
@@ -278,7 +298,7 @@ export async function createApi(
       policies,
       audit,
       {
-        sessions: (headers) => getSession(auth, headers),
+        sessions: (headers) => getSession(auth, db, headers),
         webOrigins: env.webOrigins,
         enrollments,
         passwords,
@@ -290,6 +310,7 @@ export async function createApi(
       new PolicyCompiler(llm, now),
       tools,
       trust,
+      new Team(db, audit, now),
     ),
     { logger: new JsonLog(logLevels) },
   );

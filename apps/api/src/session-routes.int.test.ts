@@ -30,7 +30,7 @@ import {
 } from "../test/harness.js";
 import type { SoftAuthenticator } from "../test/webauthn.js";
 import { CONTROLLERS } from "./app.module.js";
-import { ROUTE_METADATA, type StepUpSpec } from "./http.js";
+import { ROLE_REFUSED, ROUTE_METADATA, type StepUpSpec } from "./http.js";
 
 // Every route a browser session can call without a passkey proof must never loosen anything: the
 // rules in force (denies, limits, delays), how limits are counted (confirmed gateways), the kill
@@ -259,7 +259,7 @@ async function state(api: TestApi = t) {
   return {
     tools: new Set(pins.map((p) => p.hash)),
     trusted: new Set(effective.trusted),
-    denies: keyed(effective.policies.filter((p) => p.effect === "deny")),
+    denies: keyed(effective.policies.filter((p) => p.effect !== "delay")),
     delays: keyed(effective.policies.filter((p) => p.effect === "delay")),
     limits: keyed(effective.limits),
     confirmedGateways: new Set(confirmed.map((r) => r.id)),
@@ -464,6 +464,12 @@ const CASES: Case[] = [
     session: "refused",
   },
   { route: "GET /audit", call: () => ["GET", "/audit"], session: "allowed" },
+  { route: "GET /team", call: () => ["GET", "/team"], session: "allowed" },
+  {
+    route: "GET /team/overview",
+    call: () => ["GET", "/team/overview"],
+    session: "allowed",
+  },
   {
     route: "GET /audit/verify",
     call: () => ["GET", "/audit/verify"],
@@ -557,9 +563,11 @@ describe("routes a browser session can call", () => {
     const w = await world(true);
     await t.user("POST", `/passkeys/${w.phone.passkeyId}/revoke`);
     const before = await state();
-    await t.user("POST", `/policies/revisions/${w.pendingRevision.id}/reject`, {
-      content_hash: w.pendingRevision.content_hash,
-    });
+    await t.user(
+      "POST",
+      `/policies/revisions/${w.pendingRevision.id}/reject`,
+      await t.reviewed(w.pendingRevision),
+    );
     await t.changeGateway(OTHER_GATEWAY, "revoke");
     await t.user("POST", "/kill-switch", { on: false });
     await t.approve(w.pendingAction);
@@ -578,6 +586,41 @@ describe("routes a browser session can call", () => {
         `held action released to run: ${w.pendingAction}`,
       ]),
     );
+  });
+});
+
+describe("the people of a team", () => {
+  /** What each role can do with its own paired phone, without the proofs of a loosening change. */
+  const refused = (role: string, c: Case) =>
+    role === "auditor"
+      ? c.route.startsWith("POST") || Boolean(c.device)
+      : role === "approver" &&
+        c.session === "refused" &&
+        !c.route.endsWith("/approve");
+
+  it("gives each role exactly its routes", async () => {
+    const w = await world(false);
+    await t.user("POST", "/team", { name: "Example" });
+    const { body } = await t.user("POST", "/team/members", {
+      name: "Ben",
+      email: "ben@example.com",
+      role: "approver",
+    });
+    const { id } = body as { id: string };
+    const phone = await pairPhone(t, undefined, id);
+    for (const role of ["auditor", "approver", "admin"]) {
+      await t.user("POST", `/team/members/${id}/role`, { role });
+      for (const c of CASES) {
+        const [method, path, sent] = c.call(w);
+        const reply = await phone.request(method, path, sent);
+        const { message } = reply.body as { message?: string };
+        const label = `${role}: ${method} ${path} ${JSON.stringify(sent)}`;
+        if (refused(role, c)) {
+          expect(reply.status, label).toBe(403);
+          expect(message, label).toBe(ROLE_REFUSED);
+        } else expect(message, label).not.toBe(ROLE_REFUSED);
+      }
+    }
   });
 });
 

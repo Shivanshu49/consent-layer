@@ -28,10 +28,12 @@ import { ulid } from "ulid";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import {
   type Db,
+  OWNER_ID,
   authPasskey,
   authPassword,
   authSession,
   enrollmentCodes,
+  members,
   pushSubscriptions,
 } from "./db.js";
 import { parseDevicePublicKey } from "./device.js";
@@ -39,7 +41,8 @@ import { ConflictError, NotFoundError } from "./errors.js";
 import { ref } from "./ref.js";
 import { providerName } from "./passkey-providers.js";
 import { PASSWORD_ID } from "./password.js";
-import type { Via } from "./step-up.js";
+import type { LooseningOp, Via } from "./step-up.js";
+import { mayDecide } from "./team.service.js";
 
 /** How long an enrolment link works. */
 export const ENROLLMENT_TTL_MS = 10 * 60_000;
@@ -76,19 +79,33 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 // Activation takes the exclusive lock. A terminal decision must commit before it or see the new phone.
 const PAIRING_LOCK = 0x434c0004;
 
+/** Whether the owner decides on their phone. The other people always do. */
 export async function phoneRequired(db: Db | Tx): Promise<boolean> {
   const [phone] = await db
     .select({ id: authPasskey.id })
     .from(authPasskey)
     .where(
-      and(eq(authPasskey.channel, "phone"), isNotNull(authPasskey.activatedAt)),
+      and(
+        eq(authPasskey.userId, OWNER_ID),
+        eq(authPasskey.channel, "phone"),
+        isNotNull(authPasskey.activatedAt),
+      ),
     )
     .limit(1);
   return Boolean(phone);
 }
 
-export async function requireTrustedDisplay(tx: Tx, via: Via | undefined) {
-  if (via?.via === "passkey") return;
+/** In the transaction of every loosening change. A member's role is read again there. */
+export async function requireTrustedDisplay(
+  tx: Tx,
+  via: Via | undefined,
+  op: LooseningOp,
+) {
+  if (via?.via === "passkey") {
+    if (via.person && !(await mayDecide(tx, via.person, op)))
+      throw new ForbiddenException("Your role in the team cannot do this.");
+    return;
+  }
   if (via?.via !== "token")
     throw new ForbiddenException("A trusted display is required.");
   await tx.execute(sql`select pg_advisory_xact_lock_shared(${PAIRING_LOCK})`);
@@ -137,7 +154,14 @@ function describePasskey(p: PasskeyRow, enrolment?: EnrollmentRow) {
         : null,
   };
 }
-export type PasskeyView = ReturnType<typeof describePasskey>;
+export type PasskeyView = ReturnType<typeof describePasskey> & {
+  /** Whose it is, if it is not the owner's. */
+  person?: string;
+};
+
+/** For an audit event: whose passkey or link, unless it is the owner's. */
+const memberOf = (userId: string) =>
+  userId === OWNER_ID ? {} : { member: userId };
 
 /** The password's line in the list of passkeys. */
 const describePassword = (createdAt: Date): PasskeyView => ({
@@ -189,20 +213,40 @@ export class Enrollments {
   async issue(
     via?: Via,
     channel: Channel = "desktop",
+    userId = OWNER_ID,
   ): Promise<{ id: string; code: string; expires_at: string }> {
     const id = ulid(this.now());
     const code = secret();
     const createdAt = new Date(this.now());
     const expiresAt = new Date(this.now() + ENROLLMENT_TTL_MS);
     await this.db.transaction(async (tx) => {
-      await tx
-        .insert(enrollmentCodes)
-        .values({ id, codeHash: hashOf(code), createdAt, expiresAt, channel });
+      if (userId !== OWNER_ID) {
+        // Locked: whoever is removed meanwhile has no link that stays.
+        const [member] = await tx
+          .select({ role: members.role })
+          .from(members)
+          .where(and(eq(members.id, userId), isNull(members.removedAt)))
+          .for("share");
+        if (!member) throw new NotFoundError("Nobody in the team has this id.");
+        if (channel === "phone" && member.role === "auditor")
+          throw new ConflictError(
+            "An auditor only reads, on a computer. Give the person another role first, or leave out --phone.",
+          );
+      }
+      await tx.insert(enrollmentCodes).values({
+        ...{ id, codeHash: hashOf(code), createdAt, expiresAt },
+        ...{ channel, userId },
+      });
       await this.audit.append(tx, [
         {
           event_type: "auth.enrollment.issued",
           actor: "user",
-          payload: { expires_at: expiresAt.toISOString(), channel, ...via },
+          payload: {
+            expires_at: expiresAt.toISOString(),
+            channel,
+            ...memberOf(userId),
+            ...via,
+          },
         },
       ]);
     });
@@ -293,6 +337,7 @@ export class Enrollments {
             handle_expires_at: handleExpiresAt.toISOString(),
             channel: row.channel,
             ...(device ? { device: ref(device.fingerprint) } : {}),
+            ...memberOf(row.userId),
           },
         },
       ]);
@@ -309,19 +354,33 @@ export class Enrollments {
     });
   }
 
-  /** An unused, unexpired handle. Does not use it up. */
-  async isValid(handle: unknown): Promise<boolean> {
-    if (typeof handle !== "string" || !SECRET.test(handle)) return false;
+  /** Whose passkey an unused, unexpired handle adds, or null. Does not use it up. */
+  async userFor(
+    handle: unknown,
+  ): Promise<{ id: string; name: string; displayName: string } | null> {
+    if (typeof handle !== "string" || !SECRET.test(handle)) return null;
     const [row] = await this.db
-      .select({ codeHash: enrollmentCodes.codeHash })
+      .select({
+        id: enrollmentCodes.userId,
+        name: members.email,
+        displayName: members.name,
+      })
       .from(enrollmentCodes)
+      .leftJoin(members, eq(members.id, enrollmentCodes.userId))
       .where(this.usable(handle));
-    return row !== undefined;
+    return (
+      (row && {
+        id: row.id,
+        name: row.name ?? "owner",
+        displayName: row.displayName ?? "Owner",
+      }) ??
+      null
+    );
   }
 
   /**
    * Uses the handle up, at most once, recording which passkey it added: that passkey stays
-   * inactive until the terminal activates it, within ten minutes. False if the handle is
+   * inactive until the terminal activates it, within ten minutes. Returns whose it is, or null if the handle is
    * unknown, used or expired (two ceremonies racing with one handle get one passkey), or if the
    * credential id is not new: a passkey already has it, or another enrolment claimed it (unique).
    * So an enrolment's credential id is always the passkey that enrolment inserted, and the
@@ -331,12 +390,12 @@ export class Enrollments {
     handle: unknown,
     credentialId: string,
     aaguid: string | undefined,
-  ): Promise<boolean> {
-    if (typeof handle !== "string" || !SECRET.test(handle)) return false;
+  ): Promise<string | null> {
+    if (typeof handle !== "string" || !SECRET.test(handle)) return null;
     return (
       this.db
         .transaction(async (tx) => {
-          const used = await tx
+          const [used] = await tx
             .update(enrollmentCodes)
             .set({
               consumedAt: new Date(this.now()),
@@ -354,8 +413,8 @@ export class Enrollments {
                 ),
               ),
             )
-            .returning({ codeHash: enrollmentCodes.codeHash });
-          if (used.length === 0) return false;
+            .returning({ userId: enrollmentCodes.userId });
+          if (!used) return null;
           await this.audit.append(tx, [
             {
               event_type: "auth.enrollment.redeemed",
@@ -365,14 +424,15 @@ export class Enrollments {
                 credential: ref(credentialId),
                 aaguid: aaguid ?? null,
                 provider: providerName(aaguid),
+                ...memberOf(used.userId),
               },
             },
           ]);
-          return true;
+          return used.userId;
         })
         // Another enrolment holds this credential id (the unique constraint): not a new passkey.
         .catch((err: unknown) => {
-          if (uniqueViolation(err)) return false;
+          if (uniqueViolation(err)) return null;
           throw err;
         })
     );
@@ -479,7 +539,7 @@ export class Enrollments {
                 {
                   event_type: "auth.pairing.code_mismatch",
                   actor: "user",
-                  payload: { attempts, ...via },
+                  payload: { attempts, ...memberOf(row.userId), ...via },
                 },
               ]);
               if (attempts < PAIRING_ATTEMPTS)
@@ -580,8 +640,13 @@ export class Enrollments {
    */
   async list(): Promise<PasskeyView[]> {
     const rows = await this.db
-      .select({ passkey: authPasskey, enrolment: enrollmentCodes })
+      .select({
+        passkey: authPasskey,
+        enrolment: enrollmentCodes,
+        person: members.name,
+      })
       .from(authPasskey)
+      .leftJoin(members, eq(members.id, authPasskey.userId))
       .leftJoin(
         enrollmentCodes,
         eq(enrollmentCodes.credentialId, authPasskey.credentialID),
@@ -589,16 +654,17 @@ export class Enrollments {
       .orderBy(desc(authPasskey.createdAt));
     const [password] = await this.db.select().from(authPassword);
     return [
-      ...rows.map(({ passkey, enrolment }) =>
-        describePasskey(passkey, enrolment ?? undefined),
-      ),
+      ...rows.map(({ passkey, enrolment, person }) => ({
+        ...describePasskey(passkey, enrolment ?? undefined),
+        ...(person ? { person } : {}),
+      })),
       ...(password ? [describePassword(password.createdAt)] : []),
     ];
   }
 
   /**
-   * Removes one passkey and ends every session (a session does not record which passkey opened
-   * it, so any of them could be this one's).
+   * Removes one passkey and ends every session of its owner (a session does not record which passkey
+   * opened it, so any of them could be this one's).
    */
   async revoke(
     passkeyId: string,
@@ -610,6 +676,7 @@ export class Enrollments {
         if (!password) throw new NotFoundError("No password");
         const ended = await tx
           .delete(authSession)
+          .where(eq(authSession.userId, OWNER_ID))
           .returning({ id: authSession.id });
         await this.audit.append(tx, [
           {
@@ -635,6 +702,7 @@ export class Enrollments {
       if (!gone) throw new NotFoundError(`No passkey ${passkeyId}`);
       const sessions = await tx
         .delete(authSession)
+        .where(eq(authSession.userId, gone.userId))
         .returning({ id: authSession.id });
       await tx
         .update(enrollmentCodes)
@@ -789,6 +857,7 @@ export class Enrollments {
         ...(p.deviceKeyFingerprint
           ? { device: ref(p.deviceKeyFingerprint) }
           : {}),
+        ...memberOf(p.userId),
         ...extra,
         ...via,
       },

@@ -259,6 +259,21 @@ describe("an action", () => {
     expect(approved()).toHaveLength(1);
   });
 
+  it("waits for the other people if more than one must approve it", async () => {
+    const approvals = { needed: 2, by: ["Asha"], you: true };
+    computer.answers.set(`POST /actions/${ID}/approve`, action({ approvals }));
+    await review();
+    await tap("Approve");
+    await screen.findByText(
+      "You approved it. It runs after 1 more person approves it.",
+    );
+    expect(screen.queryByText(/It runs now/)).toBeNull();
+    // Each person approves once, and can still stop it.
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await tap("Deny");
+    await screen.findByText("mail.send denied. Nothing was sent.");
+  });
+
   it("is not approved without the finger", async () => {
     await review();
     phone.finger = false;

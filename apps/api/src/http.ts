@@ -35,7 +35,14 @@ import type { SessionInfo } from "./auth.js";
 import { type Db, approverTokensSeen } from "./db.js";
 import { type DeviceKeys, deviceKeyRefused } from "./device.js";
 import { ref } from "./ref.js";
-import { type LooseningOp, NAMED, type StepUps, type Via } from "./step-up.js";
+import {
+  type LooseningOp,
+  NAMED,
+  type StepUps,
+  type Via,
+  personOf,
+} from "./step-up.js";
+import { roleAllows } from "./team.service.js";
 import {
   ConflictError,
   NotFoundError,
@@ -146,6 +153,9 @@ export type SessionLookup = (
   headers: ScopedRequest["headers"],
 ) => Promise<SessionInfo | null>;
 
+export const ROLE_REFUSED =
+  "Your role in the team cannot do this. The owner can change your role.";
+
 const one = (value: string | string[] | undefined) =>
   typeof value === "string" ? value : undefined;
 
@@ -201,8 +211,8 @@ interface HttpResponse {
  * own key (an approver token only for the request it was signed for). A valid token of another scope is a 403 (a gateway token cannot approve), anything
  * else a 401. Without an Authorization header, the approvals app's session cookie counts as the
  * approver on approver routes classified with @Effect or @StepUp (never @BearerOnly ones), with
- * CSRF checks, and on @DeviceProof routes with a paired phone's request proof; never as the
- * gateway.
+ * CSRF checks, if the person's role allows it, and on @DeviceProof routes with a request proof of
+ * their own paired phone; never as the gateway.
  */
 export class TokenGuard implements CanActivate {
   constructor(
@@ -244,18 +254,27 @@ export class TokenGuard implements CanActivate {
         // Unclassified: nobody has said it cannot loosen, so a session may not call it.
         if (!spec && !effect)
           throw new ForbiddenException("A browser session cannot do this");
-        req.consentScope = "approver";
-        req.consentSession = session;
-        req.consentVia = { via: "session" };
         const device = this.reflector.get<"required" | "optional" | undefined>(
           DEVICE_PROOF,
           context.getHandler(),
         );
+        const op = spec && (!spec.when || spec.when(req)) ? spec.op : undefined;
+        if (
+          !roleAllows(session.role, {
+            method: req.method,
+            op,
+            device: device === "required",
+          })
+        )
+          throw new ForbiddenException(ROLE_REFUSED);
+        req.consentScope = "approver";
+        req.consentSession = session;
+        req.consentVia = { via: "session", ...personOf(session.userId) };
         if (
           device === "required" ||
           (device === "optional" && req.headers[DEVICE_HEADER] !== undefined)
         )
-          await this.deviceProof(req);
+          await this.deviceProof(req, session);
         await this.stepUp(spec, req, session);
         return true;
       }
@@ -313,7 +332,10 @@ export class TokenGuard implements CanActivate {
   }
 
   /** For a session on a @DeviceProof route: the phone's proof for exactly this request. */
-  private async deviceProof(req: ScopedRequest): Promise<void> {
+  private async deviceProof(
+    req: ScopedRequest,
+    { userId }: SessionInfo,
+  ): Promise<void> {
     if (!this.devices) throw deviceKeyRefused();
     const header = req.headers[DEVICE_HEADER];
     const device = await this.devices.verifyRequest(
@@ -323,9 +345,14 @@ export class TokenGuard implements CanActivate {
         path: req.originalUrl ?? req.url ?? "",
         body: req.method === "GET" ? null : (req.body ?? {}),
       },
+      userId,
     );
     req.consentDevice = device;
-    req.consentVia = { via: "device", device: ref(device.fingerprint) };
+    req.consentVia = {
+      via: "device",
+      device: ref(device.fingerprint),
+      ...personOf(userId),
+    };
   }
 
   /**
@@ -366,7 +393,7 @@ export class TokenGuard implements CanActivate {
         );
       req.consentShown = contentHash;
     }
-    req.consentVia = via;
+    req.consentVia = { ...via, ...personOf(session.userId) };
     req.consentDevice = device;
   }
 }

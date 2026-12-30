@@ -19,6 +19,8 @@ export class Browser {
   readonly cookies = new Map<string, string>();
   /** The raw Set-Cookie lines of the last response, to check their attributes. */
   setCookies: string[] = [];
+  /** Where the last response sends the browser. */
+  location: string | null = null;
 
   constructor(
     private readonly base: string,
@@ -37,6 +39,7 @@ export class Browser {
   ): Promise<BrowserReply> {
     const res = await fetch(`${this.base}${path}`, {
       method,
+      redirect: "manual",
       headers: {
         origin: this.origin,
         ...(this.fetchSite === null
@@ -54,6 +57,7 @@ export class Browser {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     this.setCookies = res.headers.getSetCookie();
+    this.location = res.headers.get("location");
     for (const line of this.setCookies) {
       const [pair = ""] = line.split(";");
       const eq = pair.indexOf("=");

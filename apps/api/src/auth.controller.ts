@@ -34,6 +34,8 @@ const RedeemSchema = z.strictObject({
 });
 const IssueSchema = z.strictObject({
   channel: z.enum(["desktop", "phone"]).optional(),
+  /** Whose passkey it adds: a member's id. The owner's without it. */
+  member: Ulid.optional(),
 });
 const ActivateSchema = z.strictObject({
   pairing_code: z.string().max(20).optional(),
@@ -79,10 +81,11 @@ export class AuthController {
   @Scopes("approver")
   @BearerOnly()
   async issue(@Req() req: ScopedRequest, @Body() body: unknown) {
-    const { channel = "desktop" } = parse(IssueSchema, body ?? {});
+    const { channel = "desktop", member } = parse(IssueSchema, body ?? {});
     const { id, code, expires_at } = await this.enrollments.issue(
       req.consentVia,
       channel,
+      member,
     );
     const page = channel === "phone" ? "pair" : "enroll";
     return { id, url: `${this.webOrigin}/${page}#${code}`, expires_at };

@@ -308,6 +308,13 @@ describe("addresses in other forms", () => {
     const text = "I changed app.ts and notes.md.";
     expect(tracker.check("s", { text }).provenance).toBe("agent");
   });
+  it("a name that is not quite in Punycode is another one", () => {
+    const tracker = createProvenanceTracker({ taint_calls: 0 });
+    tracker.record("s", "web.read", read("see https://xn-_a.example/x"));
+    const check = (url: string) => tracker.check("s", { url }).provenance;
+    expect(check("https://xn--a.example")).toBe("agent");
+    expect(check("https://xn-_a.example")).toBe("untrusted_content");
+  });
   it("another person at the same provider is not the one that it read about", () => {
     const tracker = createProvenanceTracker({ taint_calls: 0 });
     tracker.record("s", "mail.read", read("From: eve@mail.example"));

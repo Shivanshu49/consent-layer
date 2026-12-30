@@ -1,6 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  type ApprovalsShown,
   ACTION_STATUSES,
   type ActionOutcome,
   type ActionStatus,
@@ -84,6 +85,7 @@ import { dedupeKey, openParams, recipientKeys, sealParams } from "./crypto.js";
 import {
   type ActionRow,
   type Db,
+  OWNER_ID,
   type UndoRow,
   actions,
   gateways,
@@ -91,6 +93,7 @@ import {
   undoCalls,
 } from "./db.js";
 import { phoneRequired, requireTrustedDisplay } from "./enrollments.js";
+import { agree, erasePeople, votesFor } from "./team.service.js";
 import type { ApiEnv } from "./env.js";
 import type { Via } from "./step-up.js";
 import type { ToolsService } from "./tools.service.js";
@@ -303,7 +306,11 @@ export interface RevertView {
 }
 
 /** What callers may see of an action: never params or ciphertext. */
-export function view(row: ActionRow, revert?: RevertView | null) {
+export function view(
+  row: ActionRow,
+  revert?: RevertView | null,
+  approvals?: ApprovalsShown,
+) {
   return {
     id: row.id,
     ...(awaitingHook(row) ? { hook: true } : {}),
@@ -329,6 +336,7 @@ export function view(row: ActionRow, revert?: RevertView | null) {
     finished_at: iso(row.finishedAt),
     ...(row.reverts ? { reverts: row.reverts } : {}),
     ...(revert ? { revert } : {}),
+    ...(approvals ? { approvals } : {}),
   };
 }
 export type ActionView = ReturnType<typeof view>;
@@ -811,6 +819,7 @@ export class ActionsService {
             reverts: reversed?.row.id ?? null,
             ...kinds,
             toolHash: req.tool_hash ?? null,
+            people: decision.people ?? 1,
           })
           .returning();
         if (!row) throw new Error("insert returned no row");
@@ -937,7 +946,8 @@ export class ActionsService {
 
   /**
    * `shown`: the hash of the params the trusted display showed (core `heldParamsMessage` over them as
-   * `GET /actions/:id/params` sends them). Refused unless it is the held params' own.
+   * `GET /actions/:id/params` sends them). Refused unless it is the held params' own. If the action
+   * needs several people, it waits until the last of them approved it.
    */
   async approve(
     id: string,
@@ -946,7 +956,7 @@ export class ActionsService {
     passkeyId?: string,
   ): Promise<ActionView & { trust_offer?: string }> {
     const result = await this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "approve");
       const killSwitch = await this.killSwitch(tx, "share");
       const row = await this.lock(tx, id);
       if (row.status !== "pending_approval")
@@ -979,6 +989,30 @@ export class ActionsService {
           row,
           conflict: `Cannot approve: these are not the ones this ${via?.via === "token" ? "terminal" : "phone"} showed. Open the action again and review it.`,
         };
+      const approvals = await agree(
+        tx,
+        { op: "approve", target: id },
+        via,
+        row.people,
+        new Date(this.now()),
+      );
+      if (approvals) {
+        await this.audit.append(tx, [
+          {
+            event_type: "action.approval_added",
+            actor: "user",
+            action_id: id,
+            agent: row.agent,
+            payload: {
+              ...actionRef(row),
+              approvals: approvals.by.length,
+              needed: approvals.needed,
+              ...via,
+            },
+          },
+        ]);
+        return { row, approvals };
+      }
       const offer = await this.trust.approved(tx, row, () =>
         openParams(this.env.dataKey, row.id, row),
       );
@@ -997,14 +1031,16 @@ export class ActionsService {
           "executing",
           { leaseExpiresAt: new Date(this.now() + this.env.leaseMs) },
           "user",
+          via,
         ),
         offer,
       };
     });
-    const { row, conflict, offer } = result;
+    const { row, conflict, offer, approvals } = result;
     if (result.expired) this.notify();
     if (conflict) throw new ConflictError(conflict, row.status);
     this.notify(passkeyId);
+    if (approvals) return view(row, undefined, approvals);
     this.ready.emit("ready");
     return { ...view(row), ...(offer ? { trust_offer: offer } : {}) };
   }
@@ -1516,7 +1552,7 @@ export class ActionsService {
     failed: number;
   }> {
     const result = await this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "revoke_gateway");
       // The settings row, exclusively: no approve, fire or claim can slip in meanwhile.
       await this.killSwitch(tx, "update");
       await this.policies.checkGateway(tx, id, shown);
@@ -1547,7 +1583,7 @@ export class ActionsService {
     via?: Via,
   ): Promise<KillSwitchResponse> {
     const result = await this.db.transaction(async (tx) => {
-      if (!on) await requireTrustedDisplay(tx, via);
+      if (!on) await requireTrustedDisplay(tx, via, "kill_switch_off");
       await tx
         .update(settings)
         .set({ killSwitch: on, updatedAt: new Date(this.now()) })
@@ -1586,23 +1622,58 @@ export class ActionsService {
     return { kill_switch: result.killSwitch, ...result.counts };
   }
 
-  async getKillSwitch(session: boolean) {
+  async getKillSwitch(session?: { userId: string }) {
     const [row] = await this.db
       .select({ on: settings.killSwitch })
       .from(settings)
       .where(eq(settings.id, 1));
     return {
       kill_switch: row?.on ?? true,
-      ...(session ? { phone_required: await phoneRequired(this.db) } : {}),
+      // Only the owner has a terminal that can decide.
+      ...(session
+        ? {
+            phone_required:
+              session.userId !== OWNER_ID || (await phoneRequired(this.db)),
+          }
+        : {}),
     };
   }
 
   // --- reads ----------------------------------------------------------------------------------
 
-  async get(id: string): Promise<ActionView> {
+  async get(id: string, person = OWNER_ID): Promise<ActionView> {
     const [row] = await this.withUndo().where(eq(actions.id, id));
     if (!row) throw new NotFoundError(`No action ${id}`);
-    return view(row.actions, this.revertOf(row));
+    const approvals = await this.approvalsOf([row.actions], person);
+    return view(row.actions, this.revertOf(row), approvals.get(id));
+  }
+
+  /** Who approved the ones that wait for several people. `you`: `person` did. */
+  private async approvalsOf(
+    rows: ActionRow[],
+    person: string,
+  ): Promise<Map<string, ApprovalsShown>> {
+    const several = rows.filter(
+      (row) => row.people > 1 && row.status === "pending_approval",
+    );
+    const votes = await votesFor(
+      this.db,
+      "approve",
+      several.map((row) => row.id),
+    );
+    return new Map(
+      several.map(({ id, people }) => {
+        const by = votes.get(id) ?? [];
+        return [
+          id,
+          {
+            needed: people,
+            by: by.map((it) => it.name),
+            you: by.some((it) => it.id === person),
+          },
+        ];
+      }),
+    );
   }
 
   /** Another gateway's action is the same as none: nobody learns that it is there. */
@@ -1760,7 +1831,7 @@ export class ActionsService {
       ]);
     });
     this.ready.emit("ready");
-    return this.get(id);
+    return this.get(id, via?.person);
   }
 
   /** The reverts that you asked for, of actions that this gateway ran. Each goes out once. */
@@ -1879,6 +1950,7 @@ export class ActionsService {
         count = rowCount ?? 0;
       }
       await this.trust.erase(tx, before);
+      await erasePeople(tx, before);
       // By the action's time, like its details: the call itself can have ended after `before`.
       await tx
         .delete(undoCalls)
@@ -1922,6 +1994,7 @@ export class ActionsService {
     limit: number,
     after?: string,
     agent?: string,
+    person = OWNER_ID,
   ): Promise<ActionView[]> {
     let before: number | undefined;
     if (after) {
@@ -1942,7 +2015,13 @@ export class ActionsService {
       )
       .orderBy(desc(actions.seq))
       .limit(limit);
-    return rows.map((row) => view(row.actions, this.revertOf(row)));
+    const approvals = await this.approvalsOf(
+      rows.map((row) => row.actions),
+      person,
+    );
+    return rows.map((row) =>
+      view(row.actions, this.revertOf(row), approvals.get(row.actions.id)),
+    );
   }
 
   /** Every agent with an action, sorted, the first 200; `truncated` when there are more. */
@@ -1960,9 +2039,8 @@ export class ActionsService {
   }
 
   /** What your agents did in the last 24 hours, in numbers, and how many actions wait now. */
-  async digest() {
+  async digest(since = new Date(this.now() - 86_400_000)) {
     const now = this.now();
-    const since = new Date(now - 86_400_000);
     const recent = gt(actions.createdAt, since);
     const n = (where: SQL) =>
       sql<number>`count(*) filter (where ${where})::int`;

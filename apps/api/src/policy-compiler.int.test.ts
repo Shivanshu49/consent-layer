@@ -146,7 +146,8 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
   expect(revision.status).toBe("pending");
   const confirm = `/policies/revisions/${revision.id}/confirm`;
   const { content_hash } = revision;
-  expect((await t.user("POST", confirm, { content_hash })).status).toBe(403);
+  const body = await t.reviewed(revision);
+  expect((await t.user("POST", confirm, body)).status).toBe(403);
   expect((await t.proposeRaw()).decision).toBe("ASK");
   const step_up = await phone.stepUp(
     "confirm_revision",
@@ -154,7 +155,7 @@ it("keeps a saved delay pending until the paired phone confirms the gateway uplo
     content_hash,
   );
   const result = await phone.browser.fetch("POST", confirm, {
-    content_hash,
+    ...body,
     step_up,
   });
   expect(result.status).toBe(200);

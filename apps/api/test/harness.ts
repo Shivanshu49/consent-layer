@@ -31,6 +31,7 @@ import type { ActionView, Timers } from "../src/actions.service.js";
 import { createApi } from "../src/app.module.js";
 import { migrateDb } from "../src/db.js";
 import type { ChatOptions } from "../src/chat.js";
+import type { SsoOptions } from "../src/sso.js";
 import type { ApiEnv } from "../src/env.js";
 import type { LLMProvider } from "../src/policy-compiler.js";
 import type { PushTransport } from "../src/push.js";
@@ -133,6 +134,7 @@ export async function startTestApi({
   freshDatabase = false,
   pushTransport,
   chatOptions,
+  ssoOptions,
   llm,
 }: {
   env?: Partial<ApiEnv>;
@@ -142,6 +144,7 @@ export async function startTestApi({
   /** Where the API's pushes go; the real fetch by default (no test subscribes). */
   pushTransport?: PushTransport;
   chatOptions?: ChatOptions;
+  ssoOptions?: SsoOptions;
   llm?: LLMProvider;
 } = {}) {
   let database = new URL(inject("ownerUrl")).pathname.slice(1);
@@ -204,6 +207,7 @@ export async function startTestApi({
     logLevels: ["error", "warn"],
     llm,
     chatOptions,
+    ssoOptions,
     ...(pushTransport ? { pushTransport } : {}),
     ...(realTimers ? {} : { timers, now: () => now }),
   });
@@ -285,6 +289,15 @@ export async function startTestApi({
     over: Partial<ProposeRequest> = {},
   ): Promise<ProposeResponse> =>
     ProposeResponseSchema.parse(await ok("POST", "/actions", proposal(over)));
+  /** What a yes to a change of the rules names: its content, and the rules that it replaces. */
+  const reviewed = async ({ content_hash }: { content_hash: string }) => ({
+    content_hash,
+    against: (
+      (await ok("GET", "/policies/effective", undefined, "approver")) as {
+        confirmed_revision: string | null;
+      }
+    ).confirmed_revision,
+  });
   let activeRules = "";
   const setRules = async (rules: PolicySet, gateway_id = GATEWAY) => {
     const set = { ...OWN, ...rules };
@@ -297,7 +310,7 @@ export async function startTestApi({
       await ok(
         "POST",
         `/policies/revisions/${revision.id}/confirm`,
-        { content_hash: revision.content_hash },
+        await reviewed(revision),
         "approver",
       );
     activeRules = key;
@@ -321,6 +334,7 @@ export async function startTestApi({
     tokens,
     call,
     user,
+    reviewed,
     approve: async (id: string) => {
       const { params } = await api.service.params(id);
       return user("POST", `/actions/${id}/approve`, {
@@ -456,7 +470,7 @@ export async function startTestApi({
     },
     reset: async () => {
       await sql.query(
-        "truncate actions, undo_calls, trust, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
+        "truncate actions, approvals, organisation, members, undo_calls, trust, policy_revisions, gateways, tool_pins, tool_reviews, tool_servers",
       );
       await sql.query(
         "truncate push_subscriptions, auth_session, auth_passkey, auth_password, auth_verification, auth_rate_limit, auth_enrollment_codes, auth_step_ups, device_requests_seen, approver_tokens_seen",

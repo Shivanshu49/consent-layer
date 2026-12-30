@@ -17,6 +17,7 @@ Rules run in this order; the first that applies wins.
 | 5   | A `delay` policy matches, the risk is 0–2, and every value could be read                                                                                                                                                                           | DELAY                                                             | `policy:<id>`       |
 | 6   | A rule could not read a value it needed (`"1.5k"`, an object without an address, an encoded blob, a bare `consent-layer` or anything rule 1c could not check; a write that would reach Consent Layer), or the params are too large to show in full | ASK                                                               | `needs_review`      |
 | 6b  | The tool's [definition](#tool-definitions) is new or changed, and you have not reviewed it. Rules 1 to 4 still win                                                                                                                                 | ASK                                                               | `tool_review`       |
+| 6c  | An `ask` policy matches, and the call would run or be delayed. It also says [how many people](./teams.md#ask-for-more-than-one-person) must approve, whatever rule asked                                                                           | ASK                                                               | `policy:<id>`       |
 | 7   | Risk tier: 0 or 1                                                                                                                                                                                                                                  | ALLOW                                                             | `risk_tier`         |
 | 7b  | The tier says ASK, the risk is 2, and you [confirmed](#learned-trust) that this kind of call needs no question                                                                                                                                     | DELAY                                                             | `trust`             |
 |     | Risk tier: 2 or 3                                                                                                                                                                                                                                  | ASK                                                               | `risk_tier`         |
@@ -135,13 +136,14 @@ The `action` in policies and limits is the action id shown in the log: the manif
 
 ### Policies
 
-| Field    | Meaning                                                                                               |
-| -------- | ----------------------------------------------------------------------------------------------------- |
-| `id`     | Lowercase letters, digits, `_` and `-`. Unique.                                                       |
-| `effect` | `deny`: block. `delay`: run after the undo window instead of asking. A delay never applies to risk 3. |
-| `action` | Action id or glob.                                                                                    |
-| `when`   | Conditions; all must hold. Leave it out to match every call to the action.                            |
-| `reason` | Optional text shown instead of the default reason.                                                    |
+| Field    | Meaning                                                                                                                                   |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`     | Lowercase letters, digits, `_` and `-`. Unique.                                                                                           |
+| `effect` | `deny`: block. `delay`: run after the undo window instead of asking. A delay never applies to risk 3. `ask`: always ask, also for a read. |
+| `action` | Action id or glob.                                                                                                                        |
+| `when`   | Conditions; all must hold. Leave it out to match every call to the action.                                                                |
+| `reason` | Optional text shown instead of the default reason.                                                                                        |
+| `people` | For `ask` only: how many different people must approve, 2 to 10. For [teams](./teams.md#ask-for-more-than-one-person).                    |
 
 Conditions are `{ "param", "op", "value" }` on a top-level tool parameter:
 
@@ -185,7 +187,7 @@ Your policies and limits live in the API, as numbered **revisions**. `consent.co
 
 What would make things looser waits for you to confirm the revision: removing a deny policy, removing or raising a limit, adding a delay policy. Until you confirm the first revision, your file counts as stricter-only: deny policies and limits apply, delay policies do not.
 
-If a pending revision you don't recognise tightens too much (say, a forged one that denies everything), reject it: `POST /policies/revisions/<id>/reject`. To confirm, review the pending revision (`GET /policies/revisions/<id>` shows what it changes and what waits for you) and confirm exactly that content: `POST /policies/revisions/<id>/confirm` with its `content_hash` and your approver token ([the API](./api.md)). The gateway logs `policies_synced`, with the revision's status.
+If a pending revision you don't recognise tightens too much (say, a forged one that denies everything), reject it: `POST /policies/revisions/<id>/reject`. To confirm, review the pending revision (`GET /policies/revisions/<id>` shows what it changes and what waits for you) and confirm exactly that content: `POST /policies/revisions/<id>/confirm` with its `content_hash`, the confirmed revision that you compared it with (`against`), and your approver token ([the API](./api.md)). If other rules were confirmed in the meantime, nothing changes, and you review it again. The gateway logs `policies_synced`, with the revision's status.
 
 **Which gateways share your limits.** Confirming a revision also confirms the gateway that uploaded it. Your limits count across your confirmed gateways together. Any other gateway id is counted on its own and rate-limited: 20 proposals a minute each, 60 a minute for all of them together. So a proposal forged under a made-up gateway id cannot use up your limits. To stop trusting a gateway (an old machine, or an id you think leaked), revoke it (`POST /gateways/<id>/revoke`): its held actions are cancelled, and it goes back to its own counters and the unconfirmed rate limits. A confirmed gateway may make 600 proposals a minute. Over a rate limit, a proposal is refused (HTTP 429) and not recorded.
 

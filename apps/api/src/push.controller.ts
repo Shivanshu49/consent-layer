@@ -106,7 +106,7 @@ export class PushController {
   @Scopes("approver")
   @Effect("none")
   @DeviceProof()
-  waiting() {
-    return this.push.waiting();
+  waiting(@Req() req: ScopedRequest) {
+    return this.push.waiting(req.consentSession?.userId);
   }
 }

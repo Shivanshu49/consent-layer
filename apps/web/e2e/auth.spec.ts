@@ -171,6 +171,13 @@ test("sign-in works only once the terminal has activated the passkey", async ({
   );
   await button.click();
   await expect(page).toHaveURL(/:\d+\/$/);
+  // Nobody started a team: nothing about one.
+  const pages = page.getByRole("navigation", { name: "Pages" });
+  await expect(pages.getByRole("link")).toHaveText([
+    "Inbox",
+    "Timeline",
+    "Rules",
+  ]);
   // Signed in already: the sign-in page sends you on.
   await page.goto("/sign-in");
   await expect(page).toHaveURL(/:\d+\/$/);
@@ -294,4 +301,30 @@ test("the app installs: a manifest with its icons, all served by the app", async
     expect(png.status(), icon.src).toBe(200);
     expect(png.headers()["content-type"]).toBe("image/png");
   }
+});
+
+test("the login of your organisation: its button, and what a failure says", async ({
+  page,
+}) => {
+  await page.goto("/sign-in");
+  const button = page.getByRole("button", {
+    name: "Sign in with Example Login",
+  });
+  await expect(button).toBeVisible();
+  await expectAccessible(page);
+  await button.click();
+  const alert = page.getByRole("alert").filter({ hasText: /./ });
+  await expect(alert).toContainText("Example Login does not answer");
+  await expect(button).toBeEnabled();
+  // The way back, through the app: the API sends the browser to our own page.
+  for (const [address, says] of [
+    ["/api/auth/sso/callback?code=1&state=2", "did not work"],
+    ["/sign-in?sso=unknown", "Nobody in this team has the account"],
+    ["/sign-in?sso=<b>x</b>", "did not work"],
+  ] as const) {
+    await page.goto(address);
+    await expect(alert).toContainText(says);
+    await expect(page).toHaveURL(/\/sign-in$/);
+  }
+  expect(await page.context().cookies()).toEqual([]);
 });

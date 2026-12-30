@@ -780,6 +780,33 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
     expect(actions()[0]).toMatchObject({ api_decision: "ALLOW" });
   });
 
+  it("holds a call that its own ask policy matches, also if the API lost the policy", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await rejectedRevision(
+      {
+        policies: [
+          policy({
+            id: "ask-list",
+            effect: "ask",
+            action: "mail.*",
+            people: 2,
+          }),
+        ],
+      },
+      upstream,
+    );
+    const result = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    // Without a number of people: the API knows the rules in force, and it says how many.
+    expect(fake.calls.propose[0]?.hold_for_review).toBe(
+      'Your policy "ask-list" asks about every such call.',
+    );
+    expect(text(result)).toContain("Not run yet");
+    expect(ran.list).toBe(0);
+  });
+
   it("withdraws a call the API holds for approval when its own rules deny it", async () => {
     const { upstream, ran } = await fakeMail();
     const { agent, fake } = await rejectedRevision(
@@ -1534,6 +1561,22 @@ describe("gateway: API unreachable (fail closed, replay later)", () => {
     // The switch went on while offline: held actions are cancelled once the API is back.
     fake.state.down = false;
     await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
+  });
+
+  it("refuses an offline read that an ask policy applies to (nobody can answer)", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      policies: [
+        PolicySchema.parse({ id: "ask", effect: "ask", action: "mail.*" }),
+      ],
+    });
+    fake.state.down = true;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toBe(API_UNREACHABLE);
+    expect(ran.list).toBe(0);
   });
 
   it("refuses an offline read that a limit applies to (the limit cannot be checked)", async () => {

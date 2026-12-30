@@ -83,7 +83,7 @@ export function diffPolicySets(
     removed_aliases: onConfirm(missing(hadNames, hasNames)),
     added_policies: missing(next.policies, active.policies).map((item) => ({
       item,
-      applies: item.effect === "deny" ? "now" : "on_confirm",
+      applies: item.effect === "delay" ? "on_confirm" : "now",
     })),
     removed_policies: missing(active.policies, next.policies).map((item) => ({
       item,
@@ -114,6 +114,7 @@ function describePolicy(sign: string, p: Policy, when?: string): string[] {
       (c) =>
         `      when ${ruleText(c.param, 64)} ${safe(c.op, 64)} ${typeof c.value === "number" ? c.value : `"${ruleText(c.value, 256)}"`}`,
     ),
+    ...(p.people ? [`      ${p.people} different people must approve`] : []),
     ...(p.reason ? [`      reason: ${ruleText(p.reason, 200)}`] : []),
   ];
 }

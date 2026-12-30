@@ -168,16 +168,23 @@ export const useOldKeys = async () =>
 export const useNewKeys = () => signWith();
 
 export type Tables = Map<string, string[]>;
-/** Every column with a value: one that a new version adds, and that stays empty, changes nothing. */
-const FILLED =
-  "(select jsonb_object_agg(key, value) from jsonb_each(to_jsonb(_row)) where value <> 'null')";
+/**
+ * Every column with a value: one that a new version adds, and that stays empty, changes nothing.
+ * Nor does one with `added` in it, the value that says the same as before there was a column.
+ */
+const filled = (added = "") =>
+  `(select jsonb_object_agg(key, value) from jsonb_each(to_jsonb(_row)) where value <> 'null'${added && ` and (key, value) <> (${added})`})`;
+/** Before teams, one person approved, and only the owner had passkeys. */
+const ONE_PERSON = filled("'people', '1'");
+const THE_OWNER = filled("'user_id', '\"owner\"'");
 /**
  * What only time changes is left out: how an action ends, and when a gateway was last seen. So is
  * the order of the actions, which the new version numbers.
  */
 const STAYS: Record<string, string> = {
-  "public.actions": `${FILLED} - array['seq', 'status', 'status_reason', 'error', 'params_ciphertext', 'params_nonce', 'key_version', 'dedupe_key', 'gateway_id', 'updated_at', 'approved_at', 'finished_at', 'expires_at', 'lease_expires_at']`,
-  "public.gateways": `${FILLED} - 'last_seen_at'`,
+  "public.actions": `${ONE_PERSON} - array['seq', 'status', 'status_reason', 'error', 'params_ciphertext', 'params_nonce', 'key_version', 'dedupe_key', 'gateway_id', 'updated_at', 'approved_at', 'finished_at', 'expires_at', 'lease_expires_at']`,
+  "public.auth_enrollment_codes": THE_OWNER,
+  "public.gateways": `${filled()} - 'last_seen_at'`,
 };
 /** A hash of every row in every table, read in a Postgres container that runs. */
 export function snapshot(database = DATABASE.POSTGRES_DB): Tables {
@@ -195,12 +202,12 @@ export function snapshot(database = DATABASE.POSTGRES_DB): Tables {
   const all = names.map((name): [string, string[]] => [
     name,
     psql(
-      `select md5((${STAYS[name] ?? FILLED})::text) from ${name} _row order by 1`,
+      `select md5((${STAYS[name] ?? filled()})::text) from ${name} _row order by 1`,
     ),
   ]);
   // These wait for an hour, longer than any test: with everything that they need to run.
   const waiting = psql(
-    `select md5((${FILLED} - 'seq')::text) from public.actions _row where status = 'pending_approval' order by 1`,
+    `select md5((${ONE_PERSON} - 'seq')::text) from public.actions _row where status = 'pending_approval' order by 1`,
   );
   return new Map([...all, ["waiting actions", waiting]]);
 }

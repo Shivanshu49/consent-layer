@@ -46,4 +46,22 @@ describe("the phone and the terminal review the same data", () => {
     expect(lines.changes.join(" ")).toContain('- limit "daily"');
     expect(lines.changes.join(" ")).toContain("+ delay");
   });
+
+  it("says how many people an ask policy needs", () => {
+    const policies = [
+      {
+        id: "pay",
+        action: "bank.*",
+        effect: "ask" as const,
+        when: [],
+        people: 2,
+      },
+    ];
+    const next = { policies, limits: [] };
+    const none = { policies: [], limits: [] };
+    expect(reviewLines(next, diffPolicySets(none, next)).changes).toEqual([
+      '  + ask policy "pay" on bank.*  (applies now)',
+      "      2 different people must approve",
+    ]);
+  });
 });

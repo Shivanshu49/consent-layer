@@ -8,6 +8,7 @@ import { mkdir, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Logger } from "@nestjs/common";
 import { canonicalJson, fileReason, shownPath } from "@consent-layer/core";
+import { GENESIS_HASH, eventHash } from "./audit-hash.js";
 import {
   and,
   asc,
@@ -50,7 +51,7 @@ export interface AuditEntry {
   source?: Source;
 }
 
-export const GENESIS_HASH = "0".repeat(64);
+export { GENESIS_HASH };
 /** One global chain: every append takes this lock, so two writers can never fork it. */
 const AUDIT_LOCK = 0x434c0003;
 export const CHECKPOINT_EVERY_EVENTS = 100;
@@ -61,9 +62,9 @@ const ERASE_BATCH = 10_000;
 /** What an event of v0.2 and older has in its payload, where nobody can remove it. */
 const OLD_DETAILS = ["params_preview", "provenance_detail", "error"];
 
-/** What the hash covers: every stored field but the hash itself (prev_hash is prepended). */
-export function hashOf(row: Omit<EventRow, "hash">): string {
-  const body = canonicalJson({
+/** An event's hash, from its row. */
+export const hashOf = (row: Omit<EventRow, "hash">): string =>
+  eventHash({
     seq: row.seq,
     id: row.id,
     action_id: row.actionId,
@@ -74,11 +75,8 @@ export function hashOf(row: Omit<EventRow, "hash">): string {
     payload: row.payload,
     occurred_at: row.occurredAt.toISOString(),
     recorded_at: row.recordedAt.toISOString(),
+    prev_hash: row.prevHash,
   });
-  return createHash("sha256")
-    .update(row.prevHash + body)
-    .digest("hex");
-}
 
 const detailsHash = (salt: string, content: Record<string, unknown>) =>
   createHmac("sha256", salt).update(canonicalJson(content)).digest("hex");
@@ -116,6 +114,10 @@ export interface VerifyReport {
   anchor_problems: AnchorProblem[];
   /** Worth knowing, not proof of tampering. */
   warnings: string[];
+  /** How many of `warnings` are problems that you acknowledged. They do not go away by that. */
+  acknowledged: number;
+  /** The newest event that a signed checkpoint covers: nobody can cut off or change it unseen. */
+  signed_through: number;
 }
 
 export interface AnchorProblem {
@@ -467,6 +469,7 @@ export class AuditLog {
     return {
       ...report,
       anchor_problems: open,
+      acknowledged: anchorProblems.length - open.length,
       valid: !report.first_broken && report.problems.length === 0,
     };
   }
@@ -731,6 +734,7 @@ export class AuditLog {
       first_broken: firstBroken,
       problems,
       warnings,
+      signed_through: covered,
       anchorProblems,
       acknowledged,
     };

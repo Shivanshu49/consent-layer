@@ -7,6 +7,7 @@ import {
   describeAction,
   describeHeader,
   describeParams,
+  stillNeeded,
   tooLargeToReview,
 } from "@consent-layer/core/describe";
 import {
@@ -175,7 +176,12 @@ export function Approval({
         // Just before the question: the kill switch asks with the same authenticator.
         authenticator.prompt = `Approve ${plain(read.action.action, 60)}`;
         sent = true;
-        await change.run();
+        const more = await change.run();
+        if (more) {
+          // It waits for other people, and you can still deny it.
+          setRead({ ...read, action: { ...read.action, approvals: more } });
+          return announce(stillNeeded(more));
+        }
         setRead({ ...read, action: { ...read.action, status: "executing" } });
         settle(read.action.hook ? HOOK_APPROVED : "Approved. It runs now.");
       }
@@ -254,6 +260,8 @@ export function Approval({
   const { shown, tooLarge } = read;
   const left = action.expires_at ? Date.parse(action.expires_at) - now : null;
   const first = denyFirst(action);
+  // Each person approves once.
+  const voted = action.approvals?.you ? action.approvals : undefined;
 
   return (
     <>
@@ -290,7 +298,10 @@ export function Approval({
         waiting && (
           <>
             {tooLarge && <Text style={{ fontWeight: "600" }}>{TOO_LARGE}</Text>}
-            {!shown && !tooLarge && (
+            {voted && (
+              <Text style={{ fontWeight: "600" }}>{stillNeeded(voted)}</Text>
+            )}
+            {!shown && !tooLarge && !voted && (
               <Button
                 kind="secondary"
                 pending={doing === "loading"}
@@ -313,7 +324,7 @@ export function Approval({
               >
                 Deny
               </Button>
-              {shown ? (
+              {shown && !voted ? (
                 <Button
                   kind={first ? "secondary" : "primary"}
                   style={{ flex: 1 }}

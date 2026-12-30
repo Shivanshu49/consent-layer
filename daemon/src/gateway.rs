@@ -9,7 +9,7 @@ use crate::js::{self, Object, pattern};
 use crate::log::{iso, log};
 use crate::manifest::{self, DEFAULT_UNDO_WINDOW_SEC, OwnManifests, Resolved, Settled};
 use crate::paths::ProtectedPaths;
-use crate::policy::{Effect, Limit, Policy};
+use crate::policy::{Limit, Policy};
 use crate::provenance::Tracker;
 use crate::stores::{Held, Known, Pins, Proposals, Record, params_hmac};
 use crate::tools;
@@ -186,13 +186,18 @@ fn held(status: &str) -> Option<Held> {
         _ => None,
     }
 }
-fn denies<'a>(policies: impl IntoIterator<Item = &'a Policy>) -> Vec<Policy> {
-    policies.into_iter().filter(|it| it.effect == Effect::Deny).cloned().collect()
+/// How many people must approve is only the API's to say: it knows the rules in force.
+fn strict<'a>(policies: impl IntoIterator<Item = &'a Policy>) -> Vec<Policy> {
+    let own = policies.into_iter().filter(|it| it.is_strict());
+    own.map(|it| Policy { people: None, ..it.clone() }).collect()
 }
 /// Its rules could not decide, so the user has to. That a risky call needs a question is no such
-/// case: the API says that itself.
+/// case: the API says that itself. An `ask` policy of the file is one, in case the API does not
+/// have it yet.
 fn holds_for_review(it: &Decision) -> bool {
-    it.decision == Kind::Ask && (it.rule_id == "needs_review" || it.rule_id == "fail_closed")
+    let rule = it.rule_id.as_str();
+    it.decision == Kind::Ask
+        && (matches!(rule, "needs_review" | "fail_closed") || rule.starts_with("policy:"))
 }
 /// What every rule here sees. An error in our own code is a question, never a yes.
 fn judge(action: &Action, context: &Context) -> Decision {
@@ -843,7 +848,7 @@ impl Gateway {
             Context {
                 kill_switch: state.kill_switch || stopped,
                 protected_paths: Some((*self.paths).clone()),
-                policies: rules.policies.iter().cloned().chain(denies(&state.policies)).collect(),
+                policies: rules.policies.iter().cloned().chain(strict(&state.policies)).collect(),
                 checks: Some(checks),
                 trusted: trusted.then(|| Trusted {
                     rule: "trust".into(),
@@ -955,7 +960,7 @@ impl Gateway {
             // Without the API: its switch and its deny policies, as we last saw them.
             let last = state.effective.as_deref().filter(|_| offline);
             let policies = state.policies.iter().chain(last.into_iter().flat_map(|it| &it.policies));
-            (state.kill_switch || offline && state.api_kill_switch, denies(policies))
+            (state.kill_switch || offline && state.api_kill_switch, strict(policies))
         };
         if kill_switch {
             return decide::kill_switch();
