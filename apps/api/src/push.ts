@@ -9,12 +9,20 @@ import {
   isNull,
   lte,
   ne,
+  notExists,
   notInArray,
   or,
   sql,
 } from "drizzle-orm";
 import type { AuditEntry, AuditLog } from "./audit.js";
-import { type Db, actions, authPasskey, pushSubscriptions } from "./db.js";
+import {
+  type Db,
+  OWNER_ID,
+  actions,
+  approvals,
+  authPasskey,
+  pushSubscriptions,
+} from "./db.js";
 import { ref } from "./ref.js";
 import type { Via } from "./step-up.js";
 import { vapidAuthorization, vapidPublicKey } from "./web-push.js";
@@ -301,7 +309,7 @@ export class Push {
     });
   }
 
-  async waiting(): Promise<Waiting> {
+  async waiting(person = OWNER_ID): Promise<Waiting> {
     // The count and the tap destination must describe the same snapshot.
     const [newest] = await this.db
       .select({
@@ -309,7 +317,24 @@ export class Push {
         n: sql`count(*) over ()`.mapWith(Number),
       })
       .from(actions)
-      .where(PENDING)
+      .where(
+        and(
+          PENDING,
+          // What this person approved already waits for somebody else.
+          notExists(
+            this.db
+              .select({ op: approvals.op })
+              .from(approvals)
+              .where(
+                and(
+                  eq(approvals.op, "approve"),
+                  eq(approvals.target, actions.id),
+                  eq(approvals.userId, person),
+                ),
+              ),
+          ),
+        ),
+      )
       .orderBy(desc(actions.createdAt), desc(actions.id))
       .limit(1);
     return {

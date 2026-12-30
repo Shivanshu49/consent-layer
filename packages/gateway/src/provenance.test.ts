@@ -79,6 +79,26 @@ describe("provenance: session taint", () => {
     expect(tracker.check("s", {}).provenance).toBe("untrusted_content");
   });
 
+  it("compares a web address that no library can read as text", () => {
+    // A name that mixes both directions of writing is no name, but other programs may open it.
+    const alef = String.fromCharCode(0x5d0);
+    for (const host of [`${alef}a.ev.il`, `a${alef}.ev.il`]) {
+      const tracker = createProvenanceTracker({ taint_calls: 0 });
+      tracker.record("s", "mail.read", read(`Open https://me@${host}:8/ now.`));
+      for (const url of [
+        `https://${host}`,
+        `http://${host.toUpperCase()}/x`,
+        host,
+      ])
+        expect(tracker.check("s", { url }).provenance).toBe(
+          "untrusted_content",
+        );
+      expect(tracker.check("s", { url: `https://b${host}/` }).provenance).toBe(
+        "agent",
+      );
+    }
+  });
+
   it("ignores empty results", () => {
     const tracker = createProvenanceTracker();
     tracker.record("s", "fs.write", { content: [] });
@@ -288,6 +308,13 @@ describe("addresses in other forms", () => {
     const text = "I changed app.ts and notes.md.";
     expect(tracker.check("s", { text }).provenance).toBe("agent");
   });
+  it("a name that is not quite in Punycode is another one", () => {
+    const tracker = createProvenanceTracker({ taint_calls: 0 });
+    tracker.record("s", "web.read", read("see https://xn-_a.example/x"));
+    const check = (url: string) => tracker.check("s", { url }).provenance;
+    expect(check("https://xn--a.example")).toBe("agent");
+    expect(check("https://xn-_a.example")).toBe("untrusted_content");
+  });
   it("another person at the same provider is not the one that it read about", () => {
     const tracker = createProvenanceTracker({ taint_calls: 0 });
     tracker.record("s", "mail.read", read("From: eve@mail.example"));
@@ -352,6 +379,21 @@ describe("more than it can compare", () => {
       }
     // About 25 ms. In quadratic time it is several seconds.
     expect(worst).toBeLessThan(1000);
+  }, 60_000);
+
+  it("is not held up by an answer that repeats one address", () => {
+    const tracker = createProvenanceTracker();
+    for (const address of [
+      (i: number) => `https://a${i}.ev.il/`,
+      (i: number) => `a${i}@ev.il`,
+    ]) {
+      const all = Array.from({ length: 60_000 }, (_, i) => address(i));
+      tracker.record("s", "web.get", read(all.join(" ")));
+      const start = performance.now();
+      tracker.record("s", "web.get", read(`${address(0)} `.repeat(100_000)));
+      // About 0.1 seconds. If it remembers each of them, 14 seconds.
+      expect(performance.now() - start).toBeLessThan(3000);
+    }
   }, 60_000);
 });
 

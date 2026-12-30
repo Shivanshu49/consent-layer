@@ -29,7 +29,7 @@ Then make your passkey and protect your MCP servers:
 ~/.config/consent-layer/bin/consent-layer init
 ```
 
-If you want messages in Telegram, Slack or Discord, add [your own bot](./chat.md).
+If you want messages in Telegram, Slack or Discord, add [your own bot](./chat.md). If your [team](./teams.md) should sign in with the login of your organisation, add [`sso.json`](./teams.md#sign-in-with-your-organisations-login).
 
 `up` puts the command in your key directory. Use that path from now on: the other commands [run from there only](./installer.md#the-commands-in-the-npm-package). You can run `up` again at any time. It changes only what is not right, and starts a container again if one of its key files changed.
 
@@ -193,7 +193,7 @@ It fills a new database, and only then changes the names of the two. `up` makes 
 Then look before agents may act again:
 
 1. Run `consent-layer audit`. It must say that the log is valid: always restore the database and the log together.
-2. Run `consent-layer passkeys list`. A phone or passkey that you removed after the backup works again. Remove it again.
+2. Run `consent-layer passkeys list`. A phone or passkey that you removed after the backup works again. Remove it again. If you have a [team](./teams.md), run `consent-layer team` too: a person whom you removed since is in it again.
 3. Run `consent-layer revisions` and `consent-layer gateways`: these are the rules of that time. Restart your MCP clients, so that they send their rules again. The restore removes your [learned trust](./policies.md#learned-trust), because you can have ended some of it since.
 4. Turn the kill switch off: `consent-layer kill-switch off`, or on your paired phone.
 

@@ -30,12 +30,14 @@ export interface Challenge {
 export async function signedInBrowser(
   t: TestApi,
   key = new SoftAuthenticator(),
+  member?: string,
 ) {
   const browser = new Browser(t.base);
   const { id, url } = await enroll({
     apiUrl: t.base,
     approverSecret: t.approverSecret,
     serviceSecret: t.env.serviceSecret,
+    member,
   });
   expect((await browser.register(key, codeOf(url))).status).toBe(200);
   expect((await t.user("POST", `/enrollments/${id}/activate`)).status).toBe(
@@ -50,13 +52,18 @@ export async function signedInBrowser(
  * new P-256 device key, makes its passkey and shows the code, the terminal types it, then the phone
  * signs in. Returns the signed-in "phone" and its device key's signer.
  */
-export async function pairPhone(t: TestApi, key = new SoftAuthenticator()) {
+export async function pairPhone(
+  t: TestApi,
+  key = new SoftAuthenticator(),
+  member?: string,
+) {
   const browser = new Browser(t.base);
   const { id, url } = await enroll({
     apiUrl: t.base,
     approverSecret: t.approverSecret,
     serviceSecret: t.env.serviceSecret,
     phone: true,
+    member,
   });
   const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spki = pair.publicKey.export({ format: "der", type: "spki" });

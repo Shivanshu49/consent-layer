@@ -83,7 +83,7 @@ jobs:
           tail -40 emulator.log
           mkdir -p apps/web/test-results/android
           adb exec-out screencap -p > apps/web/test-results/android/last.png
-          adb logcat -d -t 400 ReactNativeJS:V AndroidRuntime:E '*:S'
+          adb logcat -d -t 400 InputDispatcher:I ReactNativeJS:V AndroidRuntime:E '*:S'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -124,12 +124,7 @@ jobs:
           xcrun simctl spawn "$device" notifyutil -p com.apple.BiometricKit.enrollmentChanged
           xcrun simctl install "$device" apps/mobile/ios/build/Build/Products/Release-iphonesimulator/ConsentLayer.app
           xcrun simctl launch "$device" dev.consentlayer.app | tee launched.txt
-          sleep 20
-          xcrun simctl io "$device" screenshot screen.png
-          # Still the same process: it did not crash.
-          kill -0 "$(sed 's/.*: //' launched.txt)"
-      - name: Read what it shows
-        run: |
+          # A slow runner needs minutes to draw the first screen. Look at it until its text is there.
           cat > read.swift <<'EOF'
           import Foundation
           import Vision
@@ -137,8 +132,16 @@ jobs:
           try VNImageRequestHandler(url: URL(fileURLWithPath: "screen.png")).perform([request])
           for line in request.results ?? [] { print(line.topCandidates(1)[0].string) }
           EOF
-          swift read.swift | tee screen.txt
+          swiftc read.swift -o read-screen
+          for try in $(seq 30); do
+            sleep 10
+            xcrun simctl io "$device" screenshot screen.png
+            ./read-screen | tee screen.txt
+            if grep -qx 'Scan the QR code' screen.txt; then break; fi
+          done
           grep -qx 'Scan the QR code' screen.txt
+          # Still the same process: it did not crash.
+          kill -0 "$(sed 's/.*: //' launched.txt)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

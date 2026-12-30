@@ -250,6 +250,7 @@ describe("token scopes: an agent holding the gateway's secret cannot approve", (
     }
     expect((await t.call("GET", `/actions/${id}`)).status).toBe(403);
     expect((await t.call("GET", "/actions")).status).toBe(403);
+    expect((await t.call("GET", `/actions/${id}/params`)).status).toBe(403);
     expect((await t.get(id)).status).toBe("pending_approval");
     expect((await t.claim()).actions).toEqual([]);
   });
@@ -605,6 +606,39 @@ describe("proposals", () => {
     ).toBe(400);
   });
 
+  it("says in the reason what the registry says about the server, and decides as without it", async () => {
+    const held = await t.propose({ registry_warning: "unlisted" });
+    expect(held).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+    expect(held.reason).toContain("Nobody reviewed this tool server");
+    expect(
+      await t.propose({ ...READ_CALL, registry_warning: "other_version" }),
+    ).toMatchObject({ decision: "ALLOW" });
+    // Of all, a call that asks anyway must say that its server can be a revoked one.
+    for (const [registry_warning, words] of [
+      ["maybe_revoked", "nobody can tell if you use one of them"],
+      ["no_list", "can be a revoked one"],
+    ] as const) {
+      const hold_for_review = "The gateway says why.";
+      const risky = await t.propose({
+        // Another call each time: an identical one that waits is answered as before.
+        params: { to: "ana@example.com", subject: registry_warning },
+        registry_warning,
+        hold_for_review,
+      });
+      expect(risky).toMatchObject({ decision: "ASK", rule_id: "risk_tier" });
+      expect(risky.reason).toContain(words);
+      // The gateway's own hold has said it already.
+      expect(
+        await t.propose({
+          ...READ_CALL,
+          params: { folder: registry_warning },
+          registry_warning,
+          hold_for_review,
+        }),
+      ).toMatchObject({ rule_id: "gateway_review", reason: hold_for_review });
+    }
+  });
+
   it("stages a delay-policy call behind its undo window and schedules the timer", async () => {
     const res = await t.propose({ policies: [DELAY_SENDS] });
     expect(res).toMatchObject({ decision: "DELAY", status: "staged" });
@@ -813,6 +847,87 @@ describe("limits count held actions and release them", () => {
     await t.approve(a.id);
     await t.propose(send(2));
     expect((await t.propose(send(3))).decision).toBe("DENY");
+  });
+});
+
+describe("GET /actions/:id/status: what the agent's gateway may know", () => {
+  const status = (id: string, gateway = GATEWAY) =>
+    t.call("GET", `/actions/${id}/status?gateway_id=${gateway}`);
+  const is = async (id: string, word: string) =>
+    expect(await status(id)).toEqual({ status: 200, body: { status: word } });
+  const end = (id: string, how: "done" | "failed") =>
+    t.call("POST", `/actions/${id}/result`, {
+      gateway_id: GATEWAY,
+      status: how,
+      ...(how === "failed" ? { error: "mailbox full" } : {}),
+    });
+
+  it("is one word, and never says that you approved, or why it ended so", async () => {
+    const { id } = await t.propose();
+    await is(id, "waiting");
+    expect((await t.approve(id)).status).toBe(200);
+    await is(id, "waiting");
+    await t.claim();
+    await is(id, "waiting");
+    await end(id, "done");
+    await is(id, "done");
+
+    const failed = await t.propose(READ_CALL);
+    await is(failed.id, "waiting");
+    await end(failed.id, "failed");
+    await is(failed.id, "failed");
+
+    const denied = await t.propose();
+    await t.user("POST", `/actions/${denied.id}/deny`);
+    await is(denied.id, "denied");
+
+    const staged = await t.propose({ policies: [DELAY_SENDS] });
+    expect(staged.status).toBe("staged");
+    await is(staged.id, "waiting");
+    await t.user("POST", `/actions/${staged.id}/cancel`);
+    await is(staged.id, "cancelled");
+
+    const expired = await t.propose();
+    t.clock.advance(7 * 86_400_000 + 1000);
+    await t.sweep();
+    await is(expired.id, "expired");
+  });
+
+  it("knows only what this gateway proposed: another one's action is like none", async () => {
+    const { id } = await t.propose();
+    const other = await status(id, OTHER_GATEWAY);
+    const none = await status(ulid());
+    expect(other.status).toBe(404);
+    expect(none).toEqual(other);
+  });
+
+  it("needs the gateway's token, an id and a gateway", async () => {
+    const { id } = await t.propose();
+    const path = `/actions/${id}/status?gateway_id=${GATEWAY}`;
+    expect((await t.user("GET", path)).status).toBe(403);
+    expect((await t.call("GET", path, undefined, null)).status).toBe(401);
+    for (const wrong of [
+      `/actions/${id}/status`,
+      `/actions/${id}/status?gateway_id=x`,
+      `${path}&approve=1`,
+      `/actions/x/status?gateway_id=${GATEWAY}`,
+    ])
+      expect((await t.call("GET", wrong)).status).toBe(400);
+  });
+
+  it("changes nothing, and leaves no trace in the audit log", async () => {
+    const { id } = await t.propose();
+    const all = async () =>
+      (
+        await t.sql.query(
+          "select (select json_agg(a order by a.seq) from actions a) as actions, (select count(*) from audit_events) as events, (select json_agg(g order by g.id) from gateways g) as gateways",
+        )
+      ).rows as unknown;
+    const before = await all();
+    t.clock.advance(1000);
+    await is(id, "waiting");
+    await status(id, OTHER_GATEWAY);
+    expect(await all()).toEqual(before);
   });
 });
 

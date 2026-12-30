@@ -43,16 +43,26 @@ const Condition = z.union([
   }),
 ]);
 
-export const PolicySchema = z.strictObject({
+/** Without the rule about `people`, which would stop `omit` and `extend`. */
+export const PolicyFields = z.strictObject({
   id: Id,
-  /** deny: block (rule 2). delay: run after the undo window instead of asking (risk <= 2 only). */
-  effect: z.enum(["deny", "delay"]),
+  /**
+   * deny: block (rule 2). delay: run after the undo window instead of asking (risk <= 2 only).
+   * ask: always ask, also about a call that would run.
+   */
+  effect: z.enum(["deny", "delay", "ask"]),
   action: ActionGlob,
   /** All conditions must hold. Empty: every call to a matching action. */
   when: z.array(Condition).max(10).default([]),
   /** Shown to the user instead of the default reason. */
   reason: z.string().min(1).max(200).optional(),
+  /** ask: how many different people must approve. Without it, one. */
+  people: z.int().min(2).max(10).optional(),
 });
+export const PolicySchema = PolicyFields.refine(
+  ({ effect, people }) => people === undefined || effect === "ask",
+  { path: ["people"], error: 'only a policy with "effect": "ask" can have it' },
+);
 
 const Window = z.enum(["minute", "hour", "day"]);
 
@@ -340,7 +350,7 @@ export function evaluatePolicy(
   params: Record<string, unknown>,
 ): ConditionResult {
   if (!matchesAction(policy.action, action)) return { result: "no", notes: [] };
-  const mode = policy.effect === "deny" ? "any" : "every";
+  const mode = policy.effect === "delay" ? "every" : "any";
   const results = policy.when.map((condition) =>
     checkCondition(condition, params, mode),
   );

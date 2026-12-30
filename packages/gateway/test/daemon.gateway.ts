@@ -48,6 +48,10 @@ async function join2(transport: Transport, from: Readable, to: Writable) {
   );
 }
 
+/** The tests go on at once, as after a call of our own gateway: the daemon needs a moment. */
+const pause = (ms: number) =>
+  void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** The test's API as a server, with the real schemas of the requests. */
 function serve(api: ConsentApi, secret: Buffer, claimWaitMs: number) {
   const answer = async (
@@ -55,8 +59,10 @@ function serve(api: ConsentApi, secret: Buffer, claimWaitMs: number) {
     body: unknown,
     signal: AbortSignal,
   ): Promise<unknown> => {
-    const [, id = "", what] =
-      /^\/actions\/([0-9A-Z]{26})\/(result|withdraw)$/.exec(path) ?? [];
+    const [, id = "", what, gateway = ""] =
+      /^\/actions\/([0-9A-Z]{26})\/(result|withdraw|status)(?:\?gateway_id=([0-9A-Z]{26}))?$/.exec(
+        path,
+      ) ?? [];
     switch (what ?? path) {
       case "/actions":
         return api.propose(ProposeRequestSchema.parse(body));
@@ -69,6 +75,8 @@ function serve(api: ConsentApi, secret: Buffer, claimWaitMs: number) {
         return api.report(id, ReportRequestSchema.parse(body));
       case "withdraw":
         return api.withdraw(id, WithdrawRequestSchema.parse(body)?.reason);
+      case "status":
+        return { status: await api.actionStatus(id, gateway) };
       case "/actions/cancel-held":
         return api.cancelHeld();
       case "/policies/revisions":
@@ -183,11 +191,11 @@ async function startDaemon(options: GatewayOptions) {
   const file = join(dir, "consent.config.json");
   const save = () => writeFileSync(file, JSON.stringify(config));
   save();
-  /** Written, and a second later the daemon has it: the tests go on at once. */
+  /** Written, and a second later the daemon has it. */
   const change = (next: Partial<typeof config>) => {
     Object.assign(config, next);
     save();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1300);
+    pause(1300);
   };
 
   const child = spawn(
@@ -209,13 +217,17 @@ async function startDaemon(options: GatewayOptions) {
   return {
     pid: child.pid!,
     server: {
-      connect: (it: Transport) => join2(it, child.stdout, child.stdin),
+      connect: (it: Transport) => {
+        it.onclose = () => child.stdin.end();
+        return join2(it, child.stdout, child.stdin);
+      },
     },
     setKillSwitch: (kill_switch: boolean) => change({ kill_switch }),
     setPolicies: (set: Pick<typeof config, "policies" | "limits">) =>
       change({ policies: set.policies, limits: set.limits }),
     close: async () => {
       child.kill();
+      pause(200);
       await exited;
       open.forEach((it) => it.destroy());
       relays.forEach((it) => it.server.close());
@@ -237,7 +249,7 @@ const offline =
   "without the API it runs nothing, and keeps no records for later";
 const log = "its log never has a parameter";
 const inside = "the test puts something into the gateway's process";
-const pause = "it makes no pauses, so it asks the API each time";
+const circuits = "it makes no pauses, so it asks the API each time";
 const seconds = "it counts in whole seconds, and the test in milliseconds";
 const remote = "it refuses a server with a `url` at the start";
 /**
@@ -278,8 +290,8 @@ export const NOT_HERE: Record<string, string> = {
   "ends after its time, says that it may have run, and never runs twice":
     seconds,
   "gets a pause, without asking the API or the user, and then one call that tries it":
-    pause,
-  "gets a pause too if the agent waits no longer than the gateway": pause,
+    circuits,
+  "gets a pause too if the agent waits no longer than the gateway": circuits,
   "is started again, with the tools that it has then": seconds,
   "runs an approved action once the server is back": seconds,
   "never run after the API gave up on them":

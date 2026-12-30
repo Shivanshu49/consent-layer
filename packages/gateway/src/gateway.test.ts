@@ -28,6 +28,7 @@ import { ulid } from "ulid";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeApi, SECRET, fakeApi } from "../test/fake-api.js";
+import { ApiRejectedError, ApiUnreachableError } from "./api-client.js";
 import { loadConfig, watchKillSwitch } from "./config.js";
 import { memoryBuffer, openOfflineBuffer } from "./offline-buffer.js";
 import {
@@ -165,6 +166,165 @@ const sendArgs = {
   api_key: API_KEY,
 };
 
+describe("gateway: action_status", () => {
+  const ask = async (agent: Client, args: Record<string, unknown>) => {
+    const result = await agent.callTool({
+      name: "action_status",
+      arguments: args,
+    });
+    return { text: text(result), error: result.isError ?? false };
+  };
+  const hold = async (agent: Client, subject: string) => {
+    const held = await agent.callTool({
+      name: "mail__send_email",
+      arguments: { ...sendArgs, subject },
+    });
+    return /action ([0-9A-Z]{26})/.exec(text(held))![1]!;
+  };
+
+  it("is a tool of our own that says it only reads", async () => {
+    const { upstream } = await fakeMail();
+    const { agent } = await connect([upstream]);
+    const { tools } = await agent.listTools();
+    expect(tools.at(-1)).toEqual({
+      name: "action_status",
+      description:
+        "Shows the status of an action that Consent Layer holds, by the action id that you got. It only reads: it cannot approve or change anything. The answer is one word: waiting (for the user, for its time or for its result), done, failed (it may have run in part: ask the user before you repeat it), denied, cancelled or expired. The user can take an hour or longer, so do not ask in a loop.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The action id, 26 characters." },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true },
+    });
+  });
+
+  it("follows an action to its end, in one word", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    const [yes, no] = [await hold(agent, "yes"), await hold(agent, "no")];
+    const is = async (id: string, word: string) =>
+      expect(await ask(agent, { id })).toEqual({
+        text: `Action ${id}: ${word}`,
+        error: false,
+      });
+    await is(yes, "waiting");
+    fake.rows.get(no)!.status = "denied";
+    await is(no, "denied");
+    fake.approve(yes);
+    await eventually(() => expect(fake.rows.get(yes)?.status).toBe("done"));
+    await is(yes, "done");
+    for (const word of ["failed", "cancelled", "expired"] as const) {
+      fake.rows.get(yes)!.status = word;
+      await is(yes, word);
+    }
+    expect(ran.send).toBe(1);
+  });
+
+  it("knows nothing of an action that another gateway proposed", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    const id = await hold(agent, "mine");
+    fake.rows.get(id)!.req.gateway_id = ulid();
+    const none = ulid();
+    for (const it of [id, none])
+      expect(await ask(agent, { id: it })).toEqual({
+        text: `No status: this gateway has no action ${it}. Actions of the Claude Code hook or of an SDK are not here.`,
+        error: true,
+      });
+  });
+
+  it("asks the API nothing without exactly one action id", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, events, fake } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    for (const args of [
+      {},
+      { id: 7 },
+      { id: "" },
+      { id: `${id}/approve` },
+      { id: "../kill-switch?on=0&secretword" },
+      { id, approve: true },
+    ])
+      expect(await ask(agent, args)).toEqual({
+        text: "No status: give `id`, the 26 characters of an action id, and nothing else.",
+        error: true,
+      });
+    expect(fake.calls.status).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain("secretword");
+  });
+
+  it("is no action: nothing is proposed, recorded, held or run, also with the kill switch on", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, actions, fake } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    fake.state.killSwitch = true;
+    const before = [actions().length, fake.calls.propose.length];
+    const rows = JSON.stringify([...fake.rows]);
+    expect((await ask(agent, { id })).text).toBe(`Action ${id}: waiting`);
+    expect([actions().length, fake.calls.propose.length]).toEqual(before);
+    expect(JSON.stringify([...fake.rows])).toBe(rows);
+    expect(fake.calls.reports).toEqual([]);
+    expect(fake.calls.withdrawals).toEqual([]);
+    expect(ran).toMatchObject({ list: 0, send: 0 });
+  });
+
+  it("says that an action does not exist only if the API said exactly that", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, events, fake } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    const real = fake.api.actionStatus.bind(fake.api);
+    for (const error of [
+      // What an API without this route says.
+      new ApiRejectedError(404, `Cannot GET /actions/${id}/status`),
+      new ApiRejectedError(400, "secretword"),
+      new ApiRejectedError(403, "secretword"),
+      new ApiRejectedError(429, "secretword"),
+      new ApiUnreachableError("secretword"),
+    ]) {
+      fake.api.actionStatus = () => {
+        throw error;
+      };
+      expect(await ask(agent, { id })).toEqual({
+        text: "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
+        error: true,
+      });
+    }
+    fake.api.actionStatus = real;
+    expect((await ask(agent, { id })).text).toBe(`Action ${id}: waiting`);
+    // The next call is one like any other: asked about, and caused by no result of a tool.
+    await hold(agent, "y");
+    expect(fake.calls.propose.at(-1)).toMatchObject({ provenance: "agent" });
+    const names = events.map((e) => e.event);
+    expect(names).not.toContain("api_unreachable");
+    expect(events.filter((e) => e.event === "status_asked").at(-1)).toEqual(
+      expect.objectContaining({ agent: "test-agent", id, status: "waiting" }),
+    );
+  });
+
+  it("answers also while the kill switch of the file is on", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, gateway } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    gateway.setKillSwitch(true);
+    expect((await ask(agent, { id })).error).toBe(false);
+  });
+
+  it("never guesses while the API does not answer", async () => {
+    const { upstream } = await fakeMail();
+    const { agent, fake } = await connect([upstream]);
+    const id = await hold(agent, "x");
+    fake.state.down = true;
+    expect(await ask(agent, { id })).toEqual({
+      text: "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
+      error: true,
+    });
+  });
+});
+
 describe("gateway: my_domains", () => {
   it("goes to the API with each proposal, only if it is set", async () => {
     for (const my_domains of [undefined, [], ["mycompany.com"]]) {
@@ -187,6 +347,7 @@ describe("gateway: proxying and logging", () => {
     const { agent } = await connect([upstream]);
     const { tools } = await agent.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "action_status",
       "mail__get_stats",
       "mail__list_messages",
       "mail__read_bounced",
@@ -361,7 +522,9 @@ describe("gateway: proxying and logging", () => {
     const { upstream } = await fakeMail();
     const { agent, events } = await connect([upstream, broken]);
     const { tools } = await agent.listTools();
-    expect(tools.every((t) => t.name.startsWith("mail__"))).toBe(true);
+    expect(
+      tools.filter((t) => !t.name.startsWith("mail__")).map((t) => t.name),
+    ).toEqual(["action_status"]);
     expect(events).toContainEqual(
       expect.objectContaining({ event: "upstream_error", server: "broken" }),
     );
@@ -615,6 +778,33 @@ describe("gateway: its own deny policies apply to every call (defence in depth)"
       ["denied", "DENY"],
     ]);
     expect(actions()[0]).toMatchObject({ api_decision: "ALLOW" });
+  });
+
+  it("holds a call that its own ask policy matches, also if the API lost the policy", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await rejectedRevision(
+      {
+        policies: [
+          policy({
+            id: "ask-list",
+            effect: "ask",
+            action: "mail.*",
+            people: 2,
+          }),
+        ],
+      },
+      upstream,
+    );
+    const result = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    // Without a number of people: the API knows the rules in force, and it says how many.
+    expect(fake.calls.propose[0]?.hold_for_review).toBe(
+      'Your policy "ask-list" asks about every such call.',
+    );
+    expect(text(result)).toContain("Not run yet");
+    expect(ran.list).toBe(0);
   });
 
   it("withdraws a call the API holds for approval when its own rules deny it", async () => {
@@ -1371,6 +1561,22 @@ describe("gateway: API unreachable (fail closed, replay later)", () => {
     // The switch went on while offline: held actions are cancelled once the API is back.
     fake.state.down = false;
     await eventually(() => expect(fake.calls.cancelHeld).toBe(1));
+  });
+
+  it("refuses an offline read that an ask policy applies to (nobody can answer)", async () => {
+    const { upstream, ran } = await fakeMail();
+    const { agent, fake } = await connect([upstream], {
+      policies: [
+        PolicySchema.parse({ id: "ask", effect: "ask", action: "mail.*" }),
+      ],
+    });
+    fake.state.down = true;
+    const read = await agent.callTool({
+      name: "mail__list_messages",
+      arguments: {},
+    });
+    expect(text(read)).toBe(API_UNREACHABLE);
+    expect(ran.list).toBe(0);
   });
 
   it("refuses an offline read that a limit applies to (the limit cannot be checked)", async () => {

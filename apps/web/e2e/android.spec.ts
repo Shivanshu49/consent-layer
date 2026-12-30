@@ -71,6 +71,14 @@ const tap = async (what: RegExp) => {
   const { x, y } = await see(what);
   shell(`input tap ${x} ${y}`);
 };
+/**
+ * In short pieces. All keys of one `input text` have the time of its start, and Android drops a key
+ * that is 10 seconds old. On a slow runner that was the end of a long text.
+ */
+const type = (text: string) => {
+  for (const piece of text.match(/.{1,8}/g) ?? [])
+    shell(`input text '${piece}'`);
+};
 /** For the eye: the workflow keeps these for three days. */
 function shot(name: string) {
   mkdirSync("test-results/android", { recursive: true });
@@ -154,7 +162,7 @@ test("on a phone, nothing is approved without the finger", async () => {
 
   const { id: enrolment, url } = await phoneLink();
   await tap(/^Pairing link$/);
-  shell(`input text '${url}'`);
+  type(url);
   await see(new RegExp(`${url.split("#")[1]}$`));
   shell("input keyevent 66");
   await tap(/^Pair this phone$/);

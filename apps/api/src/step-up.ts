@@ -20,7 +20,7 @@ import { monotonicFactory } from "ulid";
 import { z } from "zod";
 import type { AuditEntry, AuditLog } from "./audit.js";
 import type { SessionInfo } from "./auth.js";
-import { type Db, authPasskey, stepUps } from "./db.js";
+import { type Db, OWNER_ID, authPasskey, stepUps } from "./db.js";
 import { deviceKeyRefused, verifyDeviceSignature } from "./device.js";
 import { ref } from "./ref.js";
 import type { ApiEnv } from "./env.js";
@@ -79,14 +79,20 @@ const DeviceSignatureSchema = z.strictObject({
  * browser session alone (reads and tightening), a session with a paired phone's request proof
  * (deny), a phone's step-up: its passkey and its device key (loosening), or your own user in a chat
  * (docs/chat.md), which can only deny and turn the kill switch on. `credential` and
- * `device` are short references, never the ids themselves.
+ * `device` are short references, never the ids themselves. `person` is a member of the team: without
+ * it, the owner did it.
  */
-export type Via =
+export type Via = (
   | { via: "token" }
   | { via: "session" }
   | { via: "device"; device: string }
   | { via: "chat"; chat: "telegram" | "slack" | "discord" }
-  | { via: "passkey"; credential: string; channel: "phone"; device: string };
+  | { via: "passkey"; credential: string; channel: "phone"; device: string }
+) & { person?: string };
+
+/** For an audit event: who, unless it is the owner. */
+export const personOf = (userId: string): { person?: string } =>
+  userId === OWNER_ID ? {} : { person: userId };
 
 const REFUSED = "Step-up failed: confirm with your passkey again";
 /** For verify(): the challenge must name a content hash, which the route checks itself. */
@@ -218,7 +224,7 @@ export class StepUps {
         {
           event_type: "auth.step_up.failed",
           actor: "user",
-          payload: { op, target, reason },
+          payload: { op, target, reason, ...personOf(session.userId) },
         },
       ]);
       throw refusal();

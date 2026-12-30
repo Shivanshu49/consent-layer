@@ -1,6 +1,6 @@
 /**
  * The trusted display, in the terminal: `pnpm consent:approve | deny | cancel | kill-switch |
- * revisions | gateways | tools | trust | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
+ * revisions | gateways | tools | trust | team | audit | export | erase`. Shows exactly what you are deciding (every field through forTerminal), then asks you
  * to type the operation's word. Anything else, or no terminal, sends nothing. It signs with the
  * approver key, so run it from your own shell, never one an agent controls.
  */
@@ -17,6 +17,7 @@ import {
   EMPTY_POLICY_SET,
   EffectivePoliciesSchema,
   HOOK_APPROVED,
+  stillNeeded,
   KillSwitchResponseSchema,
   type PolicySet,
   type PolicySetDiff,
@@ -60,6 +61,14 @@ import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
 import { cliEnv } from "./cli-env.js";
 import { exportData } from "./export-data.js";
+import { report } from "./report.js";
+import {
+  NOBODY,
+  type Person,
+  memberByEmail,
+  leftByEmail,
+  readTeam,
+} from "./member.js";
 import { CompileRequest, CompileResponse, reviewJson } from "./policy-draft.js";
 import { preparePolicySave, readPolicyFile } from "./policy-file.js";
 
@@ -80,6 +89,14 @@ const ACTS_ON: Record<Op, "pending_approval" | "staged"> = {
   deny: "pending_approval",
   cancel: "staged",
 };
+
+/** Who approved it so far, if one person is not enough. */
+const Approvals = z.object({
+  needed: z.int().positive(),
+  by: z.array(z.string()),
+  you: z.boolean(),
+});
+const WithApprovals = z.object({ approvals: Approvals });
 
 const ActionShownSchema = z
   .object({
@@ -102,6 +119,7 @@ const ActionShownSchema = z
     created_at: z.string().nullable(),
     execute_at: z.string().nullable(),
     expires_at: z.string().nullable(),
+    approvals: Approvals.optional(),
   })
   .loose() satisfies z.ZodType<ActionShown>;
 
@@ -236,6 +254,10 @@ async function decideAction(
     return 1;
   }
   for (const line of describeHeader(a)) io.print(line);
+  if (op === "approve" && a.approvals?.you) {
+    io.print(stillNeeded(a.approvals));
+    return 1;
+  }
   const held = ParamsSchema.parse(
     await io.call("GET", `/actions/${id}/params`),
   );
@@ -287,6 +309,11 @@ async function decideAction(
     `/actions/${id}/${op}`,
     hash ? { content_hash: hash } : undefined,
   );
+  const more = WithApprovals.safeParse(reply);
+  if (op === "approve" && more.success) {
+    io.print(stillNeeded(more.data.approvals));
+    return 0;
+  }
   io.print(
     {
       approve: a.hook ? HOOK_APPROVED : "Approved: it runs now.",
@@ -412,9 +439,16 @@ async function revisions(
           "Not rejected. Nothing was sent.",
         );
   if (!ok) return 1;
-  await io.call("POST", `/policies/revisions/${id}/${op}`, {
-    content_hash: r.content_hash,
-  });
+  const more = WithApprovals.safeParse(
+    await io.call("POST", `/policies/revisions/${id}/${op}`, {
+      content_hash: r.content_hash,
+      against,
+    }),
+  );
+  if (more.success) {
+    io.print(stillNeeded(more.data.approvals, "rules"));
+    return 0;
+  }
   io.print(
     op === "confirm"
       ? "Confirmed: these rules are in force now."
@@ -567,6 +601,157 @@ async function trust(
     `Reset: you are asked again. ${cancelled + failed} waiting call(s) stopped.`,
   );
   return 0;
+}
+
+/** What each role may do, for the person who gives it. */
+const ROLES = {
+  admin: "approves actions, and confirms rules, tools, gateways and trust",
+  approver: "approves and denies actions, and can stop everything",
+  auditor: "only reads",
+} as const;
+type MemberRole = keyof typeof ROLES;
+const isRole = (s: string | undefined): s is MemberRole =>
+  s !== undefined && Object.hasOwn(ROLES, s);
+const onePerson = (p: Person) =>
+  `${safe(p.name, 80).padEnd(20)}  ${safe(p.email ?? "", 254).padEnd(30)}  ${p.role.padEnd(8)}  ${p.phone ? "phone" : "no phone"}`;
+
+async function showTeam(io: Io): Promise<Exit> {
+  const { name, people } = await readTeam(io.call);
+  if (name === null) {
+    io.print(
+      `There is no team: only you decide. To start one, run ${consentCommand("team start")} <name>`,
+    );
+    return 0;
+  }
+  io.print(`Team "${safe(name, 80)}"`);
+  for (const person of people) io.print(onePerson(person));
+  return 0;
+}
+
+async function startTeam(io: Io, name: string): Promise<Exit> {
+  io.print(`A team "${safe(name, 80)}" on this installation.`);
+  io.print(
+    "The people whom you add see every action, with the addresses in it. You stay the owner, because you have the approver key.",
+  );
+  const ok = await typed(
+    io,
+    "start",
+    'Type "start" to start it: ',
+    "Not started. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", "/team", { name });
+  io.print(
+    `Started. Add a person: ${consentCommand("team add")} <email> <${Object.keys(ROLES).join("|")}> <name>`,
+  );
+  return 0;
+}
+
+async function addPerson(
+  io: Io,
+  email: string,
+  role: MemberRole,
+  name: string,
+): Promise<Exit> {
+  io.print(row("Name", safe(name, 80)));
+  io.print(row("Email", safe(email, 254)));
+  io.print(row("Role", `${role}: ${ROLES[role]}`));
+  const ok = await typed(
+    io,
+    "add",
+    'Type "add" to add this person: ',
+    "Not added. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  await io.call("POST", "/team/members", { email, role, name });
+  io.print(
+    `Added. The person can do nothing yet. Next, with the person beside you, run ${consentCommand(`enroll ${role === "auditor" ? "" : "--phone "}--member`)} ${safe(email, 254)}`,
+  );
+  return 0;
+}
+
+/** Another role for a person, or none any more. */
+async function changePerson(
+  io: Io,
+  email: string,
+  role?: MemberRole,
+): Promise<Exit> {
+  const person = await memberByEmail(io.call, email);
+  if (!person) {
+    io.print(`${NOBODY} ${safe(email, 254)}.`);
+    return 1;
+  }
+  io.print(onePerson(person));
+  if (role) {
+    io.print(`New role: ${role}: ${ROLES[role]}`);
+    const ok = await typed(
+      io,
+      "change",
+      'Type "change" to give this role: ',
+      "Not changed. Nothing was sent.",
+    );
+    if (!ok) return 1;
+    await io.call("POST", `/team/members/${person.id}/role`, { role });
+    io.print("Changed. It counts for the next thing that the person does.");
+    return 0;
+  }
+  const ok = await typed(
+    io,
+    "remove",
+    'Type "remove" to remove this person (their passkeys and sessions go, and their approvals of waiting actions do not count): ',
+    "Not removed. Nothing was sent.",
+  );
+  if (!ok) return 1;
+  const gone = z
+    .object({ passkeys: z.int(), sessions: z.int() })
+    .parse(await io.call("POST", `/team/members/${person.id}/remove`));
+  io.print(
+    `Removed, with ${gone.passkeys} passkey(s) and ${gone.sessions} session(s). The audit log still names the person. ${consentCommand("team erase")} changes that.`,
+  );
+  return 0;
+}
+
+/** The name and the address of a person who left. */
+async function erasePerson(io: Io, email: string): Promise<Exit> {
+  const left = await leftByEmail(io.call, email);
+  if (!left.length) {
+    io.print(
+      `Nobody who left has the address ${safe(email, 254)}. Remove a person before you erase them.`,
+    );
+    return 1;
+  }
+  for (const person of left) io.print(onePerson(person));
+  io.print(
+    "This erases the name and the address here and in the audit log. The log keeps what this person decided, under an id. You cannot undo it, and backups still have the name.",
+  );
+  const ok = await typed(
+    io,
+    "erase",
+    'Type "erase" to erase this person: ',
+    "Nothing was erased.",
+  );
+  if (!ok) return 1;
+  for (const person of left)
+    await io.call("POST", `/team/members/${person.id}/erase`);
+  io.print("Erased.");
+  return 0;
+}
+
+/** `team` and what comes after it. A name can have several words. */
+function teamCommand(args: string[]): ((io: Io) => Promise<Exit>) | undefined {
+  const [op, a, b] = args;
+  const words = (from: number) => args.slice(from).join(" ").trim();
+  if (op === undefined) return showTeam;
+  if (op === "start" && words(1)) return (io) => startTeam(io, words(1));
+  if (op === "add" && a && isRole(b) && words(3))
+    return (io) => addPerson(io, a, b, words(3));
+  if (op === "role" && a && isRole(b) && args.length === 3)
+    return (io) => changePerson(io, a, b);
+  if (op === "remove" && a && args.length === 2)
+    return (io) => changePerson(io, a);
+  if (op === "erase" && a && args.length === 2)
+    return (io) => erasePerson(io, a);
+  return undefined;
 }
 
 async function gateways(
@@ -827,8 +1012,10 @@ const USAGE = [
   `  ${consentCommand("gateways")} [<gateway id> confirm|revoke]`,
   `  ${consentCommand("tools")} [<review id> [confirm] | --after <review id>]`,
   `  ${consentCommand("trust")} [<id> [confirm|reset] | --after <id>]`,
+  `  ${consentCommand("team")} [start <name> | add <email> <${Object.keys(ROLES).join("|")}> <name> | role <email> <role> | remove <email> | erase <email>]`,
   `  ${consentCommand("audit")} [acknowledge]`,
   `  ${consentCommand("export")} <new file>`,
+  `  ${consentCommand("report")} <new folder> [<first day> <last day>, such as 2026-06-01 2026-06-30]`,
   `  ${consentCommand("erase")} <first day to keep, such as 2026-06-01> | all`,
   // Its Anthropic key comes from the API's environment, which the npm package does not set up.
   ...(inPackage
@@ -839,8 +1026,22 @@ const USAGE = [
 ];
 const isId = (s: string | undefined): s is string => Ulid.safeParse(s).success;
 
+function reportCommand([folder, from, to, ...extra]: string[]) {
+  if (!folder || extra.length) return undefined;
+  if (from === undefined) return (io: Io) => report(io, folder);
+  const day = z.iso.date();
+  return to !== undefined &&
+    day.safeParse(from).success &&
+    day.safeParse(to).success &&
+    from <= to
+    ? (io: Io) => report(io, folder, { from, to })
+    : undefined;
+}
+
 /** The command `argv` names, or undefined for a usage error. Ids are checked before any call. */
 function command(argv: string[]): ((io: Io) => Promise<Exit>) | undefined {
+  if (argv[0] === "team") return teamCommand(argv.slice(1));
+  if (argv[0] === "report") return reportCommand(argv.slice(1));
   // --full (approve, deny and cancel with an id only): nothing in the params is cut.
   const full = argv.includes("--full");
   const [name, a, b, ...extra] = argv.filter((arg) => arg !== "--full");

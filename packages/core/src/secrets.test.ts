@@ -558,7 +558,13 @@ describe("CredentialFileName", () => {
         ...["data.key", "forwarder.key", "vapid.key", "audit-checkpoints.log"],
         ...["database.url", "migration-database.url", "redis.password"],
         ...["postgres.password", "postgres-app.password"],
-        ...["settings.json", "delete-data.json", "chat.json", "vault.json"],
+        ...[
+          "settings.json",
+          "delete-data.json",
+          "chat.json",
+          "sso.json",
+          "vault.json",
+        ],
       ]),
     );
     for (const name of [

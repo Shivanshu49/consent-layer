@@ -49,7 +49,7 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 - **Kill switch:** ON if the config file or the API says so. Turning it ON (either scope) cancels all staged and pending actions and fails due actions not yet started; turning it OFF (approver scope only) never revives them (they stay `cancelled`, reason "kill switch").
 - **Held params:** in Postgres, AES-256-GCM, random 96-bit nonce per record, key from `CONSENT_DATA_KEY` (32 bytes, validated at startup; refuse to start if missing or weak), a `key_version` column, the action id as AAD. Ciphertext deleted on reaching a terminal state, plus a periodic sweep. Never log params or ciphertext.
 - **Decisions in the API:** the gateway sends each call with its policies, limits and protected paths; the API counts limits, decides and records in one transaction (one global advisory lock until multi-user). Allowed calls are recorded too. The idempotency key is the action id.
-- **Tokens:** two scopes, two secrets, each in its own `chmod 600` file outside the workspace. Gateway scope (`~/.config/consent-layer/service.key`, env only with `CONSENT_DEV_SECRETS_IN_ENV=1` and a warning): propose, claim, result, withdraw a lost proposal, cancel-held, replay, kill switch ON. Approver scope (`~/.config/consent-layer/approver.key`, never from the environment): approve, deny, cancel, read, kill switch OFF. The gateway never loads the approver secret and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
+- **Tokens:** two scopes, two secrets, each in its own `chmod 600` file outside the workspace. Gateway scope (`~/.config/consent-layer/service.key`, env only with `CONSENT_DEV_SECRETS_IN_ENV=1` and a warning): propose, claim, result, withdraw a lost proposal, cancel-held, replay, the status of its own action in one word (2026-12-30), kill switch ON. Approver scope (`~/.config/consent-layer/approver.key`, never from the environment): approve, deny, cancel, read, kill switch OFF. The gateway never loads the approver secret and refuses to start if `CONSENT_APPROVER_SECRET` is in its environment.
 - **The gateway runs only its own proposals:** it records each held proposal in `state_dir` (params hashed) and runs a claimed action only if it proposed it with exactly those params, its own rules re-evaluated now do not deny it, and it came due properly: staged through one of its own delay policies after the full undo window (its own clock), or held and approved via the approver scope. Otherwise: refused, logged at error level as "forged or unknown action". Gateway ids persist in `state_dir`; the API hands an action only to the gateway that proposed it.
 - **Command execution:** tools whose tool, server or embedded-manifest action names say they run commands or code (`exec*`, `shell*`, `bash`, `terminal*`, `eval*`, `run_command`, `run_script`, ...) default to risk 3; only a user-local manifest may lower it.
 - **Threat model:** `docs/THREAT_MODEL.md`, updated with each security change. Next: P1.4b (policies and limits stored in the API, approver-only writes).
@@ -63,7 +63,7 @@ You are building Consent Layer, described in README.md and PLAN.md. Read both be
 
 - **Policies and limits live in the API**, versioned as revisions. Gateway scope may upload a revision (from `consent.config.json`, at startup and on change) and read the effective rules; only the approver may confirm a revision or a gateway. Proposals carry no policies or limits (rejected if they do).
 - **Tighten now, loosen on confirm:** the effective rules are the confirmed revision plus whatever any pending revision makes stricter. Each gateway has at most one pending revision and an upload replaces only its own, so no upload can undo another's tightening. Deny policies and limits from all of them apply at once (union); a delay applies only if the confirmed revision and every pending one have it. The approver can reject a pending revision. Removing a deny or a limit, raising a limit, or adding a delay waits for the approver. Before any confirmation, the uploaded file counts as stricter-only.
-- **Confirming:** `POST /policies/revisions/:id/confirm` with an approver token and the revision's `content_hash` (sha256 of its canonical JSON), so you confirm exactly the content you reviewed.
+- **Confirming:** `POST /policies/revisions/:id/confirm` with an approver token and the revision's `content_hash` (sha256 of its canonical JSON), so you confirm exactly the content you reviewed. Since M14 also with `against`, the confirmed revision that you compared it with.
 - **Limit accounting:** limits are shared across confirmed gateways. A gateway is confirmed when the approver confirms a revision it uploaded, or confirms it directly. Any other gateway id is counted on its own, separately, and is rate-limited tightly, so forged ids cannot use up the user's limits. Proposals over a rate limit get 429, are not recorded, and are logged.
 - **Gateway re-check before execution** uses the API's effective rules (fetched fresh, cached as fallback, refused if neither) plus the gateway's own file deny policies; delay policies come only from the effective rules.
 
@@ -523,6 +523,8 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `actions.seq` is the order of the lists. Never page by id.
 - The gateway sends only numbers of a progress notification on: a server's text there would reach the model without a taint.
 - `taint_minutes` stays off by default. It is a guess, not a signal.
+- `action_status` is the gateway's only tool of its own (2026-12-30), in the daemon too. It reads one word (core `actionOutcome()`) through `GET /actions/:id/status`. The API picks the word, so the gateway never learns more. Never add a reason, a result, a time or "approved" to it, and never let it change anything. Another gateway's action must look exactly like one that does not exist.
+- A tool of our own has no `__` in its name: then no tool server can have one of the same name.
 
 **M6, Revert:** [plan](docs/design/plans/2026-12-28-m6-revert.md) and the [spec, version 0.2](spec/action-manifest-v0.2.md).
 
@@ -662,6 +664,10 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 - `packages/core/test/second-opinion.ts` asks the daemon each question that a test asks our own code. A new exported rule that the daemon has too needs a line in `second-opinion.core.ts` or `second-opinion.gateway.ts`, or nobody compares it.
 - After a change of a rule, run `pnpm --filter @consent-layer/core export:decisions`. It writes `daemon/tests/decisions.jsonl` again.
 - `js.rs` does what JavaScript does with texts, numbers and paths (UTF-16 lengths, `Number()`, `toLowerCase()`, `path.resolve()`). Never use Rust's own function for one of these in a rule.
+- What must never stop (rules, kill switch, due actions) runs in `must_go_on()`: a panic there ends the program. The `pattern!` macro makes a test for each regular expression, because the library compiles it only at its first use.
+- `packages/gateway/test/config.conformance.ts` compares what both take as a configuration, the user's manifests, and the protected paths. A new field of the configuration needs a line there.
+- An error text of a tool server goes to the agent and the API, never into a log, in both gateways (`logged`).
+- Only the requests of an agent wait for each other (`Api::queued()`). Never put a request of the daemon itself there.
 - Rules 1b and 1c have the same time limit as ours, by `tick()` in each loop. No time left means "not checked", never "found nothing".
 - No parameter goes into its log, and no token goes anywhere but to its tool server. No command shows a token of the vault. Without a keychain there is no vault: never write its key into a file.
 - `infra/test-vault.sh` uses a home and a keyring of its own. Never run the ignored test of `daemon/tests/vault.rs` with your own keychain.
@@ -675,4 +681,42 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 | `url`, `unicode-normalization`             | 2.5.9, 0.1.26                    | MIT or Apache-2.0 (the second also Unicode-3.0) | Active (2026-11-20 and 2026-10-16).                                                          |
 | `ryu-js`                                   | 1.0.4                            | Apache-2.0 or BSL-1.0                           | From the Boa project (2026-11-22). Writes a number as JavaScript does.                       |
 | `aes-gcm`, `hmac`, `sha2`                  | 0.11.1, 0.13.0, 0.11.3           | MIT or Apache-2.0                               | The RustCrypto project (2026-03-29 to 2026-11-30).                                           |
+| `getrandom`                                | 0.4.4                            | MIT or Apache-2.0                               | The rust-random project. `aes-gcm` needed it already. It takes no open file.                 |
 | `keyring`                                  | 4.2.0                            | MIT or Apache-2.0                               | Open Source Cooperative, first published 2016 (2026-08-29). Only the vault uses it.          |
+
+**M13, the registry:** [plan](docs/design/plans/2026-12-29-m13-registry.md), [docs](docs/registry.md), [extension proposal](spec/mcp-extension-proposal.md).
+
+- A registry can warn, raise a risk, and refuse a server. Never let it lower or allow anything. Its manifests go through core `stricter()`, as a claim of the gateway. Only the user's own confirmed manifest says less.
+- `serverVersion()` says which package a command starts, and only if it is plain. If you teach it a new launcher or option, test that no other program can run under a reviewed name. For a revocation and for the reviewers' risks, any word counts (`mentioned()`), but only as a package of the indexes that the command can use (`indexes()`): people copy the name of a good package to another index. A new launcher belongs into `USES`.
+- No list that counts means that every call asks (`unclear`), also a read, and that no delayed action runs. A revocation of the last accepted list counts also after its last day.
+- The gateway accepts no list with an older `issued_at`. The text of a list goes to displays only as printable ASCII.
+- A name and a version in a list have one spelling, the one that `serverVersion()` and `mentioned()` give a config. The schema refuses any other one. Else somebody signs a revocation that never counts.
+- `openRegistry()` checks the signature before anything reads the index, and its errors never quote a file that nobody signed. Why a list does not count goes to the log only. An approval and the agent get fixed words.
+- A new list counts before it is saved. If that fails, the gateway tries again with the next read.
+- `mentioned()` reads a whole command, also a script, so it must take linear time.
+- The API knows no registry: `registry_warning` is only words. The hook and the SDKs do not read one. The Rust gateway refuses to start with one, and must until it can refuse a revoked server.
+- `examples/registry` signs with a key that the user makes. Never commit a key, and never host a registry from here.
+- Never submit the extension proposal. Only the owner does.
+
+**M14, teams:** [plan](docs/design/plans/2026-12-29-m14-teams.md), [docs](docs/teams.md).
+
+- One installation is one organisation. Never add a second one to a database: no query filters by one.
+- `roleAllows()` is the only place that says what a role may do, and `TokenGuard` calls it for every request of a session. A new route needs nothing, if its `@StepUp`, `@DeviceProof` and method are right. A `GET` that an auditor must not read needs `@DeviceProof` or `@BearerOnly`.
+- A decision reads the role again in its transaction (`requireTrustedDisplay()`, `agree()`), with the members locked. `agree()` never counts a person who may not decide any more. The `target` of a vote names all that the person agreed to. For a change of the rules, that is the revision and the confirmed one that it replaces. The display sends the one that it showed (`against`), and the API refuses another one (`agreed()`).
+- `ask` policies only tighten: they come after deny, limits, provenance, delay and `needs_review`, and they never turn an ASK or a DENY into something else. `people` is stored with the action, and a later change of the rules does not lower it. A gateway never says how many people must approve (`ownRules()`).
+- A gateway from before `ask` does not get these policies (`forGateway()`), because its schema refuses them. The API decides with them.
+- A change of the rules needs as many people as the strictest confirmed policy, never more than there are owners and admins. Only confirmed policies count there, or an upload could block you.
+- Only the terminal changes who is in the team. People are found by their id. An address is a label, never a way to sign in without the owner.
+- Without a team, no reply has a new field and no decision reads a new table, but for one lookup of the role that is `owner` without a query.
+- **SSO** (`apps/api/src/sso.ts`): the session is a desktop one. Never let it approve, never let the owner use it, and never create a person at a sign-in. `enableNonRepudiationChecks` stays: without it, `openid-client` does not check the signature of an ID token. The state is in a sealed cookie, so there is no table to fill.
+- The address of a person counts for the first SSO sign-in only. After that it is `sso_issuer` and `sso_subject`. `erasePeople()` clears both.
+- `sso.json` and `chat.json` are read with `loadKeyFile()`: an error names a field, never its value. A new file of this kind goes into `YOURS` in `packages/cli/src/stack.ts` and into `RESERVED_FILE_NAMES`.
+- `report` follows the chain by itself (`eventHash()` in `audit-hash.ts`). It never says "complete" about a log with an acknowledged problem. It never writes `details` or an address. The table in docs/compliance.md is the one in `compliance.ts` (`docs.test.ts`). Never write there that Consent Layer makes anybody compliant.
+- The page "Team" only shows. Numbers of a person come from the audit log, those of the calls from `digest()`.
+- `export:decisions` leaves out the random cases of `fuzz.conformance.ts`.
+- The upgrade test compares every row before and after. If a migration adds a column whose default is not `null`, say so in `STAYS` (`packages/cli/test/up/old.ts`).
+
+| Package (M14)                     | Pinned             | Licence    | Maintenance (checked 2026-12-30)                                                                                                                                                 |
+| --------------------------------- | ------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openid-client`                   | 6.9.1              | MIT        | Active (2026-11-20), one maintainer, certified by the OpenID Foundation. It brings `oauth4webapi`, and `jose`, which Better Auth has too. Run `sso.int.test.ts` on each upgrade. |
+| `ghcr.io/dexidp/dex` (tests only) | v2.46.1, by digest | Apache-2.0 | A CNCF project, active (2026-10-21).                                                                                                                                             |

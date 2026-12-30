@@ -174,6 +174,71 @@ describe("consent:trust in a terminal", () => {
   });
 });
 
+describe("consent:team in a terminal", () => {
+  const people = async () =>
+    (
+      (await t.user("GET", "/team")).body as {
+        people: { name: string; role: string; removed_at: string | null }[];
+      }
+    ).people
+      .filter((it) => !it.removed_at)
+      .map((it) => `${it.name}: ${it.role}`);
+
+  it("changes who is in it on the typed word only", async () => {
+    const mail = "asha@example.com";
+    for (const [args, word, before, after] of [
+      [
+        ["start", "Example", "Ltd"],
+        "start",
+        ["Owner: owner"],
+        ["Owner: owner"],
+      ],
+      [
+        ["add", mail, "approver", "Asha", "Rao"],
+        "add",
+        ["Owner: owner"],
+        ["Owner: owner", "Asha Rao: approver"],
+      ],
+      [
+        ["role", mail, "admin"],
+        "change",
+        ["Owner: owner", "Asha Rao: approver"],
+        ["Owner: owner", "Asha Rao: admin"],
+      ],
+      [
+        ["remove", mail],
+        "remove",
+        ["Owner: owner", "Asha Rao: admin"],
+        ["Owner: owner"],
+      ],
+      [["erase", mail], "erase", ["Owner: owner"], ["Owner: owner"]],
+    ] as const) /* prettier-ignore */ {
+      const say = (typed: string, terminal = true) => {
+        const cli = start(APPROVE, ["team", ...args], terminal);
+        return { cli, typed, terminal };
+      };
+      const [stop, eof, no, piped] = await Promise.all(
+        [say("\x03"), say("\x04"), say("yes\n"), say(`${word}\n`, false)].map(
+          async ({ cli, typed, terminal }) => {
+            if (terminal) await cli.sees(`"${word}"`);
+            if (terminal) cli.type(typed);
+            else cli.end(typed);
+            return cli.code;
+          },
+        ),
+      );
+      expect([stop, eof, no]).toEqual([130, 130, 1]);
+      expect(piped).not.toBe(0);
+      expect(await people()).toEqual(before);
+      const { cli } = say("");
+      await cli.sees(`"${word}"`);
+      cli.type(`${word}\n`);
+      expect(await cli.code, cli.said()).toBe(0);
+      expect(await people()).toEqual(after);
+    }
+  });
+});
+
 describe("consent:enroll in a terminal", () => {
   /** The link that the command shows, used by a browser. */
   async function registered(cli: ReturnType<typeof start>) {
@@ -195,6 +260,30 @@ describe("consent:enroll in a terminal", () => {
     cli.type("activate\n");
     expect(await cli.code, cli.said()).toBe(0);
     expect(await signIn()).toBe(200);
+  });
+
+  it("adds the passkey of a person of the team, and says so", async () => {
+    await t.user("POST", "/team", { name: "Example" });
+    const asha = { name: "Asha", email: "asha@example.com", role: "admin" };
+    const { id } = (await t.user("POST", "/team/members", asha)).body as {
+      id: string;
+    };
+    const nobody = start(ENROLL, ["--member", "eve@example.com"], true);
+    expect(await nobody.code).toBe(1);
+    expect(nobody.said()).toContain("Nobody in the team has the address");
+    const reset = start(ENROLL, ["--reset", "--member", asha.email], true);
+    expect(await reset.code).toBe(1);
+    expect(reset.said()).toContain("only for you");
+
+    const cli = start(ENROLL, ["--member", "ASHA@example.com"], true);
+    const { signIn } = await registered(cli);
+    expect(cli.said()).toContain("This is for Asha (asha@example.com)");
+    await cli.sees('"activate"');
+    cli.type("activate\n");
+    expect(await cli.code, cli.said()).toBe(0);
+    expect(await signIn()).toBe(200);
+    const { rows } = await t.sql.query("select user_id from auth_passkey");
+    expect(rows).toEqual([{ user_id: id }]);
   });
 
   it("deletes it for piped input", async () => {

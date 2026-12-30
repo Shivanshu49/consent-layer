@@ -15,7 +15,12 @@ import {
 
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createKeys, loadChat, writeSecret } from "@consent-layer/api/cli";
+import {
+  createKeys,
+  loadChat,
+  loadSso,
+  writeSecret,
+} from "@consent-layer/api/cli";
 import {
   ABORTED_EXIT,
   PromptAborted,
@@ -28,6 +33,7 @@ import {
   parseWebOrigins,
   readBounded,
   readSecretFile,
+  ssoFile,
 } from "@consent-layer/core";
 import { z } from "zod";
 import {
@@ -59,7 +65,6 @@ import {
   containerName,
   PG_DATA,
   DATA,
-  CHAT_FILE,
   mountedFiles,
   mountsOf,
   bind,
@@ -541,6 +546,7 @@ export async function up(
       if (!existsSync(log)) writeFileSync(log, "", { mode: 0o600, flag: "wx" });
       // Else the API would not start, and the old one would be gone.
       const bots = loadChat(env, home);
+      const login = loadSso(env, home);
       plan = {
         stack,
         kind: engine!.kind,
@@ -551,7 +557,8 @@ export async function up(
         files: {
           ...keyFiles(env, home),
           [AUDIT_LOG]: log,
-          ...(bots ? { [CHAT_FILE]: chatFile(env, home) } : {}),
+          ...(bots ? { "chat.json": chatFile(env, home) } : {}),
+          ...(login ? { "sso.json": ssoFile(env, home) } : {}),
         },
         database: { owner: names.owner, name: names.name },
         ...(env.XDG_CONFIG_HOME ? { hostCommand: command("").trim() } : {}),

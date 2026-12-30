@@ -68,7 +68,9 @@ You need Linux, Node.js 24, and Docker 28.3.3 or Podman 4.9 (or newer). [What is
 | See what waits for you | Open the app, or run `~/.config/consent-layer/bin/consent-layer approve` |
 | Approve an action | Use your [paired phone](./docs/phone.md). Without one, run `~/.config/consent-layer/bin/consent-layer approve <id>`. The desktop browser can deny and cancel, but never approve |
 | Hear about it in a chat | [Make a bot](./docs/chat.md) in Telegram, Slack or Discord. It can deny and stop everything, but never approve |
+| Decide together with other people | [Start a team](./docs/teams.md). Some calls can need the approval of two people |
 | Approve with a fingerprint in a native app | [Build the mobile app](./docs/mobile.md) for Android or iOS |
+| Show an auditor who decided what | `~/.config/consent-layer/bin/consent-layer report <new folder>`. [What it can show](./docs/compliance.md) |
 | Stop everything | Press "Stop everything" in the app, or run `~/.config/consent-layer/bin/consent-layer kill-switch on`. It blocks reads too. To go on, use your paired phone, or `kill-switch off` in the terminal |
 | Stop or start the services | `~/.config/consent-layer/bin/consent-layer down`, then `up`. Your data stays. `down` cancels nothing: a delayed action whose time is over runs after the next `up` |
 | Update | `cd ~ && npx consent-layer@latest up`. It makes a [checked backup](./docs/up.md#backups) before it changes the database. Then [update the clients](./docs/up.md#update) |
@@ -111,7 +113,7 @@ Agent → MCP gateway → Consent Layer API → decision and audit log
 The gateway runs permitted calls. For a delayed call, it waits until the undo window ends.
 Install the [Claude Code hook](./docs/claude-code.md) to cover built-in tools and direct MCP calls outside the gateway.
 Claude Code runs those tools. A delayed call needs one identical retry after the undo window.
-If your agent is a program of your own, wrap its functions with the [Python or TypeScript SDK](./docs/sdks.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen or AIOS, use an [adapter](./docs/adapters.md). For Tilo, use the [gateway](./docs/tilo.md). To run the gateway without Node.js, build the [Rust daemon](./docs/daemon.md). It needs 9 MB of memory in place of 97 MB and keeps the tokens of your tool servers encrypted, but it does less than the default gateway.
+If your agent is a program of your own, wrap its functions with the [Python or TypeScript SDK](./docs/sdks.md). If it uses LangGraph, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, AutoGen or AIOS, use an [adapter](./docs/adapters.md). For Tilo, use the [gateway](./docs/tilo.md). To refuse tool servers that somebody revoked, add a [registry](./docs/registry.md). To run the gateway without Node.js, build the [Rust daemon](./docs/daemon.md). It needs 9 MB of memory in place of 97 MB and keeps the tokens of your tool servers encrypted, but it does less than the default gateway.
 
 ## Run the demo
 
@@ -168,7 +170,7 @@ TypeScript: the gateway (MCP SDK), the API (NestJS, PostgreSQL, Redis and BullMQ
 spec/        Action Manifest spec
 packages/    cli (the npm package), core, gateway
 apps/        api, web
-examples/    injection-demo
+examples/    injection-demo, registry
 docs/        guides, threat model, and the live guide (docs/site)
 infra/       Docker Compose for a checkout
 ```

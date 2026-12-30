@@ -20,6 +20,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The API refuses a database that a newer version of Consent Layer has migrated, and changes nothing. Update Consent Layer, or restore the backup from before the update.
 - `pnpm infra:up` stops if a container of another project uses the database volumes, for example one of `consent-layer up`. Two servers on the same data destroy it.
 - The installer passes the path of every `CONSENT_*_FILE` you set to the gateway, so files you moved stay protected. If you moved any, run `uninstall` and `init` again.
+- `POST /policies/revisions/:id/confirm` and `/reject` need `against`, the confirmed revision that you compared the change with. If other rules were confirmed in the meantime, the answer is `409`, and you review the change again. The terminal and the phone do this for you.
 - The API still works with the older gateways that your MCP clients have after an update. They do not get your confirmed manifests, but the API decides each call with them. The terminal commands and the approvals app must be from the API's version.
 
 ### Security
@@ -38,6 +39,20 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed
 
+- The gateway tries a config that it could not load again each second. Before, one failed read, for example while the computer had no free files, kept the kill switch on until you changed the file.
+- The Rust daemon sends at most 64 requests of an agent to the API at once. Before, about 1,000 calls at the same time could use up its open files, and approved actions no longer ran until a restart. Its own requests (the kill switch, approved actions, reports) never wait for those. The undo window of a call begins when its turn comes, not when it begins to wait.
+- The log of both gateways no longer has the words of a tool server that cannot list its tools. They can be a parameter of an earlier call.
+- The TypeScript gateway stood still for 14 seconds after an answer that repeats one web or email address 100,000 times. It takes 0.1 seconds now.
+- Both gateways check the API's time limit for an approved action again just before they run it. Before, an action could still run if the API answered the last checks slowly and already counted it as failed.
+- The Rust daemon:
+  - A header for a tool server in `consent.config.json` no longer stops it from reading the file. Before, the kill switch and new rules in the file did not count until a restart. If a part of the program fails now, the whole program ends, so nothing runs.
+  - No tool call can replace its program file, as for the TypeScript gateway.
+  - A call that the agent cancelled, or whose client went away, while the API decided does not run.
+  - A token that a tool server puts into the name of a tool does not get into the log or to the API.
+  - It refuses a list where an object belongs, takes a manifest file with more than one manifest, ignores a link in the folder of your manifests, and goes on with the old rules if the API refuses new ones.
+  - Two `vault` commands at the same time no longer lose a token, and a stopped one gives your terminal back.
+- Copy detection also finds a web address that no library can read, for example with letters of two directions. Before, a call with a copy of such an address did not count as untrusted.
+- The log of the gateway no longer has the error text of a tool server, because that can quote a parameter. You still see it in the details of the action.
 - On the phone, a passkey that you gave for one action can no longer approve another one. This needed a slow answer: you opened an action, pressed Approve, went to a second action, and then the question for the first one came.
 - A call of the Claude Code hook that a delay policy holds now runs after the undo window, also if another tool returned something in the meantime. Before, it failed.
 - The timeline has the actions in the order in which the API stored them. Before, an offline replay or a gateway with a wrong clock could put a row where you did not see it. Migration `0018`.
@@ -52,6 +67,15 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Added
 
+- [Teams](./docs/teams.md): several people use one Consent Layer, each with their own passkeys and phone, as `admin`, `approver` or `auditor`. The audit log says who decided what. `consent-layer team` changes who is in it. It is off until you start a team. Migration `0023`.
+- People of a team can [sign in with the login of your organisation](./docs/teams.md#sign-in-with-your-organisations-login) (OpenID Connect). It opens a session that shows and stops, and never approves. It is off until you write `sso.json`.
+- The approvals app has a page "Team" with the last 30 days in numbers. Only people of a team see it.
+- `consent-layer report` writes [evidence for an audit](./docs/compliance.md): a summary, and the events with their hash chain, which somebody else can check without Consent Layer.
+- `consent-layer team erase` erases the name and the address of one person who left.
+- Policies with `"effect": "ask"` always ask, also for a call that runs without a question today. With `"people": 2`, two different people must approve it, and a change of the rules then needs two people too.
+- [A registry of tool servers](./docs/registry.md): a signed list of reviewed and revoked servers. The gateway refuses a revoked server, says in each approval if nobody reviewed the server or its version, and asks as strictly as the reviewers say. It is off until you name one in `consent.config.json`. `examples/registry` has a program to run your own.
+- A [draft of an MCP extension](./spec/mcp-extension-proposal.md) for the Action Manifest. Nobody submitted it.
+- The gateway has a tool of its own, `action_status`. With the id of a held action, [the agent can ask how it stands](./docs/policies.md#how-a-decision-is-made): waiting, done, failed, denied, cancelled or expired. It only reads. The agent can tell from the word that you decided, and when. The API has a new route for it, `GET /actions/:id/status`.
 - [The gateway in Rust](./docs/daemon.md), `consent-layer-daemon`: one program of 9 MB that needs 9 MB of memory and no Node.js. It decides as the TypeScript gateway does, and tests compare the two. It has an encrypted vault for the tokens of your tool servers, with the key in the keychain of your system. The TypeScript gateway stays the default. You build the daemon yourself.
 - [A mobile app](./docs/mobile.md) for Android and iOS that you build yourself. You approve with a fingerprint or a face, never with the PIN. It also has the inbox, the kill switch and a daily digest. The API has a new route for the digest, `GET /digest`.
 - [Chat bots](./docs/chat.md) for Telegram, Slack and Discord. Your own bot tells you when an action waits. You can deny it there, or stop everything. To approve, you open it on your phone. No parameter goes into the chat, and nothing on your computer is open to the internet.

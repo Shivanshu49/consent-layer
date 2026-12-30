@@ -20,13 +20,16 @@ import {
 } from "@consent-layer/core";
 import { Logger } from "@nestjs/common";
 import type { AuditEntry, AuditLog } from "./audit.js";
-import { type Db, OWNER_ID, authSchema, authVerification } from "./db.js";
+import { type Db, authSchema, authVerification } from "./db.js";
 import { ENROLLMENT_REFUSED, type Enrollments } from "./enrollments.js";
 import { ref } from "./ref.js";
 import type { ApiEnv } from "./env.js";
 import { FailureTally } from "./failures.js";
 import { redactSecrets, safeMessage, sameOrigin } from "./http.js";
 import { type Passwords, passwordPlugin } from "./password.js";
+import { type Sso, ssoPlugin } from "./sso.js";
+import { personOf } from "./step-up.js";
+import { type Role, roleOf } from "./team.service.js";
 
 /**
  * Sessions last a week from sign-in, never longer: using one does not extend it (no sliding
@@ -122,6 +125,9 @@ const AUTH_ENDPOINTS = new Set([
   "GET /auth/passkey/generate-authenticate-options",
   "POST /auth/passkey/verify-authentication",
   "POST /auth/password/sign-in",
+  "GET /auth/sso",
+  "POST /auth/sso/start",
+  "GET /auth/sso/callback",
   "GET /auth/get-session",
   "POST /auth/sign-out",
 ]);
@@ -134,11 +140,12 @@ export function authPathAllowed(method: string, url: string): boolean {
 
 /**
  * What a page can ask for without a session: only the app's own page may. The first writes a
- * challenge row, and the second guesses a code.
+ * challenge row, the second guesses a code, and the third begins a sign-in at your provider.
  */
 const APP_ONLY = new Set([
   "/auth/passkey/generate-authenticate-options",
   "/auth/password/sign-in",
+  "/auth/sso/start",
 ]);
 
 /**
@@ -231,6 +238,13 @@ export function transportsValid(body: unknown): boolean {
 
 export type Auth = ReturnType<typeof createAuth>;
 
+/** Where a session can begin, and what the audit log calls it. */
+const SIGN_INS = new Map([
+  ["/passkey/verify-authentication", "passkey"],
+  ["/password/sign-in", "password"],
+  ["/sso/callback", "sso"],
+]);
+
 const NOT_ACTIVE_YET = `This passkey is not active yet: answer the question in the terminal where you ran ${consentCommand("enroll")}, then sign in.`;
 
 /** A passkey that exists, answered with a proof that failed (not junk, not an unknown id). */
@@ -249,8 +263,9 @@ const failedVerification = (returned: unknown) =>
  * proof from a wrong one.)
  */
 export class SignInFailures {
-  /** Not a reference, so it is never mistaken for a passkey. */
+  /** Not references, so they are never mistaken for a passkey. */
   static readonly PASSWORD = "password";
+  static readonly SSO = "sso";
   readonly tally = new FailureTally();
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -258,8 +273,10 @@ export class SignInFailures {
     this.tally.record(ref(credentialId), this.now());
   }
 
-  recordPassword(): void {
-    this.tally.record(SignInFailures.PASSWORD, this.now());
+  recordOther(
+    method: typeof SignInFailures.PASSWORD | typeof SignInFailures.SSO,
+  ): void {
+    this.tally.record(method, this.now());
   }
 
   entries(all = false): AuditEntry[] {
@@ -268,16 +285,17 @@ export class SignInFailures {
       actor: "user",
       occurred_at: new Date(f.last_at),
       payload:
-        key === SignInFailures.PASSWORD
-          ? { method: "password", ...f }
+        key === SignInFailures.PASSWORD || key === SignInFailures.SSO
+          ? { method: key, ...f }
           : { method: "passkey", credential: key, ...f },
     }));
   }
 }
 
 /**
- * Better Auth for the one owner user: passkeys, and the password that the terminal can set. A passkey is added only with an
- * enrolment code, even from a signed-in session; sign-in needs user verification (biometric or
+ * Better Auth for the owner and the people of the team: passkeys, the owner's password that the
+ * terminal can set, and the login of your organisation. A passkey is added only with an enrolment
+ * code, even from a signed-in session; sign-in needs user verification (biometric or
  * PIN). Telemetry is off.
  */
 export function createAuth(
@@ -287,6 +305,7 @@ export function createAuth(
   audit: AuditLog,
   passwords: Passwords,
   signInFailures: SignInFailures = new SignInFailures(),
+  sso?: Sso,
 ) {
   const refused = (message: string) =>
     new APIError("UNAUTHORIZED", { message });
@@ -341,10 +360,16 @@ export function createAuth(
           throw new APIError("BAD_REQUEST", {
             message: `Unknown passkey transports: only ${[...TRANSPORTS].join(", ")}`,
           });
-        if (ctx.path !== "/sign-out" || !(await getSessionFromCtx(ctx))) return;
+        if (ctx.path !== "/sign-out") return;
+        const session = await getSessionFromCtx(ctx);
+        if (!session) return;
         try {
           await audit.appendNow([
-            { event_type: "auth.sign_out", actor: "user", payload: {} },
+            {
+              event_type: "auth.sign_out",
+              actor: "user",
+              payload: personOf(session.user.id),
+            },
           ]);
         } catch (err) {
           authLogger.error(
@@ -372,18 +397,19 @@ export function createAuth(
             .where(notInArray(authVerification.id, newest));
           return;
         }
-        const password = ctx.path === "/password/sign-in";
-        if (!password && ctx.path !== "/passkey/verify-authentication") return;
+        const method = SIGN_INS.get(ctx.path);
+        if (!method) return;
+        const passkeyUsed = method === "passkey";
         const body = ctx.body as { response?: { id?: unknown } } | undefined;
         const id = body?.response?.id;
-        if (!password && failedVerification(ctx.context.returned)) {
+        if (passkeyUsed && failedVerification(ctx.context.returned)) {
           if (typeof id === "string") signInFailures.record(id);
           return;
         }
         const created = ctx.context.newSession;
         if (!created) return;
         if (
-          !password &&
+          passkeyUsed &&
           !(await enrollments.stillOpens(String(id), created.session.id))
         )
           throw new APIError("UNAUTHORIZED", {
@@ -394,12 +420,13 @@ export function createAuth(
             {
               event_type: "auth.sign_in",
               actor: "user",
-              payload: password
-                ? { method: "password" }
-                : {
-                    method: "passkey",
-                    credential: ref(typeof id === "string" ? id : ""),
-                  },
+              payload: {
+                method,
+                ...(passkeyUsed
+                  ? { credential: ref(typeof id === "string" ? id : "") }
+                  : {}),
+                ...personOf(created.user.id),
+              },
             },
           ]);
         } catch {
@@ -413,7 +440,12 @@ export function createAuth(
       }),
     },
     plugins: [
-      passwordPlugin(passwords, () => signInFailures.recordPassword()),
+      passwordPlugin(passwords, () => signInFailures.recordOther("password")),
+      ssoPlugin(sso, (reason) => {
+        // Never the provider's own words.
+        authLogger.warn(`sign-in with your provider failed: ${reason}`);
+        signInFailures.recordOther("sso");
+      }),
       passkey({
         rpID: env.rpId,
         rpName: "Consent Layer",
@@ -425,18 +457,19 @@ export function createAuth(
         registration: {
           requireSession: false,
           resolveUser: async ({ context }) => {
-            if (!(await enrollments.isValid(context)))
-              throw refused(ENROLLMENT_REFUSED);
-            return { id: OWNER_ID, name: "owner", displayName: "Owner" };
+            const user = await enrollments.userFor(context);
+            if (!user) throw refused(ENROLLMENT_REFUSED);
+            return user;
           },
           // Runs for every registration, with or without a session: no code, no passkey. The
           // passkey is stored inactive; only the terminal that issued the code can activate it.
           afterVerification: async ({ context, verification }) => {
             const info = verification.registrationInfo;
             const id = info?.credential.id;
-            if (!id || !(await enrollments.consume(context, id, info.aaguid)))
-              throw refused(ENROLLMENT_REFUSED);
-            return { userId: OWNER_ID };
+            const userId =
+              id && (await enrollments.consume(context, id, info.aaguid));
+            if (!userId) throw refused(ENROLLMENT_REFUSED);
+            return { userId };
           },
         },
         authentication: {
@@ -454,16 +487,19 @@ export function createAuth(
 export interface SessionInfo {
   sessionId: string;
   userId: string;
+  role: Role;
 }
 
-/** The owner's session behind the request's cookie, or null. */
+/** The session behind the request's cookie, or null. Also null once the person left the team. */
 export async function getSession(
   auth: Auth,
+  db: Db,
   headers: Record<string, string | string[] | undefined>,
 ): Promise<SessionInfo | null> {
   const found = await auth.api.getSession({
     headers: fromNodeHeaders(headers),
   });
-  if (!found || found.user.id !== OWNER_ID) return null;
-  return { sessionId: found.session.id, userId: found.user.id };
+  const role = found && (await roleOf(db, found.user.id));
+  if (!role) return null;
+  return { sessionId: found.session.id, userId: found.user.id, role };
 }

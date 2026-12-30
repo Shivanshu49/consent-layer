@@ -14,6 +14,16 @@ import {
 import * as z from "zod/mini";
 import styles from "../auth.module.css";
 
+const SSO_FAILED =
+  "The sign-in with your organisation's login did not work. Try again. If it goes on, ask the person who runs Consent Layer to look at its log.";
+const SSO_UNKNOWN =
+  "Nobody in this team has the account that you used. Ask the owner of the team to add you with the email address of that account.";
+const ProviderSchema = z.object({ name: z.nullable(z.string()) });
+/** Never `javascript:` or another scheme. */
+const StartedSchema = z.object({
+  url: z.string().check(z.regex(/^https?:\/\//)),
+});
+
 export function SignInForm() {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -22,13 +32,25 @@ export function SignInForm() {
   const [notice, setNotice] = useState("");
   const [checking, setChecking] = useState(false);
   const [wrong, setWrong] = useState("");
+  /** What your organisation calls its login, if it has one. */
+  const [provider, setProvider] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
 
-  // Back from Sign out: say so once, and keep the address plain.
+  // Back from Sign out or from your provider: say so once, and keep the address plain.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).has("signed-out")) {
-      setNotice("Signed out.");
+    const search = new URLSearchParams(window.location.search);
+    if (search.has("signed-out")) setNotice("Signed out.");
+    const sso = search.get("sso");
+    if (sso) setError(sso === "unknown" ? SSO_UNKNOWN : SSO_FAILED);
+    if (window.location.search)
       window.history.replaceState(null, "", "/sign-in");
-    }
+  }, []);
+
+  useEffect(() => {
+    api("GET", "/auth/sso", ProviderSchema).then(
+      ({ name }) => setProvider(name),
+      () => undefined,
+    );
   }, []);
 
   // Signed in already: straight to the app. Any failure here just leaves the button.
@@ -51,6 +73,20 @@ export function SignInForm() {
       setError(passkeyError(err, "sign-in"));
       setDetail(errorDetail(err));
       setPending(false);
+    }
+  }
+
+  async function signInWithProvider() {
+    setLeaving(true);
+    setError("");
+    setDetail("");
+    try {
+      const { url } = await api("POST", "/auth/sso/start", StartedSchema, {});
+      // Stays pending until the provider's page opens.
+      window.location.assign(url);
+    } catch (err) {
+      setError(reasonOf(err));
+      setLeaving(false);
     }
   }
 
@@ -97,6 +133,17 @@ export function SignInForm() {
         >
           Sign in with a passkey
         </Button>
+        {provider && (
+          <Button
+            block
+            variant="secondary"
+            pending={leaving}
+            pendingLabel={`Opening ${provider}…`}
+            onClick={() => void signInWithProvider()}
+          >
+            Sign in with {provider}
+          </Button>
+        )}
         <p role="alert" className={`${styles.error} enter`}>
           {error}
         </p>

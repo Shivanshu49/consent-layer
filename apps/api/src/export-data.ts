@@ -59,6 +59,13 @@ export async function exportData(io: Io, path: string): Promise<0 | 1> {
     await pages("trust", "/trust", 100);
     await pages("gateway", "/gateways", 100);
     write("passkey", Rows.parse(await io.call("GET", "/passkeys")));
+    const { name, people } = z
+      .object({ name: z.string().nullable(), people: Rows })
+      .parse(await io.call("GET", "/team"));
+    if (name !== null) {
+      write("team", [{ name }]);
+      write("person", people);
+    }
     closeSync(out);
   } catch (err) {
     closeSync(out);

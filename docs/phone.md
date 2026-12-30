@@ -227,4 +227,5 @@ With a different passkey manager on the phone, you can pair without removing any
 passkey and device key keep working until the new pairing is confirmed, and a pairing that fails
 leaves them in place. Remove the old passkey afterwards if you no longer use it.
 
-To start over completely (every passkey and session removed): `pnpm consent:enroll --reset`.
+To start over completely (every passkey and session removed, of everybody in your team):
+`pnpm consent:enroll --reset`.

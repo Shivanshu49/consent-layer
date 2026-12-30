@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Manifest } from "@consent-layer/core";
+import { type Manifest, PolicySchema } from "@consent-layer/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   type CallToolResult,
@@ -18,6 +18,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiRejectedError } from "../src/api-client.js";
 import {
   API_UNREACHABLE,
   type GatewayOptions,
@@ -101,8 +102,11 @@ async function connect(
     });
     return res.content.map((c) => ("text" in c ? c.text : "")).join("");
   };
+  /** Without our own tool. */
   const list = async () =>
-    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools;
+    (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.filter(
+      (t) => t.name !== "action_status",
+    );
   const held = async (name: string, args = {}) =>
     /action ([0-9A-Z]{26})/.exec(await call(name, args))![1]!;
   return { agent, gateway, events, fake, call, list, held };
@@ -121,6 +125,259 @@ it("knows every test that it leaves out by its name", () => {
       ),
   );
   expect(gone).toEqual([]);
+});
+
+/** How many files the daemon may have open from now on. */
+const mayOpen = (gateway: object, files: number) =>
+  execFileSync("prlimit", [
+    `--pid=${(gateway as { pid: number }).pid}`,
+    `--nofile=${files}:`,
+  ]);
+
+it("answers many calls at once, also if it may open only a few files", async () => {
+  const { agent, fake, events, gateway, held } = await connect(toolServer());
+  mayOpen(gateway, 128);
+  const id = await held("send_mail");
+  const real = fake.api.actionStatus.bind(fake.api);
+  fake.api.actionStatus = async (...args) => {
+    await sleep(50);
+    return real(...args);
+  };
+  const said = await Promise.all(
+    Array.from({ length: 500 }, async () => {
+      const res = await agent.callTool({
+        name: "action_status",
+        arguments: { id },
+      });
+      return JSON.stringify(res.content);
+    }),
+  );
+  expect([...new Set(said)]).toEqual([
+    JSON.stringify([{ type: "text", text: `Action ${id}: waiting` }]),
+  ]);
+  await sleep(1200);
+  expect(events.filter((e) => e.level === "error")).toEqual([]);
+  fake.approve(id);
+  await until(() => expect(fake.rows.get(id)?.status).toBe("done"));
+});
+
+it("does not let the agent's own calls hold up what is for your safety", async () => {
+  const mail = toolServer();
+  const fake = fakeApi();
+  let answer: (word: "waiting") => void;
+  const hangs = new Promise<"waiting">((resolve) => (answer = resolve));
+  // The API gives up on an action after two seconds.
+  const lease_ms = 2000;
+  const api: typeof fake.api = {
+    ...fake.api,
+    claim: async (...it) => ({ ...(await fake.api.claim(...it)), lease_ms }),
+    // It hangs, so what waits behind a question waits for long.
+    actionStatus: () => hangs,
+  };
+  const { agent, gateway, held } = await connect(mail, {}, { ...fake, api });
+  const id = await held("send_mail");
+  const ask = { name: "action_status", arguments: { id } };
+  for (let i = 0; i < 300; i++) void agent.callTool(ask).catch(() => undefined);
+  await sleep(200);
+  fake.approve(id);
+  await until(() =>
+    expect(fake.calls.reports.map((r) => r.req.status)).toEqual(["done"]),
+  );
+  expect(mail.state.calls).toEqual(["send_mail"]);
+  gateway.setKillSwitch(true);
+  await until(() => expect(fake.calls.cancelHeld).toBe(1));
+  answer!("waiting");
+});
+
+describe("a call that waits behind many others", () => {
+  /** 64 questions that the API does not answer: no other question of the agent gets there. */
+  async function crowded() {
+    const mail = toolServer();
+    const later = PolicySchema.parse({
+      id: "later",
+      effect: "delay",
+      action: "mail.send_mail",
+      when: [],
+    });
+    const send: Manifest = {
+      action: "mail.send_mail",
+      risk: 2,
+      reversible: false,
+      external: true,
+      affects: ["people"],
+      undo_window_sec: 4,
+      description: "Send an email.",
+    };
+    const fake = fakeApi();
+    let answer: (word: "waiting") => void;
+    const hangs = new Promise<"waiting">((resolve) => (answer = resolve));
+    const api = { ...fake.api, actionStatus: () => hangs };
+    const it = await connect(
+      mail,
+      { policies: [later], manifests: [send] },
+      { ...fake, api },
+    );
+    const id = await it.held("send_mail", { n: 1 });
+    const ask = { name: "action_status", arguments: { id } };
+    for (let i = 0; i < 64; i++)
+      void it.agent.callTool(ask).catch(() => undefined);
+    await sleep(300);
+    const call = it.held("send_mail", { n: 2 }).catch(() => undefined);
+    await sleep(2500);
+    expect(fake.calls.propose).toHaveLength(1);
+    return { ...it, mail, call, free: () => answer("waiting") };
+  }
+
+  it("has its whole undo window, from when the API gets it", async () => {
+    const { call, events, fake, free, mail } = await crowded();
+    free();
+    const id = (await call)!;
+    // Too early: 2.5 of the 4 seconds were in the queue, and 2 are for clocks that differ.
+    fake.handOut(id, "undo_window");
+    await until(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: "execution_refused",
+          detail: expect.stringContaining(
+            "undo window has not ended",
+          ) as unknown,
+        }),
+      ),
+    );
+    expect(mail.state.calls).toEqual([]);
+  });
+
+  it("does not reach the API if the agent went away", async () => {
+    const { agent, fake, free } = await crowded();
+    await agent.close();
+    await sleep(200);
+    free();
+    await sleep(1000);
+    expect(fake.calls.propose).toHaveLength(1);
+  });
+});
+
+it("gets over a time without free files by itself", async () => {
+  const { call, events, gateway } = await connect(toolServer());
+  const names = () => events.map((e) => e.event);
+  mayOpen(gateway, 3);
+  gateway.setPolicies({ policies: [], limits: [] });
+  await until(() => expect(names()).toContain("config_invalid"));
+  expect(await call("read_mail")).not.toBe("ok");
+  mayOpen(gateway, 1024);
+  await until(() => expect(names()).toContain("config_valid_again"));
+  expect(names().filter((it) => it === "config_invalid")).toHaveLength(1);
+  await until(async () => expect(await call("read_mail")).toBe("ok"));
+});
+
+it("lets no call touch its own program", async () => {
+  const { call, held } = await connect(toolServer());
+  const program = process.env.DAEMON_BIN!;
+  for (const args of [
+    { path: "/tmp/new", destination: program },
+    { path: join(program, ".."), content: "x" },
+  ])
+    expect(await call("send_mail", args)).toContain("the Consent Layer daemon");
+  await held("send_mail", { path: "/tmp/new" });
+});
+
+describe("a call that the agent gave up", () => {
+  /** The API has the call and answers when the test says so. */
+  async function decides() {
+    const mail = toolServer();
+    const fake = fakeApi();
+    let answer = () => undefined as void;
+    const may = new Promise<void>((resolve) => (answer = resolve));
+    const propose = fake.api.propose.bind(fake.api);
+    fake.api.propose = async (req) => {
+      const res = await propose(req);
+      await may;
+      return res;
+    };
+    const it = await connect(mail, {}, fake);
+    const giveUp = new AbortController();
+    const call = it.agent
+      .callTool(
+        { name: "mail__read_mail", arguments: {} },
+        { signal: giveUp.signal },
+      )
+      .catch(() => undefined);
+    await until(() => expect(fake.calls.propose).toHaveLength(1));
+    const ends = async () => {
+      await sleep(200);
+      answer();
+      await call;
+      await until(() =>
+        expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+          { status: "failed", error: "the agent stopped waiting" },
+        ]),
+      );
+      expect(mail.state.calls).toEqual([]);
+    };
+    return { ...it, ends, giveUp };
+  }
+
+  it("before the API answered does not run", async () => {
+    const { ends, giveUp } = await decides();
+    giveUp.abort();
+    await ends();
+  });
+
+  it("does not run if the agent went away", async () => {
+    const { agent, ends } = await decides();
+    await agent.close();
+    await ends();
+  });
+});
+
+it("never runs an approved action whose checks do not finish, and does not call it failed", async () => {
+  const mail = toolServer();
+  const { events, fake, held } = await connect(mail);
+  // So much to check that the time always ends first.
+  const command = Array.from({ length: 6 }, () => "cd a && ".repeat(7000));
+  const id = await held("send_mail", { command });
+  fake.approve(id);
+  const waits = () => events.filter((e) => e.event === "recheck_unfinished");
+  await until(() => expect(waits()).toHaveLength(2));
+  expect(waits()).toMatchObject([{ id }, { id }]);
+  expect(mail.state.calls).toEqual([]);
+  expect(fake.calls.reports).toEqual([]);
+});
+
+it("goes on with the rules that it had if the API refuses new ones", async () => {
+  const { call, events, fake, gateway } = await connect(toolServer());
+  const upload = fake.api.uploadRevision.bind(fake.api);
+  let refused = 0;
+  fake.api.uploadRevision = () => {
+    refused += 1;
+    throw new ApiRejectedError(400, "no");
+  };
+  gateway.setPolicies({
+    policies: [
+      { id: "no", effect: "deny", action: "mail.send_mail", when: [] },
+    ],
+    limits: [],
+  });
+  await until(() =>
+    expect(events.map((e) => e.event)).toContain("policies_refused"),
+  );
+  expect(await call("read_mail")).toBe("ok");
+  // Its own file counts at once, whatever the API says.
+  expect(await call("send_mail")).toContain('your policy "no"');
+  await sleep(1200);
+  expect(refused).toBe(1);
+  fake.api.uploadRevision = upload;
+});
+
+it("does not pass a word on that is no status", async () => {
+  const { agent, fake, held } = await connect(toolServer());
+  const id = await held("send_mail");
+  fake.api.actionStatus = () => Promise.resolve("approved" as never);
+  const res = await agent.callTool({
+    name: "action_status",
+    arguments: { id },
+  });
+  expect(JSON.stringify(res)).toContain("Consent Layer cannot tell now");
 });
 
 describe("its log", () => {
@@ -163,6 +420,20 @@ describe("its log", () => {
     ]);
     for (const it of [...Object.values(SECRETS), "params"])
       expect(JSON.stringify(events)).not.toContain(it);
+  });
+
+  it("never has the token of a tool server, also not if that is the name of a tool", async () => {
+    const token = "secrettokenabcdef123456";
+    const mail = toolServer(["read_mail", token]);
+    const upstream = { ...mail.upstream, secrets: [token] };
+    const { agent, events, fake, call } = await connect({ ...mail, upstream });
+    await agent
+      .callTool({ name: "mail__[redacted]", arguments: {} })
+      .catch(() => undefined);
+    await call("read_mail");
+    await until(() => expect(events.at(-1)?.status).toBe("done"));
+    expect(JSON.stringify(events)).not.toContain(token);
+    expect(JSON.stringify(fake.calls)).not.toContain(token);
   });
 });
 
@@ -474,6 +745,19 @@ describe("it does not start", () => {
       "with a remote server",
       /on this computer only/,
       [{ servers: [{ name: "mail", url: "https://mcp.example.com/mcp" }] }],
+    ],
+    [
+      "with a registry, which it cannot use",
+      /would start a revoked server/,
+      [
+        {
+          servers: [server],
+          registry: {
+            url: "https://registry.example.com/index.json",
+            public_key: `${"A".repeat(43)}=`,
+          },
+        },
+      ],
     ],
     [
       "with an API elsewhere",

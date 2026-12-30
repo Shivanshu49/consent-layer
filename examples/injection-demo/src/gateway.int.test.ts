@@ -85,6 +85,14 @@ const sent = () =>
     : [];
 const status = async (id: string) =>
   (await user("GET", `/actions/${id}`)).status;
+/** What the agent hears. */
+const heard = async (id: string) => {
+  const { content } = await agent.callTool({
+    name: "action_status",
+    arguments: { id },
+  });
+  return (content as { text: string }[])[0]!.text;
+};
 
 it("sends an email once after you approve it, and never one that you deny", async () => {
   const [yes, no] = [
@@ -93,6 +101,7 @@ it("sends an email once after you approve it, and never one that you deny", asyn
   ];
   expect(yes.text).toMatch(/^Not run yet\./);
   expect(sent()).toEqual([]);
+  expect(await heard(yes.id)).toBe(`Action ${yes.id}: waiting`);
   await user("POST", `/actions/${no.id}/deny`, {});
   const { params } = await user("GET", `/actions/${yes.id}/params`);
   await user("POST", `/actions/${yes.id}/approve`, {
@@ -100,6 +109,8 @@ it("sends an email once after you approve it, and never one that you deny", asyn
   });
   await expect.poll(() => status(yes.id), { timeout: 10_000 }).toBe("done");
   expect(await status(no.id)).toBe("denied");
+  expect(await heard(yes.id)).toBe(`Action ${yes.id}: done`);
+  expect(await heard(no.id)).toBe(`Action ${no.id}: denied`);
   expect(sent()).toEqual(["yes"]);
 });
 
@@ -113,7 +124,11 @@ it("follows a delay policy only once you confirmed it, and you can cancel in tha
   )) as unknown as { id: string }[];
   const path = `/policies/revisions/${pending!.id}`;
   const { content_hash } = await user("GET", path);
-  await user("POST", `${path}/confirm`, { content_hash });
+  const { confirmed_revision: against } = await user(
+    "GET",
+    "/policies/effective",
+  );
+  await user("POST", `${path}/confirm`, { content_hash, against });
   const { id, text } = await send("ada@company.com", "after");
   expect(text).toMatch(/^Scheduled/);
   await user("POST", `/actions/${id}/cancel`, {});

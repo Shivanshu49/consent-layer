@@ -73,9 +73,11 @@ describe("paired phone required", () => {
     expect((await t.get(id)).status).toBe("pending_approval");
     for (const op of ["confirm", "reject"])
       expect(
-        await t.user("POST", `/policies/revisions/${revision.id}/${op}`, {
-          content_hash: revision.content_hash,
-        }),
+        await t.user(
+          "POST",
+          `/policies/revisions/${revision.id}/${op}`,
+          await t.reviewed(revision),
+        ),
       ).toMatchObject(refused);
     for (const op of ["confirm", "revoke"] as const)
       expect(await t.changeGateway(GATEWAY, op)).toMatchObject(refused);
@@ -333,7 +335,7 @@ describe("the other loosening operations", () => {
     expect(
       (
         await phone.browser.fetch("POST", path, {
-          content_hash: revision.content_hash,
+          ...(await t.reviewed(revision)),
           step_up: forOther,
         })
       ).status,
@@ -344,7 +346,7 @@ describe("the other loosening operations", () => {
       revision.content_hash,
     );
     const ok = await phone.browser.fetch("POST", path, {
-      content_hash: revision.content_hash,
+      ...(await t.reviewed(revision)),
       step_up,
     });
     expect(ok.status).toBe(200);
@@ -400,7 +402,7 @@ describe("the other loosening operations", () => {
     ).toEqual([revision.id]);
     const reject = async (content_hash: string) =>
       phone.browser.fetch("POST", path, {
-        content_hash,
+        ...(await t.reviewed({ content_hash })),
         step_up: await phone.stepUp(
           "reject_revision",
           revision.id,
@@ -447,9 +449,11 @@ describe("the other loosening operations", () => {
     await t.user("POST", `/actions/${await pending()}/deny`);
     await t.user("POST", `/actions/${await pending()}/cancel`);
     const revision = await pendingRevision();
-    await t.user("POST", `/policies/revisions/${revision.id}/reject`, {
-      content_hash: revision.content_hash,
-    });
+    await t.user(
+      "POST",
+      `/policies/revisions/${revision.id}/reject`,
+      await t.reviewed(revision),
+    );
     await t.changeGateway(GATEWAY, "revoke");
     await t.user("POST", "/kill-switch", { on: true });
     await t.user("POST", "/kill-switch", { on: false });

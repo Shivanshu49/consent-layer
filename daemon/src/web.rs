@@ -37,19 +37,37 @@ pub fn visible(text: &str) -> String {
 pattern!(PUNYCODE, r"(?i-u)(?:x|%[57]8)(?:n|%[46]e)(?:-|%2d){2}");
 /// The host's name as a program connects to it. `authority` can have a user and a port.
 pub fn host_of(authority: &str) -> Option<String> {
-    let parsed = |it: &str| url::Url::parse(&format!("http://{it}")).ok();
-    let url = parsed(authority).or_else(|| {
+    known_host(authority).or_else(|| unknown_host(authority))
+}
+/// A name that this library refuses, but perhaps not the program that opens it: as text.
+fn unknown_host(authority: &str) -> Option<String> {
+    if authority.is_ascii() {
+        return None;
+    }
+    let text = visible(authority).to_lowercase();
+    let host = text.split(['/', '\\', '?', '#']).next()?;
+    let host = host.rsplit('@').next()?;
+    let host = PORT.replace(host, "");
+    Some(host.strip_suffix('.').unwrap_or(&host).to_owned())
+}
+pattern!(PORT, r":[0-9]*$");
+fn known_host(authority: &str) -> Option<String> {
+    let parsed = |it: &str| {
+        let host = url::Url::parse(&format!("http://{it}")).ok()?.host_str()?.to_owned();
+        Some(host.strip_suffix('.').map(str::to_owned).unwrap_or(host))
+    };
+    parsed(authority).or_else(|| {
         // Other programs take `xn--9.example`, whatever follows the `xn--`. This library does not.
         let start = authority.find(|c| !matches!(c, '/' | '\\' | '\t' | '\r' | '\n'))?;
         let rest = &authority[start..];
         let rest = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
         let (user, host) = rest.split_at(rest.rfind('@').map_or(0, |at| at + 1));
         // Such a name with other letters in it is no name for them either.
-        parsed(&format!("{user}{}/", PUNYCODE.replace_all(host, "xn-_")))
-            .filter(|it| it.host_str().is_some_and(|host| !host.contains("xn--")))
-    })?;
-    let host = url.host_str()?;
-    Some(host.strip_suffix('.').unwrap_or(host).replace("xn-_", "xn--"))
+        let host = parsed(&format!("{user}{}/", PUNYCODE.replace_all(host, "xn-_")))?;
+        // ponytail: a name with both `xn--` and its own `xn-_` counts as one with `xn--` twice. That
+        // only finds more. It would need a mark that is not in the name.
+        (!host.contains("xn--")).then(|| host.replace("xn-_", "xn--"))
+    })
 }
 
 /// The end of `user@host` that starts at `from`: the last part between two `@` that is not empty.
@@ -250,5 +268,20 @@ pub fn names_address(value: &Value, named: Named) -> bool {
             }
         }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_the_library_refuses_is_still_a_host() {
+        for host in ["\u{875}a.ev.il", "\u{5d0}a.ev.il"] {
+            assert!(url::Url::parse(&format!("https://{host}")).is_err());
+            assert_eq!(hosts_in(&format!("See https://me@{host}:8/x?y now")), [host]);
+            assert_eq!(bare_host(&format!("{host}/x")).map(|it| it.host).as_deref(), Some(host));
+        }
+        assert_eq!(host_of("a b"), None);
     }
 }

@@ -130,6 +130,7 @@ const replies: Record<string, (body: string) => unknown> = {
   "GET /tools/reviews?limit=100": () => [],
   "GET /trust?limit=100": () => [],
   "GET /passkeys": () => [],
+  "GET /team": () => ({ name: null, people: [] }),
   "GET /actions?limit=200": () => [waiting],
   "GET /audit?limit=500&after=0": () => ({
     events: [{ seq: 1 }],
@@ -221,6 +222,7 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     ["gateways", "GET /gateways", "No gateways"],
     ["tools", "GET /tools/reviews?limit=100", "No tools need your review."],
     ["trust", "GET /trust?limit=100", "Nothing yet."],
+    ["team", "GET /team", "There is no team"],
     ["audit", "GET /audit/verify", "Audit log intact: 3 events"],
     ["passkeys list", "GET /passkeys", "No passkeys"],
   ])("%s asks the API and prints its answer", async (args, call, says) => {
@@ -241,6 +243,13 @@ describe.skipIf(process.platform === "win32")("from its installed path", () => {
     expect(erase.calls).toEqual([]);
     expect(erase.stdout).toContain("terminal");
     expect(erase.code).toBe(1);
+  });
+
+  it("does not call a log complete that it could not follow", async () => {
+    // The API says that all is well, but its first event has no hash.
+    const broken = await run(["report", "evidence"]);
+    expect(broken.code).toBe(1);
+    expect(existsSync(join(home, "evidence"))).toBe(false);
   });
 
   it("names itself in what it prints", async () => {

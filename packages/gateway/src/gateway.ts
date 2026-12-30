@@ -29,9 +29,13 @@ import {
   DEFAULT_UNDO_WINDOW_SEC,
   MAX_TOOLS,
   MAX_TOOLS_BYTES,
+  NO_SUCH_ACTION,
   ToolDefinitionSchema,
+  Ulid,
   checksFor,
   decide,
+  isStrict,
+  ownRules,
   heldDefinition,
   matchesAction,
   redactParams,
@@ -41,6 +45,7 @@ import {
   storable,
   manifestOf,
   settleManifest,
+  stricter,
   toolHash,
   toolMessage,
 } from "@consent-layer/core";
@@ -85,6 +90,7 @@ import {
   USER_TURN_META_KEY,
   createProvenanceTracker,
 } from "./provenance.js";
+import type { Registry } from "./registry.js";
 import { type ToolPins, openToolPins } from "./tool-pins.js";
 
 const VERSION = "0.0.0";
@@ -99,6 +105,26 @@ export const STOPPING = "Not run: Consent Layer is stopping.";
 /** Offline reads stop rather than run unrecorded. */
 export const OFFLINE_LOG_FULL =
   "Not run: Consent Layer API unreachable, and the offline log is full. Nothing runs until the API is back.";
+
+/**
+ * Our own tool, for the agent. Without "__" in its name, so no tool server can have one of that
+ * name. The Rust daemon has the same one (daemon/src/tools.rs).
+ */
+const ACTION_STATUS_TOOL: Tool = {
+  name: "action_status",
+  description:
+    "Shows the status of an action that Consent Layer holds, by the action id that you got. It only reads: it cannot approve or change anything. The answer is one word: waiting (for the user, for its time or for its result), done, failed (it may have run in part: ask the user before you repeat it), denied, cancelled or expired. The user can take an hour or longer, so do not ask in a loop.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "The action id, 26 characters." },
+    },
+    required: ["id"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true },
+};
+const ActionStatusArgs = z.strictObject({ id: Ulid });
 
 /** Syscall-style record of one tools/call. `params` are raw; only redacted copies are logged. */
 export interface ActionRecord {
@@ -150,10 +176,12 @@ export interface GatewayOptions {
   manifests?: OwnManifests["manifests"];
   aliases?: OwnManifests["aliases"];
   kill_switch?: boolean;
+  /** Reviewed and revoked tool servers (docs/registry.md). Default: none. */
+  registry?: Registry;
   /**
    * The config file's rules. Uploaded to the API as a revision for the approver to confirm; the
-   * API decides with its own effective rules (P1.4b). Used directly only offline (deny policies)
-   * and, for deny policies, in the re-check before running.
+   * API decides with its own effective rules (P1.4b). Used directly only where they are stricter
+   * (deny and ask policies): beside the API's answer, offline, and before a held action runs.
    */
   policies?: readonly Policy[];
   limits?: readonly Limit[];
@@ -218,6 +246,8 @@ interface UpstreamRun {
   err?: unknown;
   status: "done" | "failed";
   error?: string;
+  /** The error for the log, without what the tool server said: that can be a parameter. */
+  logged?: string;
   /** Nobody knows whether it ran: what the agent is told. */
   lost?: string;
   duration_ms: number;
@@ -325,6 +355,7 @@ export async function startGateway({
   manifests,
   aliases,
   kill_switch = false,
+  registry,
   policies: initialPolicies = [],
   limits: initialLimits = [],
   provenance = {},
@@ -373,6 +404,13 @@ export async function startGateway({
         ? `HTTP ${err.status}: ${errorText(err)}`
         : errorText(err),
     ).slice(0, 300);
+  /** For the log, without what a tool server said: that can be a parameter of a call. */
+  const serverError = (err: unknown) =>
+    err instanceof UpstreamAnswer
+      ? `The tool server answered with error ${err.code}`
+      : err instanceof SdkHttpError && err.status !== undefined
+        ? `HTTP ${err.status}`
+        : errorMessage(err);
   const proposalsKey = derivedKey(secret, PROPOSALS_KEY);
   const own: OwnManifests = {
     ...(manifests ? { manifests } : {}),
@@ -382,6 +420,29 @@ export async function startGateway({
   const tools = new Map<string, ProxiedTool>();
   /** Counts the lists read from each server: an API answer about an older one is ignored. */
   const lists = new Map<string, number>();
+  /** What this gateway says about a call: its manifest, as strict as the registry's reviewers. */
+  const claimed = (
+    proxied: ProxiedTool,
+    params: Record<string, unknown>,
+  ): Manifest => {
+    const manifest = manifestForCall(proxied, params);
+    const reviewed = registry?.state(proxied.server).tools ?? {};
+    const theirs = Object.hasOwn(reviewed, proxied.tool.name)
+      ? reviewed[proxied.tool.name]
+      : undefined;
+    if (!theirs) return manifest;
+    // Only your own manifest can say less than they do: one that is in your folder now, and that
+    // you confirmed.
+    const now = manifestOf(
+      { ...proxied.tool, server: proxied.server },
+      effective,
+    );
+    const yours =
+      proxied.source === "local" &&
+      now.source === "local" &&
+      effective?.manifests?.some((m) => m.action === now.manifest.action);
+    return yours ? manifest : stricter(theirs, manifest);
+  };
   /** What counts for a call here, as the API works it out (core settleManifest). */
   const counted = (
     proxied: ProxiedTool,
@@ -390,7 +451,7 @@ export async function startGateway({
   ) =>
     settleManifest(
       { ...proxied.tool, server: proxied.server },
-      manifestForCall(proxied, params),
+      claimed(proxied, params),
       confirmed,
       params,
     );
@@ -475,6 +536,14 @@ export async function startGateway({
   const early = new Map<string, Client>();
   /** After a server is there again: its tools go to the API and to the agent. */
   let onConnected: (name: string) => void = () => undefined;
+  /** A revoked server has no tools here, and never starts. */
+  const refuseRevoked = (name: string) => {
+    const { revoked } = registry?.state(name) ?? {};
+    if (!revoked) return;
+    for (const [exposed, { server }] of tools)
+      if (server === name) tools.delete(exposed);
+    throw new Error(revoked);
+  };
   const connectTo = async ({ name, transport }: Upstream) => {
     const client: Client = new Client(
       { name: "consent-layer-gateway", version: VERSION },
@@ -488,10 +557,13 @@ export async function startGateway({
       },
     );
     try {
+      refuseRevoked(name);
       await client.connect(
         typeof transport === "function" ? transport() : transport,
       );
       await loadTools(name, client);
+      // It can be revoked while it starts.
+      refuseRevoked(name);
     } catch (err) {
       await client.close().catch(() => undefined);
       throw err;
@@ -525,7 +597,7 @@ export async function startGateway({
           event: "upstream_error",
           level: "error",
           server: name,
-          error: errorMessage(err),
+          error: serverError(err),
         });
         return false;
       }
@@ -571,8 +643,6 @@ export async function startGateway({
   let limits: readonly Limit[] = initialLimits;
   /** The API's effective rules, as last read: the re-check falls back to these. */
   let effective: EffectivePolicies | undefined;
-  const denyOnly = (list: readonly Policy[]) =>
-    list.filter((p) => p.effect === "deny");
 
   /** Uploads the config's rules as a revision (a no-op if unchanged) and reads the effective ones. */
   const syncPolicies = async () => {
@@ -894,6 +964,11 @@ export async function startGateway({
         ...(lost ? { lost } : {}),
         status: "failed" as const,
         error: lost ?? errorMessage(err),
+        logged: unknown
+          ? `${unknown.split(" (")[0]}. It may have run.`
+          : err instanceof UpstreamAnswer
+            ? "The tool server refused the call"
+            : "The call did not reach the tool server",
         duration_ms: duration(),
       };
     }
@@ -997,8 +1072,8 @@ export async function startGateway({
       return refuse(
         "EXECUTION_LEASE_SEC of the API must be longer than timeout_sec of the server",
       );
-    if (Date.now() + timeout > claimedAt + leaseMs)
-      return refuse("it waited too long for its turn");
+    const late = () => Date.now() + timeout > claimedAt + leaseMs;
+    if (late()) return refuse("it waited too long for its turn");
     await inflight.get(claimed.id);
     const record = proposals.get(claimed.id);
     if (!record) return forged("this gateway did not propose it");
@@ -1058,10 +1133,12 @@ export async function startGateway({
       );
     apiKillSwitch = stopped;
     if (killSwitch || stopped) return refuse("kill switch is on");
+    // The API can have taken long for the last answers.
+    if (late()) return refuse("it waited too long for its turn");
     const local = await decide(proposed, {
       kill_switch: killSwitch,
       protected_paths: protectedPaths,
-      policies: [...rules.policies, ...denyOnly(policies)],
+      policies: [...rules.policies, ...policies.filter(isStrict)],
       limits: [],
       checks,
       ...(record.trust_keys?.some((key) => rules.trusted.includes(key))
@@ -1083,6 +1160,8 @@ export async function startGateway({
         (proposed.manifest.undo_window_sec ?? DEFAULT_UNDO_WINDOW_SEC) * 1000;
       if (Date.now() < record.proposed_at + undoMs - CLOCK_SKEW_MS)
         return forged("its undo window has not ended");
+      const { unclear } = registry?.state(claimed.server) ?? {};
+      if (unclear) return refuse(unclear);
     } else if (claimed.via !== "approval") {
       return forged("it was never approved");
     }
@@ -1099,7 +1178,7 @@ export async function startGateway({
       tool: claimed.tool,
       action: proxied.manifest.action,
       status: run.status,
-      ...(run.error ? { error: run.error } : {}),
+      ...(run.logged ? { error: run.logged } : {}),
       duration_ms: run.duration_ms,
     });
     await report(claimed.id, {
@@ -1127,13 +1206,14 @@ export async function startGateway({
     const proxied = tools.get(`${asked.server}${TOOL_SEPARATOR}${asked.tool}`);
     if (!proxied) return skip("tool not available on this gateway");
     const { params } = asked;
+    const { warning } = registry?.state(proxied.server) ?? {};
     const proposal: ProposeRequest = {
       id: ulid(),
       gateway_id: gatewayId,
       agent: asked.agent,
       server: proxied.server,
       tool: proxied.tool.name,
-      manifest: manifestForCall(proxied, params),
+      manifest: claimed(proxied, params),
       manifest_source: proxied.source,
       params,
       tool_hash: proxied.hash,
@@ -1141,6 +1221,7 @@ export async function startGateway({
       provenance: "unknown",
       kill_switch: killSwitch,
       ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
+      ...(warning ? { registry_warning: warning } : {}),
       protected_paths: protectedPaths,
       reverts: asked.id,
     };
@@ -1184,7 +1265,7 @@ export async function startGateway({
         {
           kill_switch: killSwitch,
           protected_paths: protectedPaths,
-          policies: denyOnly(policies),
+          policies: ownRules(policies),
           limits: [],
         },
       );
@@ -1366,7 +1447,38 @@ export async function startGateway({
       delete exposed.outputSchema;
       return exposed;
     });
-  server.setRequestHandler("tools/list", () => ({ tools: exposedTools() }));
+  server.setRequestHandler("tools/list", () => ({
+    tools: [...exposedTools(), ACTION_STATUS_TOOL],
+  }));
+
+  /** It asks the API for one word. Nothing is proposed or recorded, so it is no action itself. */
+  const actionStatus = async (
+    agent: string,
+    args: unknown,
+  ): Promise<CallToolResult> => {
+    const asked = ActionStatusArgs.safeParse(args);
+    if (!asked.success)
+      return textResult(
+        "No status: give `id`, the 26 characters of an action id, and nothing else.",
+        true,
+      );
+    const { id } = asked.data;
+    try {
+      const status = await api.actionStatus(id, gatewayId);
+      log({ event: "status_asked", agent, id, status });
+      return textResult(`Action ${id}: ${status}`);
+    } catch (err) {
+      log({ event: "status_asked", agent, id, error: errorMessage(err) });
+      return textResult(
+        err instanceof ApiRejectedError &&
+          err.status === 404 &&
+          err.message.endsWith(NO_SUCH_ACTION)
+          ? `No status: this gateway has no action ${id}. Actions of the Claude Code hook or of an SDK are not here.`
+          : "No status: Consent Layer cannot tell now. The action can still wait, run or be done.",
+        true,
+      );
+    }
+  };
 
   /** Tells the client that its list of tools is old, if it is. */
   let announced = JSON.stringify(exposedTools());
@@ -1405,6 +1517,8 @@ export async function startGateway({
       reading.set(name, "once");
       try {
         await loadTools(name, client);
+        // Until the registry's own turn (watch), which also stops the server.
+        refuseRevoked(name);
         log({
           event: "tools_changed",
           server: name,
@@ -1420,7 +1534,7 @@ export async function startGateway({
             event: "upstream_error",
             level: "error",
             server: name,
-            error: errorMessage(err),
+            error: serverError(err),
           });
       }
       const again = reading.get(name) === "again";
@@ -1435,6 +1549,15 @@ export async function startGateway({
   };
   for (const [name, client] of early)
     if (connected.get(name) === client) onListChanged(name, client);
+  registry?.watch(() => {
+    for (const { name } of upstreams)
+      try {
+        refuseRevoked(name);
+      } catch {
+        void connected.get(name)?.close();
+      }
+    announce();
+  });
 
   const callTool = async (
     request: CallToolRequest,
@@ -1443,6 +1566,7 @@ export async function startGateway({
     const { name, arguments: args } = request.params;
     const agent = agentName(ctx.mcpReq.envelope, server.getClientVersion());
     if (closing.signal.aborted) return textResult(STOPPING, true);
+    if (name === ACTION_STATUS_TOOL.name) return actionStatus(agent, args);
     const proxied = tools.get(name);
     if (!proxied) {
       // Not an action (nothing can run), but worth seeing: agents probing for tools.
@@ -1500,7 +1624,8 @@ export async function startGateway({
     const origin = tracker.check(session, args ?? {}, turn);
     const params = args ?? {};
     const { source } = proxied;
-    const manifest = manifestForCall(proxied, params);
+    const manifest = claimed(proxied, params);
+    const listed = registry?.state(proxied.server);
 
     const base = (id: string) => ({
       id,
@@ -1585,7 +1710,7 @@ export async function startGateway({
       );
       outcome(run.status, {
         duration_ms: run.duration_ms,
-        ...(run.error ? { error: run.error } : {}),
+        ...(run.logged ? { error: run.logged } : {}),
       });
       await after(run);
       if (run.result) return run.result;
@@ -1665,8 +1790,8 @@ export async function startGateway({
      * apply to every call, whatever the API answered. The API decides with its effective rules,
      * which an approver can change (a rejected revision drops its denies); the file can't be.
      */
-    const localRules = () =>
-      decide(
+    const localRules = async (): Promise<Decision> => {
+      const local = await decide(
         {
           manifest,
           manifest_source: source,
@@ -1677,17 +1802,28 @@ export async function startGateway({
         {
           kill_switch: killSwitch,
           protected_paths: protectedPaths,
-          policies: denyOnly(policies),
+          policies: ownRules(policies),
           limits: [],
         },
       );
+      if (!listed?.unclear || local.decision === "DENY") return local;
+      const reason = holdsForReview(local) ? ` ${local.reason}` : "";
+      return {
+        decision: "ASK",
+        rule_id: "needs_review",
+        reason: listed.unclear + reason,
+      };
+    };
     /**
      * Its rules could not decide (a value a deny policy cannot read, or an error): the proposal
-     * asks the API to hold it for the user (`hold_for_review`). A risk-tier ASK is the API's own.
+     * asks the API to hold it for the user (`hold_for_review`). An `ask` policy of the file does
+     * the same, in case the API does not have it yet. A risk-tier ASK is the API's own.
      */
     const holdsForReview = (d: Decision) =>
       d.decision === "ASK" &&
-      (d.rule_id === "needs_review" || d.rule_id === "fail_closed");
+      (d.rule_id === "needs_review" ||
+        d.rule_id === "fail_closed" ||
+        d.rule_id.startsWith("policy:"));
     /**
      * What this gateway refuses whatever the API answered: anything its rules deny, and (fail
      * closed) a call they hold for review that the API let run anyway.
@@ -1742,8 +1878,10 @@ export async function startGateway({
         {
           kill_switch: killSwitch || apiKillSwitch,
           protected_paths: protectedPaths,
-          // Offline only reads run, so only deny policies matter: the file's and the API's.
-          policies: denyOnly([...policies, ...(effective?.policies ?? [])]),
+          // Offline only reads run, and none that a policy asks about: the file's and the API's.
+          policies: [...policies, ...(effective?.policies ?? [])].filter(
+            isStrict,
+          ),
           limits: [],
         },
       );
@@ -1755,7 +1893,7 @@ export async function startGateway({
       );
       const read =
         local.decision === "ALLOW" && manifest.risk === 0 && !limited;
-      const runs = read && !proxied.held;
+      const runs = read && !proxied.held && !listed?.unclear;
       const decision =
         local.decision === "DENY" || runs
           ? local
@@ -1796,7 +1934,10 @@ export async function startGateway({
             kind: "action",
           });
         return decision.rule_id === "api_unreachable"
-          ? textResult(read ? TOOL_NOT_REVIEWED : API_UNREACHABLE, true)
+          ? textResult(
+              read && proxied.held ? TOOL_NOT_REVIEWED : API_UNREACHABLE,
+              true,
+            )
           : blocked(decision.reason);
       }
       // Room for its record first (sized for the longest error): no record, no run.
@@ -1846,6 +1987,7 @@ export async function startGateway({
         : {}),
       kill_switch: killSwitch,
       ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
+      ...(listed?.warning ? { registry_warning: listed.warning } : {}),
       protected_paths: protectedPaths,
       ...(holdsForReview(ownVerdict)
         ? { hold_for_review: ownVerdict.reason.slice(0, 1000) }
@@ -1937,6 +2079,7 @@ export async function startGateway({
     },
     close: async () => {
       closing.abort();
+      registry?.close();
       const settled = async (ms: number) => {
         // A call that ends starts its report: wait for that one too.
         for (const end = performance.now() + ms; running.size > 0;) {

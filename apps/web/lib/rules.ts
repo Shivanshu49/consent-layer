@@ -70,9 +70,10 @@ const fields = {
 };
 const policy = z.strictObject({
   ...fields,
-  effect: z.enum(["deny", "delay"]),
+  effect: z.enum(["deny", "delay", "ask"]),
   when: z.array(condition).check(z.maxLength(10)),
   reason: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
+  people: z.optional(z.int().check(z.gte(2), z.lte(10))),
 });
 const per = z.enum(["minute", "hour", "day"]);
 const max = z.int().check(z.positive());

@@ -40,7 +40,16 @@ export function hostOf(authority: string): string | undefined {
   try {
     return new URL(`http://${authority}`).hostname.replace(/\.$/, "");
   } catch {
-    return undefined;
+    // A name that this library refuses, but perhaps not the program that opens it: as text.
+    // eslint-disable-next-line no-control-regex
+    if (/^[\x00-\x7f]*$/.test(authority)) return undefined;
+    return plain(authority)
+      .toLowerCase()
+      .split(/[/\\?#]/, 1)[0]!
+      .split("@")
+      .at(-1)!
+      .replace(/:\d*$/, "")
+      .replace(/\.$/, "");
   }
 }
 

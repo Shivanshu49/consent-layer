@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { gatewayMessage } from "./policy-review.js";
 import { heldParamsMessage } from "./phone.js";
-import { ACTION_STATUSES } from "./lifecycle.js";
+import { ACTION_OUTCOMES, ACTION_STATUSES } from "./lifecycle.js";
 import { ManifestSchema } from "./manifest.js";
 import { LimitSchema, PolicySchema } from "./policy.js";
 import { OwnManifestsShape, PolicySetSchema } from "./policy-set.js";
@@ -73,6 +73,10 @@ export const ProposeRequestSchema = z.strictObject({
     .optional(),
   /** `my_domains` of the gateway's config. Only for the summary line, never for the decision. */
   my_domains: MyDomains.optional(),
+  /** What the gateway's registry says about the server. Only words for the approval, no rule. */
+  registry_warning: z
+    .enum(["unlisted", "other_version", "maybe_revoked", "no_list"])
+    .optional(),
   /** The user pressed Revert for this action, and this is its stored reverse call. */
   reverts: Ulid.optional(),
 });
@@ -207,6 +211,14 @@ export type KillSwitchResponse = z.infer<typeof KillSwitchResponseSchema>;
 /** What a gateway needs of `GET /kill-switch`. */
 export const KillSwitchStateSchema = z.object({ kill_switch: z.boolean() });
 
+/** `GET /actions/:id/status`: all that a gateway may read of its action, and so all that an agent sees. */
+export const ActionOutcomeSchema = z.object({
+  status: z.enum(ACTION_OUTCOMES),
+});
+
+/** What it says of any other id. A 404 with other words can be an API without this route. */
+export const NO_SUCH_ACTION = "No such action of this gateway";
+
 /** MCP `_meta` key carrying the idempotency key to upstream servers that support one. */
 export const IDEMPOTENCY_META_KEY = "consent-layer/idempotency_key";
 
@@ -265,6 +277,12 @@ export type TrustView = z.infer<typeof TrustViewSchema>;
 export const ReviewedContentSchema = z.strictObject({
   content_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+/** The same for a change of the rules: what it changes depends on the confirmed ones, so name them. */
+export const ReviewedRulesSchema = z.strictObject({
+  ...ReviewedContentSchema.shape,
+  against: Ulid.nullable(),
+});
+export type ReviewedRules = z.infer<typeof ReviewedRulesSchema>;
 
 /** The sha256 of held params as `GET /actions/:id/params` sends them; null if there are none. */
 export function heldParamsHash(params: unknown): string | null {

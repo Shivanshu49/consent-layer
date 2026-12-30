@@ -33,6 +33,7 @@ import {
 } from "@consent-layer/core";
 import { z } from "zod";
 import { loadChat } from "./chat-config.js";
+import { loadSso } from "./sso-config.js";
 
 export interface Finding {
   level: "ok" | "warn" | "info";
@@ -491,12 +492,15 @@ export function doctor(input: DoctorInput): Finding[] {
     findings.push(found);
   }
   findings.push(...checkApproverPair(env, home, uid));
-  try {
-    if (loadChat(env, home))
-      findings.push({ level: "ok", text: "chat bots: chat.json is right" });
-  } catch (err) {
-    findings.push({ level: "warn", text: (err as Error).message });
-  }
+  for (const [load, text] of [
+    [loadChat, "chat bots: chat.json is right"],
+    [loadSso, "sign-in with your provider: sso.json is right"],
+  ] as const)
+    try {
+      if (load(env, home)) findings.push({ level: "ok", text });
+    } catch (err) {
+      findings.push({ level: "warn", text: (err as Error).message });
+    }
   for (const [file, what] of [
     ...["postgres.password", "postgres-app.password"].map((name) => [
       `${name}.next`,

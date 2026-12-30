@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { COMPLIANCE } from "../../../apps/api/src/compliance.js";
 import { COMMANDS } from "./commands.js";
 
 /** The docs name links, scripts, variables and routes: every one must be in the code, and back. */
@@ -48,6 +49,12 @@ const anchors = (file: string) => {
 };
 
 describe("the docs match the code", () => {
+  it("the compliance page has the table of the report", () => {
+    const text = read("docs/compliance.md").replace(/ +/g, " ");
+    for (const { rule, shows, events, not } of COMPLIANCE)
+      expect(text).toContain(`| ${rule} | ${shows} | \`${events}\` | ${not} |`);
+  });
+
   it("every relative link leads to a file and a heading that exist", () => {
     const broken: string[] = [];
     for (const file of files.filter((f) => f.endsWith(".md")))

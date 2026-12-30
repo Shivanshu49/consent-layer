@@ -16,6 +16,7 @@ import { httpConsentApi } from "./api-client.js";
 import { startGateway, stderrLog } from "./gateway.js";
 import { openOfflineBuffer } from "./offline-buffer.js";
 import { loadGatewayId, openProposalStore } from "./proposal-store.js";
+import { loadRegistry } from "./registry.js";
 import { openToolPins } from "./tool-pins.js";
 import { upstream } from "./upstream.js";
 
@@ -51,7 +52,17 @@ async function main() {
     join(config.state_dir, "offline-events.jsonl"),
     stderrLog,
   );
+  // Before any server starts: a revoked one must not.
+  const registry =
+    config.registry &&
+    (await loadRegistry({
+      ...config.registry,
+      servers: config.servers,
+      file: join(config.state_dir, "registry.json"),
+      log: stderrLog,
+    }));
   const gateway = await startGateway({
+    ...(registry ? { registry } : {}),
     toolPins: await openToolPins(join(config.state_dir, "tools"), stderrLog),
     secret,
     api: httpConsentApi({ url: config.api_url, secret }),

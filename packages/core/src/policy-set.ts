@@ -51,13 +51,24 @@ const key = (item: unknown) => canonicalJson(item);
 const unique = <T>(items: T[]): T[] => [
   ...new Map(items.map((item) => [key(item), item])).values(),
 ];
-const isDeny = (p: Policy) => p.effect === "deny";
+/** Deny and ask policies only stop a call or ask about it. */
+export const isStrict = (p: Policy) => p.effect !== "delay";
+/**
+ * The rules of a gateway's own file, for what it holds or refuses by itself. How many people must
+ * approve is only the API's to say: it knows the rules in force.
+ */
+export const ownRules = (policies: readonly Policy[]): Policy[] =>
+  policies.filter(isStrict).map((policy) => {
+    const own = { ...policy };
+    delete own.people;
+    return own;
+  });
 const isDelay = (p: Policy) => p.effect === "delay";
 
 /**
  * The rules in force: the confirmed revision, tightened at once by every pending one (each gateway
- * has at most one). Deny policies and limits from any of them apply (a union is always stricter:
- * two versions of a limit both apply, so the lower wins). A delay policy, which lets an action run
+ * has at most one). Deny and ask policies and limits from any of them apply (a union is always
+ * stricter: two versions of a limit both apply, so the lower wins). A delay policy, which lets an action run
  * without asking, applies only if the confirmed revision has it and every pending one still does.
  * So adding a deny or a limit, lowering a limit or dropping a delay works immediately; removing a
  * deny or a limit, raising a limit or adding a delay waits for the approver. No upload can undo
@@ -78,8 +89,8 @@ export function effectivePolicySet(
   );
   return {
     policies: unique([
-      ...base.policies.filter(isDeny),
-      ...pending.flatMap((set) => set.policies.filter(isDeny)),
+      ...base.policies.filter(isStrict),
+      ...pending.flatMap((set) => set.policies.filter(isStrict)),
       ...base.policies.filter(
         (p) => isDelay(p) && keptBy.every((kept) => kept.has(key(p))),
       ),

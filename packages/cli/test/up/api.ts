@@ -75,8 +75,13 @@ export async function confirmRules() {
     ],
     limits: [{ id: "few", action: "fixture.send_email", max: 40, per: "hour" }],
   })) as { id: string; content_hash: string };
+  const now = (await ok("approver", "GET", "/policies/effective")) as {
+    confirmed_revision: string | null;
+  };
   await ok("approver", "POST", `/policies/revisions/${revision.id}/confirm`, {
     content_hash: revision.content_hash,
+    // v0.1.0 does not know it.
+    ...(other ? {} : { against: now.confirmed_revision }),
   });
   await confirmGateways();
 }

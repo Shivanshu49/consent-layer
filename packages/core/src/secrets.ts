@@ -212,6 +212,8 @@ export const RESERVED_FILE_NAMES: readonly string[] = [
   "delete-data.json",
   // The tokens of your chat bots (docs/chat.md).
   "chat.json",
+  // The login of your organisation (docs/teams.md).
+  "sso.json",
   // The encrypted tokens of the Rust daemon (docs/daemon.md).
   "vault.json",
   ...Object.values(CREDENTIAL_FILES).map(([, name]) => name),
@@ -231,6 +233,12 @@ export const chatFile = (
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ) => join(keyDirectory(env, home), "chat.json");
+
+/** The login of your organisation, if your team uses one. No variable moves it. */
+export const ssoFile = (
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+) => join(keyDirectory(env, home), "sso.json");
 
 /** A key for one purpose, made from another: whoever has it cannot get back to that one. */
 export const derivedKey = (secret: Buffer, purpose: string): Buffer =>

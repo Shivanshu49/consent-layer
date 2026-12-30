@@ -32,6 +32,7 @@ import {
 import { renderUnicodeCompact } from "uqr";
 import { z } from "zod";
 import { ApiError, approverClient } from "./approver-client.js";
+import { NOBODY, memberByEmail } from "./member.js";
 import { cliEnv } from "./cli-env.js";
 import { knownProvider } from "./passkey-providers.js";
 import { base32, totpStep } from "./totp.js";
@@ -60,6 +61,8 @@ export const PasskeySchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .nullable(),
+  /** Whose it is, if it is not yours. */
+  person: z.string().optional(),
 });
 export type Passkey = z.infer<typeof PasskeySchema>;
 const Status = z.discriminatedUnion("status", [
@@ -89,7 +92,13 @@ export async function enroll({
   serviceSecret,
   reset = false,
   phone = false,
-}: Connection & { reset?: boolean; phone?: boolean }): Promise<
+  member,
+}: Connection & {
+  reset?: boolean;
+  phone?: boolean;
+  /** Whose passkey it adds: a member's id. The owner's without it. */
+  member?: string | undefined;
+}): Promise<
   z.infer<typeof IssuedSchema> & { removed?: z.infer<typeof Removed> }
 > {
   const call = approverClient(apiUrl, approverSecret, serviceSecret);
@@ -98,11 +107,10 @@ export async function enroll({
     : undefined;
   return {
     ...IssuedSchema.parse(
-      await call(
-        "POST",
-        "/enrollments",
-        phone ? { channel: "phone" } : undefined,
-      ),
+      await call("POST", "/enrollments", {
+        ...(phone ? { channel: "phone" } : {}),
+        ...(member ? { member } : {}),
+      }),
     ),
     ...(removed ? { removed } : {}),
   };
@@ -420,7 +428,7 @@ export async function confirmReset({
     return false;
   }
   print(
-    "--reset removes every passkey and the password, and ends every session, yours included (for a lost or stolen device).",
+    "--reset removes every passkey and the password, and ends every session: yours, and those of everybody in your team. For one lost or stolen device, remove only its passkey.",
   );
   const answer = await ask('Type "reset" to go on; anything else stops: ');
   if (answer.trim().toLowerCase() === "reset") return true;
@@ -516,6 +524,16 @@ export async function main(argv: string[]): Promise<void> {
       (it) =>
         argv.includes(it) && (it !== "--reset" || !argv.includes("--phone")),
     );
+    // Whose passkey it adds: a person of the team, by their address.
+    const named = argv.indexOf("--member");
+    const email = named < 0 ? undefined : (argv[named + 1] ?? "");
+    const alone = chosen.find((it) => it !== "--phone");
+    if (email !== undefined && (alone || !email.includes("@")))
+      throw new Error(
+        alone
+          ? `${alone} is only for you, not for a person of the team.`
+          : `Usage: ${consentCommand("enroll")} [--phone] --member <email>`,
+      );
     if (chosen.length > 1)
       throw new Error(
         `${chosen.join(" and ")} do not go together. For a lost device, run ${consentCommand("enroll --reset")} first.`,
@@ -570,10 +588,24 @@ export async function main(argv: string[]): Promise<void> {
         process.exitCode = 1;
         return;
       }
+      const person =
+        email === undefined
+          ? undefined
+          : await memberByEmail(
+              approverClient(
+                connection.apiUrl,
+                connection.approverSecret,
+                connection.serviceSecret,
+              ),
+              email,
+            );
+      if (email !== undefined && !person)
+        throw new Error(`${NOBODY} ${email}.`);
       const { id, url, expires_at, removed } = await enroll({
         ...connection,
         reset,
         phone,
+        member: person?.id,
       });
       issued = true;
       const link = enrollmentLink(
@@ -585,6 +617,10 @@ export async function main(argv: string[]): Promise<void> {
       if (removed)
         console.log(
           `Removed ${removed.passkeys} passkey(s) and ${removed.sessions} session(s).`,
+        );
+      if (person)
+        console.log(
+          `This is for ${forTerminal(person.name, 80)} (${forTerminal(person.email ?? "", 254)}), not for you. Whoever finishes it decides in this person's name, so do it together, on this person's own device.`,
         );
       console.log(
         linkInstructions({

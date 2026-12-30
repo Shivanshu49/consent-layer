@@ -1,4 +1,5 @@
 import {
+  type ApprovalsShown,
   EMPTY_POLICY_SET,
   type EffectivePolicies,
   type OwnManifests,
@@ -9,7 +10,9 @@ import {
   diffPolicySets,
   effectivePolicySet,
   gatewayHash,
+  mostPeople,
   policySetHash,
+  type ReviewedRules,
 } from "@consent-layer/core";
 import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { ulid } from "ulid";
@@ -18,10 +21,13 @@ import { ConflictError, NotFoundError } from "./errors.js";
 import { type Db, gateways, policyRevisions, rateCounters } from "./db.js";
 import { requireTrustedDisplay } from "./enrollments.js";
 import type { Via } from "./step-up.js";
+import { agree, rulers } from "./team.service.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Reader = Db | Tx;
 type RevisionRow = typeof policyRevisions.$inferSelect;
+/** `approvals`: nothing changed yet, because more people must say yes. */
+export type ChangedRevision = RevisionView & { approvals?: ApprovalsShown };
 
 // Serialises revision changes (upload, confirm) so "latest pending" and "active" stay consistent.
 const POLICY_LOCK = 0x434c0002;
@@ -231,54 +237,13 @@ export class PoliciesService {
    * Approver scope: dismisses a pending revision (say, a forged one that denies everything). This
    * loosens (its denies and limits stop applying), so a session needs a passkey proof for it.
    */
-  async reject(id: string, via?: Via, shown?: string): Promise<RevisionView> {
-    return this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
-      await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
-      const [row] = await tx
-        .update(policyRevisions)
-        .set({ status: "superseded" })
-        .where(
-          and(
-            eq(policyRevisions.id, id),
-            eq(policyRevisions.status, "pending"),
-          ),
-        )
-        .returning();
-      if (row) {
-        if (row.contentHash !== shown)
-          throw new ConflictError(
-            "Cannot reject: the rules differ from those you reviewed. Review them again.",
-          );
-        await this.record(tx, "policies.rejected", "user", {
-          revision_id: row.id,
-          content_hash: row.contentHash,
-          ...via,
-        });
-        return viewOf(row);
-      }
-      const [existing] = await tx
-        .select({ status: policyRevisions.status })
-        .from(policyRevisions)
-        .where(eq(policyRevisions.id, id));
-      if (!existing) throw new NotFoundError(`No revision ${id}`);
-      throw new ConflictError(
-        `Cannot reject: the revision is ${existing.status}`,
-      );
-    });
-  }
-
-  /**
-   * Approver scope: makes a revision the confirmed one, if its content is exactly what was
-   * reviewed (`contentHash`). Also confirms the gateway that uploaded it.
-   */
-  async confirm(
+  async reject(
     id: string,
-    contentHash: string,
+    shown: ReviewedRules,
     via?: Via,
-  ): Promise<RevisionView> {
+  ): Promise<ChangedRevision> {
     return this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "reject_revision");
       await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
       const [row] = await tx
         .select()
@@ -286,7 +251,52 @@ export class PoliciesService {
         .where(eq(policyRevisions.id, id))
         .for("update");
       if (!row) throw new NotFoundError(`No revision ${id}`);
-      if (row.contentHash !== contentHash)
+      if (row.status !== "pending")
+        throw new ConflictError(`Cannot reject: the revision is ${row.status}`);
+      if (row.contentHash !== shown.content_hash)
+        throw new ConflictError(
+          "Cannot reject: the rules differ from those you reviewed. Review them again.",
+        );
+      const approvals = await this.agreed(
+        tx,
+        "reject_revision",
+        row,
+        shown,
+        via,
+      );
+      if (approvals) return { ...viewOf(row), approvals };
+      await tx
+        .update(policyRevisions)
+        .set({ status: "superseded" })
+        .where(eq(policyRevisions.id, id));
+      await this.record(tx, "policies.rejected", "user", {
+        revision_id: row.id,
+        content_hash: row.contentHash,
+        ...via,
+      });
+      return viewOf({ ...row, status: "superseded" });
+    });
+  }
+
+  /**
+   * Approver scope: makes a revision the confirmed one, if its content is exactly what was
+   * reviewed (`shown`). Also confirms the gateway that uploaded it.
+   */
+  async confirm(
+    id: string,
+    shown: ReviewedRules,
+    via?: Via,
+  ): Promise<ChangedRevision> {
+    return this.db.transaction(async (tx) => {
+      await requireTrustedDisplay(tx, via, "confirm_revision");
+      await tx.execute(sql`select pg_advisory_xact_lock(${POLICY_LOCK})`);
+      const [row] = await tx
+        .select()
+        .from(policyRevisions)
+        .where(eq(policyRevisions.id, id))
+        .for("update");
+      if (!row) throw new NotFoundError(`No revision ${id}`);
+      if (row.contentHash !== shown.content_hash)
         throw new ConflictError(
           "Cannot confirm: content_hash does not match this revision (review it again)",
         );
@@ -295,6 +305,14 @@ export class PoliciesService {
         throw new ConflictError(
           "Cannot confirm: a newer revision replaced this one",
         );
+      const approvals = await this.agreed(
+        tx,
+        "confirm_revision",
+        row,
+        shown,
+        via,
+      );
+      if (approvals) return { ...viewOf(row), approvals };
       const at = new Date(this.now());
       await tx
         .update(policyRevisions)
@@ -320,6 +338,45 @@ export class PoliciesService {
       });
       return viewOf(confirmed);
     });
+  }
+
+  /**
+   * One person's yes to a change of the rules. If a rule in force needs several people, one person
+   * must not be able to remove it. So the change needs as many, or everybody who can change the
+   * rules if there are fewer. Only confirmed rules count: an upload must not be able to block you.
+   * A yes is for this change of the rules that are in force now. It ends when others are confirmed,
+   * and one from a screen that still shows the change of older rules does not count.
+   */
+  private async agreed(
+    tx: Tx,
+    op: "confirm_revision" | "reject_revision",
+    row: RevisionRow,
+    { against }: ReviewedRules,
+    via?: Via,
+  ): Promise<ApprovalsShown | undefined> {
+    const confirmed = await this.latest(tx, "confirmed");
+    if ((confirmed?.id ?? null) !== against)
+      throw new ConflictError(
+        "The rules changed while you looked at this. Nothing changed now. Open it again.",
+      );
+    const most = mostPeople(confirmed?.content.policies);
+    const approvals = await agree(
+      tx,
+      { op, target: `${row.id}:${against ?? ""}` },
+      via,
+      most > 1 ? Math.min(most, await rulers(tx)) : 1,
+      new Date(this.now()),
+    );
+    if (approvals)
+      await this.record(tx, "policies.approval_added", "user", {
+        revision_id: row.id,
+        content_hash: row.contentHash,
+        change: op === "confirm_revision" ? "confirm" : "reject",
+        approvals: approvals.by.length,
+        needed: approvals.needed,
+        ...via,
+      });
+    return approvals;
   }
 
   /** A revision with what confirming it would change against the active one. */
@@ -402,7 +459,7 @@ export class PoliciesService {
   /** Approver scope: this gateway shares the user's limits from now on. */
   async confirmGateway(id: string, via?: Via, shown?: string) {
     return this.db.transaction(async (tx) => {
-      await requireTrustedDisplay(tx, via);
+      await requireTrustedDisplay(tx, via, "confirm_gateway");
       await this.checkGateway(tx, id, shown);
       const [row] = await tx
         .update(gateways)

@@ -42,6 +42,9 @@ function toolServer(name: string) {
     /** Does it start? */
     there: true,
     tools: ["get_page", "send_email"],
+    /** Its answer when somebody asks for its tools, instead of them. */
+    noTools: undefined as string | undefined,
+    listChanged: () => Promise.resolve(),
     stop: () => Promise.resolve(),
   };
   const transport = () => {
@@ -49,20 +52,24 @@ function toolServer(name: string) {
     if (!state.there) throw new Error("spawn failed");
     const server = new Server(
       { name, version: "1.0.0" },
-      { capabilities: { tools: {} } },
+      { capabilities: { tools: { listChanged: true } } },
     );
-    server.setRequestHandler("tools/list", () => ({
-      tools: state.tools.map((it) => ({
-        name: it,
-        inputSchema: { type: "object" as const },
-      })),
-    }));
+    server.setRequestHandler("tools/list", () => {
+      if (state.noTools) throw new Error(state.noTools);
+      return {
+        tools: state.tools.map((it) => ({
+          name: it,
+          inputSchema: { type: "object" as const },
+        })),
+      };
+    });
     server.setRequestHandler("tools/call", ({ params }, ctx) => {
       state.calls.push(params.name);
       return state.answer(ctx);
     });
     const [client, upstream] = InMemoryTransport.createLinkedPair();
     void server.connect(upstream);
+    state.listChanged = () => server.sendToolListChanged();
     state.stop = () => server.close();
     return client;
   };
@@ -238,9 +245,9 @@ describe("a tool server that stops", () => {
       expect(named(events, "upstream_connected")).toHaveLength(1),
     );
     const names = async () =>
-      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools.map(
-        (t) => t.name,
-      );
+      (await agent.listTools(undefined, { cacheMode: "refresh" })).tools
+        .map((t) => t.name)
+        .filter((name) => name !== "action_status");
     // The new one needs your review first.
     expect(await names()).toEqual(["web__get_page"]);
     fake.confirmTools("web");
@@ -257,7 +264,8 @@ describe("a tool server that stops", () => {
     const mail = toolServer("mail");
     web.state.there = false;
     const { call, agent, fake } = await connect([web.upstream, mail.upstream]);
-    expect((await agent.listTools()).tools).toHaveLength(2);
+    // Two of "mail", and our own.
+    expect((await agent.listTools()).tools).toHaveLength(3);
     web.state.there = true;
     await until(() =>
       expect(fake.calls.toolUploads.map((u) => u.server)).toContain("web"),
@@ -507,9 +515,42 @@ describe("approved actions that wait for their turn", () => {
     expect(mail.state.calls).toHaveLength(1);
   });
 
+  it("do not run if the API gave up on them during the last checks", async () => {
+    const mail = toolServer("mail");
+    const fake = fakeApi();
+    let approved = false;
+    const api: typeof fake.api = {
+      ...fake.api,
+      claim: async (...it) => ({
+        ...(await fake.api.claim(...it)),
+        lease_ms: 2000,
+      }),
+      effectivePolicies: async () => {
+        if (approved) await sleep(1500);
+        return fake.api.effectivePolicies();
+      },
+    };
+    const { held } = await connect(
+      [{ ...mail.upstream, timeoutMs: 1000 }],
+      { api },
+      fake,
+    );
+    const id = await held("mail__send_email");
+    approved = true;
+    fake.approve(id);
+    await until(() =>
+      expect(fake.calls.reports.map((r) => r.req)).toMatchObject([
+        { status: "failed", error: "it waited too long for its turn" },
+      ]),
+    );
+    expect(mail.state.calls).toEqual([]);
+  });
+
   it("do not start when the gateway stops", async () => {
     const { gateway, mail, errors, finish, events } = await queue();
     const closed = gateway.close();
+    // The daemon is another program: the word to stop has to arrive first.
+    await sleep(100);
     finish();
     await closed;
     expect(errors()).toEqual([
@@ -520,6 +561,53 @@ describe("approved actions that wait for their turn", () => {
     expect(mail.state.calls).toHaveLength(1);
     expect(named(events, "calls_cut_off")).toEqual([]);
   });
+});
+
+it("does not log what a tool server says when it refuses a call: that can be a parameter", async () => {
+  const mail = toolServer("mail");
+  mail.state.answer = () => {
+    throw new Error("bad value: secretword");
+  };
+  const { agent, call, events, fake, held } = await connect([
+    { ...mail.upstream, timeoutMs: 1000 },
+  ]);
+  const read = { name: "mail__get_page", arguments: { q: "secretword" } };
+  await expect(agent.callTool(read)).rejects.toThrow(/secretword/);
+  fake.approve(await held("mail__send_email", { q: "secretword" }));
+  await until(() => expect(fake.calls.reports).toHaveLength(2));
+  // You see it in the action's details.
+  for (const { req } of fake.calls.reports)
+    expect(req.error).toContain("secretword");
+  mail.state.answer = () => ({ content: "secretword" }) as never;
+  await call("mail__get_page", { n: 2 }).catch(() => undefined);
+  await until(() =>
+    expect(named(events, "action").map((e) => e.status)).toEqual([
+      ...["proposed", "failed"],
+      ...["proposed", "pending_approval", "failed"],
+      ...["proposed", "failed"],
+    ]),
+  );
+  expect(JSON.stringify(events)).not.toContain("secretword");
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      status: "failed",
+      error: "The tool server refused the call",
+    }),
+  );
+});
+
+it("does not log what a tool server says when it has no list of its tools", async () => {
+  const mail = toolServer("mail");
+  const { events } = await connect([mail.upstream]);
+  const errors = () => named(events, "upstream_error").map((e) => e.error);
+  mail.state.noTools = "cannot list after secretword";
+  await mail.state.listChanged();
+  await until(() => expect(errors()).toHaveLength(1));
+  // The same when it starts again.
+  await mail.state.stop();
+  await until(() => expect(errors().length).toBeGreaterThan(1));
+  for (const it of errors())
+    expect(it).toBe("The tool server answered with error -32603");
 });
 
 describe("when the gateway stops", () => {
@@ -536,6 +624,7 @@ describe("when the gateway stops", () => {
     const waiting = call("web__get_page");
     await until(() => expect(web.state.calls).toHaveLength(1));
     const closed = gateway.close();
+    await sleep(100);
     expect((await call("web__get_page")).text).toContain("is stopping");
     finish();
     expect(await waiting).toEqual({ error: false, text: "ok" });

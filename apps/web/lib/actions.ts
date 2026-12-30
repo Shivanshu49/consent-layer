@@ -18,6 +18,15 @@ export const CAP = {
   message: 300,
 } as const;
 
+/** Who approved it so far, if more than one person must (docs/teams.md). */
+export const ApprovalsSchema = z.object({
+  needed: z.int(),
+  by: z.array(z.string()),
+  /** The one who is signed in did. */
+  you: z.boolean(),
+});
+export type Approvals = z.infer<typeof ApprovalsSchema>;
+
 /** An action as GET /actions sends it (never params). */
 export const ActionSchema = z.looseObject({
   id: z.string().check(z.regex(ULID)),
@@ -48,6 +57,7 @@ export const ActionSchema = z.looseObject({
   revert: z.optional(
     z.object({ state: z.string(), status: z.nullable(z.string()) }),
   ),
+  approvals: z.optional(ApprovalsSchema),
 });
 export type Action = z.infer<typeof ActionSchema>;
 export const ActionListSchema = z.array(ActionSchema);

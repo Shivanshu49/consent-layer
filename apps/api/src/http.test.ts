@@ -97,7 +97,7 @@ class Routes {
 }
 
 describe("TokenGuard: which approver routes a browser session may call", () => {
-  const session = { sessionId: "s1", userId: "owner" };
+  const session = { sessionId: "s1", userId: "owner", role: "owner" as const };
   const guard = new TokenGuard(
     { gateway: Buffer.alloc(32, 1), approver: Buffer.alloc(32, 2) },
     new Reflector(),

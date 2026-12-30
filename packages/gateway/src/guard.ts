@@ -14,6 +14,8 @@ import {
   consentCommand,
   decide,
   derivedKey,
+  isStrict,
+  ownRules,
   loadServiceSecret,
   manifestForCall,
   manifestOf,
@@ -105,7 +107,7 @@ export interface ToolCall {
   risk?: 1 | 2 | 3;
 }
 
-export type Api = Omit<ConsentApi, "health" | "killSwitch">;
+export type Api = Omit<ConsentApi, "health" | "killSwitch" | "actionStatus">;
 export interface Guard {
   api: Api;
   state: HookState;
@@ -268,7 +270,7 @@ async function offline(
     kill_switch: req.kill_switch || state.get("kill", z.boolean()),
     protected_paths: req.protected_paths,
     policies: [...config.policies, ...(cached?.policies ?? [])].filter(
-      (p) => p.effect === "deny",
+      isStrict,
     ),
   });
   const limited = [...config.limits, ...(cached?.limits ?? [])].some((l) =>
@@ -348,9 +350,14 @@ async function propose(guard: Guard, call: ToolCall): Promise<Verdict> {
   const local = await decide(req, {
     protected_paths: req.protected_paths,
     kill_switch: req.kill_switch,
-    policies: config.policies.filter((p) => p.effect === "deny"),
+    policies: ownRules(config.policies),
   });
-  if (local.rule_id === "needs_review" || local.rule_id === "fail_closed")
+  if (
+    local.decision === "ASK" &&
+    (local.rule_id === "needs_review" ||
+      local.rule_id === "fail_closed" ||
+      local.rule_id.startsWith("policy:"))
+  )
     req.hold_for_review = local.reason;
   let res: ProposeResponse;
   try {
@@ -486,10 +493,7 @@ async function claimHeld(
     const checks = await checksFor(settled, latest.protected_paths);
     const check = await decide(settled, {
       checks,
-      policies: [
-        ...fresh.policies,
-        ...current.policies.filter((p) => p.effect === "deny"),
-      ],
+      policies: [...fresh.policies, ...current.policies.filter(isStrict)],
     });
     if (
       checks.unfinished ||

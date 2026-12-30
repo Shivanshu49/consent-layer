@@ -92,23 +92,25 @@ Then name the token in the configuration:
 
 The API decides, as for the TypeScript gateway. The daemon makes the same checks of its own: the kill switch, the deny policies in your file, protected paths and commands, copied content, tool definitions, and the checks before an approved or delayed action runs. These parts are different:
 
-| Case                                             | What the daemon does                                                                                                                        |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| The API does not answer                          | Nothing runs, not even a read. The TypeScript gateway lets a read run. The refused calls are in the daemon's log only, not in the audit log |
-| A tool server at a `url`                         | It refuses to start. It connects only to servers that it starts itself                                                                      |
-| [Revert](./policies.md#revert-a-finished-action) | It does not propose the reverse call. The wish stays open until its time is over                                                            |
-| A tool that often does not answer                | Each call waits for its time limit. There is no pause for the tool                                                                          |
-| Progress messages of a tool                      | It does not pass them on                                                                                                                    |
-| Parameters that do not fit the tool              | The tool server answers with its own error. The daemon does not check them first                                                            |
-| The Claude Code hook and the SDKs                | They need the [`consent-layer`](./installer.md) command                                                                                     |
-| The parameters of a call                         | Its log never has one, also not the ones that a manifest shows. Your phone, the terminal and the audit log show the same as always          |
-| `api_url`                                        | Only `http://` to this computer                                                                                                             |
-| `timeout_sec`                                    | Whole seconds, from 1 to 540                                                                                                                |
-| A message that it cannot read                    | It drops the message, and nothing runs. Examples are JSON that is nested more than 128 levels deep and broken Unicode                       |
+| Case                                             | What the daemon does                                                                                                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The API does not answer                          | Nothing runs, not even a read. The TypeScript gateway lets a read run. The refused calls are in the daemon's log only, not in the audit log                                 |
+| A tool server at a `url`                         | It refuses to start. It connects only to servers that it starts itself                                                                                                      |
+| A [registry](./registry.md) in the configuration | It refuses to start, because it would start a revoked server                                                                                                                |
+| [Revert](./policies.md#revert-a-finished-action) | It does not propose the reverse call. The wish stays open until its time is over                                                                                            |
+| A tool that often does not answer                | Each call waits for its time limit. There is no pause for the tool                                                                                                          |
+| Progress messages of a tool                      | It does not pass them on                                                                                                                                                    |
+| Parameters that do not fit the tool              | The tool server answers with its own error. The daemon does not check them first                                                                                            |
+| The Claude Code hook and the SDKs                | They need the [`consent-layer`](./installer.md) command                                                                                                                     |
+| The parameters of a call                         | Its log never has one, also not the ones that a manifest shows, and not the error text of a tool server. Your phone, the terminal and the audit log show the same as always |
+| `api_url`                                        | Only `http://` to this computer                                                                                                                                             |
+| `timeout_sec`                                    | Whole seconds, from 1 to 540                                                                                                                                                |
+| A message that it cannot read                    | It drops the message, and nothing runs. Examples are JSON that is nested more than 128 levels deep and broken Unicode                                                       |
 
 ## How we know that both decide the same
 
-- Each test of the rules in `packages/core` also asks the daemon, with the same call and the same files, and compares the two answers. The texts must be equal too.
+- The tests of the rules in `packages/core` also ask the daemon, with the same call and the same files, and compare the two answers. The texts must be equal too. What JSON cannot carry is left out, for example `undefined` in a list or half a character.
+- The same goes for a configuration, for your manifests, and for the list of paths that no tool can touch. The daemon adds its own program file to that list.
 - `daemon/tests/decisions.jsonl` has 2,000 of these calls with the answers of the TypeScript code. `cargo test` reads it and needs no Node.js.
 - A test changes these calls at random and compares again.
 - The tests of the TypeScript gateway run against the daemon. A list in `packages/gateway/test/daemon.gateway.ts` names each test that does not apply, with the reason.
@@ -124,5 +126,8 @@ If you change a rule in `packages/core`, change it in `daemon/src` too. CI fails
 ## Limits
 
 - We tested it on Linux (x86-64), and CI also runs its tests on macOS. There is no Windows version.
-- An agent that can run commands can start the daemon itself. This gives it nothing: it asks the same API. A gateway call that names the program [asks you](./policies.md#protected-commands).
+- An agent that can run commands can start the daemon itself. This gives it nothing: it asks the same API. A gateway call that names the program [asks you](./policies.md#protected-commands), and one with its full path is denied.
+- Give each running daemon a `state_dir` of its own. Two at once with the same folder overwrite each other's file, and then an action that you approved can be refused.
+- A host with right-to-left letters has two spellings, one with these letters and one with `xn--`. If an email has one and the call has the other, the daemon does not see that it is the same host.
+- The two programs can know different versions of Unicode. A letter that is new in one of them can then count as a letter in one and not in the other.
 - It runs as you, like the TypeScript gateway. So it does not change [what we do not defend against](./THREAT_MODEL.md).
