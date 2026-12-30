@@ -62,8 +62,9 @@ The gateway reads this from your configuration. It never asks the server, becaus
 
 - **Name an exact version,** as the package index writes it. `@acme/mail`, `@latest`, `^1.2`, `v1.2.3` and an image without a digest can be another program at each start, or another spelling. They count as a version that nobody reviewed. For PyPI, `0.4` and `0.4.0` are the same version.
 - A program from a folder, a shell command, another package index or an option that we do not know has no name in the registry. It counts as not reviewed.
-- A revocation is wider. It counts if any word of the command names the package, for example inside a shell command, in a path with `node_modules` or as the address behind `mcp-remote`. If only some versions are revoked, and the word does not name exactly another one, every call asks.
-- A package with the same name on another index is another package. `uvx mcp-notes` is not `npm:mcp-notes`.
+- **A revocation and the reviewers' risks are wider.** They count if any word of the command names the package, for example inside a shell command, in a path with `node_modules`, `site-packages` or `bin`, or as the address behind `mcp-remote`. If only some versions are revoked, and the word does not name exactly another one, every call asks.
+- A package with the same name on another index is another package. `uvx mcp-notes` is not `npm:mcp-notes`. Only for a shell, a line of code (`-c`) and a program that the gateway does not know, a name counts on every index.
+- The gateway cannot see a package that the command does not name. Examples are a package in a variable (`npx $PKG`), a program that you copied or renamed, a local package file, and a download from an address that is not the one of the registry. It also does not find `ghcr.io:443/…` and a path with backslashes.
 
 ## What it does not do
 
@@ -104,6 +105,8 @@ A registry is a folder in Git and one signed file. [`examples/registry`](../exam
    ```
 
 6. Sign again before the last day, also if nothing changed.
+
+Your clock must be right when you sign. A list from the future (up to a day) is accepted, and a list that you sign later with the right time counts as older until that day is over.
 
 To revoke a server, add it to [`revoked.json`](../examples/registry/revoked.json) with a reason, and sign again. Your users see this text in the log. Without `versions`, all versions are revoked. A revocation needs no second person, because it must be fast.
 

@@ -1168,6 +1168,7 @@ export async function startGateway({
     const proxied = tools.get(`${asked.server}${TOOL_SEPARATOR}${asked.tool}`);
     if (!proxied) return skip("tool not available on this gateway");
     const { params } = asked;
+    const { warning } = registry?.state(proxied.server) ?? {};
     const proposal: ProposeRequest = {
       id: ulid(),
       gateway_id: gatewayId,
@@ -1182,6 +1183,7 @@ export async function startGateway({
       provenance: "unknown",
       kill_switch: killSwitch,
       ...(my_domains.length > 0 ? { my_domains: [...my_domains] } : {}),
+      ...(warning ? { registry_warning: warning } : {}),
       protected_paths: protectedPaths,
       reverts: asked.id,
     };

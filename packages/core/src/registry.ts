@@ -8,7 +8,8 @@ import { basename } from "node:path";
 import { z } from "zod";
 import { canonicalJson } from "./canonical-json.js";
 import type { ServerConfig } from "./gateway-config.js";
-import { ManifestSchema } from "./manifest.js";
+import { type Manifest, ManifestSchema } from "./manifest.js";
+import { stricter } from "./settle-manifest.js";
 
 /**
  * `npm:@scope/name`, `pypi:name`, `oci:ghcr.io/owner/image`, or the address of a remote server.
@@ -113,7 +114,8 @@ export const RegistryKey = z
 export function openRegistry(text: string, publicKey: string): RegistryIndex {
   const file = (() => {
     try {
-      return SignedRegistrySchema.safeParse(JSON.parse(text)).data;
+      const { data } = SignedRegistrySchema.safeParse(JSON.parse(text));
+      return data && { ...data, message: signed(data.index) };
     } catch {
       return undefined;
     }
@@ -125,7 +127,7 @@ export function openRegistry(text: string, publicKey: string): RegistryIndex {
     format: "jwk",
   });
   const signature = Buffer.from(file.signature, "base64");
-  if (!verify(null, signed(file.index), key, signature))
+  if (!verify(null, file.message, key, signature))
     throw new Error("its signature does not match public_key");
   const { data, error } = RegistryIndexSchema.safeParse(file.index);
   if (data) return data;
@@ -218,7 +220,9 @@ const ADDRESS = /https?:\/\/[^\s?#@'"`|&;()<>]+/;
 function remote(url: string): ServerVersion | undefined {
   if (!URL.canParse(url)) return undefined;
   const { protocol, host, pathname } = new URL(url);
-  return { id: `${protocol}//${host}${pathname.replace(/(?<!\/)\/+$/, "")}` };
+  // `example.com.` is `example.com`.
+  const name = host.replace(/\.(?=:|$)/, "");
+  return { id: `${protocol}//${name}${pathname.replace(/(?<!\/)\/+$/, "")}` };
 }
 
 /** Options without a value. Any other one, and we do not guess which word is the package. */
@@ -281,6 +285,37 @@ function starts(
  */
 export const serverVersion = (server: ServerConfig) => starts(server)?.it;
 
+const USES: Record<Kind, RegExp> = {
+  npm: /^(?:npx|bunx|pnpx|node|nodejs|npm|pnpm|yarn|bun)$/,
+  pypi: /^(?:uvx?|pipx?|python[\d.]*)$/,
+  oci: /^(?:docker|podman)$/,
+};
+const KINDS = Object.keys(USES) as Kind[];
+/** What runs any other program, or takes a line of code. */
+const SHELL = /^(?:env|(?:ba|da|fi|k|z)?sh|cmd|powershell|pwsh)$/;
+const CODE = /^(?:-c|--call|-e|--eval)(?:=|$)/;
+/**
+ * From which indexes a command can take a package: the same name can be a good server on one and a
+ * copy on another one. All of them for a shell, for code and for a program that we do not know.
+ */
+function indexes(command: string, args: string[]): Set<Kind> {
+  const all = new Set(KINDS);
+  const kindOf = (word: string) => KINDS.find((it) => USES[it].test(word));
+  const own = kindOf(basename(command).replace(/\.(?:cmd|exe)$/i, ""));
+  if (!own) return all;
+  const found = new Set([own]);
+  for (const arg of args) {
+    // `docker run -e` is a variable, until the command inside the container starts.
+    if (CODE.test(arg) && (own !== "oci" || found.size > 1)) return all;
+    for (const [word] of arg.matchAll(/[\w.-]+/g)) {
+      if (SHELL.test(word)) return all;
+      const kind = kindOf(word);
+      if (kind) found.add(kind);
+    }
+  }
+  return found;
+}
+
 /**
  * Every package that some word of the command can mean, also inside a shell command or a path. For
  * a revocation, one is enough. Takes linear time: a command can have a whole script in it.
@@ -289,6 +324,13 @@ function mentioned(server: ServerConfig): ServerVersion[] {
   const own = starts(server);
   if ("url" in server) return own ? [own.it] : [];
   const found = own ? [own.it] : [];
+  const kinds = indexes(server.command, server.args);
+  // `python -m acme_notes.server`, and `site-packages/acme_notes.py`.
+  if (kinds.has("pypi"))
+    for (const [, name = ""] of [server.command, ...server.args]
+      .join(" ")
+      .matchAll(/(?:\s-\w*m\s*["']?|-packages\/)(\w+)\./g))
+      found.push(...[pypi(name)].flatMap((it) => it ?? []));
   // The package itself is not also one with the same name on another index.
   const texts = [
     server.command,
@@ -296,13 +338,14 @@ function mentioned(server: ServerConfig): ServerVersion[] {
     ...server.args.filter((arg) => arg !== own?.word),
   ];
   for (const text of texts) {
-    const words = (pattern: RegExp, folder: string) =>
-      [...text.matchAll(pattern)].flatMap(([word], i, all) => {
-        const at = all[i]!.index;
+    const words = (kind: Kind, pattern: RegExp, folder: RegExp) =>
+      [...(kinds.has(kind) ? text.matchAll(pattern) : [])].flatMap((match) => {
+        const [word] = match;
+        const at = match.index;
         const rest = text.slice(at + word.length, at + word.length + 200);
-        const before = text.slice(Math.max(0, at - folder.length), at);
+        const before = text.slice(Math.max(0, at - 20), at);
         // A part of a path is a package only where packages are installed, or in the address of one.
-        const installed = before === folder || rest.startsWith("/-/");
+        const installed = folder.test(before) || rest.startsWith("/-/");
         return installed ||
           word.startsWith("@") ||
           !(/[@/]$/.test(before) || rest.startsWith("/"))
@@ -310,8 +353,9 @@ function mentioned(server: ServerConfig): ServerVersion[] {
           : [];
       });
     for (const { word, rest } of words(
+      "npm",
       /(?<![\w.~-])(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*/g,
-      "node_modules/",
+      /(?:^|\/)(?:node_modules|\.?bin)\/$/,
     )) {
       const [, version = ""] = /^@([^\s'"`]*)/.exec(rest) ?? [];
       // `1.2.4 || 1.2.3` and `1.2.0 - 1.2.9` are ranges.
@@ -319,17 +363,20 @@ function mentioned(server: ServerConfig): ServerVersion[] {
       found.push(named(`npm:${word}`, range ? "" : version));
     }
     for (const { word, rest } of words(
+      "pypi",
       /(?<![\w.-])[A-Za-z0-9][\w.-]*/g,
-      "site-packages/",
+      /(?:^|\/)(?:site-packages|dist-packages|bin)\/$/,
     )) {
       const [, version] =
         /^\s*(?:\[[^\]]*\]\s*)?(?:===?|@)\s*([^\s'"`]+)/.exec(rest) ?? [];
       const it = pypi(word);
       if (it) found.push(named(it.id, version));
     }
-    for (const [word] of text
-      .replaceAll("docker://", " ")
-      .matchAll(/(?<![\w./@:-])\w[\w./:-]*(?:@[\w:]*)?/g)) {
+    for (const [word] of kinds.has("oci")
+      ? text
+          .replaceAll("docker://", " ")
+          .matchAll(/(?<![\w./@:-])\w[\w./:-]*(?:@[\w:]*)?/g)
+      : []) {
       const it = oci(word.toLowerCase());
       if (it) found.push(it);
     }
@@ -359,6 +406,16 @@ export function registryState(
   server: ServerConfig,
 ): RegistryState {
   const own = serverVersion(server);
+  const all = mentioned(server);
+  const ids = new Set(all.map((it) => it.id));
+  // Not only of the server that we are sure about: a strange option must not lower a risk.
+  const tools = new Map<string, Manifest>();
+  for (const it of index.servers)
+    if (ids.has(it.id))
+      for (const [name, manifest] of Object.entries(it.tools)) {
+        const known = tools.get(name);
+        tools.set(name, known ? stricter(manifest, known) : manifest);
+      }
   const entry = index.servers.find((it) => it.id === own?.id);
   const reviewed =
     entry &&
@@ -367,13 +424,13 @@ export function registryState(
         includes(entry.id, entry.versions, own.version)));
   const state: RegistryState = {
     // Of another version too: what was risky there is not harmless here.
-    tools: entry?.tools ?? {},
+    tools: Object.fromEntries(tools),
     ...(reviewed ? {} : { warning: entry ? "other_version" : "unlisted" }),
   };
-  const all = mentioned(server);
-  const ids = new Set(all.map((it) => it.id));
-  for (const { id, versions, reason } of index.revoked) {
+  for (const { id, versions, reason: text } of index.revoked) {
     if (!ids.has(id)) continue;
+    // It is quoted, so it cannot end the quote.
+    const reason = text.replaceAll('"', "'");
     for (const { version } of all.filter((it) => it.id === id))
       if (!versions || (version && includes(id, versions, version)))
         return {

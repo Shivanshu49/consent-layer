@@ -444,6 +444,33 @@ describe("the gateway with a registry", () => {
         manifest: { action: "mail.read_mail", risk: 2 },
       }),
     );
+    expect(fake.calls.propose.at(-1)?.registry_warning).toBeUndefined();
+  });
+
+  it("says also for a Revert that nobody reviewed the server", async () => {
+    const manifests: Manifest[] = [
+      {
+        ...read,
+        manifest_version: "0.2",
+        action: "mail.list_mail",
+        risk: 1,
+        undo: { tool: "read_mail", params: {} },
+      },
+    ];
+    const none = signRegistry(index({ servers: [] }), privateKey);
+    const web = await registryServer(none);
+    const { call, fake } = await start(web, { manifests });
+    expect(await call("list_mail")).toBe("ok");
+    await until(() =>
+      expect(fake.calls.reports.at(-1)?.req.undo).toBeDefined(),
+    );
+    fake.revert(fake.calls.reports.at(-1)!.id);
+    await until(() =>
+      expect(fake.calls.propose.at(-1)).toMatchObject({
+        reverts: expect.any(String) as string,
+        registry_warning: "unlisted",
+      }),
+    );
   });
 
   it("does not run a delayed action if the reviewers found more risk while it waited", async () => {

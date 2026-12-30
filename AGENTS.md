@@ -680,7 +680,7 @@ Shivanshu asked for all open items of PLAN.md in one go, as milestones M0 to M15
 **M13, the registry:** [plan](docs/design/plans/2026-12-29-m13-registry.md), [docs](docs/registry.md), [extension proposal](spec/mcp-extension-proposal.md).
 
 - A registry can warn, raise a risk, and refuse a server. Never let it lower or allow anything. Its manifests go through core `stricter()`, as a claim of the gateway. Only the user's own confirmed manifest says less.
-- `serverVersion()` says which package a command starts, and only if it is plain. If you teach it a new launcher or option, test that no other program can run under a reviewed name. For a revocation, any word counts (`mentioned()`).
+- `serverVersion()` says which package a command starts, and only if it is plain. If you teach it a new launcher or option, test that no other program can run under a reviewed name. For a revocation and for the reviewers' risks, any word counts (`mentioned()`), but only as a package of the indexes that the command can use (`indexes()`): people copy the name of a good package to another index. A new launcher belongs into `USES`.
 - No list that counts means that every call asks (`unclear`), also a read, and that no delayed action runs. A revocation of the last accepted list counts also after its last day.
 - The gateway accepts no list with an older `issued_at`. The text of a list goes to displays only as printable ASCII.
 - A name and a version in a list have one spelling, the one that `serverVersion()` and `mentioned()` give a config. The schema refuses any other one. Else somebody signs a revocation that never counts.

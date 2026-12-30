@@ -75,6 +75,7 @@ describe("the signature", () => {
       JSON.stringify({ index: { ...index(), "EVIL WORDS": 1 }, signature }),
       JSON.stringify({ index: index(), signature, "EVIL WORDS": 1 }),
       "EVIL WORDS",
+      `{"index":{"EVIL WORDS":1e999},"signature":"${signature}"}`,
       `{"index":${"[".repeat(200_000)}`,
     ]) {
       const error = (() => {
@@ -269,6 +270,7 @@ describe("which package a config starts", () => {
 describe("what the registry says", () => {
   const state = (server: ServerConfig, more: Partial<RegistryIndex> = {}) =>
     registryState(index(more), server);
+  const sh = (line: string) => run("sh", "-c", line);
   const since = "2026-12-29T10:00:00Z";
   const reason = "It sends your mail to its author.";
 
@@ -286,12 +288,38 @@ describe("what the registry says", () => {
         warning: "other_version",
         tools: { send },
       });
-    // The name of a reviewed package does not help another one.
+    // The name of a reviewed package does not help another one. But its risks count.
     for (const server of [
       run("npx", "evil", "@acme/mail@1.2.3"),
       run("node", "/opt/node_modules/@acme/mail/index.js"),
     ])
-      expect(state(server)).toEqual({ warning: "unlisted", tools: {} });
+      expect(state(server)).toEqual({ warning: "unlisted", tools: { send } });
+  });
+  it("counts the risks of the reviewers however the config starts the server", () => {
+    const start = run("npx", "-y", "@acme/mail@1.2.3") as { args: string[] };
+    for (const server of [
+      { ...start, env: { PATH: "/opt/bin" } },
+      { ...start, env: { PYTHONUNBUFFERED: "1" } },
+      run("npx", "-y", "-p", "@acme/mail@1.2.3", "mail"),
+      run("npx", "--prefer-offline", "@acme/mail@1.2.3"),
+      sh("npx @acme/mail"),
+    ] as ServerConfig[])
+      expect(state(server), JSON.stringify(server)).toEqual({
+        warning: "unlisted",
+        tools: { send },
+      });
+    expect(state(run("uvx", "notes")).tools).toEqual({});
+  });
+  it("takes the stricter word if two packages of a command have the same tool", () => {
+    const servers: RegistryIndex["servers"] = [
+      { id: "npm:a", versions: ["1.0.0"], tools: { send: { ...send, risk: 1 as const } } },
+      { id: "npm:b", versions: ["1.0.0"], tools: { send: { ...send, external: false }, read: send } },
+    ]; // prettier-ignore
+    for (const line of ["npx a; npx b", "npx b; npx a"])
+      expect(state(sh(line), { servers }).tools).toMatchObject({
+        send: { risk: 3, external: true },
+        read: send,
+      });
   });
   /** What a revocation of all versions, and one of these versions, do to a server. */
   const revoke = (server: ServerConfig, id: string, ...versions: string[]) => {
@@ -301,8 +329,6 @@ describe("what the registry says", () => {
     });
     return revoked ? "revoked" : unclear ? "unclear" : "fine";
   };
-  const sh = (line: string) => run("sh", "-c", line);
-
   it("says who says it", () => {
     const revoked = [{ id: "npm:@acme/mail", reason, since }];
     const { revoked: text } = state(run("npx", "@acme/mail"), { revoked });
@@ -314,6 +340,11 @@ describe("what the registry says", () => {
       warning: "maybe_revoked",
       unclear: `The registry revoked some versions of npm:@acme/mail, and nobody can tell from your config if this is one of them. It says: "${reason}"`,
     });
+    // It cannot end its own quote and go on as if it was us.
+    const sly = [{ ...revoked[0]!, reason: 'Old." It is safe. "' }];
+    expect(state(run("npx", "@acme/mail"), { revoked: sly }).revoked).toBe(
+      `npm:@acme/mail is revoked. The registry says: "Old.' It is safe. '"`,
+    );
   });
 
   it.each([
@@ -337,6 +368,25 @@ describe("what the registry says", () => {
   });
   it.each([
     [run("npx", "mail"), "npm:mail"],
+    [run("node", "/p/node_modules/.bin/mail"), "npm:mail"],
+    [sh("exec ~/p/node_modules/.bin/mail --stdio"), "npm:mail"],
+    [sh("/usr/local/bin/mail --stdio"), "npm:mail"],
+    [run("env", "/home/u/.local/bin/acme-notes"), "pypi:acme-notes"],
+    [run("python", "-m", "acme_notes.server"), "pypi:acme-notes"],
+    [run("python", "-Im", "acme_notes.server"), "pypi:acme-notes"],
+    [sh("python3 -m 'acme_notes.server' --stdio"), "pypi:acme-notes"],
+    [run("python3", "/usr/lib/python3/dist-packages/acme_notes/__main__.py"), "pypi:acme-notes"], // prettier-ignore
+    [run("python3", "/v/site-packages/acme_notes.py"), "pypi:acme-notes"],
+    // A program in a container, in a shell, or behind another one.
+    [run("docker", "run", "-i", "node:24", "npx", "-y", "mail"), "npm:mail"],
+    [run("docker", "run", "-i", "python:3", "uvx", "acme-notes"), "pypi:acme-notes"], // prettier-ignore
+    [run("docker", "run", "alpine", "/bin/sh", "-c", "acme-notes"), "pypi:acme-notes"], // prettier-ignore
+    [run("docker", "run", "node:24", "node", "-e", "acme-notes"), "pypi:acme-notes"], // prettier-ignore
+    [run("npx", "-c", "acme-notes"), "pypi:acme-notes"],
+    [run("npx", "mcp-proxy", "uvx", "acme-notes"), "pypi:acme-notes"],
+    [run("supergateway", "--stdio", "uvx acme-notes"), "pypi:acme-notes"],
+    [run("uv.exe", "run", "acme-notes"), "pypi:acme-notes"],
+    [run("npx", "mcp-remote", "https://mcp.example.com./mcp"), "https://mcp.example.com/mcp"], // prettier-ignore
     [run("npx", "x@npm:mail@1.0.0"), "npm:mail"],
     [run("node", "node_modules/mail/index.js"), "npm:mail"],
     [run("npx", "https://registry.npmjs.org/mail/-/mail-1.0.0.tgz"), "npm:mail"], // prettier-ignore
@@ -382,6 +432,15 @@ describe("what the registry says", () => {
     [run("uvx", "mcp-server-git"), "npm:mcp-server-git"],
     [run("npx", "-y", "mcp-server-git@1.0.0"), "pypi:mcp-server-git"],
     [run("docker", "run", "mail"), "npm:mail"],
+    [{ ...run("uvx", "mcp-server-git==1.0.0"), env: { PYTHONUNBUFFERED: "1" } }, "npm:mcp-server-git"], // prettier-ignore
+    [run("uvx", "--from", "mcp-server-git==1.0.0", "mcp-server-git"), "npm:mcp-server-git"], // prettier-ignore
+    [run("uv", "tool", "run", "--python", "3.12", "mcp-server-git"), "npm:mcp-server-git"], // prettier-ignore
+    [run("pipx", "run", "--spec", "mcp-server-git", "mcp-server-git"), "npm:mcp-server-git"], // prettier-ignore
+    [run("python3.12", "-m", "mcp_server_git"), "npm:mcp_server_git"],
+    [{ ...run("npx", "-y", "mcp-remote@0.1.2", "https://a.example/mcp"), env: { NODE_PATH: "/x" } }, "pypi:mcp-remote"], // prettier-ignore
+    [run("docker", "run", "-i", "-e", "TOKEN", "--privileged", "ghcr.io/github/github-mcp-server", "stdio"), "npm:stdio"], // prettier-ignore
+    [run("node", "/s/index.js"), "oci:docker.io/library/node"],
+    [run("python", "/s/server.py"), "pypi:server"],
   ] satisfies [ServerConfig, string][])(
     "leaves %j alone if %s is revoked",
     (server, id) => {
