@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ACTION_STATUSES,
   IllegalTransitionError,
+  actionOutcome,
   assertTransition,
   canTransition,
   isTerminal,
@@ -23,6 +24,23 @@ const LEGAL = [
   ["executing", "done"],
   ["executing", "failed"],
 ] as const;
+
+describe("what an agent may know of an action", () => {
+  it("is how it ended, and until then only that it waits: not that you approved it", () => {
+    expect(
+      Object.fromEntries(ACTION_STATUSES.map((it) => [it, actionOutcome(it)])),
+    ).toEqual({
+      ...{
+        proposed: "waiting",
+        staged: "waiting",
+        pending_approval: "waiting",
+      },
+      ...{ approved: "waiting", executing: "waiting" },
+      ...{ done: "done", failed: "failed", denied: "denied" },
+      ...{ cancelled: "cancelled", expired: "expired" },
+    });
+  });
+});
 
 describe("action lifecycle", () => {
   it("allows exactly the PLAN.md transitions (plus kill switch on pending_approval)", () => {

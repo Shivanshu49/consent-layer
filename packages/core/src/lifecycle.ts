@@ -43,6 +43,21 @@ export const isTerminal = (status: ActionStatus): boolean =>
 export const canTransition = (from: ActionStatus, to: ActionStatus): boolean =>
   TRANSITIONS[from].includes(to);
 
+/** What an agent may know of an action: how it ended, or that it did not end yet. */
+export const ACTION_OUTCOMES = [
+  "waiting",
+  "done",
+  "failed",
+  "denied",
+  "cancelled",
+  "expired",
+] as const;
+export type ActionOutcome = (typeof ACTION_OUTCOMES)[number];
+
+/** That you approved it is not among them: until it ends, it waits. */
+export const actionOutcome = (status: ActionStatus): ActionOutcome =>
+  ACTION_OUTCOMES.find((it) => it === status) ?? "waiting";
+
 /** Throws IllegalTransitionError unless `from -> to` is in the lifecycle. */
 export function assertTransition(from: ActionStatus, to: ActionStatus): void {
   if (!canTransition(from, to)) throw new IllegalTransitionError(from, to);

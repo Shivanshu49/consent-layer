@@ -24,6 +24,21 @@ pub fn hash(tool: &Value) -> Option<String> {
     let text = js::canonical(&seen);
     (js::len(&text) <= MAX_DEFINITION).then(|| js::hex(Sha256::digest(text)))
 }
+pub const ACTION_STATUS: &str = "action_status";
+/// Our own tool, for the agent (ACTION_STATUS_TOOL in packages/gateway/src/gateway.ts).
+pub fn action_status() -> Value {
+    json!({
+        "name": ACTION_STATUS,
+        "description": "Shows the status of an action that Consent Layer holds, by the action id that you got. It only reads: it cannot approve or change anything. The answer is one word: waiting (for the user, for its time or for its result), done, failed (it may have run in part: ask the user before you repeat it), denied, cancelled or expired. The user can take an hour or longer, so do not ask in a loop.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "id": { "type": "string", "description": "The action id, 26 characters." } },
+            "required": ["id"],
+            "additionalProperties": false,
+        },
+        "annotations": { "readOnlyHint": true },
+    })
+}
 /// What the agent sees of a tool that changed, until the user looked at it.
 pub fn held(name: &str) -> Value {
     json!({

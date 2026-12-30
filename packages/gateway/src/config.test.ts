@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -488,6 +488,28 @@ describe("watchKillSwitch", () => {
       );
     } finally {
       w.stop();
+    }
+  });
+
+  it("tries again by itself after something else than the file was the problem", async () => {
+    vi.stubEnv("CONSENT_DEV_SECRETS_IN_ENV", "1");
+    const w = await watched({
+      servers: [{ ...base.servers[0], env: { TOKEN: "a-secret-value" } }],
+    });
+    const { env } = process;
+    try {
+      // As if it could not read the file for a while: the file itself does not change.
+      delete env.CONSENT_DEV_SECRETS_IN_ENV;
+      await utimes(w.file, 1, 1);
+      await vi.waitFor(() => expect(w.states).toEqual([true]));
+      env.CONSENT_DEV_SECRETS_IN_ENV = "1";
+      await vi.waitFor(() => expect(w.states).toEqual([true, false]));
+      const names = w.events.map((e) => e.event);
+      expect(names.filter((it) => it === "config_invalid")).toHaveLength(1);
+      expect(names).toContain("config_valid_again");
+    } finally {
+      w.stop();
+      vi.unstubAllEnvs();
     }
   });
 
