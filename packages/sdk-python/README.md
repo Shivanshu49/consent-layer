@@ -12,6 +12,8 @@ consent = Consent("invoice-agent", wait=120)
 def send(to: str, subject: str) -> None: ...
 ```
 
+> **Version 0.2.0 is not on npm yet.** Until it is, [run Consent Layer from a checkout](https://github.com/Shivanshu49/consent-layer/blob/main/CONTRIBUTING.md#run-it-from-a-checkout).
+
 It needs a running Consent Layer: `npx consent-layer up`. If it gets no answer, the function does not run.
 
 Read [the guide](https://github.com/Shivanshu49/consent-layer/blob/main/docs/sdks.md) and try [the example](./examples/invoice.py).
